@@ -35,7 +35,9 @@ namespace Elysian.Application.Features.Contact
     public static class ContactSpamRules
     {
         private const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled;
-        private static readonly TimeSpan Limit = TimeSpan.FromMilliseconds(100);
+        // Generous on purpose: the patterns take microseconds, and the limit is wall-clock time, so on a busy
+        // machine a tight one trips and a pitch is waved through as "no match"
+        private static readonly TimeSpan Limit = TimeSpan.FromSeconds(2);
 
         private static Regex Rule(string pattern) => new(pattern, Options, Limit);
 

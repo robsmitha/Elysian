@@ -43,7 +43,7 @@ namespace Elysian.Infrastructure.Context
             "BudgetCategory", "BudgetExcludedTransaction", "BudgetMonth", "BudgetTarget", "CategoryRule", "Debt",
             "DebtPlan", "FinancialAccount", "FinancialCategory", "GoalContribution", "IncomePayment", "IncomeSource",
             "IncomeStream", "InstagramPost", "InstitutionAccessItem", "InstitutionAccessItemUser", "ManagedUser",
-            "NotificationSettings", "OAuthState", "OAuthToken", "Photo", "Placement", "PlaidWebhookEvent", "Product",
+            "NotificationSettings", "OAuthState", "OAuthToken", "PaymentAccount", "Photo", "Placement", "PlaidWebhookEvent", "Product",
             "ProductImage", "ProductSession", "SavingsGoal", "SessionBooking", "SiteContentDraft", "SiteContentVersion", "SiteManifest", "Story", "SyncLease", "SyncRun", "TenantContactEmail",
             "TenantDomain", "TenantEmailCount", "TenantInvite", "TenantMembership", "TenantModule", "TenantSetting", "TransactionCategory", "TransactionSplit", "User",
             "UserAuditLog",

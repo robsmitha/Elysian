@@ -5,6 +5,7 @@ using Azure.Security.KeyVault.Secrets;
 using Azure.Storage.Blobs;
 using CapitolSharp.Congress;
 using Elysian.Application.Features.Booking;
+using Elysian.Application.Features.Payments;
 using Elysian.Application.Features.Placements;
 using Elysian.Application.Features.SiteContent;
 using Elysian.Application.Features.Sites;
@@ -446,6 +447,22 @@ namespace Elysian.Infrastructure
             services.AddScoped<IGoogleAccessTokenProvider, GoogleAccessTokenProvider>();
             services.AddScoped<IGoogleCalendarService, GoogleCalendarService>();
             services.AddScoped<BookingAvailabilityService>();
+
+            return services;
+        }
+
+        /// <summary>
+        /// A payment account for each tenant, under the platform's own Stripe account. With no key configured
+        /// nothing is offered to any tenant, and nothing calls Stripe.
+        /// </summary>
+        public static IServiceCollection AddPaymentFeatures(this IServiceCollection services, IConfiguration configuration)
+        {
+            services.Configure<StripeSettings>(configuration.GetSection(StripeSettings.SectionName));
+
+            services.TryAddSingleton(TimeProvider.System);
+
+            services.AddSingleton<IPaymentGateway, StripePaymentGateway>();
+            services.AddScoped<PaymentConnections>();
 
             return services;
         }
