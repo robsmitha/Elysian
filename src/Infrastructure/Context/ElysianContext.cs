@@ -52,6 +52,7 @@ namespace Elysian.Infrastructure.Context
         public DbSet<MerchantType> MerchantTypes { get; set; }
         public DbSet<OAuthState> OAuthStates { get; set; }
         public DbSet<OAuthToken> OAuthTokens { get; set; }
+        public DbSet<PaymentAccount> PaymentAccounts { get; set; }
         public DbSet<Photo> Photos { get; set; }
         public DbSet<PlaidWebhookEvent> PlaidWebhookEvents { get; set; }
         public DbSet<Placement> Placements { get; set; }

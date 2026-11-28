@@ -42,6 +42,7 @@
     <PackageReference Include="NJsonSchema.CodeGeneration.TypeScript" Version="11.0.0" />
     <PackageReference Include="Resend" Version="0.21.0" />
     <PackageReference Include="SixLabors.ImageSharp" Version="3.1.12" />
+    <PackageReference Include="Stripe.net" Version="53.2.0" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Infrastructure/Assistant/Prompts/*.md" LogicalName="Elysian.Assistant.Prompts.%(Filename)%(Extension)" />

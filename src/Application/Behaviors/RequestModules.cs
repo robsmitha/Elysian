@@ -30,6 +30,7 @@ namespace Elysian.Application.Behaviors
             ["GoogleCalendar"] = ModuleNames.Booking,
             ["Instagram"] = ModuleNames.Instagram,
             ["Members"] = null,
+            ["Payments"] = ModuleNames.Booking,
             ["Merchants"] = null,
             ["Photos"] = ModuleNames.Photos,
             ["Placements"] = ModuleNames.Photos,
