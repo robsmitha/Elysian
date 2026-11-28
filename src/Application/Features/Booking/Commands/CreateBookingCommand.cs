@@ -161,8 +161,9 @@ namespace Elysian.Application.Features.Booking.Commands
                     return new CreateBookingResult(BookingStatus.Conflict);
                 }
 
+                var eventId = EventId(row.Product.ProductId, start, email);
                 var created = await calendarService.CreateEventAsync(new NewCalendarEvent(
-                    EventId(row.Product.ProductId, start, email),
+                    eventId,
                     $"{PendingPrefix}{row.Product.Name} – {name}",
                     EventDescription(row, start, name, email, phone, referral, message, clientTimeZone),
                     start,
@@ -175,6 +176,12 @@ namespace Elysian.Application.Features.Booking.Commands
                         ["sessionSlug"] = row.Product.SerialNumber,
                         ["productId"] = row.Product.ProductId.ToString(),
                     }), cancellationToken);
+
+                // Either way the event is on the calendar now, so the record is made either way: a repeated
+                // submission finds the one the first made, or makes it if the first couldn't
+                await RecordAsync(new NewSessionBooking(eventId, row.Product.ProductId, row.Product.SerialNumber, row.Product.Name,
+                    duration, row.Product.Price, row.Product.IsPriceFrom(), start, name, email, phone, message, referral,
+                    clientTimeZone?.Id), cancellationToken);
 
                 if (!created)
                 {
@@ -197,6 +204,23 @@ namespace Elysian.Application.Features.Booking.Commands
             await SendEmailsAsync(row, start, name, email, phone, referral, message, clientTimeZone, cancellationToken);
 
             return Booked(row, start, name, email);
+        }
+
+        /// <summary>
+        /// The time is already held on the calendar and the emails are about to go, so a record that can't be
+        /// written is logged and never fails the booking. Nothing about the client is logged.
+        /// </summary>
+        private async Task RecordAsync(NewSessionBooking booking, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await context.RecordSessionBookingAsync(booking, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogError(ex, "The booking of {Slug} at {Start:O} is on the calendar, but its record couldn't be saved",
+                    booking.SessionSlug, booking.Start);
+            }
         }
 
         private static CreateBookingResult Booked(BookingSessions.SessionRow row, DateTimeOffset start, string name, string email) =>

@@ -1,0 +1,106 @@
+using Elysian.Domain.Seedwork;
+using Finbuckle.MultiTenant;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+namespace Elysian.Domain.Data
+{
+    /// <summary>
+    /// A session a client booked through the site: who they are, what they booked and when. The calendar event
+    /// (<see cref="CalendarEventId"/>) is still what blocks the time and what the photographer edits; this is
+    /// the record of the request itself, which the calendar alone can't give back once an event is changed
+    /// or removed.
+    ///
+    /// It holds a client's contact details. Never log them, and never return them outside the admin API.
+    /// </summary>
+    public class SessionBooking : AuditableEntity
+    {
+        public Guid SessionBookingId { get; set; }
+
+        /// <summary>
+        /// Set by the tenant filter on save
+        /// </summary>
+        public string TenantId { get; set; }
+
+        /// <summary>
+        /// The session product booked. Not a foreign key: the booking keeps its own copy of what was booked
+        /// (<see cref="SessionSlug"/>, <see cref="SessionName"/>), so it reads the same after the session is
+        /// renamed, repriced or removed.
+        /// </summary>
+        public int ProductId { get; set; }
+        public string SessionSlug { get; set; }
+        public string SessionName { get; set; }
+        public int DurationMinutes { get; set; }
+
+        /// <summary>
+        /// The session's price when it was booked, in cents. Null when the session had none.
+        /// </summary>
+        public int? PriceCents { get; set; }
+
+        /// <summary>
+        /// <see cref="PriceCents"/> was a starting price ("$400+")
+        /// </summary>
+        public bool IsPriceFrom { get; set; }
+
+        /// <summary>
+        /// When the session starts and ends, as booked. The photographer may since have moved the calendar event.
+        /// </summary>
+        public DateTimeOffset Start { get; set; }
+        public DateTimeOffset End { get; set; }
+
+        public string ClientName { get; set; }
+        public string ClientEmail { get; set; }
+        public string? ClientPhone { get; set; }
+        public string? Message { get; set; }
+        public string? ReferralSource { get; set; }
+
+        /// <summary>
+        /// The client's IANA time zone, when their browser gave one
+        /// </summary>
+        public string? ClientTimeZone { get; set; }
+
+        /// <summary>
+        /// One of <see cref="Constants.SessionBookingStatuses"/>
+        /// </summary>
+        public string Status { get; set; }
+
+        /// <summary>
+        /// The Google Calendar event holding the time. Derived from the booking itself, so the same booking
+        /// submitted twice has the same id and makes one row.
+        /// </summary>
+        public string CalendarEventId { get; set; }
+
+        public class Configuration : AuditableEntityConfiguration<SessionBooking>
+        {
+            public override void Configure(EntityTypeBuilder<SessionBooking> builder)
+            {
+                base.Configure(builder);
+
+                builder.IsMultiTenant();
+
+                builder.HasKey(k => k.SessionBookingId);
+                builder.Property(e => e.SessionBookingId).ValueGeneratedNever();
+
+                builder.Property(e => e.SessionSlug).IsRequired().HasMaxLength(200);
+                builder.Property(e => e.SessionName).IsRequired().HasMaxLength(200);
+                builder.Property(e => e.ClientName).IsRequired().HasMaxLength(100);
+                builder.Property(e => e.ClientEmail).IsRequired().HasMaxLength(320);
+                builder.Property(e => e.ClientPhone).HasMaxLength(30);
+                builder.Property(e => e.Message).HasMaxLength(5000);
+                builder.Property(e => e.ReferralSource).HasMaxLength(200);
+                builder.Property(e => e.ClientTimeZone).HasMaxLength(64);
+                builder.Property(e => e.Status).IsRequired().HasMaxLength(32);
+                builder.Property(e => e.CalendarEventId).IsRequired().HasMaxLength(128);
+
+                builder.HasIndex(["CalendarEventId", "TenantId"])
+                    .IsUnique()
+                    .HasDatabaseName("AK_SessionBooking_CalendarEvent");
+
+                // The admin list reads a tenant's bookings by when they start
+                builder.HasIndex(["TenantId", "Start"]).HasDatabaseName("IX_SessionBooking_Start");
+
+                builder.ToTable("SessionBooking");
+            }
+        }
+    }
+}
