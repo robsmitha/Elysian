@@ -40,6 +40,7 @@ namespace Elysian.Infrastructure.Context
         public DbSet<EdgeClient> EdgeClients { get; set; }
         public DbSet<DebtPlan> DebtPlans { get; set; }
         public DbSet<SavingsGoal> SavingsGoals { get; set; }
+        public DbSet<SessionBooking> SessionBookings { get; set; }
         public DbSet<GoalContribution> GoalContributions { get; set; }
         public DbSet<SyncLease> SyncLeases { get; set; }
         public DbSet<IncomePayment> IncomePayments { get; set; }
