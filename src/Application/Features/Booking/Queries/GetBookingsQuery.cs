@@ -162,7 +162,8 @@ namespace Elysian.Application.Features.Booking.Queries
                     paidOnline,
                     record.Status == SessionBookingStatuses.Confirmed && record.PaidOutsideAt != null,
                     refunds.TryGetValue(record.SessionBookingId, out var refunded) && refunded > 0 ? refunded : null,
-                    approved ? record.ApprovedAt : null),
+                    approved ? record.ApprovedAt : null,
+                    BookingReferences.For(record.SessionBookingId)),
                 CanApprove: offered.Approve && (open || approved),
                 CanDecline: approved || (offered.End && open),
                 CanMarkPaid: approved || (offered.End && open));

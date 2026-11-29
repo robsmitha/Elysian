@@ -24,10 +24,39 @@ namespace Elysian.Application.Features.Booking
         string? ClientPhone,
         string? Message,
         string? ReferralSource,
-        string? ClientTimeZone)
+        string? ClientTimeZone,
+        string? LinkTokenHash = null)
     {
         // Keeps client details out of logging
         public override string ToString() => $"{nameof(NewSessionBooking)} {{ SessionSlug = {SessionSlug}, Start = {Start:O} }}";
+    }
+
+    /// <summary>
+    /// A short name for a booking that a client and the photographer can both say and find it by, e.g.
+    /// "4F7K-2M9Q". Worked out from the booking's id, so nothing more is stored and it never changes. Letters
+    /// and digits that are easily confused (I, L, O, U) are left out.
+    /// </summary>
+    public static class BookingReferences
+    {
+        private const string Alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+        public static string For(Guid bookingId)
+        {
+            var bytes = bookingId.ToByteArray();
+            ulong value = 0;
+            for (var index = 0; index < 5; index++)
+            {
+                value = (value << 8) | bytes[index];
+            }
+
+            Span<char> text = stackalloc char[9];
+            for (var index = 0; index < 8; index++)
+            {
+                text[index < 4 ? index : index + 1] = Alphabet[(int)((value >> (35 - 5 * index)) & 31)];
+            }
+            text[4] = '-';
+            return new string(text);
+        }
     }
 
     public static class BookingRecords
@@ -97,6 +126,7 @@ namespace Elysian.Application.Features.Booking
             ClientTimeZone = booking.ClientTimeZone,
             Status = SessionBookingStatuses.Requested,
             CalendarEventId = booking.CalendarEventId,
+            LinkTokenHash = booking.LinkTokenHash,
         };
 
         /// <summary>

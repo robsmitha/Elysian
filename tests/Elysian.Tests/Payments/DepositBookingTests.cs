@@ -93,7 +93,6 @@ namespace Elysian.Tests.Payments
             Assert.Equal(SessionBookingStatuses.Requested, record.Status);
             Assert.Null(record.DepositCents);
             Assert.Null(record.HoldEndsAt);
-            Assert.Null(record.LinkTokenHash);
 
             Assert.Equal(2, sent.Count);
             Assert.Contains("collect your deposit", sent[0].TextBody);
@@ -147,7 +146,8 @@ namespace Elysian.Tests.Payments
             Assert.Equal("Deposit: Family Session", checkout.Title);
             Assert.Equal("dana@example.com", checkout.CustomerEmail);
             Assert.Equal(result.Payment.HoldEndsAt, checkout.ExpiresAt);
-            Assert.StartsWith($"https://{Site}/booking/{Slug}?paid=", checkout.SuccessUrl);
+            // Paid: on to the booking's own page. Gone back without paying: back to the session, to choose again.
+            Assert.StartsWith($"https://{Site}/booking/confirmed?paid=", checkout.SuccessUrl);
             Assert.StartsWith($"https://{Site}/booking/{Slug}?cancelled=", checkout.CancelUrl);
 
             var record = await host.OtherContext().SessionBookings.SingleAsync();
@@ -514,7 +514,6 @@ namespace Elysian.Tests.Payments
             Assert.Equal(SessionBookingStatuses.Requested, record.Status);
             Assert.Null(record.DepositCents);
             Assert.Null(record.HoldEndsAt);
-            Assert.Null(record.LinkTokenHash);
             Assert.Empty(await host.OtherContext().BookingPayments.ToListAsync());
 
             var requested = Assert.Single(calendar.Events);

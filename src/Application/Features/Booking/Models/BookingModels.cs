@@ -87,6 +87,12 @@ namespace Elysian.Application.Features.Booking.Models
     /// <param name="HoldEndsAt">When the time is let go if the deposit isn't paid</param>
     public record BookingPaymentModel(string PaymentUrl, int DepositCents, DateTimeOffset HoldEndsAt);
 
+    /// <param name="Token">
+    /// The key to this booking's page on the site, for the client who just made it. Null when the booking has
+    /// no record to show (it couldn't be saved, or this is a repeat of a booking already answered): the page
+    /// that booked then says so itself.
+    /// </param>
+    /// <param name="Reference">A short name for the booking, e.g. "4F7K-2M9Q"</param>
     public record BookingConfirmationModel(
         string Slug,
         string Title,
@@ -97,7 +103,13 @@ namespace Elysian.Application.Features.Booking.Models
         bool IsPriceFrom,
         string? Location,
         string Name,
-        string Email);
+        string Email,
+        string? Token = null,
+        string? Reference = null)
+    {
+        // The token lets whoever holds it see this booking
+        public override string ToString() => $"{nameof(BookingConfirmationModel)} {{ Slug = {Slug}, Start = {Start:O} }}";
+    }
 
     /// <summary>
     /// What the admin overview shows of the sessions booked through the site

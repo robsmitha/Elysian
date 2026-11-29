@@ -156,7 +156,7 @@ namespace Elysian.Application.Features.Payments
                 .Where(d => d.IsPrimary && d.Status == TenantDomainStatuses.Active)
                 .Select(d => d.Host)
                 .FirstOrDefaultAsync(cancellationToken);
-            var page = BookingLinks.SessionPage(host, approvals.Mailer.Settings.SessionPagePath, booking.SessionSlug)
+            var page = BookingLinks.BookingPage(host, approvals.Mailer.Settings, booking.SessionSlug)
                 ?? throw BookingApprovals.Invalid("A link to pay can't be sent: this site has no address of its own yet.");
 
             var amount = again && booking.DepositCents is int asked ? asked : plan.AmountCents;
