@@ -139,6 +139,9 @@ namespace Elysian.Application.Features.Booking.Commands
         public const string PaidParameter = BookingLinks.PaidParameter;
         public const string CancelledParameter = BookingLinks.CancelledParameter;
 
+        /// <summary>The address of a booking's own page, for the client who just made it</summary>
+        public const string BookingParameter = "booking";
+
         /// <summary>
         /// What is being booked, once the request has been checked
         /// </summary>
@@ -211,6 +214,8 @@ namespace Elysian.Application.Features.Booking.Commands
 
             SessionBooking? hold = null;
             CheckoutPage? checkout = null;
+            SessionBooking? record = null;
+            string? token = null;
             try
             {
                 // Re-check right before booking: the time must still be one the rules offer, with nothing on the calendar since
@@ -224,7 +229,8 @@ namespace Elysian.Application.Features.Booking.Commands
                 var eventId = EventId(row.Product.ProductId, start, asked.Email);
                 if (plan != null)
                 {
-                    var started = await StartDepositAsync(asked, plan, returnTo!, cancellationToken);
+                    var started = await StartDepositAsync(asked, plan, returnTo!,
+                        BookingLinks.ConfirmationPage(request.SiteHost, mailer.Settings.ConfirmationPagePath), cancellationToken);
                     if (started.Answer != null)
                     {
                         return started.Answer;
@@ -267,14 +273,18 @@ namespace Elysian.Application.Features.Booking.Commands
 
                 // Either way the event is on the calendar now, so the record is made either way: a repeated
                 // submission finds the one the first made, or makes it if the first couldn't
-                await RecordAsync(new NewSessionBooking(eventId, row.Product.ProductId, row.Product.SerialNumber, row.Product.Name,
+                token = BookingLinkTokens.New();
+                record = await RecordAsync(new NewSessionBooking(eventId, row.Product.ProductId, row.Product.SerialNumber, row.Product.Name,
                     asked.Duration, row.Product.Price, row.Product.IsPriceFrom(), start, asked.Name, asked.Email, asked.Phone, asked.Message,
-                    asked.Referral, asked.ClientTimeZone?.Id), cancellationToken);
+                    asked.Referral, asked.ClientTimeZone?.Id, BookingLinkTokens.Hash(token)), cancellationToken);
+                // The key to the booking's page goes only to whoever's submission made its record. A repeat
+                // of a booking already answered gets none: the first answer's key must keep working.
+                token = await KeyAsync(record, token, cancellationToken);
 
                 if (!created)
                 {
                     logger.LogInformation("Booking for {Slug} at {Start:O} was already created; repeated submission ignored", row.Product.SerialNumber, start);
-                    return Booked(row, start, asked.Name, asked.Email);
+                    return Booked(row, start, asked.Name, asked.Email, record, token);
                 }
             }
             catch (CalendarAuthorizationException ex)
@@ -291,9 +301,9 @@ namespace Elysian.Application.Features.Booking.Commands
             }
 
             logger.LogInformation("Booked {Slug} at {Start:O} (tentative)", row.Product.SerialNumber, start);
-            await SendEmailsAsync(asked, depositNotTaken, approvalCents, cancellationToken);
+            await SendEmailsAsync(asked, depositNotTaken, approvalCents, record, cancellationToken);
 
-            return Booked(row, start, asked.Name, asked.Email);
+            return Booked(row, start, asked.Name, asked.Email, record, token);
         }
 
         // ---- A deposit to book
@@ -376,7 +386,7 @@ namespace Elysian.Application.Features.Booking.Commands
 
             if (held.Status == SessionBookingStatuses.Confirmed)
             {
-                return Booked(asked.Row, asked.Start, asked.Name, asked.Email);
+                return Booked(asked.Row, asked.Start, asked.Name, asked.Email, held, null);
             }
 
             return held.Status == SessionBookingStatuses.PendingPayment && state is { Status: CheckoutStatus.Open, Url: not null }
@@ -395,7 +405,9 @@ namespace Elysian.Application.Features.Booking.Commands
         /// The record first, then Stripe's page. The record is written before any money can move, so a payment
         /// can never arrive for a booking nothing here knows about.
         /// </summary>
-        private async Task<StartedDeposit> StartDepositAsync(Asked asked, DepositPlan plan, string returnTo, CancellationToken cancellationToken)
+        /// <param name="returnTo">The session's own page on the site</param>
+        /// <param name="paidTo">The site's page that shows a booking, when it has one</param>
+        private async Task<StartedDeposit> StartDepositAsync(Asked asked, DepositPlan plan, string returnTo, string? paidTo, CancellationToken cancellationToken)
         {
             var product = asked.Row.Product;
             var token = BookingLinkTokens.New();
@@ -450,7 +462,8 @@ namespace Elysian.Application.Features.Booking.Commands
                 checkout = await gateway.CreateCheckoutAsync(new NewCheckout(plan.Account.StripeAccountId, hold.SessionBookingId,
                     connections.Tenant.Identifier!, plan.AmountCents, $"Deposit: {product.Name}",
                     $"{BookingEmails.FormatWhen(asked.Start, asked.ClientTimeZone ?? availabilityService.Rules.TimeZone)}. Paying this deposit confirms your session.",
-                    asked.Email, $"{returnTo}?{PaidParameter}={token}", $"{returnTo}?{CancelledParameter}={token}", hold.HoldEndsAt!.Value),
+                    // Paid: to the booking's own page. Gone back without paying: to the session, to choose again.
+                    asked.Email, $"{paidTo ?? returnTo}?{PaidParameter}={token}", $"{returnTo}?{CancelledParameter}={token}", hold.HoldEndsAt!.Value),
                     cancellationToken);
             }
             catch (PaymentGatewayException ex)
@@ -609,20 +622,58 @@ namespace Elysian.Application.Features.Booking.Commands
         /// The time is already held on the calendar and the emails are about to go, so a record that can't be
         /// written is logged and never fails the booking. Nothing about the client is logged.
         /// </summary>
-        private async Task RecordAsync(NewSessionBooking booking, CancellationToken cancellationToken)
+        private async Task<SessionBooking?> RecordAsync(NewSessionBooking booking, CancellationToken cancellationToken)
         {
             try
             {
-                await context.RecordSessionBookingAsync(booking, cancellationToken);
+                return await context.RecordSessionBookingAsync(booking, cancellationToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 logger.LogError(ex, "The booking of {Slug} at {Start:O} is on the calendar, but its record couldn't be saved",
                     booking.SessionSlug, booking.Start);
+                return null;
             }
         }
 
-        private static CreateBookingResult Booked(BookingSessions.SessionRow row, DateTimeOffset start, string name, string email) =>
+        /// <summary>
+        /// The key to the booking's page, when this submission may have it: its record carries this token's
+        /// hash because this submission made it, or carries none yet (a hold that became a request) and is
+        /// given this one now. Null otherwise.
+        /// </summary>
+        private async Task<string?> KeyAsync(SessionBooking? record, string token, CancellationToken cancellationToken)
+        {
+            if (record == null)
+            {
+                return null;
+            }
+
+            var hash = BookingLinkTokens.Hash(token);
+            if (record.LinkTokenHash == hash)
+            {
+                return token;
+            }
+
+            if (record.LinkTokenHash != null || record.Status != SessionBookingStatuses.Requested)
+            {
+                return null;
+            }
+
+            try
+            {
+                record.LinkTokenHash = hash;
+                await context.SaveChangesAsync(cancellationToken);
+                return token;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogError(ex, "A booking's link couldn't be saved for {Slug} at {Start:O}", record.SessionSlug, record.Start);
+                return null;
+            }
+        }
+
+        private static CreateBookingResult Booked(BookingSessions.SessionRow row, DateTimeOffset start, string name, string email,
+            SessionBooking? record, string? token) =>
             new(BookingStatus.Booked, new BookingConfirmationModel(
                 row.Product.SerialNumber,
                 row.Product.Name,
@@ -633,7 +684,9 @@ namespace Elysian.Application.Features.Booking.Commands
                 row.Product.IsPriceFrom(),
                 row.Session.Location,
                 name,
-                email));
+                email,
+                token,
+                record == null ? null : BookingReferences.For(record.SessionBookingId)));
 
         /// <summary>
         /// Same booking, same id: Google rejects the second insert, so a double submission can't create two events.
@@ -658,13 +711,14 @@ namespace Elysian.Application.Features.Booking.Commands
 
         /// <param name="depositNotTaken">A deposit should have been taken online and couldn't be: the photographer is told</param>
         /// <param name="approvalCents">The deposit the client is sent a link for once the photographer approves</param>
-        private Task SendEmailsAsync(Asked asked, bool depositNotTaken, int? approvalCents, CancellationToken cancellationToken)
+        private Task SendEmailsAsync(Asked asked, bool depositNotTaken, int? approvalCents, SessionBooking? record, CancellationToken cancellationToken)
         {
             var row = asked.Row;
             var booking = mailer.Settings;
             var ownerTimeZone = availabilityService.Rules.TimeZone;
             var details = new BookingEmails.Details(row.Product.Name, row.Session.DurationMinutes, row.Product.Price, row.Product.IsPriceFrom(),
-                row.Session.Location, asked.Start, asked.Name, asked.Email, asked.Phone, asked.Message, asked.Referral);
+                row.Session.Location, asked.Start, asked.Name, asked.Email, asked.Phone, asked.Message, asked.Referral,
+                record == null ? null : BookingReferences.For(record.SessionBookingId));
 
             return mailer.SendAsync(row.Product.SerialNumber, asked.Start,
                 () => BookingEmails.ToClient(details, asked.ClientTimeZone ?? ownerTimeZone, booking, approvalCents),

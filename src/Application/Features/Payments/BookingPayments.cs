@@ -45,6 +45,21 @@ namespace Elysian.Application.Features.Payments
         public const string PayParameter = "pay";
 
         /// <summary>
+        /// "https://www.example.com/booking/confirmed": the site's page that shows a booking, or null when
+        /// the site has none set, or the host or the path isn't a plain one
+        /// </summary>
+        /// <param name="pagePath"><see cref="BookingSettings.ConfirmationPagePath"/></param>
+        public static string? ConfirmationPage(string? siteHost, string? pagePath) =>
+            pagePath != null && pagePath.Contains('{') ? null : SessionPage(siteHost, pagePath, string.Empty);
+
+        /// <summary>
+        /// Where a client is sent to see a booking or to pay for it: the site's page for that when it has
+        /// one, else the session's own page
+        /// </summary>
+        public static string? BookingPage(string? siteHost, BookingSettings settings, string slug) =>
+            ConfirmationPage(siteHost, settings.ConfirmationPagePath) ?? SessionPage(siteHost, settings.SessionPagePath, slug);
+
+        /// <summary>
         /// "https://www.example.com/booking/family-session", or null when the host isn't a plain host name or
         /// the path isn't a plain path
         /// </summary>
@@ -99,8 +114,13 @@ namespace Elysian.Application.Features.Payments
     /// </summary>
     /// <param name="State">One of <see cref="PublicBookingStates"/></param>
     /// <param name="PaymentUrl">Where to pay, while the deposit is still awaited and can still be paid</param>
+    /// <param name="PriceCents">The session's price when it was booked; null when it had none</param>
+    /// <param name="IsPriceFrom">The price was a starting point ("$400+")</param>
+    /// <param name="Reference">A short name for the booking, e.g. "4F7K-2M9Q"</param>
+    /// <param name="DepositPaidOnline">The deposit was paid by card on Stripe's page (not straight to the photographer)</param>
     public record BookingStatusModel(string State, string Slug, string Title, DateTimeOffset Start, DateTimeOffset End, int DurationMinutes,
-        string Name, string Email, int? DepositCents, string? PaymentUrl, DateTimeOffset? HoldEndsAt)
+        string Name, string Email, int? DepositCents, string? PaymentUrl, DateTimeOffset? HoldEndsAt,
+        int? PriceCents = null, bool IsPriceFrom = false, string? Reference = null, bool DepositPaidOnline = false)
     {
         // Keeps client details out of logging
         public override string ToString() => $"{nameof(BookingStatusModel)} {{ State = {State}, Slug = {Slug} }}";
@@ -416,7 +436,8 @@ namespace Elysian.Application.Features.Payments
             }
 
             return new BookingEmails.Details(booking.SessionName, booking.DurationMinutes, Dollars(booking.PriceCents), booking.IsPriceFrom,
-                location, booking.Start, booking.ClientName, booking.ClientEmail, booking.ClientPhone, booking.Message, booking.ReferralSource);
+                location, booking.Start, booking.ClientName, booking.ClientEmail, booking.ClientPhone, booking.Message, booking.ReferralSource,
+                BookingReferences.For(booking.SessionBookingId));
         }
 
         /// <summary>The client's own time zone when it is known, else the photographer's</summary>
@@ -450,7 +471,9 @@ namespace Elysian.Application.Features.Payments
             return new BookingStatusModel(publicState, booking.SessionSlug, booking.SessionName, booking.Start, booking.End, booking.DurationMinutes,
                 booking.ClientName, booking.ClientEmail, booking.DepositCents,
                 payable && state?.Status == CheckoutStatus.Open ? state.Url : null,
-                held ? booking.HoldEndsAt : null);
+                held ? booking.HoldEndsAt : null,
+                booking.PriceCents, booking.IsPriceFrom, BookingReferences.For(booking.SessionBookingId),
+                booking.Status == SessionBookingStatuses.Confirmed && booking.DepositCents != null && booking.PaidOutsideAt == null);
         }
 
         public static decimal? Dollars(int? cents) => cents is int value ? value / 100m : null;
@@ -569,7 +592,7 @@ namespace Elysian.Application.Features.Payments
                 return BookingPayments.Model(booking, state);
             }
 
-            var returnTo = BookingLinks.SessionPage(request.SiteHost, mailer.Settings.SessionPagePath, booking.SessionSlug);
+            var returnTo = BookingLinks.BookingPage(request.SiteHost, mailer.Settings, booking.SessionSlug);
             var account = connections.Available ? await connections.FindAccountAsync(cancellationToken) : null;
             if (returnTo == null || booking.DepositCents is not int amount || account is not { DisconnectedAt: null, CanTakePayments: true })
             {

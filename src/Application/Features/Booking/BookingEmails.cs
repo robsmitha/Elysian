@@ -12,8 +12,10 @@ namespace Elysian.Application.Features.Booking
     {
         private static readonly CultureInfo Culture = CultureInfo.GetCultureInfo("en-US");
 
+        /// <param name="Reference">The booking's short name, e.g. "4F7K-2M9Q"; null when it has no record</param>
         public record Details(string Title, int DurationMinutes, decimal? Price, bool IsPriceFrom, string? Location,
-            DateTimeOffset Start, string Name, string Email, string? Phone, string? Message, string? ReferralSource = null);
+            DateTimeOffset Start, string Name, string Email, string? Phone, string? Message, string? ReferralSource = null,
+            string? Reference = null);
 
         /// <summary>
         /// Inbox told about bookings and calendar problems: Booking:NotificationEmailAddress, else Resend:ToEmailAddress
@@ -40,7 +42,7 @@ namespace Elysian.Application.Features.Booking
 
                 Thank you for booking! Here's what you requested:
 
-                Session: {details.Title} ({FormatDuration(details.DurationMinutes)})
+                Session: {details.Title} ({FormatDuration(details.DurationMinutes)}){ReferenceText(details)}
                 Date: {when}
                 Price: {FormatPrice(details.Price, details.IsPriceFrom)}
                 {(details.Location == null ? "" : $"Location: {details.Location}\n")}
@@ -83,7 +85,7 @@ namespace Elysian.Application.Features.Booking
             var text = $"""
                 {heading}
                 {(approvalDepositCents == null ? "" : $"\n{todo}\n")}{(note == null ? "" : $"\n{note}\n")}
-                Session: {details.Title} ({FormatDuration(details.DurationMinutes)})
+                Session: {details.Title} ({FormatDuration(details.DurationMinutes)}){ReferenceText(details)}
                 Date: {when}
                 Price: {FormatPrice(details.Price, details.IsPriceFrom)}
                 Client: {details.Name}
@@ -135,7 +137,7 @@ namespace Elysian.Application.Features.Booking
 
                 Your session is confirmed, and your {deposit} deposit has been received. Thank you!
 
-                Session: {details.Title} ({FormatDuration(details.DurationMinutes)})
+                Session: {details.Title} ({FormatDuration(details.DurationMinutes)}){ReferenceText(details)}
                 Date: {when}
                 Price: {FormatPrice(details.Price, details.IsPriceFrom)}
                 Deposit paid: {deposit}
@@ -179,7 +181,7 @@ namespace Elysian.Application.Features.Booking
 
                 {calendar} The payment is in your Stripe dashboard.
 
-                Session: {details.Title} ({FormatDuration(details.DurationMinutes)})
+                Session: {details.Title} ({FormatDuration(details.DurationMinutes)}){ReferenceText(details)}
                 Date: {when}
                 Price: {FormatPrice(details.Price, details.IsPriceFrom)}
                 Deposit paid: {deposit}
@@ -229,7 +231,7 @@ namespace Elysian.Application.Features.Booking
 
                 {payUrl}
 
-                Session: {details.Title} ({FormatDuration(details.DurationMinutes)})
+                Session: {details.Title} ({FormatDuration(details.DurationMinutes)}){ReferenceText(details)}
                 Date: {when}
                 Price: {FormatPrice(details.Price, details.IsPriceFrom)}
                 Deposit due: {deposit}
@@ -298,7 +300,7 @@ namespace Elysian.Application.Features.Booking
 
                 Your session is confirmed, and your deposit has been received. Thank you!
 
-                Session: {details.Title} ({FormatDuration(details.DurationMinutes)})
+                Session: {details.Title} ({FormatDuration(details.DurationMinutes)}){ReferenceText(details)}
                 Date: {when}
                 Price: {FormatPrice(details.Price, details.IsPriceFrom)}
                 {(details.Location == null ? "" : $"Location: {details.Location}\n")}
@@ -391,9 +393,13 @@ namespace Elysian.Application.Features.Booking
         private static string FormatDate(DateTimeOffset start, TimeZoneInfo timeZone) =>
             TimeZoneInfo.ConvertTime(start, timeZone).ToString("MMMM d, yyyy", Culture);
 
+        /// <summary>A second line under the session's, in a plain-text email: only when there is a reference</summary>
+        private static string ReferenceText(Details details) => details.Reference == null ? "" : $"\nReference: {details.Reference}";
+
         private static string DetailsTable(Details details, string when, string? depositPaid = null) => $"""
             <table cellpadding="6" style="font-family: Arial, sans-serif; font-size: 14px;">
                 <tr><td><strong>Session</strong></td><td>{Encode(details.Title)} ({FormatDuration(details.DurationMinutes)})</td></tr>
+                {(details.Reference == null ? "" : $"<tr><td><strong>Reference</strong></td><td>{Encode(details.Reference)}</td></tr>")}
                 <tr><td><strong>Date</strong></td><td>{Encode(when)}</td></tr>
                 <tr><td><strong>Price</strong></td><td>{Encode(FormatPrice(details.Price, details.IsPriceFrom))}</td></tr>
                 {(depositPaid == null ? "" : $"<tr><td><strong>Deposit paid</strong></td><td>{Encode(depositPaid)}</td></tr>")}

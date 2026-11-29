@@ -114,6 +114,13 @@ namespace Elysian.Infrastructure.Settings
         /// </summary>
         public string SessionPagePath { get; set; } = "/booking/{slug}";
 
+        /// <summary>
+        /// The path of the site's page that shows a booking once it is made: where a client lands after
+        /// booking or paying, and where the link they are emailed to pay at leads. Empty on a site that has
+        /// no such page: the session's own page (<see cref="SessionPagePath"/>) is used instead.
+        /// </summary>
+        public string ConfirmationPagePath { get; set; } = "/booking/confirmed";
+
         public enum BookingOtherEvents
         {
             CloseDay,

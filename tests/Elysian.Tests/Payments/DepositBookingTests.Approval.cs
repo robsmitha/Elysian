@@ -44,7 +44,6 @@ namespace Elysian.Tests.Payments
             var record = await host.OtherContext().SessionBookings.SingleAsync();
             Assert.Equal(SessionBookingStatuses.Requested, record.Status);
             Assert.Null(record.DepositCents);
-            Assert.Null(record.LinkTokenHash);
 
             var held = Assert.Single(calendar.Events.Values);
             Assert.True(held.Tentative);
@@ -77,8 +76,8 @@ namespace Elysian.Tests.Payments
             Assert.Equal("dana@example.com", email.To);
             Assert.Equal("Your Family Session session is approved: pay your deposit to confirm", email.Subject);
             var token = PayToken();
-            Assert.Contains($"https://{Site}/booking/{Slug}?pay={token}", email.TextBody);
-            Assert.Contains($"https://{Site}/booking/{Slug}?pay={token}", email.HtmlBody);
+            Assert.Contains($"https://{Site}/booking/confirmed?pay={token}", email.TextBody);
+            Assert.Contains($"https://{Site}/booking/confirmed?pay={token}", email.HtmlBody);
             Assert.Contains("$100", email.TextBody);
             Assert.True(BookingLinkTokens.IsWellFormed(token));
             Assert.Equal(BookingLinkTokens.Hash(token), record.LinkTokenHash);
@@ -117,9 +116,9 @@ namespace Elysian.Tests.Payments
             var checkout = Assert.Single(gateway.Checkouts);
             Assert.Equal(("acct_1", 10000, "Deposit: Family Session", "dana@example.com", 0),
                 (checkout.AccountId, checkout.AmountCents, checkout.Title, checkout.CustomerEmail, checkout.Attempt));
-            Assert.Equal($"https://{Site}/booking/{Slug}?paid={token}", checkout.SuccessUrl);
+            Assert.Equal($"https://{Site}/booking/confirmed?paid={token}", checkout.SuccessUrl);
             // Going back from Stripe lands on the same page to pay from, and lets nothing go
-            Assert.Equal($"https://{Site}/booking/{Slug}?pay={token}", checkout.CancelUrl);
+            Assert.Equal($"https://{Site}/booking/confirmed?pay={token}", checkout.CancelUrl);
             Assert.Equal(clock.Now.AddMinutes(BookingPayments.PayMinutes), checkout.ExpiresAt);
 
             var payment = await host.OtherContext().BookingPayments.SingleAsync();
@@ -870,6 +869,105 @@ namespace Elysian.Tests.Payments
         [InlineData("www.example.com", "/booking/{slug}?x=1", null)]
         public void A_sessions_page_is_only_ever_a_plain_address_on_the_sites_own_host(string? siteHost, string path, string? expected) =>
             Assert.Equal(expected, BookingLinks.SessionPage(siteHost, path, Slug));
+
+        // ---- A booking's own page
+
+        [Fact]
+        public async Task A_request_comes_back_with_the_key_to_its_own_page_and_a_reference()
+        {
+            booking.DepositMode = BookingDepositModes.Off;
+
+            var result = await Book();
+
+            var record = await host.OtherContext().SessionBookings.SingleAsync();
+            var token = result.Booking!.Token!;
+            Assert.True(BookingLinkTokens.IsWellFormed(token));
+            // Only the token's hash is kept
+            Assert.Equal(BookingLinkTokens.Hash(token), record.LinkTokenHash);
+            Assert.Equal(BookingReferences.For(record.SessionBookingId), result.Booking.Reference);
+            Assert.DoesNotContain(token, result.Booking.ToString());
+
+            var shown = await Status(token);
+            Assert.Equal(PublicBookingStates.Requested, shown.State);
+            Assert.Equal((Slug, "Family Session", start, "Dana Castillo", 45000, false, result.Booking.Reference),
+                (shown.Slug, shown.Title, shown.Start, shown.Name, shown.PriceCents!.Value, shown.IsPriceFrom, shown.Reference));
+            Assert.Null(shown.DepositCents);
+            Assert.False(shown.DepositPaidOnline);
+
+            // Both emails name it, so the client and the photographer can find it by the same words
+            Assert.All(sent, email => Assert.Contains($"Reference: {result.Booking.Reference}", email.TextBody));
+            Assert.All(sent, email => Assert.Contains(result.Booking.Reference!, email.HtmlBody));
+            Assert.Equal(result.Booking.Reference, Assert.Single((await Bookings()).Bookings).Details!.Reference);
+        }
+
+        [Fact]
+        public async Task A_request_whose_deposit_could_not_be_taken_still_gets_the_key_to_its_page()
+        {
+            gateway.FailCheckouts = true;
+
+            var result = await Book();
+
+            Assert.Equal(BookingStatus.Booked, result.Status);
+            Assert.Equal(PublicBookingStates.Requested, (await Status(result.Booking!.Token)).State);
+        }
+
+        [Fact]
+        public async Task The_booking_page_says_whether_the_deposit_was_paid_online()
+        {
+            await Book();
+            Pay();
+            var paid = await Status();
+            Assert.Equal((PublicBookingStates.Confirmed, true, 10000), (paid.State, paid.DepositPaidOnline, paid.DepositCents!.Value));
+        }
+
+        [Fact]
+        public async Task A_booking_marked_as_paid_another_way_is_confirmed_on_its_page_without_saying_it_was_paid_online()
+        {
+            var id = await Requested();
+            await Approve(id);
+            var token = PayToken();
+            await MarkPaid(id);
+
+            var shown = await Status(token);
+
+            Assert.Equal((PublicBookingStates.Confirmed, false), (shown.State, shown.DepositPaidOnline));
+        }
+
+        [Fact]
+        public async Task A_site_with_no_page_for_a_booking_is_sent_back_to_the_sessions_own_page()
+        {
+            booking.ConfirmationPagePath = "";
+
+            await Book();
+            var checkout = Assert.Single(gateway.Checkouts);
+            Assert.StartsWith($"https://{Site}/booking/{Slug}?paid=", checkout.SuccessUrl);
+            Assert.StartsWith($"https://{Site}/booking/{Slug}?cancelled=", checkout.CancelUrl);
+        }
+
+        [Theory]
+        [InlineData("www.example.com", "/booking/confirmed", "https://www.example.com/booking/confirmed")]
+        [InlineData("www.example.com", "/thanks", "https://www.example.com/thanks")]
+        [InlineData("www.example.com", "", null)]
+        [InlineData("www.example.com", null, null)]
+        // A page for every booking has no session in its address
+        [InlineData("www.example.com", "/booking/{slug}/done", null)]
+        [InlineData("www.example.com", "//evil.example/confirmed", null)]
+        [InlineData("evil.example/x", "/booking/confirmed", null)]
+        public void A_bookings_page_is_only_ever_a_plain_address_on_the_sites_own_host(string? siteHost, string? path, string? expected) =>
+            Assert.Equal(expected, BookingLinks.ConfirmationPage(siteHost, path));
+
+        [Fact]
+        public void A_reference_is_short_always_the_same_for_a_booking_and_easy_to_read_out()
+        {
+            var id = Guid.Parse("0f8fad5b-d9cb-469f-a165-70867728950e");
+
+            var reference = BookingReferences.For(id);
+
+            Assert.Equal(reference, BookingReferences.For(id));
+            Assert.Matches("^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$", reference);
+            Assert.NotEqual(reference, BookingReferences.For(Guid.Parse("1f8fad5b-d9cb-469f-a165-70867728950e")));
+            Assert.Equal("0000-0000", BookingReferences.For(Guid.Empty));
+        }
 
         // ---- Helpers
 
