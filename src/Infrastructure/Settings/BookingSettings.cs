@@ -109,6 +109,13 @@ namespace Elysian.Infrastructure.Settings
         public int DepositCents { get; set; }
 
         /// <summary>
+        /// SHA-256, in hex, of the key in the site's payments preview link: whoever opens the site with it
+        /// sees deposits as they will be once the site is live, and nobody else does. The key itself is
+        /// never stored. Empty when no link has been made.
+        /// </summary>
+        public string? PaymentsPreviewKeyHash { get; set; }
+
+        /// <summary>
         /// The path of a session's booking page on the site, where a client comes back to after paying.
         /// "{slug}" is the session's.
         /// </summary>

@@ -45,6 +45,15 @@ namespace Elysian.Application.Features.Payments
         public const string PayParameter = "pay";
 
         /// <summary>
+        /// Carries the key of the site's payments preview link. Not "preview": that is a site's draft.
+        /// Must match the sites' own scripts.
+        /// </summary>
+        public const string PreviewParameter = "paypreview";
+
+        /// <summary>The page that lists a site's sessions, where a preview link leads</summary>
+        public const string ListPath = "/booking";
+
+        /// <summary>
         /// "https://www.example.com/booking/confirmed": the site's page that shows a booking, or null when
         /// the site has none set, or the host or the path isn't a plain one
         /// </summary>

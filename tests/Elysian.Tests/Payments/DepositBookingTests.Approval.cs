@@ -703,7 +703,7 @@ namespace Elysian.Tests.Payments
 
             var saved = await SaveDeposits("afterapproval", 15000);
 
-            Assert.Equal(new DepositSettingsModel(BookingDepositModes.AfterApproval, 15000), saved);
+            Assert.Equal(new DepositSettingsModel(BookingDepositModes.AfterApproval, 15000, IsLive: true), saved);
             var stored = await host.OtherContext().TenantSettings.SingleAsync(s => s.Section == BookingSettings.SectionName);
             Assert.Contains("\"DepositMode\":\"AfterApproval\"", stored.Json);
 

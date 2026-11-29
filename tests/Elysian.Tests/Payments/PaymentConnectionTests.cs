@@ -64,6 +64,19 @@ namespace Elysian.Tests.Payments
             Assert.Equal(allowed, new StripeSettings { Tenants = list }.Allows(tenant));
 
         [Theory]
+        [InlineData("aspen,cloud", "cloud", "cloud", true)]
+        [InlineData("aspen,cloud", "cloud", "aspen", false)]
+        [InlineData("aspen,cloud", "", "cloud", false)]
+        [InlineData("aspen,cloud", "*", "aspen", true)]
+        // Live for a site that isn't offered payments means nothing
+        [InlineData("cloud", "aspen,cloud", "aspen", false)]
+        [InlineData("cloud", "*", "aspen", false)]
+        public void A_sites_visitors_are_asked_for_deposits_only_when_it_is_on_both_lists(string offered, string live, string tenant, bool expected)
+        {
+            Assert.Equal(expected, new StripeSettings { Tenants = offered, LiveTenants = live }.AllowsLive(tenant));
+        }
+
+        [Theory]
         [InlineData("sk_test_abc", true)]
         [InlineData("rk_test_abc", true)]
         [InlineData("sk_live_abc", false)]

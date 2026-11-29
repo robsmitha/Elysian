@@ -68,6 +68,13 @@ namespace Elysian.Application.Features.Booking.Commands
         public string? SiteHost { get; init; }
 
         /// <summary>
+        /// The key of the site's payments preview link, when the visitor's browser holds one. Set by the
+        /// host from a header, never read from the request body. Never log it.
+        /// </summary>
+        [JsonIgnore]
+        public string? PreviewKey { get; init; }
+
+        /// <summary>
         /// Honeypot: hidden from people, so anything filled in here came from a bot
         /// </summary>
         public bool IsBot => !string.IsNullOrWhiteSpace(Website);
@@ -188,7 +195,9 @@ namespace Elysian.Application.Features.Booking.Commands
 
             // Whether a deposit is paid to book. Null on every site that doesn't take one: nothing below
             // this line then differs from a plain request.
-            var plan = await PlanDepositAsync(row, cancellationToken);
+            // A site that isn't live yet takes deposits only from a visitor who opened its preview link
+            var preview = !deposits.Live && deposits.Opens(request.PreviewKey);
+            var plan = await PlanDepositAsync(row, preview, cancellationToken);
             var returnTo = plan == null ? null : BookingLinks.SessionPage(request.SiteHost, mailer.Settings.SessionPagePath, row.Product.SerialNumber);
             var depositNotTaken = false;
             if (plan != null && returnTo == null)
@@ -199,7 +208,7 @@ namespace Elysian.Application.Features.Booking.Commands
             }
 
             // On a site where the photographer approves first: the deposit the client will be asked for then
-            var approvalCents = plan == null && !depositNotTaken ? await ApprovalDepositAsync(row, cancellationToken) : null;
+            var approvalCents = plan == null && !depositNotTaken ? await ApprovalDepositAsync(row, preview, cancellationToken) : null;
 
             if (plan != null)
             {
@@ -276,7 +285,7 @@ namespace Elysian.Application.Features.Booking.Commands
                 token = BookingLinkTokens.New();
                 record = await RecordAsync(new NewSessionBooking(eventId, row.Product.ProductId, row.Product.SerialNumber, row.Product.Name,
                     asked.Duration, row.Product.Price, row.Product.IsPriceFrom(), start, asked.Name, asked.Email, asked.Phone, asked.Message,
-                    asked.Referral, asked.ClientTimeZone?.Id, BookingLinkTokens.Hash(token)), cancellationToken);
+                    asked.Referral, asked.ClientTimeZone?.Id, BookingLinkTokens.Hash(token), preview), cancellationToken);
                 // The key to the booking's page goes only to whoever's submission made its record. A repeat
                 // of a booking already answered gets none: the first answer's key must keep working.
                 token = await KeyAsync(record, token, cancellationToken);
@@ -311,11 +320,11 @@ namespace Elysian.Application.Features.Booking.Commands
         /// <summary>
         /// Anything that goes wrong finding out whether a deposit is due means none is taken: the booking is a request
         /// </summary>
-        private async Task<DepositPlan?> PlanDepositAsync(BookingSessions.SessionRow row, CancellationToken cancellationToken)
+        private async Task<DepositPlan?> PlanDepositAsync(BookingSessions.SessionRow row, bool preview, CancellationToken cancellationToken)
         {
             try
             {
-                return await deposits.PlanAsync(row.Product.Price, row.Product.IsPriceFrom(), row.Session.DepositCents, cancellationToken);
+                return await deposits.PlanAsync(row.Product.Price, row.Product.IsPriceFrom(), row.Session.DepositCents, preview, cancellationToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
@@ -329,12 +338,12 @@ namespace Elysian.Application.Features.Booking.Commands
         /// doesn't work that way, or can't take it right now. Only changes what the emails and the calendar
         /// event say, so anything that goes wrong reading it is "none".
         /// </summary>
-        private async Task<int?> ApprovalDepositAsync(BookingSessions.SessionRow row, CancellationToken cancellationToken)
+        private async Task<int?> ApprovalDepositAsync(BookingSessions.SessionRow row, bool preview, CancellationToken cancellationToken)
         {
             try
             {
-                return deposits.Mode == Infrastructure.Settings.BookingDepositModes.AfterApproval
-                    ? (await deposits.PlanForApprovalAsync(row.Product.Price, row.Product.IsPriceFrom(), row.Session.DepositCents, cancellationToken))?.AmountCents
+                return deposits.ModeFor(preview) == Infrastructure.Settings.BookingDepositModes.AfterApproval
+                    ? (await deposits.PlanForApprovalAsync(row.Product.Price, row.Product.IsPriceFrom(), row.Session.DepositCents, preview, cancellationToken))?.AmountCents
                     : null;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -426,6 +435,8 @@ namespace Elysian.Application.Features.Booking.Commands
                 hold.DepositCents = plan.AmountCents;
                 hold.HoldEndsAt = timeProvider.GetUtcNow().AddMinutes(BookingPayments.HoldMinutes);
                 hold.LinkTokenHash = BookingLinkTokens.Hash(token);
+                // A deposit is only planned on a site that isn't live for a visitor holding its preview key
+                hold.IsPreview = !deposits.Live;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {

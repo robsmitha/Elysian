@@ -107,6 +107,13 @@ namespace Elysian.Domain.Data
         /// </summary>
         public DateTimeOffset? CalendarSyncedAt { get; set; }
 
+        /// <summary>
+        /// Made through the site's payments preview link, while the site's visitors weren't yet asked for
+        /// deposits. It is a real booking in every way; this is why it could take a deposit when the site
+        /// itself didn't, and why approving it still can.
+        /// </summary>
+        public bool IsPreview { get; set; }
+
         public class Configuration : AuditableEntityConfiguration<SessionBooking>
         {
             public override void Configure(EntityTypeBuilder<SessionBooking> builder)

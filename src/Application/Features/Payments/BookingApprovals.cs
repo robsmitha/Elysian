@@ -149,7 +149,7 @@ namespace Elysian.Application.Features.Payments
                 .Where(s => s.ProductId == booking.ProductId)
                 .Select(s => s.DepositCents)
                 .FirstOrDefaultAsync(cancellationToken);
-            var plan = await deposits.PlanForApprovalAsync(BookingPayments.Dollars(booking.PriceCents), booking.IsPriceFrom, sessionDeposit, cancellationToken)
+            var plan = await deposits.PlanForApprovalAsync(BookingPayments.Dollars(booking.PriceCents), booking.IsPriceFrom, sessionDeposit, booking.IsPreview, cancellationToken)
                 ?? throw BookingApprovals.Invalid("A link to pay can't be sent: online deposits are switched off, or your Stripe account can't take payments right now. Look at Integrations > Payments.");
 
             var host = await context.TenantDomains.AsNoTracking()

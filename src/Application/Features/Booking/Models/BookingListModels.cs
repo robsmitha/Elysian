@@ -36,10 +36,11 @@ namespace Elysian.Application.Features.Booking.Models
     /// <param name="RefundedCents">How much of a deposit paid online the photographer has since given back; null when none</param>
     /// <param name="ApprovedAt">When the photographer approved it and the client was sent a link to pay</param>
     /// <param name="Reference">The short name the client was given for the booking, e.g. "4F7K-2M9Q"</param>
+    /// <param name="IsPreview">Made through the site's payments preview link, before its visitors were asked for deposits</param>
     public record BookingDetailsModel(string SessionName, int? PriceCents, bool IsPriceFrom, string ClientName, string ClientEmail,
         string? ClientPhone, string? Message, string? ReferralSource, string? ClientTimeZone, DateTimeOffset RequestedAt,
         int? DepositCents = null, bool DepositPaid = false, bool DepositPaidOutside = false, int? RefundedCents = null,
-        DateTimeOffset? ApprovedAt = null, string? Reference = null)
+        DateTimeOffset? ApprovedAt = null, string? Reference = null, bool IsPreview = false)
     {
         // Keeps client details out of logging
         public override string ToString() => $"{nameof(BookingDetailsModel)} {{ SessionName = {SessionName} }}";
