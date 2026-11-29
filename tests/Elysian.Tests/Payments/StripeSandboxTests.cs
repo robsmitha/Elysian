@@ -15,7 +15,7 @@ namespace Elysian.Tests.Payments
     /// </summary>
     public class StripeSandboxTests
     {
-        private static readonly string? Key = ReadKey();
+        internal static readonly string? Key = ReadKey();
 
         private static string? ReadKey()
         {

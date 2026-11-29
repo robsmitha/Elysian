@@ -20,6 +20,7 @@ namespace Elysian.Application.Behaviors
         public static readonly IReadOnlyDictionary<string, string?> FeatureModules = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
             ["Assistant"] = ModuleNames.Assistant,
+            ["Billing"] = null,
             ["Booking"] = ModuleNames.Booking,
             ["CloudStorage"] = null,
             ["Code"] = ModuleNames.Code,
