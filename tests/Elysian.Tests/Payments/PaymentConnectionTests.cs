@@ -17,7 +17,7 @@ namespace Elysian.Tests.Payments
         private static readonly DateTimeOffset Now = new(2026, 11, 28, 12, 0, 0, TimeSpan.Zero);
 
         private readonly TestHost host = new();
-        private readonly FakeGateway gateway = new();
+        private readonly FakePaymentGateway gateway = new();
         private readonly StripeSettings settings = new()
         {
             SecretKey = "sk_test_placeholder",
@@ -381,44 +381,12 @@ namespace Elysian.Tests.Payments
 
         private Task<PaymentConnectionModel> Disconnect() =>
             new DisconnectPaymentsCommandHandler(host.Context, Connections(host.Context), new FixedClock(),
+                new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions()), host.TenantAccessor,
                 NullLogger<DisconnectPaymentsCommandHandler>.Instance).Handle(new DisconnectPaymentsCommand(), default);
 
         private sealed class FixedClock : TimeProvider
         {
             public override DateTimeOffset GetUtcNow() => Now;
-        }
-
-        private sealed class FakeGateway : IPaymentGateway
-        {
-            public bool IsConfigured { get; set; } = true;
-            public bool IsLive { get; set; }
-
-            /// <summary>What Stripe says about any account; null for "no such account"</summary>
-            public PaymentAccountStatus? Status { get; set; } = new(false, true);
-
-            public bool FailCreate { get; set; }
-            public bool FailLinks { get; set; }
-            public bool FailReads { get; set; }
-
-            public List<NewPaymentAccount> Created { get; } = [];
-            public List<(string Account, string ReturnUrl, string RefreshUrl)> Links { get; } = [];
-
-            public Task<string> CreateAccountAsync(NewPaymentAccount account, CancellationToken cancellationToken = default)
-            {
-                if (FailCreate) throw new PaymentGatewayException("secret detail from Stripe");
-                Created.Add(account);
-                return Task.FromResult($"acct_{Created.Count}");
-            }
-
-            public Task<string> CreateOnboardingLinkAsync(string accountId, string returnUrl, string refreshUrl, CancellationToken cancellationToken = default)
-            {
-                if (FailLinks) throw new PaymentGatewayException($"secret detail about {accountId}");
-                Links.Add((accountId, returnUrl, refreshUrl));
-                return Task.FromResult($"https://stripe.example/onboard/{accountId}");
-            }
-
-            public Task<PaymentAccountStatus?> GetAccountAsync(string accountId, CancellationToken cancellationToken = default) =>
-                FailReads ? throw new PaymentGatewayException("secret detail from Stripe") : Task.FromResult(Status);
         }
     }
 }

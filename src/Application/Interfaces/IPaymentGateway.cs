@@ -35,7 +35,67 @@ namespace Elysian.Application.Interfaces
         /// What the account can do right now. Null when the provider has no such account under this platform.
         /// </summary>
         Task<PaymentAccountStatus?> GetAccountAsync(string accountId, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Makes a page at the provider where a client pays one amount by card, into the tenant's own
+        /// account. Asking twice for the same booking returns the same page.
+        /// </summary>
+        Task<CheckoutPage> CreateCheckoutAsync(NewCheckout checkout, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Where a checkout stands right now, from the provider. This is the only word on whether money was taken.
+        /// </summary>
+        Task<CheckoutState> GetCheckoutAsync(string accountId, string checkoutId, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Closes an unpaid checkout so it can never be paid, and returns where it stands afterwards. One
+        /// that was paid in the meantime stays paid and comes back as <see cref="CheckoutStatus.Paid"/>:
+        /// a checkout is only ever one or the other.
+        /// </summary>
+        Task<CheckoutState> ExpireCheckoutAsync(string accountId, string checkoutId, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Reads an event the provider posted, after checking it was signed by the provider. Null when the
+        /// signature doesn't check out, the event is too old, or no signing secret is set up: nothing in
+        /// such a body may be believed.
+        /// </summary>
+        /// <param name="payload">The request body exactly as it arrived</param>
+        /// <param name="signature">The provider's signature header</param>
+        PaymentEvent? ReadEvent(string payload, string? signature);
     }
+
+    /// <param name="AccountId">The tenant's account the money goes to</param>
+    /// <param name="BookingId">Kept on the checkout and the payment, so they can be traced back from the provider's dashboard</param>
+    /// <param name="Title">What the client is paying for, as their receipt names it</param>
+    /// <param name="SuccessUrl">Where the client is sent after paying. It says nothing about whether they paid.</param>
+    /// <param name="CancelUrl">Where the client is sent if they go back without paying</param>
+    /// <param name="ExpiresAt">When the page stops taking payment. The provider allows 30 minutes to 24 hours from now.</param>
+    public record NewCheckout(string AccountId, Guid BookingId, string TenantIdentifier, int AmountCents, string Title, string Description,
+        string? CustomerEmail, string SuccessUrl, string CancelUrl, DateTimeOffset ExpiresAt)
+    {
+        // The addresses carry the booking's token, and the email is a client's
+        public override string ToString() => $"{nameof(NewCheckout)} {{ BookingId = {BookingId}, AmountCents = {AmountCents} }}";
+    }
+
+    /// <param name="Url">Where the client pays. Good until the checkout is paid or expires.</param>
+    public record CheckoutPage(string Id, string Url);
+
+    public enum CheckoutStatus
+    {
+        /// <summary>Not paid yet, and still can be</summary>
+        Open,
+        Paid,
+        /// <summary>Never paid, and can't be any more</summary>
+        Expired,
+    }
+
+    /// <param name="PaymentId">The payment's id at the provider, once paid</param>
+    /// <param name="Url">Where the client pays, while it is open</param>
+    public record CheckoutState(CheckoutStatus Status, string? PaymentId = null, string? Url = null);
+
+    /// <param name="AccountId">The tenant's account the event is about; null for one about the platform itself</param>
+    /// <param name="IsLive">False for an event from a sandbox</param>
+    public record PaymentEvent(string Id, string Type, string? AccountId, bool IsLive);
 
     /// <param name="TenantIdentifier">Stored on the account, so it can be traced back from the provider's dashboard</param>
     /// <param name="DisplayName">The business's name, as the platform knows it. The owner can change it during onboarding.</param>

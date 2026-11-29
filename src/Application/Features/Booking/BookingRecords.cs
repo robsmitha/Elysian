@@ -45,26 +45,7 @@ namespace Elysian.Application.Features.Booking
                 return existing;
             }
 
-            var record = new SessionBooking
-            {
-                SessionBookingId = Guid.NewGuid(),
-                ProductId = booking.ProductId,
-                SessionSlug = booking.SessionSlug,
-                SessionName = booking.SessionName,
-                DurationMinutes = booking.DurationMinutes,
-                PriceCents = ToCents(booking.Price),
-                IsPriceFrom = booking.IsPriceFrom,
-                Start = booking.Start,
-                End = booking.Start.AddMinutes(booking.DurationMinutes),
-                ClientName = booking.ClientName,
-                ClientEmail = booking.ClientEmail,
-                ClientPhone = booking.ClientPhone,
-                Message = booking.Message,
-                ReferralSource = booking.ReferralSource,
-                ClientTimeZone = booking.ClientTimeZone,
-                Status = SessionBookingStatuses.Requested,
-                CalendarEventId = booking.CalendarEventId,
-            };
+            var record = NewRecord(booking);
 
             context.SessionBookings.Add(record);
             try
@@ -93,6 +74,30 @@ namespace Elysian.Application.Features.Booking
                 return winner;
             }
         }
+
+        /// <summary>
+        /// A booking's row as a request, not yet saved
+        /// </summary>
+        public static SessionBooking NewRecord(NewSessionBooking booking) => new()
+        {
+            SessionBookingId = Guid.NewGuid(),
+            ProductId = booking.ProductId,
+            SessionSlug = booking.SessionSlug,
+            SessionName = booking.SessionName,
+            DurationMinutes = booking.DurationMinutes,
+            PriceCents = ToCents(booking.Price),
+            IsPriceFrom = booking.IsPriceFrom,
+            Start = booking.Start,
+            End = booking.Start.AddMinutes(booking.DurationMinutes),
+            ClientName = booking.ClientName,
+            ClientEmail = booking.ClientEmail,
+            ClientPhone = booking.ClientPhone,
+            Message = booking.Message,
+            ReferralSource = booking.ReferralSource,
+            ClientTimeZone = booking.ClientTimeZone,
+            Status = SessionBookingStatuses.Requested,
+            CalendarEventId = booking.CalendarEventId,
+        };
 
         /// <summary>
         /// Dollars to whole cents. Null for no price, and for one too large to be a real session price.

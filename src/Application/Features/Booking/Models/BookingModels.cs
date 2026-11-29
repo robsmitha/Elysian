@@ -8,6 +8,7 @@ namespace Elysian.Application.Features.Booking.Models
     /// <param name="Slug">URL segment, stored as the product's serial number</param>
     /// <param name="IsPriceFrom">Variable pricing: the price is a starting point, shown as "$400+"</param>
     /// <param name="CoverPhoto">Chosen cover, else null (the site falls back to the portfolio category's cover)</param>
+    /// <param name="DepositCents">The deposit paid online to book this session; null when none is taken online</param>
     public record BookingSessionModel(
         int ProductId,
         string Slug,
@@ -22,7 +23,8 @@ namespace Elysian.Application.Features.Booking.Models
         string? PortfolioCategory,
         bool IsBookable,
         int SortOrder,
-        PortfolioPhotoModel? CoverPhoto);
+        PortfolioPhotoModel? CoverPhoto,
+        int? DepositCents = null);
 
     /// <summary>
     /// Bookable start times for one month. <see cref="Days"/> are the photographer's dates (with a day either side,
@@ -64,9 +66,21 @@ namespace Elysian.Application.Features.Booking.Models
         /// The calendar can't be used right now: send clients to the Contact page
         /// </summary>
         Unavailable,
+
+        /// <summary>
+        /// The time is held, and becomes a booking once the deposit is paid at <see cref="BookingPaymentModel.PaymentUrl"/>
+        /// </summary>
+        PaymentRequired,
     }
 
-    public record CreateBookingResult(BookingStatus Status, BookingConfirmationModel? Booking = null);
+    public record CreateBookingResult(BookingStatus Status, BookingConfirmationModel? Booking = null, BookingPaymentModel? Payment = null);
+
+    /// <summary>
+    /// What a client is sent on to when a deposit is due to book
+    /// </summary>
+    /// <param name="PaymentUrl">Stripe's page for this deposit</param>
+    /// <param name="HoldEndsAt">When the time is let go if the deposit isn't paid</param>
+    public record BookingPaymentModel(string PaymentUrl, int DepositCents, DateTimeOffset HoldEndsAt);
 
     public record BookingConfirmationModel(
         string Slug,

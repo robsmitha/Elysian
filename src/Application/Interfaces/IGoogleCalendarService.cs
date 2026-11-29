@@ -25,6 +25,17 @@ namespace Elysian.Application.Interfaces
         Task<bool> CreateEventAsync(NewCalendarEvent calendarEvent, CancellationToken cancellationToken = default);
 
         /// <summary>
+        /// Changes an event's title, description and whether it is tentative, leaving its time and everything
+        /// else as it is. Returns false when the event isn't there any more (its owner deleted it).
+        /// </summary>
+        Task<bool> UpdateEventAsync(string id, CalendarEventChange change, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Removes an event. Returns false when it was already gone.
+        /// </summary>
+        Task<bool> DeleteEventAsync(string id, CancellationToken cancellationToken = default);
+
+        /// <summary>
         /// Lightweight call proving the token can read the calendar's events; returns the calendar's name (the account
         /// email for a main calendar that hasn't been renamed)
         /// </summary>
@@ -55,6 +66,8 @@ namespace Elysian.Application.Interfaces
     /// </summary>
     /// <param name="Tentative">Not yet confirmed by the photographer</param>
     public record TaggedCalendarEvent(string Id, string Summary, DateTimeOffset Start, DateTimeOffset End, bool Tentative);
+
+    public record CalendarEventChange(string Summary, string Description, bool Tentative);
 
     /// <param name="Id">Google event id: 5-1024 characters of a-v and 0-9</param>
     /// <param name="Tentative">Shown as tentative until the photographer confirms it</param>

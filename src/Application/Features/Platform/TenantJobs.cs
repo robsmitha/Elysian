@@ -3,6 +3,7 @@ using Elysian.Application.Features.Congress.Commands;
 using Elysian.Application.Features.Financial.Commands;
 using Elysian.Application.Features.GoogleCalendar.Commands;
 using Elysian.Application.Features.Instagram.Commands;
+using Elysian.Application.Features.Payments;
 using Elysian.Domain.Platforms;
 using MediatR;
 using System.Text.Json;
@@ -34,6 +35,12 @@ namespace Elysian.Application.Features.Platform
         /// <summary>The queued half of deleting a site (see DeleteTenantCommand)</summary>
         public const string DeleteSite = "delete-site";
 
+        /// <summary>Settles a site's deposits with Stripe: queued by Stripe's events and by the sweep</summary>
+        public const string PaymentSettle = "payment-settle";
+
+        /// <summary>The daily look at each site's payment account</summary>
+        public const string PaymentAccountCheck = "payment-account-check";
+
         public static readonly IReadOnlyList<TenantJobDefinition> All =
         [
             new(InstagramSync, ModuleNames.Instagram, () => new SyncInstagramPostsCommand()),
@@ -43,6 +50,8 @@ namespace Elysian.Application.Features.Platform
             new(AssistantCleanup, ModuleNames.Assistant, () => new CleanUpAssistantActionsCommand()),
             new(CongressRefresh, ModuleNames.Congress, () => new RefreshTrackedBillsCommand()),
             new(DeleteSite, null, () => new Commands.PurgeSiteCommand(), OnRequest: true),
+            new(PaymentSettle, ModuleNames.Booking, () => new SettleBookingPaymentsCommand(), OnRequest: true),
+            new(PaymentAccountCheck, ModuleNames.Booking, () => new CheckPaymentAccountCommand()),
         ];
 
         public static TenantJobDefinition? Find(string? key) =>

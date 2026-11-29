@@ -62,10 +62,18 @@ namespace Elysian.Domain.Data
             public override void Configure(EntityTypeBuilder<PaymentAccount> builder)
             {
                 base.Configure(builder);
+                ConfigureColumns(builder);
 
                 builder.IsMultiTenant();
+            }
 
+            /// <summary>
+            /// Shared with PlatformContext, which maps the same table without the tenant filter
+            /// </summary>
+            public static void ConfigureColumns(EntityTypeBuilder<PaymentAccount> builder)
+            {
                 builder.HasKey(k => k.PaymentAccountId);
+                builder.Property(e => e.TenantId).IsRequired().HasMaxLength(64);
 
                 builder.Property(e => e.StripeAccountId).IsRequired().HasMaxLength(64);
 

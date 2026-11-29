@@ -418,6 +418,81 @@ namespace Elysian.Migrations
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.BookingPayment", b =>
+                {
+                    b.Property<Guid>("BookingPaymentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("AmountCents")
+                        .HasColumnType("int");
+
+                    b.Property<string>("CheckoutSessionId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("nvarchar(3)");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsLive")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset>("ModifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ModifiedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTimeOffset?>("PaidAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("PaymentId")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<Guid>("SessionBookingId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("BookingPaymentId");
+
+                    b.HasIndex("CheckoutSessionId")
+                        .IsUnique()
+                        .HasDatabaseName("AK_BookingPayment_CheckoutSession");
+
+                    b.HasIndex("TenantId", "SessionBookingId")
+                        .HasDatabaseName("IX_BookingPayment_Booking");
+
+                    b.ToTable("BookingPayment", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.Budget", b =>
                 {
                     b.Property<int>("BudgetId")
@@ -2595,6 +2670,9 @@ namespace Elysian.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("nvarchar(128)");
 
+                    b.Property<DateTimeOffset?>("CalendarSyncedAt")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<string>("ClientEmail")
                         .IsRequired()
                         .HasMaxLength(320)
@@ -2620,10 +2698,16 @@ namespace Elysian.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<int?>("DepositCents")
+                        .HasColumnType("int");
+
                     b.Property<int>("DurationMinutes")
                         .HasColumnType("int");
 
                     b.Property<DateTimeOffset>("End")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset?>("HoldEndsAt")
                         .HasColumnType("datetimeoffset");
 
                     b.Property<bool>("IsDeleted")
@@ -2631,6 +2715,10 @@ namespace Elysian.Migrations
 
                     b.Property<bool>("IsPriceFrom")
                         .HasColumnType("bit");
+
+                    b.Property<string>("LinkTokenHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
 
                     b.Property<string>("Message")
                         .HasMaxLength(5000)
@@ -2667,6 +2755,7 @@ namespace Elysian.Migrations
                         .HasColumnType("datetimeoffset");
 
                     b.Property<string>("Status")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("nvarchar(32)");
@@ -2681,6 +2770,14 @@ namespace Elysian.Migrations
                     b.HasIndex("CalendarEventId", "TenantId")
                         .IsUnique()
                         .HasDatabaseName("AK_SessionBooking_CalendarEvent");
+
+                    b.HasIndex("LinkTokenHash", "TenantId")
+                        .HasDatabaseName("IX_SessionBooking_LinkToken")
+                        .HasFilter("[LinkTokenHash] IS NOT NULL");
+
+                    b.HasIndex("Status", "HoldEndsAt")
+                        .HasDatabaseName("IX_SessionBooking_Hold")
+                        .HasFilter("[HoldEndsAt] IS NOT NULL");
 
                     b.HasIndex("TenantId", "Start")
                         .HasDatabaseName("IX_SessionBooking_Start");

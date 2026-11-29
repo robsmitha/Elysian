@@ -2,17 +2,20 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Serialization;
 using Elysian.Application.Exceptions;
+using System.Text.RegularExpressions;
 using Elysian.Application.Features.Booking.Models;
+using Elysian.Application.Features.Payments;
 using Elysian.Application.Interfaces;
+using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
 using Elysian.Infrastructure.Context;
-using Elysian.Infrastructure.Settings;
+using Elysian.Infrastructure.Services;
 using Finbuckle.MultiTenant.Abstractions;
 using FluentValidation;
 using FluentValidation.Results;
 using MediatR;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 
 namespace Elysian.Application.Features.Booking.Commands
 {
@@ -20,6 +23,11 @@ namespace Elysian.Application.Features.Booking.Commands
     /// Public booking of a session. The requested start must be one the availability rules offer right now
     /// (re-checked against the calendar here), so a time sent by the client is never trusted on its own.
     /// Creates a tentative calendar event, then emails the client and the photographer.
+    ///
+    /// On a site that takes a deposit to book, the time is held instead and the client is sent to Stripe to
+    /// pay (<see cref="BookingStatus.PaymentRequired"/>); nobody is emailed until the deposit is paid. If the
+    /// deposit can't be taken for any reason of the site's or Stripe's, the booking goes through as a request,
+    /// as it always has: a client is never turned away because of the photographer's payment set-up.
     /// Anonymous by design: protected by a honeypot (<see cref="Website"/>) and human verification (<see cref="TurnstileToken"/>).
     /// Hosts should also rate limit the endpoint per client.
     /// </summary>
@@ -48,6 +56,13 @@ namespace Elysian.Application.Features.Booking.Commands
         /// </summary>
         [JsonIgnore]
         public string? RemoteIp { get; init; }
+
+        /// <summary>
+        /// The site's own host, as the visitor reached it ("www.example.com"): where they are sent back to
+        /// after paying a deposit. Set by the host from what the edge reports, never read from the request body.
+        /// </summary>
+        [JsonIgnore]
+        public string? SiteHost { get; init; }
 
         /// <summary>
         /// Honeypot: hidden from people, so anything filled in here came from a bot
@@ -100,10 +115,11 @@ namespace Elysian.Application.Features.Booking.Commands
         }
     }
 
-    public class CreateBookingCommandHandler(ElysianContext context, BookingAvailabilityService availabilityService,
-        IGoogleCalendarService calendarService, IHumanVerificationService humanVerificationService, IEmailService emailService,
-        ITenantSettings<BookingSettings> bookingOptions, ITenantSettings<ResendSettings> resendOptions,
-        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, ILogger<CreateBookingCommandHandler> logger)
+    public partial class CreateBookingCommandHandler(ElysianContext context, BookingAvailabilityService availabilityService,
+        IGoogleCalendarService calendarService, IHumanVerificationService humanVerificationService, BookingMailer mailer,
+        Deposits deposits, BookingPayments payments, PaymentConnections connections, IPaymentGateway gateway,
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, TimeProvider timeProvider,
+        ILogger<CreateBookingCommandHandler> logger)
         : IRequestHandler<CreateBookingCommand, CreateBookingResult>
     {
         /// <summary>
@@ -114,7 +130,20 @@ namespace Elysian.Application.Features.Booking.Commands
         /// <summary>
         /// Starts the title of a booking the photographer hasn't confirmed yet
         /// </summary>
-        public const string PendingPrefix = "PENDING – ";
+        public const string PendingPrefix = BookingEvents.PendingPrefix;
+
+        /// <summary>The address a client comes back to after paying, and after going back without paying</summary>
+        public const string PaidParameter = "paid";
+        public const string CancelledParameter = "cancelled";
+
+        /// <summary>
+        /// What is being booked, once the request has been checked
+        /// </summary>
+        private sealed record Asked(BookingSessions.SessionRow Row, DateTimeOffset Start, string Name, string Email, string? Phone,
+            string? Message, string? Referral, TimeZoneInfo? ClientTimeZone)
+        {
+            public int Duration => Row.Session.DurationMinutes;
+        }
 
         public async Task<CreateBookingResult> Handle(CreateBookingCommand request, CancellationToken cancellationToken)
         {
@@ -139,35 +168,79 @@ namespace Elysian.Application.Features.Booking.Commands
             }
 
             var rules = availabilityService.Rules;
-            var duration = row.Session.DurationMinutes;
-            var start = request.Start!.Value;
+            var asked = new Asked(row,
+                request.Start!.Value,
+                request.Name!.Trim(),
+                request.Email!.Trim(),
+                string.IsNullOrWhiteSpace(request.Phone) ? null : request.Phone.Trim(),
+                string.IsNullOrWhiteSpace(request.Message) ? null : request.Message.Trim(),
+                string.IsNullOrWhiteSpace(request.ReferralSource) ? null : request.ReferralSource.Trim(),
+                !string.IsNullOrWhiteSpace(request.TimeZone)
+                    && TimeZoneInfo.TryFindSystemTimeZoneById(request.TimeZone.Trim(), out var zone) ? zone : null);
+            var start = asked.Start;
             var date = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(start, rules.TimeZone).DateTime);
 
-            var name = request.Name!.Trim();
-            var email = request.Email!.Trim();
-            var phone = string.IsNullOrWhiteSpace(request.Phone) ? null : request.Phone.Trim();
-            var message = string.IsNullOrWhiteSpace(request.Message) ? null : request.Message.Trim();
-            var referral = string.IsNullOrWhiteSpace(request.ReferralSource) ? null : request.ReferralSource.Trim();
-            var clientTimeZone = !string.IsNullOrWhiteSpace(request.TimeZone)
-                && TimeZoneInfo.TryFindSystemTimeZoneById(request.TimeZone.Trim(), out var zone) ? zone : null;
+            // Whether a deposit is paid to book. Null on every site that doesn't take one: nothing below
+            // this line then differs from a plain request.
+            var plan = await PlanDepositAsync(row, cancellationToken);
+            var returnTo = plan == null ? null : ReturnAddress(request.SiteHost, row.Product.SerialNumber);
+            var depositNotTaken = false;
+            if (plan != null && returnTo == null)
+            {
+                logger.LogError("A deposit is due for {Slug}, but the site's address isn't known, so it can't be taken", row.Product.SerialNumber);
+                plan = null;
+                depositNotTaken = true;
+            }
 
+            if (plan != null)
+            {
+                // The same client, the same time, still on Stripe's page (they came back and sent the form
+                // again): they get the page they already have, not "that time is taken"
+                var resumed = await ResumeAsync(await FindLiveHoldAsync(asked, cancellationToken), asked, cancellationToken);
+                if (resumed != null)
+                {
+                    return resumed;
+                }
+            }
+
+            SessionBooking? hold = null;
+            CheckoutPage? checkout = null;
             try
             {
                 // Re-check right before booking: the time must still be one the rules offer, with nothing on the calendar since
-                var slots = await availabilityService.GetSlotsAsync(duration, date, date, cancellationToken);
+                var slots = await availabilityService.GetSlotsAsync(asked.Duration, date, date, cancellationToken);
                 if (!slots.TryGetValue(date, out var times) || !times.Contains(start))
                 {
                     logger.LogInformation("Booking conflict: {Slug} at {Start:O} is no longer offered", row.Product.SerialNumber, start);
                     return new CreateBookingResult(BookingStatus.Conflict);
                 }
 
-                var eventId = EventId(row.Product.ProductId, start, email);
+                var eventId = EventId(row.Product.ProductId, start, asked.Email);
+                if (plan != null)
+                {
+                    var started = await StartDepositAsync(asked, plan, returnTo!, cancellationToken);
+                    if (started.Answer != null)
+                    {
+                        return started.Answer;
+                    }
+
+                    (hold, checkout) = (started.Hold, started.Checkout);
+                    depositNotTaken = checkout == null;
+                    // A hold's record names its own event. One that became a request keeps it.
+                    eventId = hold?.CalendarEventId ?? eventId;
+                }
+
+                var status = checkout != null
+                    ? BookingEvents.HoldStatus(plan!.AmountCents, hold!.HoldEndsAt!.Value, rules.TimeZone)
+                    : BookingEvents.RequestedStatus;
                 var created = await calendarService.CreateEventAsync(new NewCalendarEvent(
                     eventId,
-                    $"{PendingPrefix}{row.Product.Name} – {name}",
-                    EventDescription(row, start, name, email, phone, referral, message, clientTimeZone),
+                    BookingEvents.PendingTitle(row.Product.Name, asked.Name),
+                    BookingEvents.Description(row.Product.Name, asked.Duration, row.Product.Price, row.Product.IsPriceFrom(), status,
+                        asked.Name, asked.Email, asked.Phone, asked.Referral, asked.Message,
+                        BookingEvents.ClientLocalTime(start, asked.ClientTimeZone, rules.TimeZone)),
                     start,
-                    start.AddMinutes(duration),
+                    start.AddMinutes(asked.Duration),
                     rules.TimeZone.Id,
                     Tentative: true,
                     new Dictionary<string, string>
@@ -177,34 +250,356 @@ namespace Elysian.Application.Features.Booking.Commands
                         ["productId"] = row.Product.ProductId.ToString(),
                     }), cancellationToken);
 
+                if (checkout != null)
+                {
+                    await MarkHeldAsync(hold!, cancellationToken);
+                    logger.LogInformation("Holding {Slug} at {Start:O} for a deposit", row.Product.SerialNumber, start);
+                    return new CreateBookingResult(BookingStatus.PaymentRequired,
+                        Payment: new BookingPaymentModel(checkout.Url, plan!.AmountCents, hold!.HoldEndsAt!.Value));
+                }
+
                 // Either way the event is on the calendar now, so the record is made either way: a repeated
                 // submission finds the one the first made, or makes it if the first couldn't
                 await RecordAsync(new NewSessionBooking(eventId, row.Product.ProductId, row.Product.SerialNumber, row.Product.Name,
-                    duration, row.Product.Price, row.Product.IsPriceFrom(), start, name, email, phone, message, referral,
-                    clientTimeZone?.Id), cancellationToken);
+                    asked.Duration, row.Product.Price, row.Product.IsPriceFrom(), start, asked.Name, asked.Email, asked.Phone, asked.Message,
+                    asked.Referral, asked.ClientTimeZone?.Id), cancellationToken);
 
                 if (!created)
                 {
                     logger.LogInformation("Booking for {Slug} at {Start:O} was already created; repeated submission ignored", row.Product.SerialNumber, start);
-                    return Booked(row, start, name, email);
+                    return Booked(row, start, asked.Name, asked.Email);
                 }
             }
             catch (CalendarAuthorizationException ex)
             {
                 logger.LogError("Booking unavailable: {Failure}. {Message}", ex.Failure, ex.Message);
+                await AbandonAsync(hold, checkout, cancellationToken);
                 return new CreateBookingResult(BookingStatus.Unavailable);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 logger.LogError(ex, "Booking unavailable: Google Calendar couldn't be read or updated");
+                await AbandonAsync(hold, checkout, cancellationToken);
                 return new CreateBookingResult(BookingStatus.Unavailable);
             }
 
             logger.LogInformation("Booked {Slug} at {Start:O} (tentative)", row.Product.SerialNumber, start);
-            await SendEmailsAsync(row, start, name, email, phone, referral, message, clientTimeZone, cancellationToken);
+            await SendEmailsAsync(asked, depositNotTaken, cancellationToken);
 
-            return Booked(row, start, name, email);
+            return Booked(row, start, asked.Name, asked.Email);
         }
+
+        // ---- A deposit to book
+
+        /// <summary>
+        /// Anything that goes wrong finding out whether a deposit is due means none is taken: the booking is a request
+        /// </summary>
+        private async Task<DepositPlan?> PlanDepositAsync(BookingSessions.SessionRow row, CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await deposits.PlanAsync(row.Product.Price, row.Product.IsPriceFrom(), cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogError(ex, "Whether a deposit is due couldn't be worked out; booking {Slug} as a request", row.Product.SerialNumber);
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// "https://www.example.com/booking/family-session", or null when the host isn't a plain host name
+        /// </summary>
+        private string? ReturnAddress(string? siteHost, string slug)
+        {
+            var host = siteHost?.Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(host) || !Host().IsMatch(host))
+            {
+                return null;
+            }
+
+            var path = mailer.Settings.SessionPagePath?.Trim();
+            if (string.IsNullOrEmpty(path) || !path.StartsWith('/') || path.StartsWith("//", StringComparison.Ordinal) || path.Contains('?') || path.Contains('#'))
+            {
+                return null;
+            }
+
+            return $"https://{host}{path.Replace("{slug}", Uri.EscapeDataString(slug), StringComparison.Ordinal)}";
+        }
+
+        [GeneratedRegex(@"^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")]
+        private static partial Regex Host();
+
+        private async Task<SessionBooking?> FindLiveHoldAsync(Asked asked, CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await context.SessionBookings
+                    .Where(b => b.ProductId == asked.Row.Product.ProductId && b.Start == asked.Start && b.ClientEmail == asked.Email
+                        && b.Status == SessionBookingStatuses.PendingPayment)
+                    .OrderByDescending(b => b.CreatedAt)
+                    .FirstOrDefaultAsync(cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogError(ex, "Holds couldn't be read while booking {Slug}", asked.Row.Product.SerialNumber);
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// The answer for a client who already holds this time: back to the page they were paying on, or
+        /// "booked" if they have in fact paid. Null when there is no such hold any more, so the booking goes
+        /// ahead from the start.
+        /// </summary>
+        private async Task<CreateBookingResult?> ResumeAsync(SessionBooking? held, Asked asked, CancellationToken cancellationToken)
+        {
+            if (held == null)
+            {
+                return null;
+            }
+
+            CheckoutState? state;
+            try
+            {
+                state = await payments.SettleAsync(held, release: false, cancellationToken);
+            }
+            catch (PaymentGatewayException ex)
+            {
+                logger.LogWarning(ex, "Stripe couldn't be asked about a hold while booking {Slug}", asked.Row.Product.SerialNumber);
+                return null;
+            }
+
+            if (held.Status == SessionBookingStatuses.Confirmed)
+            {
+                return Booked(asked.Row, asked.Start, asked.Name, asked.Email);
+            }
+
+            return held.Status == SessionBookingStatuses.PendingPayment && state is { Status: CheckoutStatus.Open, Url: not null }
+                && held is { DepositCents: not null, HoldEndsAt: not null }
+                ? new CreateBookingResult(BookingStatus.PaymentRequired,
+                    Payment: new BookingPaymentModel(state.Url, held.DepositCents.Value, held.HoldEndsAt.Value))
+                : null;
+        }
+
+        /// <param name="Hold">The booking's record. Null when it couldn't be written at all.</param>
+        /// <param name="Checkout">Stripe's page for the deposit. Null when the deposit can't be taken: the booking goes ahead as a request.</param>
+        /// <param name="Answer">Set when there is nothing more to do: the same booking was being made at the same moment</param>
+        private sealed record StartedDeposit(SessionBooking? Hold, CheckoutPage? Checkout, CreateBookingResult? Answer = null);
+
+        /// <summary>
+        /// The record first, then Stripe's page. The record is written before any money can move, so a payment
+        /// can never arrive for a booking nothing here knows about.
+        /// </summary>
+        private async Task<StartedDeposit> StartDepositAsync(Asked asked, DepositPlan plan, string returnTo, CancellationToken cancellationToken)
+        {
+            var product = asked.Row.Product;
+            var token = BookingLinkTokens.New();
+            SessionBooking hold;
+            try
+            {
+                // The same client can hold the same time again after an earlier hold ran out, and a calendar
+                // never gives back the id of an event that was removed: each attempt has its own
+                var earlier = await context.SessionBookings
+                    .CountAsync(b => b.ProductId == product.ProductId && b.Start == asked.Start && b.ClientEmail == asked.Email, cancellationToken);
+
+                hold = BookingRecords.NewRecord(new NewSessionBooking(HoldEventId(product.ProductId, asked.Start, asked.Email, earlier),
+                    product.ProductId, product.SerialNumber, product.Name, asked.Duration, product.Price, product.IsPriceFrom(), asked.Start,
+                    asked.Name, asked.Email, asked.Phone, asked.Message, asked.Referral, asked.ClientTimeZone?.Id));
+                hold.Status = SessionBookingStatuses.PendingPayment;
+                hold.DepositCents = plan.AmountCents;
+                hold.HoldEndsAt = timeProvider.GetUtcNow().AddMinutes(BookingPayments.HoldMinutes);
+                hold.LinkTokenHash = BookingLinkTokens.Hash(token);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogError(ex, "A hold couldn't be prepared for {Slug} at {Start:O}; booking it as a request", product.SerialNumber, asked.Start);
+                return new StartedDeposit(null, null);
+            }
+
+            context.SessionBookings.Add(hold);
+            try
+            {
+                await context.SaveChangesAsync(cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                context.Entry(hold).State = EntityState.Detached;
+
+                if (ex is DbUpdateException)
+                {
+                    // The form sent twice at the same moment: the other one's hold is the hold
+                    var twin = await context.SessionBookings.FirstOrDefaultAsync(b => b.CalendarEventId == hold.CalendarEventId, cancellationToken);
+                    if (twin != null)
+                    {
+                        return new StartedDeposit(null, null, await ResumeTwinAsync(twin, asked, cancellationToken));
+                    }
+                }
+
+                logger.LogError(ex, "A hold couldn't be saved for {Slug} at {Start:O}; booking it as a request", product.SerialNumber, asked.Start);
+                return new StartedDeposit(null, null);
+            }
+
+            CheckoutPage checkout;
+            try
+            {
+                checkout = await gateway.CreateCheckoutAsync(new NewCheckout(plan.Account.StripeAccountId, hold.SessionBookingId,
+                    connections.Tenant.Identifier!, plan.AmountCents, $"Deposit: {product.Name}",
+                    $"{BookingEmails.FormatWhen(asked.Start, asked.ClientTimeZone ?? availabilityService.Rules.TimeZone)}. Paying this deposit confirms your session.",
+                    asked.Email, $"{returnTo}?{PaidParameter}={token}", $"{returnTo}?{CancelledParameter}={token}", hold.HoldEndsAt!.Value),
+                    cancellationToken);
+            }
+            catch (PaymentGatewayException ex)
+            {
+                logger.LogError(ex, "Stripe wouldn't start a deposit for {Slug} at {Start:O}; booking it as a request", product.SerialNumber, asked.Start);
+                await RefreshAccountAsync(plan.Account, cancellationToken);
+                return new StartedDeposit(await DemoteAsync(hold, cancellationToken), null);
+            }
+
+            var payment = new BookingPayment
+            {
+                BookingPaymentId = Guid.NewGuid(),
+                SessionBookingId = hold.SessionBookingId,
+                AmountCents = plan.AmountCents,
+                Currency = StripePaymentGateway.Currency,
+                IsLive = gateway.IsLive,
+                CheckoutSessionId = checkout.Id,
+                Status = BookingPaymentStatuses.Pending,
+                ExpiresAt = hold.HoldEndsAt!.Value,
+            };
+            context.BookingPayments.Add(payment);
+            try
+            {
+                await context.SaveChangesAsync(cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                context.Entry(payment).State = EntityState.Detached;
+                logger.LogError(ex, "A deposit's record couldn't be saved for {Slug} at {Start:O}; booking it as a request", product.SerialNumber, asked.Start);
+
+                // Nothing here would know of a payment made on that page, so it must not be payable
+                await CloseCheckoutAsync(plan.Account.StripeAccountId, checkout.Id, cancellationToken);
+                return new StartedDeposit(await DemoteAsync(hold, cancellationToken), null);
+            }
+
+            return new StartedDeposit(hold, checkout);
+        }
+
+        /// <summary>
+        /// The other submission is a moment ahead and may not have Stripe's page yet: wait briefly for it
+        /// </summary>
+        private async Task<CreateBookingResult> ResumeTwinAsync(SessionBooking twin, Asked asked, CancellationToken cancellationToken)
+        {
+            for (var attempt = 0; attempt < 4; attempt++)
+            {
+                if (attempt > 0)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
+                    await context.Entry(twin).ReloadAsync(cancellationToken);
+                }
+
+                var resumed = await ResumeAsync(twin, asked, cancellationToken);
+                if (resumed != null)
+                {
+                    return resumed;
+                }
+            }
+
+            return new CreateBookingResult(BookingStatus.Conflict);
+        }
+
+        /// <summary>
+        /// A hold whose deposit can't be taken becomes a plain request. Null when even that can't be saved:
+        /// the request is then recorded afresh, and the stray hold lets itself go (it names an event that
+        /// was never made).
+        /// </summary>
+        private async Task<SessionBooking?> DemoteAsync(SessionBooking hold, CancellationToken cancellationToken)
+        {
+            hold.Status = SessionBookingStatuses.Requested;
+            hold.DepositCents = null;
+            hold.HoldEndsAt = null;
+            hold.LinkTokenHash = null;
+            try
+            {
+                await context.SaveChangesAsync(cancellationToken);
+                return hold;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                context.Entry(hold).State = EntityState.Detached;
+                logger.LogError(ex, "A hold couldn't be turned back into a request for {Slug} at {Start:O}", hold.SessionSlug, hold.Start);
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// The hold's event is on the calendar. Not being able to note that changes nothing for the client.
+        /// </summary>
+        private async Task MarkHeldAsync(SessionBooking hold, CancellationToken cancellationToken)
+        {
+            try
+            {
+                hold.CalendarSyncedAt = timeProvider.GetUtcNow();
+                await context.SaveChangesAsync(cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogError(ex, "A hold's calendar event couldn't be noted for {Slug} at {Start:O}", hold.SessionSlug, hold.Start);
+            }
+        }
+
+        /// <summary>
+        /// The calendar couldn't take the hold, so there is no booking: close Stripe's page before the client
+        /// is told, and let the hold go
+        /// </summary>
+        private async Task AbandonAsync(SessionBooking? hold, CheckoutPage? checkout, CancellationToken cancellationToken)
+        {
+            if (hold == null || checkout == null)
+            {
+                return;
+            }
+
+            try
+            {
+                await payments.SettleAsync(hold, release: true, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                // Still open at Stripe for now. The sweep closes it when the hold runs out, and confirms the
+                // booking instead if it was paid.
+                logger.LogError(ex, "A hold that couldn't be put on the calendar couldn't be let go either ({Slug} at {Start:O})", hold.SessionSlug, hold.Start);
+            }
+        }
+
+        private async Task CloseCheckoutAsync(string accountId, string checkoutId, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await gateway.ExpireCheckoutAsync(accountId, checkoutId, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogCritical(ex, "A checkout with no record here couldn't be closed and can still be paid until it expires");
+            }
+        }
+
+        /// <summary>
+        /// Stripe refused a charge, so what is known about the account is out of date: read it again, so the
+        /// next booking doesn't try and the owner sees it on the Integrations page
+        /// </summary>
+        private async Task RefreshAccountAsync(PaymentAccount account, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await connections.RefreshAsync(account, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogWarning(ex, "The payment account couldn't be read after Stripe refused a deposit");
+            }
+        }
+
+        // ---- A request
 
         /// <summary>
         /// The time is already held on the calendar and the emails are about to go, so a record that can't be
@@ -240,88 +635,37 @@ namespace Elysian.Application.Features.Booking.Commands
         /// Same booking, same id: Google rejects the second insert, so a double submission can't create two events.
         /// Hex digits are valid in Google's base32hex event ids.
         /// </summary>
-        private string EventId(int productId, DateTimeOffset start, string email)
-        {
-            var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo?.Identifier;
-            var key = $"{tenant}|{productId}|{start.UtcDateTime:O}|{email.ToLowerInvariant()}";
-            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))).ToLowerInvariant();
-        }
-
-        private string EventDescription(BookingSessions.SessionRow row, DateTimeOffset start, string name, string email,
-            string? phone, string? referral, string? message, TimeZoneInfo? clientTimeZone)
-        {
-            var builder = new StringBuilder()
-                .AppendLine($"Session: {row.Product.Name} ({BookingEmails.FormatDuration(row.Session.DurationMinutes)})")
-                .AppendLine($"Price: {BookingEmails.FormatPrice(row.Product.Price, row.Product.IsPriceFrom())}")
-                .AppendLine("Status: PENDING DEPOSIT. Once it's paid, mark this event as confirmed and remove \"PENDING\" from the title.")
-                .AppendLine()
-                .AppendLine($"Client: {name}")
-                .AppendLine($"Email: {email}")
-                .AppendLine($"Phone: {phone ?? "Not provided"}")
-                .AppendLine($"Heard about us: {referral ?? "Not provided"}");
-
-            if (clientTimeZone != null && clientTimeZone.Id != availabilityService.Rules.TimeZone.Id)
-            {
-                builder.AppendLine($"Client's local time: {BookingEmails.FormatWhen(start, clientTimeZone)}");
-            }
-
-            builder.AppendLine().AppendLine("Message:").AppendLine(message ?? "No message provided.")
-                .AppendLine().Append("Booked online through the website.");
-            return builder.ToString();
-        }
+        private string EventId(int productId, DateTimeOffset start, string email) => Hashed(BookingKey(productId, start, email));
 
         /// <summary>
-        /// The booking already exists on the calendar, so email failures are logged rather than failing the request
+        /// A hold's event: never the id a request for the same time would have, and a new one each time the
+        /// same client holds the same time again
         /// </summary>
-        private async Task SendEmailsAsync(BookingSessions.SessionRow row, DateTimeOffset start, string name, string email,
-            string? phone, string? referral, string? message, TimeZoneInfo? clientTimeZone, CancellationToken cancellationToken)
+        private string HoldEventId(int productId, DateTimeOffset start, string email, int attempt) =>
+            Hashed($"{BookingKey(productId, start, email)}|hold|{attempt}");
+
+        private string BookingKey(int productId, DateTimeOffset start, string email)
         {
-            var booking = bookingOptions.Value;
+            var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo?.Identifier;
+            return $"{tenant}|{productId}|{start.UtcDateTime:O}|{email.ToLowerInvariant()}";
+        }
+
+        private static string Hashed(string key) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))).ToLowerInvariant();
+
+        /// <param name="depositNotTaken">A deposit should have been taken online and couldn't be: the photographer is told</param>
+        private Task SendEmailsAsync(Asked asked, bool depositNotTaken, CancellationToken cancellationToken)
+        {
+            var row = asked.Row;
+            var booking = mailer.Settings;
+            var ownerTimeZone = availabilityService.Rules.TimeZone;
             var details = new BookingEmails.Details(row.Product.Name, row.Session.DurationMinutes, row.Product.Price, row.Product.IsPriceFrom(),
-                row.Session.Location, start, name, email, phone, message, referral);
+                row.Session.Location, asked.Start, asked.Name, asked.Email, asked.Phone, asked.Message, asked.Referral);
 
-            // A site with no inbox of its own in its settings uses the address its owner confirmed in the
-            // admin app: bookings are sent there, and a client's reply goes there
-            string? confirmed = null;
-            if (BookingEmails.OwnerAddress(booking, resendOptions.Value) == null)
-            {
-                try
-                {
-                    confirmed = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.FirstOrDefaultAsync(
-                        context.TenantContactEmails.Select(c => c.Email), cancellationToken);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-                {
-                    logger.LogError(ex, "The site's contact email couldn't be read for a booking's emails");
-                }
-            }
-
-            try
-            {
-                var toClient = BookingEmails.ToClient(details, clientTimeZone ?? availabilityService.Rules.TimeZone, booking);
-                await emailService.SendAsync(toClient with { ReplyTo = toClient.ReplyTo ?? confirmed }, cancellationToken);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-            {
-                logger.LogError(ex, "Booking confirmation email to the client failed for {Slug} at {Start:O}", row.Product.SerialNumber, start);
-            }
-
-            var owner = BookingEmails.OwnerAddress(booking, resendOptions.Value) ?? (string.IsNullOrWhiteSpace(confirmed) ? null : confirmed);
-            if (owner == null)
-            {
-                logger.LogWarning("No booking notification address is configured (Booking:NotificationEmailAddress, Resend:ToEmailAddress or a confirmed contact email)");
-                return;
-            }
-
-            try
-            {
-                await emailService.SendAsync(BookingEmails.ToOwner(details, availabilityService.Rules.TimeZone, clientTimeZone?.Id, owner, booking),
-                    cancellationToken);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-            {
-                logger.LogError(ex, "Booking notification email failed for {Slug} at {Start:O}", row.Product.SerialNumber, start);
-            }
+            return mailer.SendAsync(row.Product.SerialNumber, asked.Start,
+                () => BookingEmails.ToClient(details, asked.ClientTimeZone ?? ownerTimeZone, booking),
+                owner => BookingEmails.ToOwner(details, ownerTimeZone, asked.ClientTimeZone?.Id, owner, booking,
+                    depositNotTaken ? BookingEmails.DepositNotTaken : null),
+                cancellationToken);
         }
     }
 }

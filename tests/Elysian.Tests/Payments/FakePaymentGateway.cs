@@ -1,0 +1,103 @@
+using Elysian.Application.Interfaces;
+
+namespace Elysian.Tests.Payments
+{
+    /// <summary>
+    /// Stripe, as far as the code under test can tell: accounts, onboarding links and checkouts kept in memory
+    /// </summary>
+    public sealed class FakePaymentGateway : IPaymentGateway
+    {
+        public bool IsConfigured { get; set; } = true;
+        public bool IsLive { get; set; }
+
+        /// <summary>What Stripe says about any account; null for "no such account"</summary>
+        public PaymentAccountStatus? Status { get; set; } = new(false, true);
+
+        public bool FailCreate { get; set; }
+        public bool FailLinks { get; set; }
+        public bool FailReads { get; set; }
+        public bool FailCheckouts { get; set; }
+        public bool FailCheckoutReads { get; set; }
+
+        /// <summary>The client pays in the moment between being asked about and being closed</summary>
+        public bool PayOnExpire { get; set; }
+
+        public List<NewPaymentAccount> Created { get; } = [];
+        public List<(string Account, string ReturnUrl, string RefreshUrl)> Links { get; } = [];
+
+        /// <summary>Every checkout made, in order</summary>
+        public List<NewCheckout> Checkouts { get; } = [];
+
+        /// <summary>Where each checkout stands, by id. A test pays one by setting it to Paid.</summary>
+        public Dictionary<string, CheckoutStatus> CheckoutStates { get; } = [];
+
+        /// <summary>The checkouts that were asked to be closed</summary>
+        public List<string> Expired { get; } = [];
+
+        /// <summary>What <see cref="ReadEvent"/> answers for a signature of "good"</summary>
+        public PaymentEvent? Event { get; set; }
+
+        public Task<string> CreateAccountAsync(NewPaymentAccount account, CancellationToken cancellationToken = default)
+        {
+            if (FailCreate) throw new PaymentGatewayException("secret detail from Stripe");
+            Created.Add(account);
+            return Task.FromResult($"acct_{Created.Count}");
+        }
+
+        public Task<string> CreateOnboardingLinkAsync(string accountId, string returnUrl, string refreshUrl, CancellationToken cancellationToken = default)
+        {
+            if (FailLinks) throw new PaymentGatewayException($"secret detail about {accountId}");
+            Links.Add((accountId, returnUrl, refreshUrl));
+            return Task.FromResult($"https://stripe.example/onboard/{accountId}");
+        }
+
+        public Task<PaymentAccountStatus?> GetAccountAsync(string accountId, CancellationToken cancellationToken = default) =>
+            FailReads ? throw new PaymentGatewayException("secret detail from Stripe") : Task.FromResult(Status);
+
+        public Task<CheckoutPage> CreateCheckoutAsync(NewCheckout checkout, CancellationToken cancellationToken = default)
+        {
+            if (FailCheckouts) throw new PaymentGatewayException("secret detail from Stripe");
+            Checkouts.Add(checkout);
+            var id = $"cs_test_{Checkouts.Count}";
+            CheckoutStates[id] = CheckoutStatus.Open;
+            return Task.FromResult(new CheckoutPage(id, Url(id)));
+        }
+
+        /// <summary>Runs while Stripe is being asked about a checkout: something else happening in that moment</summary>
+        public Func<Task>? BeforeAnswer { get; set; }
+
+        public async Task<CheckoutState> GetCheckoutAsync(string accountId, string checkoutId, CancellationToken cancellationToken = default)
+        {
+            if (FailCheckoutReads) throw new PaymentGatewayException("secret detail from Stripe");
+            if (BeforeAnswer != null) await BeforeAnswer();
+            return State(checkoutId);
+        }
+
+        public Task<CheckoutState> ExpireCheckoutAsync(string accountId, string checkoutId, CancellationToken cancellationToken = default)
+        {
+            if (FailCheckoutReads) throw new PaymentGatewayException("secret detail from Stripe");
+            Expired.Add(checkoutId);
+            if (PayOnExpire)
+            {
+                CheckoutStates[checkoutId] = CheckoutStatus.Paid;
+            }
+            // As at Stripe: a checkout that was paid stays paid
+            if (CheckoutStates[checkoutId] == CheckoutStatus.Open)
+            {
+                CheckoutStates[checkoutId] = CheckoutStatus.Expired;
+            }
+            return Task.FromResult(State(checkoutId));
+        }
+
+        public PaymentEvent? ReadEvent(string payload, string? signature) => signature == "good" ? Event : null;
+
+        public static string Url(string checkoutId) => $"https://checkout.stripe.com/c/pay/{checkoutId}";
+
+        private CheckoutState State(string id) => CheckoutStates[id] switch
+        {
+            CheckoutStatus.Paid => new CheckoutState(CheckoutStatus.Paid, $"pi_{id}"),
+            CheckoutStatus.Expired => new CheckoutState(CheckoutStatus.Expired),
+            _ => new CheckoutState(CheckoutStatus.Open, Url: Url(id)),
+        };
+    }
+}

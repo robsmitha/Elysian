@@ -24,8 +24,11 @@ namespace Elysian.Application.Features.Booking.Models
     /// <param name="PriceCents">The session's price when it was booked</param>
     /// <param name="IsPriceFrom">The price was a starting point ("$400+")</param>
     /// <param name="RequestedAt">When the client booked</param>
+    /// <param name="DepositCents">The deposit asked for online; null when none was</param>
+    /// <param name="DepositPaid">It was paid online</param>
     public record BookingDetailsModel(string SessionName, int? PriceCents, bool IsPriceFrom, string ClientName, string ClientEmail,
-        string? ClientPhone, string? Message, string? ReferralSource, string? ClientTimeZone, DateTimeOffset RequestedAt)
+        string? ClientPhone, string? Message, string? ReferralSource, string? ClientTimeZone, DateTimeOffset RequestedAt,
+        int? DepositCents = null, bool DepositPaid = false)
     {
         // Keeps client details out of logging
         public override string ToString() => $"{nameof(BookingDetailsModel)} {{ SessionName = {SessionName} }}";
@@ -35,6 +38,9 @@ namespace Elysian.Application.Features.Booking.Models
     {
         /// <summary>On the calendar as tentative: the photographer hasn't confirmed it</summary>
         public const string Pending = "Pending";
+
+        /// <summary>Held while the client pays the deposit; let go by itself if they don't</summary>
+        public const string AwaitingPayment = "AwaitingPayment";
 
         /// <summary>On the calendar and confirmed there</summary>
         public const string Confirmed = "Confirmed";

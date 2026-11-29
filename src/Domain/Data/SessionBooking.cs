@@ -70,15 +70,45 @@ namespace Elysian.Domain.Data
         /// </summary>
         public string CalendarEventId { get; set; }
 
+        /// <summary>
+        /// The deposit asked for when it was booked, in cents. Null for a booking made without one.
+        /// </summary>
+        public int? DepositCents { get; set; }
+
+        /// <summary>
+        /// When an unpaid hold is let go. Null for a booking that was never a hold.
+        /// </summary>
+        public DateTimeOffset? HoldEndsAt { get; set; }
+
+        /// <summary>
+        /// SHA-256, in hex, of the token in the address the client is sent back to after paying. The token
+        /// itself is never stored: whoever holds it can see this booking and nothing else.
+        /// </summary>
+        public string? LinkTokenHash { get; set; }
+
+        /// <summary>
+        /// When the calendar event was last made to match <see cref="Status"/>. Null on a confirmed or expired
+        /// booking means the calendar still has to be updated, and the sweep tries again.
+        /// </summary>
+        public DateTimeOffset? CalendarSyncedAt { get; set; }
+
         public class Configuration : AuditableEntityConfiguration<SessionBooking>
         {
             public override void Configure(EntityTypeBuilder<SessionBooking> builder)
             {
                 base.Configure(builder);
+                ConfigureColumns(builder);
 
                 builder.IsMultiTenant();
+            }
 
+            /// <summary>
+            /// Shared with PlatformContext, which maps the same table without the tenant filter
+            /// </summary>
+            public static void ConfigureColumns(EntityTypeBuilder<SessionBooking> builder)
+            {
                 builder.HasKey(k => k.SessionBookingId);
+                builder.Property(e => e.TenantId).IsRequired().HasMaxLength(64);
                 builder.Property(e => e.SessionBookingId).ValueGeneratedNever();
 
                 builder.Property(e => e.SessionSlug).IsRequired().HasMaxLength(200);
@@ -89,7 +119,11 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.Message).HasMaxLength(5000);
                 builder.Property(e => e.ReferralSource).HasMaxLength(200);
                 builder.Property(e => e.ClientTimeZone).HasMaxLength(64);
-                builder.Property(e => e.Status).IsRequired().HasMaxLength(32);
+                // Two things can settle a payment at the same moment (Stripe's event and the client's own
+                // page). The status is checked on every update, so only one of them makes the change and
+                // sends the emails; the other finds it already made.
+                builder.Property(e => e.Status).IsRequired().HasMaxLength(32).IsConcurrencyToken();
+                builder.Property(e => e.LinkTokenHash).HasMaxLength(64);
                 builder.Property(e => e.CalendarEventId).IsRequired().HasMaxLength(128);
 
                 builder.HasIndex(["CalendarEventId", "TenantId"])
@@ -98,6 +132,15 @@ namespace Elysian.Domain.Data
 
                 // The admin list reads a tenant's bookings by when they start
                 builder.HasIndex(["TenantId", "Start"]).HasDatabaseName("IX_SessionBooking_Start");
+
+                builder.HasIndex(["LinkTokenHash", "TenantId"])
+                    .HasDatabaseName("IX_SessionBooking_LinkToken")
+                    .HasFilter("[LinkTokenHash] IS NOT NULL");
+
+                // The sweep looks across tenants for holds past their end
+                builder.HasIndex([nameof(Status), nameof(HoldEndsAt)])
+                    .HasDatabaseName("IX_SessionBooking_Hold")
+                    .HasFilter("[HoldEndsAt] IS NOT NULL");
 
                 builder.ToTable("SessionBooking");
             }

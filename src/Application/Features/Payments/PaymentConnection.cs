@@ -1,4 +1,5 @@
 using Elysian.Application.Exceptions;
+using Elysian.Application.Features.Booking;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
 using Elysian.Domain.Security;
@@ -8,7 +9,9 @@ using Finbuckle.MultiTenant.Abstractions;
 using FluentValidation.Results;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
+using Newtonsoft.Json.Linq;
 using Microsoft.Extensions.Options;
 
 namespace Elysian.Application.Features.Payments
@@ -254,6 +257,7 @@ namespace Elysian.Application.Features.Payments
     public record DisconnectPaymentsCommand : IRequest<PaymentConnectionModel>;
 
     public class DisconnectPaymentsCommandHandler(ElysianContext context, PaymentConnections connections, TimeProvider timeProvider,
+        IMemoryCache cache, IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor,
         ILogger<DisconnectPaymentsCommandHandler> logger) : IRequestHandler<DisconnectPaymentsCommand, PaymentConnectionModel>
     {
         public async Task<PaymentConnectionModel> Handle(DisconnectPaymentsCommand request, CancellationToken cancellationToken)
@@ -266,6 +270,11 @@ namespace Elysian.Application.Features.Payments
                 account.DisconnectedAt = timeProvider.GetUtcNow();
                 await context.SaveChangesAsync(cancellationToken);
                 logger.LogInformation("{Tenant} stopped using its payment account", connections.Tenant.Identifier);
+
+                // Connecting again later must not quietly start charging clients: deposits are switched on again by hand
+                await BookingSettingsWriter.WriteAsync(context, cache, multiTenantContextAccessor,
+                    new Dictionary<string, JToken> { [nameof(BookingSettings.DepositMode)] = BookingDepositModes.Off },
+                    "This site's booking settings can't be read, so deposits couldn't be switched off.", cancellationToken);
             }
 
             return connections.Model(account);
