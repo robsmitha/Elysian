@@ -34,6 +34,11 @@ namespace Elysian.Tests.Payments
         /// <summary>The checkouts that were asked to be closed</summary>
         public List<string> Expired { get; } = [];
 
+        /// <summary>What Stripe says was given back, by payment id</summary>
+        public Dictionary<string, int> Refunds { get; } = [];
+
+        public bool FailRefundReads { get; set; }
+
         /// <summary>What <see cref="ReadEvent"/> answers for a signature of "good"</summary>
         public PaymentEvent? Event { get; set; }
 
@@ -54,13 +59,26 @@ namespace Elysian.Tests.Payments
         public Task<PaymentAccountStatus?> GetAccountAsync(string accountId, CancellationToken cancellationToken = default) =>
             FailReads ? throw new PaymentGatewayException("secret detail from Stripe") : Task.FromResult(Status);
 
-        public Task<CheckoutPage> CreateCheckoutAsync(NewCheckout checkout, CancellationToken cancellationToken = default)
+        /// <summary>Runs while Stripe is making a checkout: something else happening in that moment</summary>
+        public Func<Task>? BeforeCreate { get; set; }
+
+        public async Task<CheckoutPage> CreateCheckoutAsync(NewCheckout checkout, CancellationToken cancellationToken = default)
         {
             if (FailCheckouts) throw new PaymentGatewayException("secret detail from Stripe");
+            if (BeforeCreate != null) await BeforeCreate();
+
+            // As at Stripe: asking again for the same booking and attempt returns the page already made
+            var key = Elysian.Infrastructure.Services.StripePaymentGateway.IdempotencyKey(checkout);
+            if (byKey.TryGetValue(key, out var made))
+            {
+                return new CheckoutPage(made, Url(made));
+            }
+
             Checkouts.Add(checkout);
             var id = $"cs_test_{Checkouts.Count}";
+            byKey[key] = id;
             CheckoutStates[id] = CheckoutStatus.Open;
-            return Task.FromResult(new CheckoutPage(id, Url(id)));
+            return new CheckoutPage(id, Url(id));
         }
 
         /// <summary>Runs while Stripe is being asked about a checkout: something else happening in that moment</summary>
@@ -88,6 +106,13 @@ namespace Elysian.Tests.Payments
             }
             return Task.FromResult(State(checkoutId));
         }
+
+        private readonly Dictionary<string, string> byKey = [];
+
+        public Task<int> GetRefundedCentsAsync(string accountId, string paymentId, CancellationToken cancellationToken = default) =>
+            FailRefundReads
+                ? throw new PaymentGatewayException("secret detail from Stripe")
+                : Task.FromResult(Refunds.GetValueOrDefault(paymentId));
 
         public PaymentEvent? ReadEvent(string payload, string? signature) => signature == "good" ? Event : null;
 

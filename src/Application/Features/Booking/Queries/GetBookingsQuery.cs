@@ -31,7 +31,7 @@ namespace Elysian.Application.Features.Booking.Queries
     }
 
     public class GetBookingsQueryHandler(ElysianContext context, IGoogleCalendarService calendarService, TimeProvider timeProvider,
-        ILogger<GetBookingsQueryHandler> logger) : IRequestHandler<GetBookingsQuery, BookingListModel>
+        Payments.Deposits deposits, ILogger<GetBookingsQueryHandler> logger) : IRequestHandler<GetBookingsQuery, BookingListModel>
     {
         /// <summary>How far ahead a session can be booked at the most, and a little more</summary>
         public const int UpcomingDays = 400;
@@ -71,9 +71,21 @@ namespace Elysian.Application.Features.Booking.Queries
                 .ToListAsync(cancellationToken);
 
             var recordsByEvent = records.ToDictionary(b => b.CalendarEventId, StringComparer.Ordinal);
-            // A hold that was never paid for is not a booking. Its event is removed; until it is, neither is listed.
-            var letGo = records.Where(b => b.Status == SessionBookingStatuses.Expired).Select(b => b.CalendarEventId).ToHashSet(StringComparer.Ordinal);
+            // A hold that was never paid for is not a booking, and neither is a request that was declined.
+            // Its event is removed; until it is, neither is listed.
+            var letGo = records.Where(b => Gone(b.Status)).Select(b => b.CalendarEventId).ToHashSet(StringComparer.Ordinal);
             var bookings = new List<BookingListItemModel>();
+
+            // What the photographer can do about a booking that hasn't happened yet. Deposits off: nothing,
+            // and the page is as it always was.
+            var offered = past ? new Offered(false, false) : await OfferedAsync(cancellationToken);
+            var recordIds = records.Select(r => r.SessionBookingId).ToList();
+            var refunds = (await context.BookingPayments.AsNoTracking()
+                    .Where(p => recordIds.Contains(p.SessionBookingId) && p.RefundedCents != null)
+                    .Select(p => new { p.SessionBookingId, p.RefundedCents })
+                    .ToListAsync(cancellationToken))
+                .GroupBy(p => p.SessionBookingId)
+                .ToDictionary(g => g.Key, g => g.Sum(p => p.RefundedCents ?? 0));
 
             foreach (var calendarEvent in events ?? [])
             {
@@ -85,7 +97,7 @@ namespace Elysian.Application.Features.Booking.Queries
                 var state = calendarEvent.Tentative ? BookingListStates.Pending : BookingListStates.Confirmed;
                 if (recordsByEvent.Remove(calendarEvent.Id, out var record))
                 {
-                    bookings.Add(Item(record, calendarEvent.Start, calendarEvent.End, StateOf(record, state)));
+                    bookings.Add(Item(record, calendarEvent.Start, calendarEvent.End, state, offered, refunds));
                 }
                 else
                 {
@@ -96,10 +108,10 @@ namespace Elysian.Application.Features.Booking.Queries
 
             // Records with no event in the range: their state is unknown without the calendar, and with it
             // they are no longer at this time
-            foreach (var record in recordsByEvent.Values.Where(r => r.Status != SessionBookingStatuses.Expired))
+            foreach (var record in recordsByEvent.Values.Where(r => !Gone(r.Status)))
             {
                 bookings.Add(Item(record, record.Start, record.End,
-                    StateOf(record, events == null ? BookingListStates.Unknown : BookingListStates.NotOnCalendar)));
+                    events == null ? BookingListStates.Unknown : BookingListStates.NotOnCalendar, offered, refunds));
             }
 
             // An event is found by overlap, so one under way, or one that ended a moment ago, can come back
@@ -110,13 +122,51 @@ namespace Elysian.Application.Features.Booking.Queries
             return new BookingListModel(events != null, [.. listed.Take(MaxBookings)]);
         }
 
-        private static BookingListItemModel Item(SessionBooking record, DateTimeOffset start, DateTimeOffset end, string state) =>
-            new(record.SessionBookingId.ToString(), $"{record.SessionName} – {record.ClientName}", start, end, state,
+        /// <param name="Approve">A link to pay can be sent right now: deposits are on and the account can take them</param>
+        /// <param name="End">The owner has deposits switched on, so requests are theirs to decline or mark as paid</param>
+        private sealed record Offered(bool Approve, bool End);
+
+        private async Task<Offered> OfferedAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                return new Offered(await deposits.ActiveAsync(cancellationToken) != null,
+                    deposits.Mode != Infrastructure.Settings.BookingDepositModes.Off);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogWarning(ex, "Whether bookings can be approved couldn't be worked out");
+                return new Offered(false, false);
+            }
+        }
+
+        private static bool Gone(string status) => status is SessionBookingStatuses.Expired or SessionBookingStatuses.Declined;
+
+        /// <param name="fromCalendar">The state the calendar gives it, before what the record knows is applied</param>
+        private static BookingListItemModel Item(SessionBooking record, DateTimeOffset start, DateTimeOffset end, string fromCalendar,
+            Offered offered, Dictionary<Guid, int> refunds)
+        {
+            var paidOnline = record.Status == SessionBookingStatuses.Confirmed && record.DepositCents != null && record.PaidOutsideAt == null;
+            var approved = record.Status == SessionBookingStatuses.AwaitingDeposit;
+            // A request the photographer already confirmed by hand in their calendar is done with
+            var open = record.Status == SessionBookingStatuses.Requested
+                && fromCalendar is BookingListStates.Pending or BookingListStates.Unknown;
+
+            return new(record.SessionBookingId.ToString(), $"{record.SessionName} – {record.ClientName}", start, end, StateOf(record, fromCalendar),
                 new BookingDetailsModel(record.SessionName, record.PriceCents, record.IsPriceFrom, record.ClientName, record.ClientEmail,
                     record.ClientPhone, record.Message, record.ReferralSource, record.ClientTimeZone, record.CreatedAt,
-                    // A deposit is on a booking that was held for one, and stays on it once paid
-                    record.Status is SessionBookingStatuses.PendingPayment or SessionBookingStatuses.Confirmed ? record.DepositCents : null,
-                    record.Status == SessionBookingStatuses.Confirmed && record.DepositCents != null));
+                    // A deposit is on a booking that was held or approved for one, and stays on it once paid
+                    record.Status is SessionBookingStatuses.PendingPayment or SessionBookingStatuses.Confirmed or SessionBookingStatuses.AwaitingDeposit
+                        ? record.DepositCents
+                        : null,
+                    paidOnline,
+                    record.Status == SessionBookingStatuses.Confirmed && record.PaidOutsideAt != null,
+                    refunds.TryGetValue(record.SessionBookingId, out var refunded) && refunded > 0 ? refunded : null,
+                    approved ? record.ApprovedAt : null),
+                CanApprove: offered.Approve && (open || approved),
+                CanDecline: approved || (offered.End && open),
+                CanMarkPaid: approved || (offered.End && open));
+        }
 
         /// <summary>
         /// What the record knows that the calendar can't say: a time still held for payment isn't a request
@@ -125,6 +175,7 @@ namespace Elysian.Application.Features.Booking.Queries
         private static string StateOf(SessionBooking record, string fromCalendar) => record.Status switch
         {
             SessionBookingStatuses.PendingPayment => BookingListStates.AwaitingPayment,
+            SessionBookingStatuses.AwaitingDeposit => BookingListStates.AwaitingDeposit,
             SessionBookingStatuses.Confirmed when fromCalendar == BookingListStates.Pending => BookingListStates.Confirmed,
             _ => fromCalendar,
         };

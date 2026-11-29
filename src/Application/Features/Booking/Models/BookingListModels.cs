@@ -15,8 +15,14 @@ namespace Elysian.Application.Features.Booking.Models
     /// <param name="Start">Where it is on the calendar now; as booked when it isn't there</param>
     /// <param name="State">One of <see cref="BookingListStates"/></param>
     /// <param name="Details">Null for a booking made before records were kept: only its calendar event is known</param>
+    /// <param name="CanApprove">
+    /// The photographer can approve it, which emails the client a link to pay the deposit. On a booking
+    /// already approved, it sends a new link.
+    /// </param>
+    /// <param name="CanDecline">The photographer can turn it down, which lets the time go and tells the client</param>
+    /// <param name="CanMarkPaid">The photographer can say the deposit reached them some other way, which confirms it</param>
     public record BookingListItemModel(string Id, string Title, DateTimeOffset Start, DateTimeOffset End, string State,
-        BookingDetailsModel? Details);
+        BookingDetailsModel? Details, bool CanApprove = false, bool CanDecline = false, bool CanMarkPaid = false);
 
     /// <summary>
     /// What the client sent when they booked. Contact details: for the admin app only.
@@ -26,9 +32,13 @@ namespace Elysian.Application.Features.Booking.Models
     /// <param name="RequestedAt">When the client booked</param>
     /// <param name="DepositCents">The deposit asked for online; null when none was</param>
     /// <param name="DepositPaid">It was paid online</param>
+    /// <param name="DepositPaidOutside">The photographer said it reached them some other way</param>
+    /// <param name="RefundedCents">How much of a deposit paid online the photographer has since given back; null when none</param>
+    /// <param name="ApprovedAt">When the photographer approved it and the client was sent a link to pay</param>
     public record BookingDetailsModel(string SessionName, int? PriceCents, bool IsPriceFrom, string ClientName, string ClientEmail,
         string? ClientPhone, string? Message, string? ReferralSource, string? ClientTimeZone, DateTimeOffset RequestedAt,
-        int? DepositCents = null, bool DepositPaid = false)
+        int? DepositCents = null, bool DepositPaid = false, bool DepositPaidOutside = false, int? RefundedCents = null,
+        DateTimeOffset? ApprovedAt = null)
     {
         // Keeps client details out of logging
         public override string ToString() => $"{nameof(BookingDetailsModel)} {{ SessionName = {SessionName} }}";
@@ -41,6 +51,9 @@ namespace Elysian.Application.Features.Booking.Models
 
         /// <summary>Held while the client pays the deposit; let go by itself if they don't</summary>
         public const string AwaitingPayment = "AwaitingPayment";
+
+        /// <summary>Approved by the photographer; the client has a link and hasn't paid the deposit yet. The time stays held.</summary>
+        public const string AwaitingDeposit = "AwaitingDeposit";
 
         /// <summary>On the calendar and confirmed there</summary>
         public const string Confirmed = "Confirmed";

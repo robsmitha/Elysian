@@ -28,6 +28,9 @@ namespace Elysian.Application.Features.Booking.Commands
     /// pay (<see cref="BookingStatus.PaymentRequired"/>); nobody is emailed until the deposit is paid. If the
     /// deposit can't be taken for any reason of the site's or Stripe's, the booking goes through as a request,
     /// as it always has: a client is never turned away because of the photographer's payment set-up.
+    ///
+    /// On a site where the photographer approves first, the booking is a request exactly as before; only the
+    /// words change, to say that a link to pay the deposit follows the approval.
     /// Anonymous by design: protected by a honeypot (<see cref="Website"/>) and human verification (<see cref="TurnstileToken"/>).
     /// Hosts should also rate limit the endpoint per client.
     /// </summary>
@@ -133,8 +136,8 @@ namespace Elysian.Application.Features.Booking.Commands
         public const string PendingPrefix = BookingEvents.PendingPrefix;
 
         /// <summary>The address a client comes back to after paying, and after going back without paying</summary>
-        public const string PaidParameter = "paid";
-        public const string CancelledParameter = "cancelled";
+        public const string PaidParameter = BookingLinks.PaidParameter;
+        public const string CancelledParameter = BookingLinks.CancelledParameter;
 
         /// <summary>
         /// What is being booked, once the request has been checked
@@ -183,7 +186,7 @@ namespace Elysian.Application.Features.Booking.Commands
             // Whether a deposit is paid to book. Null on every site that doesn't take one: nothing below
             // this line then differs from a plain request.
             var plan = await PlanDepositAsync(row, cancellationToken);
-            var returnTo = plan == null ? null : ReturnAddress(request.SiteHost, row.Product.SerialNumber);
+            var returnTo = plan == null ? null : BookingLinks.SessionPage(request.SiteHost, mailer.Settings.SessionPagePath, row.Product.SerialNumber);
             var depositNotTaken = false;
             if (plan != null && returnTo == null)
             {
@@ -191,6 +194,9 @@ namespace Elysian.Application.Features.Booking.Commands
                 plan = null;
                 depositNotTaken = true;
             }
+
+            // On a site where the photographer approves first: the deposit the client will be asked for then
+            var approvalCents = plan == null && !depositNotTaken ? await ApprovalDepositAsync(row, cancellationToken) : null;
 
             if (plan != null)
             {
@@ -232,6 +238,7 @@ namespace Elysian.Application.Features.Booking.Commands
 
                 var status = checkout != null
                     ? BookingEvents.HoldStatus(plan!.AmountCents, hold!.HoldEndsAt!.Value, rules.TimeZone)
+                    : approvalCents is int approval ? BookingEvents.ApprovalStatus(approval)
                     : BookingEvents.RequestedStatus;
                 var created = await calendarService.CreateEventAsync(new NewCalendarEvent(
                     eventId,
@@ -284,7 +291,7 @@ namespace Elysian.Application.Features.Booking.Commands
             }
 
             logger.LogInformation("Booked {Slug} at {Start:O} (tentative)", row.Product.SerialNumber, start);
-            await SendEmailsAsync(asked, depositNotTaken, cancellationToken);
+            await SendEmailsAsync(asked, depositNotTaken, approvalCents, cancellationToken);
 
             return Booked(row, start, asked.Name, asked.Email);
         }
@@ -298,7 +305,7 @@ namespace Elysian.Application.Features.Booking.Commands
         {
             try
             {
-                return await deposits.PlanAsync(row.Product.Price, row.Product.IsPriceFrom(), cancellationToken);
+                return await deposits.PlanAsync(row.Product.Price, row.Product.IsPriceFrom(), row.Session.DepositCents, cancellationToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
@@ -308,27 +315,24 @@ namespace Elysian.Application.Features.Booking.Commands
         }
 
         /// <summary>
-        /// "https://www.example.com/booking/family-session", or null when the host isn't a plain host name
+        /// The deposit a client is sent a link for once the photographer approves; null on a site that
+        /// doesn't work that way, or can't take it right now. Only changes what the emails and the calendar
+        /// event say, so anything that goes wrong reading it is "none".
         /// </summary>
-        private string? ReturnAddress(string? siteHost, string slug)
+        private async Task<int?> ApprovalDepositAsync(BookingSessions.SessionRow row, CancellationToken cancellationToken)
         {
-            var host = siteHost?.Trim().ToLowerInvariant();
-            if (string.IsNullOrEmpty(host) || !Host().IsMatch(host))
+            try
             {
+                return deposits.Mode == Infrastructure.Settings.BookingDepositModes.AfterApproval
+                    ? (await deposits.PlanForApprovalAsync(row.Product.Price, row.Product.IsPriceFrom(), row.Session.DepositCents, cancellationToken))?.AmountCents
+                    : null;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogError(ex, "Whether a deposit follows approval couldn't be worked out for {Slug}", row.Product.SerialNumber);
                 return null;
             }
-
-            var path = mailer.Settings.SessionPagePath?.Trim();
-            if (string.IsNullOrEmpty(path) || !path.StartsWith('/') || path.StartsWith("//", StringComparison.Ordinal) || path.Contains('?') || path.Contains('#'))
-            {
-                return null;
-            }
-
-            return $"https://{host}{path.Replace("{slug}", Uri.EscapeDataString(slug), StringComparison.Ordinal)}";
         }
-
-        [GeneratedRegex(@"^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")]
-        private static partial Regex Host();
 
         private async Task<SessionBooking?> FindLiveHoldAsync(Asked asked, CancellationToken cancellationToken)
         {
@@ -653,7 +657,8 @@ namespace Elysian.Application.Features.Booking.Commands
         private static string Hashed(string key) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))).ToLowerInvariant();
 
         /// <param name="depositNotTaken">A deposit should have been taken online and couldn't be: the photographer is told</param>
-        private Task SendEmailsAsync(Asked asked, bool depositNotTaken, CancellationToken cancellationToken)
+        /// <param name="approvalCents">The deposit the client is sent a link for once the photographer approves</param>
+        private Task SendEmailsAsync(Asked asked, bool depositNotTaken, int? approvalCents, CancellationToken cancellationToken)
         {
             var row = asked.Row;
             var booking = mailer.Settings;
@@ -662,9 +667,9 @@ namespace Elysian.Application.Features.Booking.Commands
                 row.Session.Location, asked.Start, asked.Name, asked.Email, asked.Phone, asked.Message, asked.Referral);
 
             return mailer.SendAsync(row.Product.SerialNumber, asked.Start,
-                () => BookingEmails.ToClient(details, asked.ClientTimeZone ?? ownerTimeZone, booking),
+                () => BookingEmails.ToClient(details, asked.ClientTimeZone ?? ownerTimeZone, booking, approvalCents),
                 owner => BookingEmails.ToOwner(details, ownerTimeZone, asked.ClientTimeZone?.Id, owner, booking,
-                    depositNotTaken ? BookingEmails.DepositNotTaken : null),
+                    depositNotTaken ? BookingEmails.DepositNotTaken : null, approvalCents),
                 cancellationToken);
         }
     }

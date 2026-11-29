@@ -50,7 +50,7 @@ namespace Elysian.Application.Features.Merchants.Queries
             var session = await context.ProductSessions.AsNoTracking()
                 .Where(s => s.ProductId == product.ProductId)
                 .Select(s => new SaveProductSession(s.DurationMinutes, s.Location, s.Collection, s.Features, s.PortfolioCategory,
-                    s.CoverPhotoId, s.SortOrder, s.IsBookable))
+                    s.CoverPhotoId, s.SortOrder, s.IsBookable, s.DepositCents))
                 .SingleOrDefaultAsync(cancellationToken);
 
             return new GetProductQueryResponse(product, images) { Session = session };

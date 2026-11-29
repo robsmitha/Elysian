@@ -13,8 +13,9 @@ namespace Elysian.Application.Features.Platform.Commands
     /// event names, in our own table.
     ///
     /// The event itself isn't acted on. It only says that something happened on that tenant's account, and
-    /// the tenant's payments are then settled by asking Stripe where each one stands. So an event delivered
-    /// twice, late or out of order changes nothing, and none needs to be remembered.
+    /// a job is queued for the tenant that asks Stripe where things stand (its deposits, its refunds, or the
+    /// account itself). So an event delivered twice, late or out of order changes nothing, and none needs to
+    /// be remembered.
     /// </summary>
     /// <param name="Payload">The request body exactly as it arrived</param>
     /// <param name="Signature">The Stripe-Signature header</param>
@@ -27,13 +28,21 @@ namespace Elysian.Application.Features.Platform.Commands
     public class HandlePaymentEventCommandHandler(IPaymentGateway gateway, PlatformContext platform, ITenantJobQueue queue,
         ILogger<HandlePaymentEventCommandHandler> logger) : IRequestHandler<HandlePaymentEventCommand, WebhookResult>
     {
-        /// <summary>The events that mean a deposit may have changed</summary>
-        public static readonly IReadOnlySet<string> Handled = new HashSet<string>(StringComparer.Ordinal)
+        /// <summary>
+        /// The events that are followed, and the job each one queues for its site. An event only says that
+        /// something of its kind happened: the job asks Stripe what.
+        /// </summary>
+        public static readonly IReadOnlyDictionary<string, string> Handled = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            "checkout.session.completed",
-            "checkout.session.expired",
-            "checkout.session.async_payment_succeeded",
-            "checkout.session.async_payment_failed",
+            // A deposit may have been paid, or its page closed
+            ["checkout.session.completed"] = TenantJobCatalog.PaymentSettle,
+            ["checkout.session.expired"] = TenantJobCatalog.PaymentSettle,
+            ["checkout.session.async_payment_succeeded"] = TenantJobCatalog.PaymentSettle,
+            ["checkout.session.async_payment_failed"] = TenantJobCatalog.PaymentSettle,
+            // The photographer gave a deposit back, in their Stripe dashboard
+            ["charge.refunded"] = TenantJobCatalog.PaymentRefundCheck,
+            // The account's owner cut it loose from the platform
+            ["account.application.deauthorized"] = TenantJobCatalog.PaymentAccountCheck,
         };
 
         public async Task<WebhookResult> Handle(HandlePaymentEventCommand request, CancellationToken cancellationToken)
@@ -47,7 +56,7 @@ namespace Elysian.Application.Features.Platform.Commands
 
             // A sandbox event reaching a live deployment (or the other way round), one about the platform's
             // own account, or one of a kind nothing here follows: received, and nothing to do
-            if (paymentEvent.IsLive != gateway.IsLive || paymentEvent.AccountId == null || !Handled.Contains(paymentEvent.Type))
+            if (paymentEvent.IsLive != gateway.IsLive || paymentEvent.AccountId == null || !Handled.TryGetValue(paymentEvent.Type, out var job))
             {
                 return WebhookResult.Accepted;
             }
@@ -67,15 +76,15 @@ namespace Elysian.Application.Features.Platform.Commands
             }
 
             // A failure here is thrown, so Stripe is told and sends the event again
-            await queue.EnqueueAsync(new TenantJobMessage(identifier, TenantJobCatalog.PaymentSettle), cancellationToken);
-            logger.LogInformation("Stripe event {Event} ({Type}): queued {Tenant}'s payments to be settled", paymentEvent.Id, paymentEvent.Type, identifier);
+            await queue.EnqueueAsync(new TenantJobMessage(identifier, job), cancellationToken);
+            logger.LogInformation("Stripe event {Event} ({Type}): queued {Job} for {Tenant}", paymentEvent.Id, paymentEvent.Type, job, identifier);
             return WebhookResult.Accepted;
         }
     }
 
     /// <summary>
-    /// The sweep, run every few minutes outside any tenant: finds the sites with a hold past its end (in case
-    /// Stripe's event never came) or a calendar event still waiting to be changed, and queues each one's
+    /// The sweep, run every few minutes outside any tenant: finds the sites with a hold, or a page an approved
+    /// client was paying on, past its end (in case Stripe's event never came) or a calendar event still waiting to be changed, and queues each one's
     /// payments to be settled. A site with nothing waiting is never queued.
     /// </summary>
     public record EnqueueDuePaymentSettlesCommand : IRequest<EnqueueTenantJobsResult>;
@@ -88,11 +97,11 @@ namespace Elysian.Application.Features.Platform.Commands
             var now = timeProvider.GetUtcNow();
             var since = now.AddDays(-Payments.SettleBookingPaymentsCommandHandler.CalendarRetryDays);
 
+            var follows = Payments.SettleBookingPaymentsCommandHandler.CalendarFollows;
             var tenantIds = await platform.SessionBookings.AsNoTracking()
-                .Where(b => b.HoldEndsAt != null
-                    && ((b.Status == SessionBookingStatuses.PendingPayment && b.HoldEndsAt <= now)
-                        || ((b.Status == SessionBookingStatuses.Confirmed || b.Status == SessionBookingStatuses.Expired)
-                            && b.CalendarSyncedAt == null && b.ModifiedAt >= since)))
+                .Where(b => (b.HoldEndsAt != null && b.HoldEndsAt <= now
+                        && (b.Status == SessionBookingStatuses.PendingPayment || b.Status == SessionBookingStatuses.AwaitingDeposit))
+                    || (follows.Contains(b.Status) && b.CalendarSyncedAt == null && b.ModifiedAt >= since))
                 .Select(b => b.TenantId)
                 .Distinct()
                 .ToListAsync(cancellationToken);

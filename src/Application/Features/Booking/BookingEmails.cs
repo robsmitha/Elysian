@@ -23,11 +23,17 @@ namespace Elysian.Application.Features.Booking
 
         public static string? FromAddress(BookingSettings booking) => NullIfEmpty(booking.FromEmailAddress);
 
-        public static OutgoingEmail ToClient(Details details, TimeZoneInfo clientTimeZone, BookingSettings booking)
+        /// <param name="depositOnApprovalCents">
+        /// Set on a site where the photographer approves first: the deposit the client will be sent a link to pay
+        /// </param>
+        public static OutgoingEmail ToClient(Details details, TimeZoneInfo clientTimeZone, BookingSettings booking, int? depositOnApprovalCents = null)
         {
             var when = FormatWhen(details.Start, clientTimeZone);
             var contact = NullIfEmpty(booking.ContactEmailAddress);
             var contactLine = contact == null ? "just reply to this email" : $"email me at {contact}";
+            var next = depositOnApprovalCents is int deposit
+                ? $"your time is being held for you while I look over your request. Once I've approved it, I'll email you a link to pay your {FormatCents(deposit)} deposit, which confirms your session."
+                : "your time is being held for you. I'll be in touch within a day or two to collect your deposit, which confirms your session.";
 
             var text = $"""
                 Hi {details.Name},
@@ -38,7 +44,7 @@ namespace Elysian.Application.Features.Booking
                 Date: {when}
                 Price: {FormatPrice(details.Price, details.IsPriceFrom)}
                 {(details.Location == null ? "" : $"Location: {details.Location}\n")}
-                What happens next: your time is being held for you. I'll be in touch within a day or two to collect your deposit, which confirms your session. If anything changes in the meantime, {contactLine}.
+                What happens next: {next} If anything changes in the meantime, {contactLine}.
 
                 I can't wait to work with you!
                 """;
@@ -47,8 +53,7 @@ namespace Elysian.Application.Features.Booking
                 <h2 style="font-family: Georgia, serif; font-weight: normal;">Thank you for booking, {Encode(details.Name)}!</h2>
                 <p style="font-family: Arial, sans-serif; font-size: 14px;">Here's what you requested:</p>
                 {DetailsTable(details, when)}
-                <p style="font-family: Arial, sans-serif; font-size: 14px;"><strong>What happens next:</strong> your time is being held for you.
-                I'll be in touch within a day or two to collect your deposit, which confirms your session.
+                <p style="font-family: Arial, sans-serif; font-size: 14px;"><strong>What happens next:</strong> {Encode(next)}
                 If anything changes in the meantime, {Encode(contactLine)}.</p>
                 <p style="font-family: Arial, sans-serif; font-size: 14px;">I can't wait to work with you!</p>
                 """;
@@ -58,17 +63,26 @@ namespace Elysian.Application.Features.Booking
         }
 
         /// <param name="note">Something the photographer should know about this booking, shown first</param>
+        /// <param name="approvalDepositCents">
+        /// Set on a site where the photographer approves first: the deposit the client is asked for once they do
+        /// </param>
         public static OutgoingEmail ToOwner(Details details, TimeZoneInfo ownerTimeZone, string? clientTimeZone, string to, BookingSettings booking,
-            string? note = null)
+            string? note = null, int? approvalDepositCents = null)
         {
+            var heading = approvalDepositCents == null
+                ? "New booking request (tentative on your calendar until the deposit is paid)"
+                : "New booking request (waiting for your approval)";
+            var todo = approvalDepositCents is int deposit
+                ? $"Approve or decline it in the admin app, under Bookings. Approving emails the client a link to pay the {FormatCents(deposit)} deposit, and paying it confirms the session."
+                : "Once the deposit is paid, change the event to confirmed and remove \"PENDING\" from its title.";
             var when = FormatWhen(details.Start, ownerTimeZone);
             var phone = string.IsNullOrWhiteSpace(details.Phone) ? "Not provided" : details.Phone;
             var message = string.IsNullOrWhiteSpace(details.Message) ? "No message provided." : details.Message;
             var referral = string.IsNullOrWhiteSpace(details.ReferralSource) ? "Not provided" : details.ReferralSource;
 
             var text = $"""
-                New booking request (tentative on your calendar until the deposit is paid)
-                {(note == null ? "" : $"\n{note}\n")}
+                {heading}
+                {(approvalDepositCents == null ? "" : $"\n{todo}\n")}{(note == null ? "" : $"\n{note}\n")}
                 Session: {details.Title} ({FormatDuration(details.DurationMinutes)})
                 Date: {when}
                 Price: {FormatPrice(details.Price, details.IsPriceFrom)}
@@ -83,8 +97,7 @@ namespace Elysian.Application.Features.Booking
 
             var html = $"""
                 <h2 style="font-family: Georgia, serif; font-weight: normal;">New booking request</h2>
-                <p style="font-family: Arial, sans-serif; font-size: 14px;">It's on your calendar as <strong>tentative</strong>. Once the deposit is paid,
-                change the event to confirmed and remove "PENDING" from its title.</p>
+                <p style="font-family: Arial, sans-serif; font-size: 14px;">It's on your calendar as <strong>tentative</strong>. {Encode(todo)}</p>
                 {(note == null ? "" : $"<p style=\"font-family: Arial, sans-serif; font-size: 14px;\"><strong>{Encode(note)}</strong></p>")}
                 {DetailsTable(details, when)}
                 <table cellpadding="6" style="font-family: Arial, sans-serif; font-size: 14px;">
@@ -196,6 +209,114 @@ namespace Elysian.Application.Features.Booking
 
             return new OutgoingEmail(to, $"New booking, deposit paid: {details.Title} with {details.Name}, {FormatDate(details.Start, ownerTimeZone)}",
                 html, text, ReplyTo: details.Email, From: FromAddress(booking));
+        }
+
+        /// <summary>
+        /// To the client, once the photographer has approved their request: where to pay the deposit
+        /// </summary>
+        /// <param name="payUrl">The session's page on the site, with the booking's token. Whoever has it can pay this deposit.</param>
+        public static OutgoingEmail ToClientApproved(Details details, int depositCents, string payUrl, TimeZoneInfo clientTimeZone, BookingSettings booking)
+        {
+            var when = FormatWhen(details.Start, clientTimeZone);
+            var deposit = FormatCents(depositCents);
+            var contact = NullIfEmpty(booking.ContactEmailAddress);
+            var contactLine = contact == null ? "just reply to this email" : $"email me at {contact}";
+
+            var text = $"""
+                Hi {details.Name},
+
+                Good news: your session is approved! To confirm it, please pay your {deposit} deposit here:
+
+                {payUrl}
+
+                Session: {details.Title} ({FormatDuration(details.DurationMinutes)})
+                Date: {when}
+                Price: {FormatPrice(details.Price, details.IsPriceFrom)}
+                Deposit due: {deposit}
+                {(details.Location == null ? "" : $"Location: {details.Location}\n")}
+                Your time is held for you in the meantime. The payment is taken by card on Stripe's secure page. If you have any questions, {contactLine}.
+
+                I can't wait to work with you!
+                """;
+
+            var html = $"""
+                <h2 style="font-family: Georgia, serif; font-weight: normal;">Your session is approved, {Encode(details.Name)}!</h2>
+                <p style="font-family: Arial, sans-serif; font-size: 14px;">To confirm it, please pay your <strong>{Encode(deposit)}</strong> deposit:</p>
+                <p style="font-family: Arial, sans-serif; font-size: 16px;"><a href="{Encode(payUrl)}"><strong>Pay your deposit</strong></a></p>
+                {DetailsTable(details, when)}
+                <p style="font-family: Arial, sans-serif; font-size: 14px;">Your time is held for you in the meantime.
+                The payment is taken by card on Stripe's secure page. If you have any questions, {Encode(contactLine)}.</p>
+                <p style="font-family: Arial, sans-serif; font-size: 14px;">I can't wait to work with you!</p>
+                """;
+
+            return new OutgoingEmail(details.Email, $"Your {details.Title} session is approved: pay your deposit to confirm",
+                html, text, ReplyTo: contact, From: FromAddress(booking));
+        }
+
+        /// <summary>
+        /// To the client, when the photographer turns their request down
+        /// </summary>
+        /// <param name="note">The photographer's own words to the client, if they wrote any</param>
+        public static OutgoingEmail ToClientDeclined(Details details, string? note, TimeZoneInfo clientTimeZone, BookingSettings booking)
+        {
+            var when = FormatWhen(details.Start, clientTimeZone);
+            var contact = NullIfEmpty(booking.ContactEmailAddress);
+            var contactLine = contact == null ? "just reply to this email" : $"email me at {contact}";
+            var words = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
+
+            var text = $"""
+                Hi {details.Name},
+
+                Thank you for asking about a {details.Title} session on {when}. I'm sorry, but I'm not able to take this booking, and the time is no longer being held for you. Nothing was charged.
+                {(words == null ? "" : $"\n{words}\n")}
+                If you'd like to find another time, {contactLine}.
+                """;
+
+            var html = $"""
+                <h2 style="font-family: Georgia, serif; font-weight: normal;">About your session request</h2>
+                <p style="font-family: Arial, sans-serif; font-size: 14px;">Hi {Encode(details.Name)}, thank you for asking about a {Encode(details.Title)} session
+                on {Encode(when)}. I'm sorry, but I'm not able to take this booking, and the time is no longer being held for you. Nothing was charged.</p>
+                {(words == null ? "" : $"<p style=\"font-family: Arial, sans-serif; font-size: 14px; white-space: pre-wrap;\">{Encode(words)}</p>")}
+                <p style="font-family: Arial, sans-serif; font-size: 14px;">If you'd like to find another time, {Encode(contactLine)}.</p>
+                """;
+
+            return new OutgoingEmail(details.Email, $"About your {details.Title} session request for {FormatDate(details.Start, clientTimeZone)}",
+                html, text, ReplyTo: contact, From: FromAddress(booking));
+        }
+
+        /// <summary>
+        /// To the client, when the photographer says the deposit reached them some other way: the session is confirmed
+        /// </summary>
+        public static OutgoingEmail ToClientConfirmed(Details details, TimeZoneInfo clientTimeZone, BookingSettings booking)
+        {
+            var when = FormatWhen(details.Start, clientTimeZone);
+            var contact = NullIfEmpty(booking.ContactEmailAddress);
+            var contactLine = contact == null ? "just reply to this email" : $"email me at {contact}";
+
+            var text = $"""
+                Hi {details.Name},
+
+                Your session is confirmed, and your deposit has been received. Thank you!
+
+                Session: {details.Title} ({FormatDuration(details.DurationMinutes)})
+                Date: {when}
+                Price: {FormatPrice(details.Price, details.IsPriceFrom)}
+                {(details.Location == null ? "" : $"Location: {details.Location}\n")}
+                If anything changes before your session, {contactLine}.
+
+                I can't wait to work with you!
+                """;
+
+            var html = $"""
+                <h2 style="font-family: Georgia, serif; font-weight: normal;">You're booked, {Encode(details.Name)}!</h2>
+                <p style="font-family: Arial, sans-serif; font-size: 14px;">Your session is confirmed, and your deposit has been received. Thank you!</p>
+                {DetailsTable(details, when)}
+                <p style="font-family: Arial, sans-serif; font-size: 14px;">If anything changes before your session, {Encode(contactLine)}.</p>
+                <p style="font-family: Arial, sans-serif; font-size: 14px;">I can't wait to work with you!</p>
+                """;
+
+            return new OutgoingEmail(details.Email, $"Your {details.Title} session is confirmed: {FormatDate(details.Start, clientTimeZone)}",
+                html, text, ReplyTo: contact, From: FromAddress(booking));
         }
 
         /// <summary>

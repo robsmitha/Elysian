@@ -25,7 +25,7 @@ namespace Elysian.Tests.Payments
     /// <summary>
     /// A deposit paid to book, end to end against a fake Stripe and a fake calendar
     /// </summary>
-    public class DepositBookingTests : IDisposable
+    public partial class DepositBookingTests : IDisposable
     {
         private const string Slug = "family";
         private const string Site = "www.example.com";
@@ -948,7 +948,10 @@ namespace Elysian.Tests.Payments
         }
 
         private Task<BookingListModel> Bookings() =>
-            new GetBookingsQueryHandler(host.OtherContext(), calendar, clock, NullLogger<GetBookingsQueryHandler>.Instance)
+            Bookings(host.OtherContext());
+
+        private Task<BookingListModel> Bookings(ElysianContext context) =>
+            new GetBookingsQueryHandler(context, calendar, clock, Services(context).Deposits, NullLogger<GetBookingsQueryHandler>.Instance)
                 .Handle(new GetBookingsQuery(), default);
 
         private Task<BookingSessionModel> Session() =>

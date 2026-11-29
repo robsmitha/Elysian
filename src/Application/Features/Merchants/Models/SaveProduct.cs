@@ -19,5 +19,5 @@ namespace Elysian.Application.Features.Merchants.Models
     /// The product's serial number is the session's URL slug.
     /// </summary>
     public record SaveProductSession(int DurationMinutes, string? Location, string Collection, List<string>? Features,
-        string? PortfolioCategory, Guid? CoverPhotoId, int SortOrder, bool IsBookable);
+        string? PortfolioCategory, Guid? CoverPhotoId, int SortOrder, bool IsBookable, int? DepositCents = null);
 }

@@ -175,7 +175,7 @@ namespace Elysian.Infrastructure.Services
                 {
                     StripeAccount = checkout.AccountId,
                     // A request sent twice (a retry after a timeout) gets the first one's page, not a second
-                    IdempotencyKey = $"deposit-{checkout.BookingId:N}",
+                    IdempotencyKey = IdempotencyKey(checkout),
                 }, cancellationToken);
                 return new CheckoutPage(session.Id, session.Url);
             }
@@ -184,6 +184,13 @@ namespace Elysian.Infrastructure.Services
                 throw Failed("start a checkout", ex);
             }
         }
+
+        /// <summary>
+        /// One page per booking and attempt. The first attempt's key is the one every checkout had before
+        /// attempts were counted.
+        /// </summary>
+        public static string IdempotencyKey(NewCheckout checkout) =>
+            checkout.Attempt <= 0 ? $"deposit-{checkout.BookingId:N}" : $"deposit-{checkout.BookingId:N}-{checkout.Attempt}";
 
         /// <summary>What a deposit's checkout is made with, kept separate so tests can check it without calling Stripe</summary>
         public static Stripe.Checkout.SessionCreateOptions CheckoutOptions(NewCheckout checkout)
@@ -265,6 +272,24 @@ namespace Elysian.Infrastructure.Services
                 throw Failed("close a checkout", ex);
             }
         }
+
+        public async Task<int> GetRefundedCentsAsync(string accountId, string paymentId, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                var intent = await Client.V1.PaymentIntents.GetAsync(paymentId,
+                    new Stripe.PaymentIntentGetOptions { Expand = ["latest_charge"] },
+                    new Stripe.RequestOptions { StripeAccount = accountId }, cancellationToken);
+                return Refunded(intent.LatestCharge?.AmountRefunded);
+            }
+            catch (Stripe.StripeException ex)
+            {
+                throw Failed("read a payment", ex);
+            }
+        }
+
+        /// <param name="amountRefunded">A charge's refunded amount, in cents; null when the payment has no charge</param>
+        public static int Refunded(long? amountRefunded) => amountRefunded is > 0 and <= int.MaxValue ? (int)amountRefunded.Value : 0;
 
         /// <param name="status">"open", "complete" or "expired"</param>
         /// <param name="paymentStatus">"paid", "unpaid" or "no_payment_required"</param>

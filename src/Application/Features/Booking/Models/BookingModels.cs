@@ -8,7 +8,11 @@ namespace Elysian.Application.Features.Booking.Models
     /// <param name="Slug">URL segment, stored as the product's serial number</param>
     /// <param name="IsPriceFrom">Variable pricing: the price is a starting point, shown as "$400+"</param>
     /// <param name="CoverPhoto">Chosen cover, else null (the site falls back to the portfolio category's cover)</param>
-    /// <param name="DepositCents">The deposit paid online to book this session; null when none is taken online</param>
+    /// <param name="DepositCents">The deposit paid online for this session; null when none is taken online</param>
+    /// <param name="DepositMode">
+    /// When it is paid: "Required" (to book) or "AfterApproval" (by a link the client is emailed once the
+    /// photographer approves). Null with <paramref name="DepositCents"/>.
+    /// </param>
     public record BookingSessionModel(
         int ProductId,
         string Slug,
@@ -24,7 +28,8 @@ namespace Elysian.Application.Features.Booking.Models
         bool IsBookable,
         int SortOrder,
         PortfolioPhotoModel? CoverPhoto,
-        int? DepositCents = null);
+        int? DepositCents = null,
+        string? DepositMode = null);
 
     /// <summary>
     /// Bookable start times for one month. <see cref="Days"/> are the photographer's dates (with a day either side,

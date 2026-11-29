@@ -230,9 +230,17 @@ namespace Elysian.Tests.Booking
             calendar.Setup(c => c.GetTaggedEventsAsync(It.IsAny<DateTimeOffset>(), It.IsAny<DateTimeOffset>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync([.. events]);
 
-        private Task<BookingListModel> Ask(string? range = null) =>
-            new GetBookingsQueryHandler(host.OtherContext(), calendar.Object, new FixedClock(), NullLogger<GetBookingsQueryHandler>.Instance)
+        private Task<BookingListModel> Ask(string? range = null)
+        {
+            // A site that isn't offered payments: the list is as it was before deposits existed
+            var context = host.OtherContext();
+            var connections = new Elysian.Application.Features.Payments.PaymentConnections(context, Mock.Of<IPaymentGateway>(),
+                Microsoft.Extensions.Options.Options.Create(new Elysian.Infrastructure.Settings.StripeSettings()), host.TenantAccessor, new FixedClock());
+            var deposits = new Elysian.Application.Features.Payments.Deposits(connections,
+                new Elysian.Infrastructure.Services.FixedTenantSettings<Elysian.Infrastructure.Settings.BookingSettings>(new Elysian.Infrastructure.Settings.BookingSettings()));
+            return new GetBookingsQueryHandler(context, calendar.Object, new FixedClock(), deposits, NullLogger<GetBookingsQueryHandler>.Instance)
                 .Handle(new GetBookingsQuery(range), default);
+        }
 
         private sealed class FixedClock : TimeProvider
         {

@@ -55,6 +55,10 @@ namespace Elysian.Application.Features.Merchants.Commands
                         .MaximumLength(200);
                     RuleFor(v => v.SaveProductRequest.Session!.PortfolioCategory)
                         .MaximumLength(64);
+                    RuleFor(v => v.SaveProductRequest.Session!.DepositCents)
+                        .InclusiveBetween(Payments.DepositLimits.MinCents, Payments.DepositLimits.MaxCents)
+                            .WithMessage("A session's deposit must be between $1 and $5,000. Leave it empty to use the site's.")
+                        .When(v => v.SaveProductRequest.Session!.DepositCents != null);
                     RuleFor(v => v.SaveProductRequest.Session!.CoverPhotoId)
                         .MustAsync(BeExistingPhoto).WithMessage("The cover photo no longer exists. Choose another.");
                 });
@@ -191,6 +195,7 @@ namespace Elysian.Application.Features.Merchants.Commands
             session.CoverPhotoId = details.CoverPhotoId;
             session.SortOrder = details.SortOrder;
             session.IsBookable = details.IsBookable;
+            session.DepositCents = details.DepositCents;
         }
     }
 }

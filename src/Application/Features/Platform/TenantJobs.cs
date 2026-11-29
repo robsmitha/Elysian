@@ -41,6 +41,9 @@ namespace Elysian.Application.Features.Platform
         /// <summary>The daily look at each site's payment account</summary>
         public const string PaymentAccountCheck = "payment-account-check";
 
+        /// <summary>Asks Stripe which of a site's deposits were refunded: queued when Stripe says one was</summary>
+        public const string PaymentRefundCheck = "payment-refund-check";
+
         public static readonly IReadOnlyList<TenantJobDefinition> All =
         [
             new(InstagramSync, ModuleNames.Instagram, () => new SyncInstagramPostsCommand()),
@@ -52,6 +55,7 @@ namespace Elysian.Application.Features.Platform
             new(DeleteSite, null, () => new Commands.PurgeSiteCommand(), OnRequest: true),
             new(PaymentSettle, ModuleNames.Booking, () => new SettleBookingPaymentsCommand(), OnRequest: true),
             new(PaymentAccountCheck, ModuleNames.Booking, () => new CheckPaymentAccountCommand()),
+            new(PaymentRefundCheck, ModuleNames.Booking, () => new CheckBookingRefundsCommand(), OnRequest: true),
         ];
 
         public static TenantJobDefinition? Find(string? key) =>

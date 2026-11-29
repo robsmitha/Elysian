@@ -470,6 +470,7 @@ namespace Elysian.Infrastructure
             services.TryAddScoped<PaymentConnections>();
             services.TryAddScoped<Deposits>();
             services.TryAddScoped<BookingPayments>();
+            services.TryAddScoped<BookingApprovals>();
 
             return services;
         }
