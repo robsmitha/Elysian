@@ -39,7 +39,8 @@ namespace Elysian.Application.Features.Booking
 
         public static bool IsPriceFrom(this Product product) => product.PriceTypeId == (int)PriceTypes.Variable;
 
-        public static BookingSessionModel ToModel(this SessionRow row, IPhotoStorage photoStorage, string tenantIdentifier) =>
+        /// <param name="siteDepositCents">The site's deposit when one is taken online right now; null when none is</param>
+        public static BookingSessionModel ToModel(this SessionRow row, IPhotoStorage photoStorage, string tenantIdentifier, int? siteDepositCents = null) =>
             new(row.Product.ProductId,
                 row.Product.SerialNumber,
                 row.Product.Name,
@@ -53,7 +54,10 @@ namespace Elysian.Application.Features.Booking
                 row.Session.PortfolioCategory,
                 row.Session.IsBookable,
                 row.Session.SortOrder,
-                row.CoverPhoto?.ToPortfolioModel(photoStorage, tenantIdentifier, NoPlacements));
+                row.CoverPhoto?.ToPortfolioModel(photoStorage, tenantIdentifier, NoPlacements),
+                siteDepositCents is int deposit && row.Session.IsBookable
+                    ? Payments.Deposits.Amount(deposit, row.Product.Price, row.Product.IsPriceFrom())
+                    : null);
 
         private static readonly ILookup<Guid, string> NoPlacements = Array.Empty<(Guid, string)>().ToLookup(p => p.Item1, p => p.Item2);
     }

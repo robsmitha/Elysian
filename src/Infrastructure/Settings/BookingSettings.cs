@@ -3,6 +3,15 @@ namespace Elysian.Infrastructure.Settings
     /// <summary>
     /// Bound from the "Booking" configuration section. Every time of day is wall-clock time in <see cref="TimeZone"/>.
     /// </summary>
+    public static class BookingDepositModes
+    {
+        /// <summary>A booking is a request, and the photographer collects the deposit themselves</summary>
+        public const string Off = "Off";
+
+        /// <summary>The client pays the deposit to book: the time is held while they do, and let go if they don't</summary>
+        public const string Required = "Required";
+    }
+
     public class BookingSettings
     {
         public const string SectionName = "Booking";
@@ -74,6 +83,23 @@ namespace Elysian.Infrastructure.Settings
         /// Shown to clients in emails as where to reach the photographer
         /// </summary>
         public string? ContactEmailAddress { get; set; }
+
+        /// <summary>
+        /// Whether a deposit is taken online: one of <see cref="BookingDepositModes"/>. Only has an effect
+        /// while the site's payment account can take payments.
+        /// </summary>
+        public string DepositMode { get; set; } = BookingDepositModes.Off;
+
+        /// <summary>
+        /// The deposit, in cents. A session with a fixed price lower than this asks for its price instead.
+        /// </summary>
+        public int DepositCents { get; set; }
+
+        /// <summary>
+        /// The path of a session's booking page on the site, where a client comes back to after paying.
+        /// "{slug}" is the session's.
+        /// </summary>
+        public string SessionPagePath { get; set; } = "/booking/{slug}";
 
         public enum BookingOtherEvents
         {

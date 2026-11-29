@@ -15,14 +15,15 @@ namespace Elysian.Application.Features.Booking.Queries
     public record GetBookingSessionsQuery : IRequest<List<BookingSessionModel>>;
 
     public class GetBookingSessionsQueryHandler(ElysianContext context, IPhotoStorage photoStorage,
-        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor)
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, Payments.Deposits deposits)
         : IRequestHandler<GetBookingSessionsQuery, List<BookingSessionModel>>
     {
         public async Task<List<BookingSessionModel>> Handle(GetBookingSessionsQuery request, CancellationToken cancellationToken)
         {
             var tenantIdentifier = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
             var rows = await context.QuerySessions().ToListAsync(cancellationToken);
-            return rows.Select(r => r.ToModel(photoStorage, tenantIdentifier)).ToList();
+            var deposit = await deposits.ActiveAmountAsync(cancellationToken);
+            return rows.Select(r => r.ToModel(photoStorage, tenantIdentifier, deposit)).ToList();
         }
     }
 
@@ -32,14 +33,14 @@ namespace Elysian.Application.Features.Booking.Queries
     public record GetBookingSessionQuery(string Slug) : IRequest<BookingSessionModel>;
 
     public class GetBookingSessionQueryHandler(ElysianContext context, IPhotoStorage photoStorage,
-        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor)
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, Payments.Deposits deposits)
         : IRequestHandler<GetBookingSessionQuery, BookingSessionModel>
     {
         public async Task<BookingSessionModel> Handle(GetBookingSessionQuery request, CancellationToken cancellationToken)
         {
             var tenantIdentifier = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
             var row = await context.FindSessionAsync(request.Slug, cancellationToken) ?? throw new NotFoundException();
-            return row.ToModel(photoStorage, tenantIdentifier);
+            return row.ToModel(photoStorage, tenantIdentifier, await deposits.ActiveAmountAsync(cancellationToken));
         }
     }
 }

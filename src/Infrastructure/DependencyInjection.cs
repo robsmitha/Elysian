@@ -447,6 +447,11 @@ namespace Elysian.Infrastructure
             services.AddScoped<IGoogleAccessTokenProvider, GoogleAccessTokenProvider>();
             services.AddScoped<IGoogleCalendarService, GoogleCalendarService>();
             services.AddScoped<BookingAvailabilityService>();
+            services.AddScoped<BookingMailer>();
+
+            // Taking a booking looks at whether a deposit is due, so a host with Booking always has these.
+            // With no Stripe key configured they offer nothing and call nothing.
+            services.AddPaymentFeatures(configuration);
 
             return services;
         }
@@ -461,8 +466,10 @@ namespace Elysian.Infrastructure
 
             services.TryAddSingleton(TimeProvider.System);
 
-            services.AddSingleton<IPaymentGateway, StripePaymentGateway>();
-            services.AddScoped<PaymentConnections>();
+            services.TryAddSingleton<IPaymentGateway, StripePaymentGateway>();
+            services.TryAddScoped<PaymentConnections>();
+            services.TryAddScoped<Deposits>();
+            services.TryAddScoped<BookingPayments>();
 
             return services;
         }

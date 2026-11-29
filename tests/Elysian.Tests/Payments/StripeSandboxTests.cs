@@ -64,6 +64,51 @@ namespace Elysian.Tests.Payments
             Assert.True(status.NeedsInformation);
         }
 
+        /// <summary>
+        /// Needs one account in the sandbox that has finished onboarding; passes without doing anything when
+        /// there is none. Leaves one expired checkout on that account.
+        /// </summary>
+        [Fact]
+        public async Task A_deposit_checkout_can_be_made_read_and_closed_on_a_ready_account()
+        {
+            if (Key == null) return;
+
+            var client = new Stripe.StripeClient(Key);
+            string? ready = null;
+            foreach (var account in (await client.V2.Core.Accounts.ListAsync(new Stripe.V2.Core.AccountListOptions { Limit = 20 })).Data)
+            {
+                var full = await client.V2.Core.Accounts.GetAsync(account.Id, new Stripe.V2.Core.AccountGetOptions { Include = ["configuration.merchant"] });
+                if (full.Configuration?.Merchant?.Capabilities?.CardPayments?.Status == StripePaymentGateway.ActiveCapability)
+                {
+                    ready = account.Id;
+                    break;
+                }
+            }
+            if (ready == null) return;
+
+            var gateway = new StripePaymentGateway(Options.Create(new StripeSettings { SecretKey = Key, AdminAppUrl = "https://manage.example.com" }));
+            var booking = Guid.NewGuid();
+            var checkout = new NewCheckout(ready, booking, "elysian-test", 100, "Deposit: Elysian automated test", "Not a real booking",
+                "client@example.com", "https://example.com/booking/test?paid=token", "https://example.com/booking/test?cancelled=token",
+                DateTimeOffset.UtcNow.AddMinutes(31));
+
+            var page = await gateway.CreateCheckoutAsync(checkout);
+            Assert.StartsWith("cs_test_", page.Id);
+            Assert.StartsWith("https://checkout.stripe.com/", page.Url);
+
+            // The same booking asked for twice is the same page
+            Assert.Equal(page.Id, (await gateway.CreateCheckoutAsync(checkout)).Id);
+
+            var open = await gateway.GetCheckoutAsync(ready, page.Id);
+            Assert.Equal(CheckoutStatus.Open, open.Status);
+            Assert.Equal(page.Url, open.Url);
+
+            Assert.Equal(CheckoutStatus.Expired, (await gateway.ExpireCheckoutAsync(ready, page.Id)).Status);
+            // Closing it again is refused by Stripe, and read back as what it is
+            Assert.Equal(CheckoutStatus.Expired, (await gateway.ExpireCheckoutAsync(ready, page.Id)).Status);
+            Assert.Equal(CheckoutStatus.Expired, (await gateway.GetCheckoutAsync(ready, page.Id)).Status);
+        }
+
         [Fact]
         public async Task An_account_Stripe_does_not_have_reads_as_none()
         {

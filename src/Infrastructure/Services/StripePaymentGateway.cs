@@ -167,6 +167,136 @@ namespace Elysian.Infrastructure.Services
             }
         }
 
+        public async Task<CheckoutPage> CreateCheckoutAsync(NewCheckout checkout, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                var session = await Client.V1.Checkout.Sessions.CreateAsync(CheckoutOptions(checkout), new Stripe.RequestOptions
+                {
+                    StripeAccount = checkout.AccountId,
+                    // A request sent twice (a retry after a timeout) gets the first one's page, not a second
+                    IdempotencyKey = $"deposit-{checkout.BookingId:N}",
+                }, cancellationToken);
+                return new CheckoutPage(session.Id, session.Url);
+            }
+            catch (Stripe.StripeException ex)
+            {
+                throw Failed("start a checkout", ex);
+            }
+        }
+
+        /// <summary>What a deposit's checkout is made with, kept separate so tests can check it without calling Stripe</summary>
+        public static Stripe.Checkout.SessionCreateOptions CheckoutOptions(NewCheckout checkout)
+        {
+            var metadata = new Dictionary<string, string>
+            {
+                ["tenant"] = checkout.TenantIdentifier,
+                ["booking"] = checkout.BookingId.ToString(),
+            };
+
+            return new Stripe.Checkout.SessionCreateOptions
+            {
+                Mode = "payment",
+                // Cards answer at once (Apple Pay and Google Pay are cards). A bank payment can take days,
+                // and a held time can't wait that long.
+                AllowedPaymentMethodTypes = ["card"],
+                LineItems =
+                [
+                    new Stripe.Checkout.SessionLineItemOptions
+                    {
+                        Quantity = 1,
+                        PriceData = new Stripe.Checkout.SessionLineItemPriceDataOptions
+                        {
+                            Currency = Currency,
+                            UnitAmount = checkout.AmountCents,
+                            ProductData = new Stripe.Checkout.SessionLineItemPriceDataProductDataOptions
+                            {
+                                Name = checkout.Title,
+                                Description = checkout.Description,
+                            },
+                        },
+                    },
+                ],
+                CustomerEmail = string.IsNullOrWhiteSpace(checkout.CustomerEmail) ? null : checkout.CustomerEmail,
+                ClientReferenceId = checkout.BookingId.ToString(),
+                SuccessUrl = checkout.SuccessUrl,
+                CancelUrl = checkout.CancelUrl,
+                ExpiresAt = checkout.ExpiresAt.UtcDateTime,
+                Metadata = metadata,
+                // No application fee: the whole amount is the tenant's
+                PaymentIntentData = new Stripe.Checkout.SessionPaymentIntentDataOptions
+                {
+                    Description = checkout.Title,
+                    Metadata = metadata,
+                },
+            };
+        }
+
+        public async Task<CheckoutState> GetCheckoutAsync(string accountId, string checkoutId, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                var session = await Client.V1.Checkout.Sessions.GetAsync(checkoutId, null,
+                    new Stripe.RequestOptions { StripeAccount = accountId }, cancellationToken);
+                return State(session.Status, session.PaymentStatus, session.PaymentIntentId, session.Url);
+            }
+            catch (Stripe.StripeException ex)
+            {
+                throw Failed("read a checkout", ex);
+            }
+        }
+
+        public async Task<CheckoutState> ExpireCheckoutAsync(string accountId, string checkoutId, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                var session = await Client.V1.Checkout.Sessions.ExpireAsync(checkoutId, null,
+                    new Stripe.RequestOptions { StripeAccount = accountId }, cancellationToken);
+                return State(session.Status, session.PaymentStatus, session.PaymentIntentId, session.Url);
+            }
+            catch (Stripe.StripeException ex) when (ex.HttpStatusCode == HttpStatusCode.BadRequest)
+            {
+                // Stripe refuses to expire a checkout that is no longer open: it was paid, or had already
+                // expired. Which of the two is for Stripe to say, so it is asked.
+                return await GetCheckoutAsync(accountId, checkoutId, cancellationToken);
+            }
+            catch (Stripe.StripeException ex)
+            {
+                throw Failed("close a checkout", ex);
+            }
+        }
+
+        /// <param name="status">"open", "complete" or "expired"</param>
+        /// <param name="paymentStatus">"paid", "unpaid" or "no_payment_required"</param>
+        public static CheckoutState State(string? status, string? paymentStatus, string? paymentId, string? url) => status switch
+        {
+            "complete" when paymentStatus is "paid" or "no_payment_required" => new CheckoutState(CheckoutStatus.Paid, paymentId),
+            "expired" => new CheckoutState(CheckoutStatus.Expired),
+            // "complete" and unpaid is a payment still on its way, which cards never are. It is left open:
+            // nothing is confirmed that Stripe hasn't said was paid.
+            _ => new CheckoutState(CheckoutStatus.Open, Url: status == "open" ? url : null),
+        };
+
+        public PaymentEvent? ReadEvent(string payload, string? signature)
+        {
+            if (string.IsNullOrWhiteSpace(settings.WebhookSecret) || string.IsNullOrWhiteSpace(signature) || string.IsNullOrEmpty(payload))
+            {
+                return null;
+            }
+
+            try
+            {
+                // Checks the signature and that the event is recent. The library's own version of the API
+                // may be newer or older than the endpoint's; only a few plain fields are read, so that is fine.
+                var stripeEvent = Stripe.EventUtility.ConstructEvent(payload, signature, settings.WebhookSecret, throwOnApiVersionMismatch: false);
+                return new PaymentEvent(stripeEvent.Id, stripeEvent.Type, stripeEvent.Account, stripeEvent.Livemode);
+            }
+            catch (Exception ex) when (ex is Stripe.StripeException or Newtonsoft.Json.JsonException or System.Text.Json.JsonException or ArgumentException or FormatException)
+            {
+                return null;
+            }
+        }
+
         /// <param name="cardPayments">The card payments capability's status; null when the account doesn't have it</param>
         /// <param name="strictestDeadline">The most pressing of the account's requirements; null when it has none</param>
         public static PaymentAccountStatus Status(string? cardPayments, string? strictestDeadline) =>

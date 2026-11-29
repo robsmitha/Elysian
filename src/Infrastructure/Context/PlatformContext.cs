@@ -21,6 +21,11 @@ namespace Elysian.Infrastructure.Context
         public DbSet<TenantMembership> TenantMemberships { get; set; }
         public DbSet<TenantModule> TenantModules { get; set; }
 
+        // Payments, read across tenants: an event from Stripe names an account and nothing else, and the
+        // sweep looks for whichever tenants have a payment or a calendar event waiting
+        public DbSet<PaymentAccount> PaymentAccounts { get; set; }
+        public DbSet<SessionBooking> SessionBookings { get; set; }
+
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             modelBuilder.ApplyConfiguration(new EdgeClient.Configuration());
@@ -64,6 +69,17 @@ namespace Elysian.Infrastructure.Context
             modelBuilder.Entity<TenantDomain>(builder =>
             {
                 TenantDomain.Configuration.ConfigureColumns(builder);
+                builder.HasQueryFilter(e => !e.IsDeleted);
+            });
+
+            modelBuilder.Entity<PaymentAccount>(builder =>
+            {
+                PaymentAccount.Configuration.ConfigureColumns(builder);
+                builder.HasQueryFilter(e => !e.IsDeleted);
+            });
+            modelBuilder.Entity<SessionBooking>(builder =>
+            {
+                SessionBooking.Configuration.ConfigureColumns(builder);
                 builder.HasQueryFilter(e => !e.IsDeleted);
             });
 

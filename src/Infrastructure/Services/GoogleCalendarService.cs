@@ -125,6 +125,49 @@ namespace Elysian.Infrastructure.Services
                 }
             }, cancellationToken);
 
+        public Task<bool> UpdateEventAsync(string id, CalendarEventChange change, CancellationToken cancellationToken = default) =>
+            ExecuteAsync(async service =>
+            {
+                // A patch: only what is named here changes, so the time the photographer may have moved it to stays
+                var body = new Event
+                {
+                    Summary = change.Summary,
+                    Description = change.Description,
+                    Status = change.Tentative ? "tentative" : "confirmed",
+                };
+
+                try
+                {
+                    var existing = await service.Events.Get(CalendarId, id).ExecuteAsync(cancellationToken);
+                    if (existing.Status == "cancelled")
+                    {
+                        // Deleted events stay readable for a while, and patching one would bring it back
+                        return false;
+                    }
+
+                    await service.Events.Patch(body, CalendarId, id).ExecuteAsync(cancellationToken);
+                    return true;
+                }
+                catch (GoogleApiException ex) when (ex.HttpStatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+                {
+                    return false;
+                }
+            }, cancellationToken);
+
+        public Task<bool> DeleteEventAsync(string id, CancellationToken cancellationToken = default) =>
+            ExecuteAsync(async service =>
+            {
+                try
+                {
+                    await service.Events.Delete(CalendarId, id).ExecuteAsync(cancellationToken);
+                    return true;
+                }
+                catch (GoogleApiException ex) when (ex.HttpStatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+                {
+                    return false;
+                }
+            }, cancellationToken);
+
         public Task<string> VerifyAccessAsync(CancellationToken cancellationToken = default) =>
             ExecuteAsync(service => GetCalendarNameAsync(service, cancellationToken), cancellationToken);
 

@@ -37,6 +37,14 @@ namespace Elysian.Infrastructure.Settings
         /// A sandbox or test key: accounts and payments made with it are not real. Stripe marks such keys
         /// in their name ("sk_test_...", "rk_test_...").
         /// </summary>
+        /// <summary>
+        /// The signing secret of the webhook endpoint Stripe posts to ("whsec_..."). Secret: never log it.
+        /// Empty means events from Stripe are refused, and payments are settled by the client's own page
+        /// and the sweep alone.
+        /// </summary>
+        [PlatformOnly]
+        public string WebhookSecret { get; set; } = string.Empty;
+
         public bool IsTestMode => SecretKey.Contains("_test_", StringComparison.Ordinal);
 
         public bool IsConfigured => !string.IsNullOrWhiteSpace(SecretKey) && Uri.TryCreate(AdminAppUrl, UriKind.Absolute, out var url)

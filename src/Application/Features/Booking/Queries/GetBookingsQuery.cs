@@ -2,6 +2,7 @@ using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Booking.Commands;
 using Elysian.Application.Features.Booking.Models;
 using Elysian.Application.Interfaces;
+using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
 using Elysian.Domain.Security;
 using Elysian.Infrastructure.Context;
@@ -70,14 +71,21 @@ namespace Elysian.Application.Features.Booking.Queries
                 .ToListAsync(cancellationToken);
 
             var recordsByEvent = records.ToDictionary(b => b.CalendarEventId, StringComparer.Ordinal);
+            // A hold that was never paid for is not a booking. Its event is removed; until it is, neither is listed.
+            var letGo = records.Where(b => b.Status == SessionBookingStatuses.Expired).Select(b => b.CalendarEventId).ToHashSet(StringComparer.Ordinal);
             var bookings = new List<BookingListItemModel>();
 
             foreach (var calendarEvent in events ?? [])
             {
+                if (letGo.Contains(calendarEvent.Id))
+                {
+                    continue;
+                }
+
                 var state = calendarEvent.Tentative ? BookingListStates.Pending : BookingListStates.Confirmed;
                 if (recordsByEvent.Remove(calendarEvent.Id, out var record))
                 {
-                    bookings.Add(Item(record, calendarEvent.Start, calendarEvent.End, state));
+                    bookings.Add(Item(record, calendarEvent.Start, calendarEvent.End, StateOf(record, state)));
                 }
                 else
                 {
@@ -88,10 +96,10 @@ namespace Elysian.Application.Features.Booking.Queries
 
             // Records with no event in the range: their state is unknown without the calendar, and with it
             // they are no longer at this time
-            foreach (var record in recordsByEvent.Values)
+            foreach (var record in recordsByEvent.Values.Where(r => r.Status != SessionBookingStatuses.Expired))
             {
                 bookings.Add(Item(record, record.Start, record.End,
-                    events == null ? BookingListStates.Unknown : BookingListStates.NotOnCalendar));
+                    StateOf(record, events == null ? BookingListStates.Unknown : BookingListStates.NotOnCalendar)));
             }
 
             // An event is found by overlap, so one under way, or one that ended a moment ago, can come back
@@ -105,7 +113,21 @@ namespace Elysian.Application.Features.Booking.Queries
         private static BookingListItemModel Item(SessionBooking record, DateTimeOffset start, DateTimeOffset end, string state) =>
             new(record.SessionBookingId.ToString(), $"{record.SessionName} – {record.ClientName}", start, end, state,
                 new BookingDetailsModel(record.SessionName, record.PriceCents, record.IsPriceFrom, record.ClientName, record.ClientEmail,
-                    record.ClientPhone, record.Message, record.ReferralSource, record.ClientTimeZone, record.CreatedAt));
+                    record.ClientPhone, record.Message, record.ReferralSource, record.ClientTimeZone, record.CreatedAt,
+                    // A deposit is on a booking that was held for one, and stays on it once paid
+                    record.Status is SessionBookingStatuses.PendingPayment or SessionBookingStatuses.Confirmed ? record.DepositCents : null,
+                    record.Status == SessionBookingStatuses.Confirmed && record.DepositCents != null));
+
+        /// <summary>
+        /// What the record knows that the calendar can't say: a time still held for payment isn't a request
+        /// waiting on the photographer, and a paid booking is confirmed even while its event still says tentative
+        /// </summary>
+        private static string StateOf(SessionBooking record, string fromCalendar) => record.Status switch
+        {
+            SessionBookingStatuses.PendingPayment => BookingListStates.AwaitingPayment,
+            SessionBookingStatuses.Confirmed when fromCalendar == BookingListStates.Pending => BookingListStates.Confirmed,
+            _ => fromCalendar,
+        };
 
         private static string Title(string summary) =>
             summary.StartsWith(CreateBookingCommandHandler.PendingPrefix, StringComparison.OrdinalIgnoreCase)
