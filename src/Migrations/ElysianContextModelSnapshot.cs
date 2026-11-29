@@ -466,6 +466,12 @@ namespace Elysian.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("nvarchar(128)");
 
+                    b.Property<DateTimeOffset?>("RefundedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int?>("RefundedCents")
+                        .HasColumnType("int");
+
                     b.Property<Guid>("SessionBookingId")
                         .HasColumnType("uniqueidentifier");
 
@@ -2491,6 +2497,9 @@ namespace Elysian.Migrations
                     b.Property<Guid?>("CoverPhotoId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<int?>("DepositCents")
+                        .HasColumnType("int");
+
                     b.Property<int>("DurationMinutes")
                         .HasColumnType("int");
 
@@ -2665,6 +2674,9 @@ namespace Elysian.Migrations
                     b.Property<Guid>("SessionBookingId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<DateTimeOffset?>("ApprovedAt")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<string>("CalendarEventId")
                         .IsRequired()
                         .HasMaxLength(128)
@@ -2730,6 +2742,9 @@ namespace Elysian.Migrations
                     b.Property<string>("ModifiedByUserId")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTimeOffset?>("PaidOutsideAt")
+                        .HasColumnType("datetimeoffset");
 
                     b.Property<int?>("PriceCents")
                         .HasColumnType("int");

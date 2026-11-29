@@ -52,6 +52,12 @@ namespace Elysian.Domain.Data
         /// </summary>
         public bool IsBookable { get; set; } = true;
 
+        /// <summary>
+        /// This session's own deposit, in cents, used in place of the site's. Null uses the site's. Only has
+        /// an effect while the site takes deposits online.
+        /// </summary>
+        public int? DepositCents { get; set; }
+
         public class Configuration : IEntityTypeConfiguration<ProductSession>
         {
             public void Configure(EntityTypeBuilder<ProductSession> builder)

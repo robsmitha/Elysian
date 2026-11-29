@@ -55,6 +55,13 @@ namespace Elysian.Application.Interfaces
         Task<CheckoutState> ExpireCheckoutAsync(string accountId, string checkoutId, CancellationToken cancellationToken = default);
 
         /// <summary>
+        /// How much of a payment has been given back, in cents; 0 when none of it has. Asked of the provider
+        /// each time: a refund is made in the tenant's own dashboard, and nothing here is told its amount.
+        /// </summary>
+        /// <param name="paymentId">The payment's id, as <see cref="CheckoutState.PaymentId"/> gave it</param>
+        Task<int> GetRefundedCentsAsync(string accountId, string paymentId, CancellationToken cancellationToken = default);
+
+        /// <summary>
         /// Reads an event the provider posted, after checking it was signed by the provider. Null when the
         /// signature doesn't check out, the event is too old, or no signing secret is set up: nothing in
         /// such a body may be believed.
@@ -70,8 +77,12 @@ namespace Elysian.Application.Interfaces
     /// <param name="SuccessUrl">Where the client is sent after paying. It says nothing about whether they paid.</param>
     /// <param name="CancelUrl">Where the client is sent if they go back without paying</param>
     /// <param name="ExpiresAt">When the page stops taking payment. The provider allows 30 minutes to 24 hours from now.</param>
+    /// <param name="Attempt">
+    /// 0 for a booking's first page to pay on, 1 for the one made after that ran out, and so on. Asking twice
+    /// with the same booking and attempt returns the same page; a new attempt makes a new one.
+    /// </param>
     public record NewCheckout(string AccountId, Guid BookingId, string TenantIdentifier, int AmountCents, string Title, string Description,
-        string? CustomerEmail, string SuccessUrl, string CancelUrl, DateTimeOffset ExpiresAt)
+        string? CustomerEmail, string SuccessUrl, string CancelUrl, DateTimeOffset ExpiresAt, int Attempt = 0)
     {
         // The addresses carry the booking's token, and the email is a client's
         public override string ToString() => $"{nameof(NewCheckout)} {{ BookingId = {BookingId}, AmountCents = {AmountCents} }}";

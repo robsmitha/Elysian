@@ -22,7 +22,7 @@ namespace Elysian.Application.Features.Booking.Queries
         {
             var tenantIdentifier = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
             var rows = await context.QuerySessions().ToListAsync(cancellationToken);
-            var deposit = await deposits.ActiveAmountAsync(cancellationToken);
+            var deposit = await deposits.ActiveAsync(cancellationToken);
             return rows.Select(r => r.ToModel(photoStorage, tenantIdentifier, deposit)).ToList();
         }
     }
@@ -40,7 +40,7 @@ namespace Elysian.Application.Features.Booking.Queries
         {
             var tenantIdentifier = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
             var row = await context.FindSessionAsync(request.Slug, cancellationToken) ?? throw new NotFoundException();
-            return row.ToModel(photoStorage, tenantIdentifier, await deposits.ActiveAmountAsync(cancellationToken));
+            return row.ToModel(photoStorage, tenantIdentifier, await deposits.ActiveAsync(cancellationToken));
         }
     }
 }

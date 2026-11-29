@@ -19,9 +19,21 @@ namespace Elysian.Domain.Constants
         public const string PendingPayment = "PendingPayment";
 
         /// <summary>
-        /// The deposit is paid. The calendar event is confirmed and both emails have gone out.
+        /// The photographer approved the request and the client has been emailed a link to pay the deposit.
+        /// The time stays held until it is paid (<see cref="Confirmed"/>) or the photographer declines it.
+        /// </summary>
+        public const string AwaitingDeposit = "AwaitingDeposit";
+
+        /// <summary>
+        /// The deposit is paid, online or (<see cref="Data.SessionBooking.PaidOutsideAt"/>) straight to the
+        /// photographer. The calendar event is confirmed and the client has been told.
         /// </summary>
         public const string Confirmed = "Confirmed";
+
+        /// <summary>
+        /// The photographer turned the request down. The calendar event is removed and the client has been told.
+        /// </summary>
+        public const string Declined = "Declined";
 
         /// <summary>
         /// The deposit was never paid and the time was let go. The calendar event is removed.

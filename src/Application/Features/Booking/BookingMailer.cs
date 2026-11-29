@@ -50,6 +50,27 @@ namespace Elysian.Application.Features.Booking
         }
 
         /// <summary>
+        /// One email to the client alone, about something the photographer just did (approved, declined,
+        /// marked as paid). False when it couldn't be sent, so the photographer can be told.
+        /// </summary>
+        public async Task<bool> TellClientAsync(string slug, DateTimeOffset start, Func<OutgoingEmail> toClient, CancellationToken cancellationToken)
+        {
+            var confirmed = await ConfirmedAddressAsync(cancellationToken);
+
+            try
+            {
+                var email = toClient();
+                await emailService.SendAsync(email with { ReplyTo = email.ReplyTo ?? confirmed }, cancellationToken);
+                return true;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogError(ex, "An email to the client failed for {Slug} at {Start:O}", slug, start);
+                return false;
+            }
+        }
+
+        /// <summary>
         /// Something the photographer needs to know that isn't about one booking. Returns false when there is
         /// nowhere to send it, or it couldn't be sent.
         /// </summary>

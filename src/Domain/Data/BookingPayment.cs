@@ -59,6 +59,16 @@ namespace Elysian.Domain.Data
 
         public DateTimeOffset? PaidAt { get; set; }
 
+        /// <summary>
+        /// How much of it the photographer has since given back, as Stripe last said. Null when nothing has been.
+        /// </summary>
+        public int? RefundedCents { get; set; }
+
+        /// <summary>
+        /// When a refund was first seen
+        /// </summary>
+        public DateTimeOffset? RefundedAt { get; set; }
+
         public class Configuration : AuditableEntityConfiguration<BookingPayment>
         {
             public override void Configure(EntityTypeBuilder<BookingPayment> builder)

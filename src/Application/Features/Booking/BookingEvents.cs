@@ -30,6 +30,20 @@ namespace Elysian.Application.Features.Booking
             $"CONFIRMED. Deposit of {BookingEmails.FormatCents(depositCents)} paid online on "
             + $"{TimeZoneInfo.ConvertTime(paidAt, timeZone):MMMM d, yyyy} (see your Stripe dashboard).";
 
+        /// <summary>A request on a site where the photographer approves first</summary>
+        public static string ApprovalStatus(int depositCents) =>
+            $"WAITING FOR YOUR APPROVAL. Approve or decline it in the admin app, under Bookings. Approving emails the client a link "
+            + $"to pay the {BookingEmails.FormatCents(depositCents)} deposit.";
+
+        /// <summary>Approved: the client has the link and hasn't paid yet</summary>
+        public static string ApprovedStatus(int depositCents, DateTimeOffset approvedAt, TimeZoneInfo timeZone) =>
+            $"APPROVED on {TimeZoneInfo.ConvertTime(approvedAt, timeZone):MMMM d, yyyy}. Awaiting the {BookingEmails.FormatCents(depositCents)} deposit: "
+            + "the client has been emailed a link to pay. This event is confirmed automatically when it is paid.";
+
+        /// <summary>The photographer said the deposit reached them some other way</summary>
+        public static string PaidOutsideStatus(DateTimeOffset markedAt, TimeZoneInfo timeZone) =>
+            $"CONFIRMED. Deposit marked as paid by you on {TimeZoneInfo.ConvertTime(markedAt, timeZone):MMMM d, yyyy} (not taken online).";
+
         /// <param name="status">Where the booking stands, e.g. <see cref="RequestedStatus"/></param>
         /// <param name="clientLocalTime">The start in the client's own time zone, when it differs from the photographer's</param>
         public static string Description(string sessionName, int durationMinutes, decimal? price, bool isPriceFrom, string status,

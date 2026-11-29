@@ -76,19 +76,34 @@ namespace Elysian.Domain.Data
         public int? DepositCents { get; set; }
 
         /// <summary>
-        /// When an unpaid hold is let go. Null for a booking that was never a hold.
+        /// When an unpaid hold is let go. On a booking approved first (<see cref="ApprovedAt"/>) nothing is
+        /// let go: it is when the page the client is paying on stops taking payment, so the sweep knows to
+        /// ask Stripe about it. Null for a booking that never had a page to pay on.
         /// </summary>
         public DateTimeOffset? HoldEndsAt { get; set; }
 
         /// <summary>
-        /// SHA-256, in hex, of the token in the address the client is sent back to after paying. The token
-        /// itself is never stored: whoever holds it can see this booking and nothing else.
+        /// When the photographer approved the request and the client was first sent a link to pay
+        /// </summary>
+        public DateTimeOffset? ApprovedAt { get; set; }
+
+        /// <summary>
+        /// When the photographer said the deposit was paid some other way (cash, a transfer): the booking is
+        /// confirmed and nothing was taken online
+        /// </summary>
+        public DateTimeOffset? PaidOutsideAt { get; set; }
+
+        /// <summary>
+        /// SHA-256, in hex, of the token in the address the client is sent back to after paying, or is
+        /// emailed to pay at. The token itself is never stored: whoever holds it can see this booking, pay
+        /// its deposit, and nothing else.
         /// </summary>
         public string? LinkTokenHash { get; set; }
 
         /// <summary>
-        /// When the calendar event was last made to match <see cref="Status"/>. Null on a confirmed or expired
-        /// booking means the calendar still has to be updated, and the sweep tries again.
+        /// When the calendar event was last made to match <see cref="Status"/>. Null on a booking that is
+        /// approved, confirmed, declined or expired means the calendar still has to be updated, and the
+        /// sweep tries again.
         /// </summary>
         public DateTimeOffset? CalendarSyncedAt { get; set; }
 

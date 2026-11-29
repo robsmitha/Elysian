@@ -29,19 +29,38 @@ namespace Elysian.Application.Features.Payments
     public record DepositPlan(PaymentAccount Account, int AmountCents);
 
     /// <summary>
+    /// What a site asks for online right now
+    /// </summary>
+    /// <param name="Mode"><see cref="BookingDepositModes.Required"/> or <see cref="BookingDepositModes.AfterApproval"/></param>
+    /// <param name="SiteCents">The site's amount; a session may have its own</param>
+    public record ActiveDeposit(string Mode, int SiteCents);
+
+    /// <summary>
     /// Whether a site takes a deposit online, and how much
     /// </summary>
     public class Deposits(PaymentConnections connections, ITenantSettings<BookingSettings> settings)
     {
         /// <summary>
-        /// The deposit a booking of this session pays, or null when none is taken online: deposits are off,
-        /// the site isn't offered payments, or its account can't take one right now. A booking then goes
-        /// through as a request, as it always has.
+        /// The deposit a booking of this session pays to book, or null when none is: deposits aren't required
+        /// to book, the site isn't offered payments, or its account can't take one right now. A booking then
+        /// goes through as a request, as it always has.
         /// </summary>
         /// <param name="price">The session's price in dollars</param>
-        public async Task<DepositPlan?> PlanAsync(decimal? price, bool isPriceFrom, CancellationToken cancellationToken)
+        /// <param name="sessionDepositCents">The session's own deposit, when it has one</param>
+        public Task<DepositPlan?> PlanAsync(decimal? price, bool isPriceFrom, int? sessionDepositCents, CancellationToken cancellationToken) =>
+            Mode == BookingDepositModes.Required ? PlanForAsync(price, isPriceFrom, sessionDepositCents, cancellationToken) : Task.FromResult<DepositPlan?>(null);
+
+        /// <summary>
+        /// The deposit a client is sent a link to pay once the photographer approves, in either mode: a
+        /// request on a site that takes a deposit to book (one whose deposit couldn't be taken) can be
+        /// approved the same way. Null when deposits are off or can't be taken right now.
+        /// </summary>
+        public Task<DepositPlan?> PlanForApprovalAsync(decimal? price, bool isPriceFrom, int? sessionDepositCents, CancellationToken cancellationToken) =>
+            Mode != BookingDepositModes.Off ? PlanForAsync(price, isPriceFrom, sessionDepositCents, cancellationToken) : Task.FromResult<DepositPlan?>(null);
+
+        private async Task<DepositPlan?> PlanForAsync(decimal? price, bool isPriceFrom, int? sessionDepositCents, CancellationToken cancellationToken)
         {
-            if (!Wanted || Amount(settings.Value.DepositCents, price, isPriceFrom) is not int amount)
+            if (Amount(settings.Value.DepositCents, price, isPriceFrom, sessionDepositCents) is not int amount)
             {
                 return null;
             }
@@ -51,12 +70,13 @@ namespace Elysian.Application.Features.Payments
         }
 
         /// <summary>
-        /// The site's deposit, when one is taken online right now; null when none is. For telling visitors
-        /// what to expect, so anything that goes wrong reading it is "none" and never an error.
+        /// What the site asks for online right now; null when nothing is. For telling visitors what to
+        /// expect, so anything that goes wrong reading it is "none" and never an error.
         /// </summary>
-        public async Task<int?> ActiveAmountAsync(CancellationToken cancellationToken)
+        public async Task<ActiveDeposit?> ActiveAsync(CancellationToken cancellationToken)
         {
-            if (!Wanted)
+            var mode = Mode;
+            if (mode == BookingDepositModes.Off)
             {
                 return null;
             }
@@ -64,7 +84,7 @@ namespace Elysian.Application.Features.Payments
             try
             {
                 var account = await connections.FindAccountAsync(cancellationToken);
-                return account is { DisconnectedAt: null, CanTakePayments: true } ? settings.Value.DepositCents : null;
+                return account is { DisconnectedAt: null, CanTakePayments: true } ? new ActiveDeposit(mode, settings.Value.DepositCents) : null;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
@@ -72,17 +92,19 @@ namespace Elysian.Application.Features.Payments
             }
         }
 
-        /// <summary>The owner has switched deposits on, and the site is offered payments</summary>
-        private bool Wanted =>
-            string.Equals(settings.Value.DepositMode, BookingDepositModes.Required, StringComparison.OrdinalIgnoreCase) && connections.Available;
+        /// <summary>
+        /// How the owner has deposits set, as one of <see cref="BookingDepositModes"/>;
+        /// <see cref="BookingDepositModes.Off"/> on a site that isn't offered payments
+        /// </summary>
+        public string Mode => connections.Available ? BookingDepositModes.Normalize(settings.Value.DepositMode) : BookingDepositModes.Off;
 
         /// <summary>
-        /// What a session's deposit comes to: the site's amount, or the session's own price when that is
-        /// fixed and lower. Null when there is nothing sensible to charge.
+        /// What a session's deposit comes to: its own amount if it has one, else the site's; or the session's
+        /// price when that is fixed and lower. Null when there is nothing sensible to charge.
         /// </summary>
-        public static int? Amount(int depositCents, decimal? price, bool isPriceFrom)
+        public static int? Amount(int depositCents, decimal? price, bool isPriceFrom, int? sessionDepositCents = null)
         {
-            var amount = depositCents;
+            var amount = sessionDepositCents ?? depositCents;
             if (!isPriceFrom && BookingRecords.ToCents(price) is int priceCents)
             {
                 amount = Math.Min(amount, priceCents);
@@ -100,9 +122,7 @@ namespace Elysian.Application.Features.Payments
     public record DepositSettingsModel(string Mode, int AmountCents, int MinCents = DepositLimits.MinCents, int MaxCents = DepositLimits.MaxCents)
     {
         public static DepositSettingsModel From(BookingSettings settings) =>
-            new(string.Equals(settings.DepositMode, BookingDepositModes.Required, StringComparison.OrdinalIgnoreCase)
-                    ? BookingDepositModes.Required
-                    : BookingDepositModes.Off,
+            new(BookingDepositModes.Normalize(settings.DepositMode),
                 settings.DepositCents is >= DepositLimits.MinCents and <= DepositLimits.MaxCents ? settings.DepositCents : 0);
     }
 
@@ -116,8 +136,8 @@ namespace Elysian.Application.Features.Payments
     }
 
     /// <summary>
-    /// Switches online deposits on or off and sets the amount. Only an owner may: it decides whether the
-    /// site's clients are charged. Bookings already made are not touched.
+    /// Sets whether a deposit is taken online (to book, or once the photographer approves) and how much.
+    /// Only an owner may: it decides whether the site's clients are charged. Bookings already made are not touched.
     /// </summary>
     /// <param name="Mode">One of <see cref="BookingDepositModes"/></param>
     /// <param name="AmountCents">Needed to switch deposits on. With them off, a valid amount is kept for next time.</param>
@@ -132,10 +152,11 @@ namespace Elysian.Application.Features.Payments
         {
             connections.EnsureAvailable();
 
-            var required = string.Equals(request.Mode, BookingDepositModes.Required, StringComparison.OrdinalIgnoreCase);
+            var mode = BookingDepositModes.Normalize(request.Mode);
+            var required = mode != BookingDepositModes.Off;
             if (!required && !string.Equals(request.Mode, BookingDepositModes.Off, StringComparison.OrdinalIgnoreCase))
             {
-                throw Invalid(nameof(request.Mode), "Choose whether a deposit is taken when a client books.");
+                throw Invalid(nameof(request.Mode), "Choose whether a deposit is taken online, and when.");
             }
 
             var amountGiven = request.AmountCents is >= DepositLimits.MinCents and <= DepositLimits.MaxCents;
@@ -155,7 +176,7 @@ namespace Elysian.Application.Features.Payments
 
             var values = new Dictionary<string, JToken>
             {
-                [nameof(BookingSettings.DepositMode)] = required ? BookingDepositModes.Required : BookingDepositModes.Off,
+                [nameof(BookingSettings.DepositMode)] = mode,
             };
             if (amountGiven)
             {

@@ -10,6 +10,18 @@ namespace Elysian.Infrastructure.Settings
 
         /// <summary>The client pays the deposit to book: the time is held while they do, and let go if they don't</summary>
         public const string Required = "Required";
+
+        /// <summary>
+        /// A booking is a request. When the photographer approves it, the client is emailed a link to pay the
+        /// deposit, and paying confirms the session.
+        /// </summary>
+        public const string AfterApproval = "AfterApproval";
+
+        /// <summary>The mode as one of the three above; anything unknown is <see cref="Off"/></summary>
+        public static string Normalize(string? mode) =>
+            string.Equals(mode, Required, StringComparison.OrdinalIgnoreCase) ? Required
+            : string.Equals(mode, AfterApproval, StringComparison.OrdinalIgnoreCase) ? AfterApproval
+            : Off;
     }
 
     public class BookingSettings
@@ -91,7 +103,8 @@ namespace Elysian.Infrastructure.Settings
         public string DepositMode { get; set; } = BookingDepositModes.Off;
 
         /// <summary>
-        /// The deposit, in cents. A session with a fixed price lower than this asks for its price instead.
+        /// The deposit, in cents. A session can have its own, and one with a fixed price lower than its
+        /// deposit asks for its price instead.
         /// </summary>
         public int DepositCents { get; set; }
 
