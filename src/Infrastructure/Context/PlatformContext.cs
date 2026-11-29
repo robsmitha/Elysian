@@ -13,6 +13,10 @@ namespace Elysian.Infrastructure.Context
     public class PlatformContext(DbContextOptions<PlatformContext> options) : DbContext(options)
     {
         public DbSet<EdgeClient> EdgeClients { get; set; }
+
+        // What a site costs: platform-wide, with no tenant
+        public DbSet<BillingPlan> BillingPlans { get; set; }
+        public DbSet<BillingPrice> BillingPrices { get; set; }
         public DbSet<Merchant> Merchants { get; set; }
         public DbSet<MerchantType> MerchantTypes { get; set; }
         public DbSet<ElysianTenantInfo> Tenants { get; set; }
@@ -30,6 +34,11 @@ namespace Elysian.Infrastructure.Context
         {
             modelBuilder.ApplyConfiguration(new EdgeClient.Configuration());
             modelBuilder.Entity<EdgeClient>().HasQueryFilter(e => !e.IsDeleted);
+
+            modelBuilder.ApplyConfiguration(new BillingPlan.Configuration());
+            modelBuilder.Entity<BillingPlan>().HasQueryFilter(e => !e.IsDeleted);
+            modelBuilder.ApplyConfiguration(new BillingPrice.Configuration());
+            modelBuilder.Entity<BillingPrice>().HasQueryFilter(e => !e.IsDeleted);
 
             // The tenant store's table, so a new tenant and everything it needs are saved in one transaction
             modelBuilder.Entity<ElysianTenantInfo>(builder =>

@@ -418,6 +418,123 @@ namespace Elysian.Migrations
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.BillingPlan", b =>
+                {
+                    b.Property<int>("BillingPlanId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("BillingPlanId"));
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsOffered")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset>("ModifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ModifiedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("MonthlyCents")
+                        .HasColumnType("int");
+
+                    b.Property<string>("PlanKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<int>("SetupCents")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("StorageQuotaGb")
+                        .HasColumnType("int");
+
+                    b.Property<int>("YearlyCents")
+                        .HasColumnType("int");
+
+                    b.HasKey("BillingPlanId");
+
+                    b.HasIndex("PlanKey")
+                        .IsUnique()
+                        .HasDatabaseName("AK_BillingPlan_PlanKey")
+                        .HasFilter("[IsDeleted] = 0");
+
+                    b.ToTable("BillingPlan", (string)null);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.BillingPrice", b =>
+                {
+                    b.Property<int>("BillingPriceId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("BillingPriceId"));
+
+                    b.Property<int>("AmountCents")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsLive")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<DateTimeOffset>("ModifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ModifiedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("PlanKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("ProviderPriceId")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<DateTimeOffset?>("RetiredAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("BillingPriceId");
+
+                    b.HasIndex("ProviderPriceId")
+                        .IsUnique()
+                        .HasDatabaseName("AK_BillingPrice_ProviderPriceId")
+                        .HasFilter("[IsDeleted] = 0");
+
+                    b.HasIndex("PlanKey", "Kind", "IsLive")
+                        .HasDatabaseName("IX_BillingPrice_Plan");
+
+                    b.ToTable("BillingPrice", (string)null);
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.BookingPayment", b =>
                 {
                     b.Property<Guid>("BookingPaymentId")

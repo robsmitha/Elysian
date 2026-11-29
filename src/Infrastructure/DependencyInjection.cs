@@ -457,6 +457,20 @@ namespace Elysian.Infrastructure
         }
 
         /// <summary>
+        /// What a site costs, and the prices for it on the platform's own Stripe account. With no key
+        /// configured the amounts can still be set, and nothing calls Stripe.
+        /// </summary>
+        public static IServiceCollection AddBillingFeatures(this IServiceCollection services, IConfiguration configuration)
+        {
+            services.Configure<StripeSettings>(configuration.GetSection(StripeSettings.SectionName));
+
+            services.TryAddSingleton(TimeProvider.System);
+            services.TryAddSingleton<IBillingGateway, StripeBillingGateway>();
+
+            return services;
+        }
+
+        /// <summary>
         /// A payment account for each tenant, under the platform's own Stripe account. With no key configured
         /// nothing is offered to any tenant, and nothing calls Stripe.
         /// </summary>
