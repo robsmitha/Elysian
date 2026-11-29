@@ -2725,6 +2725,9 @@ namespace Elysian.Migrations
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("IsPreview")
+                        .HasColumnType("bit");
+
                     b.Property<bool>("IsPriceFrom")
                         .HasColumnType("bit");
 

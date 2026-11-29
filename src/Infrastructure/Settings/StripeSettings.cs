@@ -34,6 +34,14 @@ namespace Elysian.Infrastructure.Settings
         public string Tenants { get; set; } = string.Empty;
 
         /// <summary>
+        /// The tenants, of those in <see cref="Tenants"/>, whose public site takes deposits; the same form.
+        /// A tenant in <see cref="Tenants"/> alone can connect its account and set its deposits up, and its
+        /// site goes on exactly as it was until it is listed here too.
+        /// </summary>
+        [PlatformOnly]
+        public string LiveTenants { get; set; } = string.Empty;
+
+        /// <summary>
         /// A sandbox or test key: accounts and payments made with it are not real. Stripe marks such keys
         /// in their name ("sk_test_...", "rk_test_...").
         /// </summary>
@@ -50,14 +58,21 @@ namespace Elysian.Infrastructure.Settings
         public bool IsConfigured => !string.IsNullOrWhiteSpace(SecretKey) && Uri.TryCreate(AdminAppUrl, UriKind.Absolute, out var url)
             && (url.Scheme == Uri.UriSchemeHttps || url.IsLoopback);
 
-        public bool Allows(string? tenantIdentifier)
+        public bool Allows(string? tenantIdentifier) => Lists(Tenants, tenantIdentifier);
+
+        /// <summary>
+        /// Whether the tenant's public site takes deposits: it has to be offered payments as well
+        /// </summary>
+        public bool AllowsLive(string? tenantIdentifier) => Allows(tenantIdentifier) && Lists(LiveTenants, tenantIdentifier);
+
+        private static bool Lists(string? list, string? tenantIdentifier)
         {
             if (string.IsNullOrWhiteSpace(tenantIdentifier))
             {
                 return false;
             }
 
-            var listed = Tenants.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var listed = (list ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             return listed.Any(t => t == EveryTenant || string.Equals(t, tenantIdentifier, StringComparison.OrdinalIgnoreCase));
         }
     }

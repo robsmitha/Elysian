@@ -78,7 +78,9 @@ namespace Elysian.Application.Features.Booking.Queries
 
             // What the photographer can do about a booking that hasn't happened yet. Deposits off: nothing,
             // and the page is as it always was.
-            var offered = past ? new Offered(false, false) : await OfferedAsync(cancellationToken);
+            var offered = past ? new Offered(false, false) : await OfferedAsync(preview: false, cancellationToken);
+            // A booking made through the preview link is the owner's to approve even before the site is live
+            var offeredPreview = !past && !deposits.Live && records.Any(r => r.IsPreview) ? await OfferedAsync(preview: true, cancellationToken) : offered;
             var recordIds = records.Select(r => r.SessionBookingId).ToList();
             var refunds = (await context.BookingPayments.AsNoTracking()
                     .Where(p => recordIds.Contains(p.SessionBookingId) && p.RefundedCents != null)
@@ -97,7 +99,7 @@ namespace Elysian.Application.Features.Booking.Queries
                 var state = calendarEvent.Tentative ? BookingListStates.Pending : BookingListStates.Confirmed;
                 if (recordsByEvent.Remove(calendarEvent.Id, out var record))
                 {
-                    bookings.Add(Item(record, calendarEvent.Start, calendarEvent.End, state, offered, refunds));
+                    bookings.Add(Item(record, calendarEvent.Start, calendarEvent.End, state, record.IsPreview ? offeredPreview : offered, refunds));
                 }
                 else
                 {
@@ -111,7 +113,7 @@ namespace Elysian.Application.Features.Booking.Queries
             foreach (var record in recordsByEvent.Values.Where(r => !Gone(r.Status)))
             {
                 bookings.Add(Item(record, record.Start, record.End,
-                    events == null ? BookingListStates.Unknown : BookingListStates.NotOnCalendar, offered, refunds));
+                    events == null ? BookingListStates.Unknown : BookingListStates.NotOnCalendar, record.IsPreview ? offeredPreview : offered, refunds));
             }
 
             // An event is found by overlap, so one under way, or one that ended a moment ago, can come back
@@ -126,12 +128,12 @@ namespace Elysian.Application.Features.Booking.Queries
         /// <param name="End">The owner has deposits switched on, so requests are theirs to decline or mark as paid</param>
         private sealed record Offered(bool Approve, bool End);
 
-        private async Task<Offered> OfferedAsync(CancellationToken cancellationToken)
+        private async Task<Offered> OfferedAsync(bool preview, CancellationToken cancellationToken)
         {
             try
             {
-                return new Offered(await deposits.ActiveAsync(cancellationToken) != null,
-                    deposits.Mode != Infrastructure.Settings.BookingDepositModes.Off);
+                return new Offered(await deposits.ActiveAsync(preview, cancellationToken) != null,
+                    deposits.ModeFor(preview) != Infrastructure.Settings.BookingDepositModes.Off);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
@@ -163,7 +165,8 @@ namespace Elysian.Application.Features.Booking.Queries
                     record.Status == SessionBookingStatuses.Confirmed && record.PaidOutsideAt != null,
                     refunds.TryGetValue(record.SessionBookingId, out var refunded) && refunded > 0 ? refunded : null,
                     approved ? record.ApprovedAt : null,
-                    BookingReferences.For(record.SessionBookingId)),
+                    BookingReferences.For(record.SessionBookingId),
+                    record.IsPreview),
                 CanApprove: offered.Approve && (open || approved),
                 CanDecline: approved || (offered.End && open),
                 CanMarkPaid: approved || (offered.End && open));

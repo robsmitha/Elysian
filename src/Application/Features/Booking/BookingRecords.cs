@@ -25,7 +25,8 @@ namespace Elysian.Application.Features.Booking
         string? Message,
         string? ReferralSource,
         string? ClientTimeZone,
-        string? LinkTokenHash = null)
+        string? LinkTokenHash = null,
+        bool IsPreview = false)
     {
         // Keeps client details out of logging
         public override string ToString() => $"{nameof(NewSessionBooking)} {{ SessionSlug = {SessionSlug}, Start = {Start:O} }}";
@@ -127,6 +128,7 @@ namespace Elysian.Application.Features.Booking
             Status = SessionBookingStatuses.Requested,
             CalendarEventId = booking.CalendarEventId,
             LinkTokenHash = booking.LinkTokenHash,
+            IsPreview = booking.IsPreview,
         };
 
         /// <summary>

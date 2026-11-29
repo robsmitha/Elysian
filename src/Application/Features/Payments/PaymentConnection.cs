@@ -65,6 +65,13 @@ namespace Elysian.Application.Features.Payments
 
         public bool Available => gateway.IsConfigured && options.Value.Allows(Tenant.Identifier);
 
+        /// <summary>
+        /// The site's visitors are asked for deposits. False on a site that is offered payments and not
+        /// switched on for the public yet: its owner can set everything up, and only a booking made through
+        /// the preview link is treated as one that takes a deposit.
+        /// </summary>
+        public bool Live => gateway.IsConfigured && options.Value.AllowsLive(Tenant.Identifier);
+
         public void EnsureAvailable()
         {
             if (!Available)

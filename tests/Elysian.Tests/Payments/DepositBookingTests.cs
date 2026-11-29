@@ -40,7 +40,7 @@ namespace Elysian.Tests.Payments
         private readonly MutableClock clock = new(DateTimeOffset.UtcNow);
         private readonly MemoryCache cache = new(new MemoryCacheOptions());
         private readonly BookingSettings booking = new() { DepositMode = BookingDepositModes.Required, DepositCents = 10000 };
-        private readonly StripeSettings stripe = new() { SecretKey = "sk_test_placeholder", AdminAppUrl = "https://manage.example.com", Tenants = "test" };
+        private readonly StripeSettings stripe = new() { SecretKey = "sk_test_placeholder", AdminAppUrl = "https://manage.example.com", Tenants = "test", LiveTenants = "test" };
 
         /// <summary>Ten days out at 8:00 in the morning, the photographer's time: a time the default rules offer</summary>
         private readonly DateTimeOffset start;
@@ -671,7 +671,7 @@ namespace Elysian.Tests.Payments
 
             var saved = await SaveDeposits(BookingDepositModes.Required, 7500);
 
-            Assert.Equal(new DepositSettingsModel(BookingDepositModes.Required, 7500), saved);
+            Assert.Equal(new DepositSettingsModel(BookingDepositModes.Required, 7500, IsLive: true), saved);
             Assert.Equal((100, 500_000), (saved.MinCents, saved.MaxCents));
             var stored = await host.OtherContext().TenantSettings.SingleAsync(s => s.Section == BookingSettings.SectionName);
             Assert.Contains("\"DepositMode\":\"Required\"", stored.Json);
@@ -909,13 +909,13 @@ namespace Elysian.Tests.Payments
             return new Built(payments, connections, new Deposits(connections, settings), mailer, availability, settings);
         }
 
-        private Task<CreateBookingResult> Book(string email = "dana@example.com", string? siteHost = Site, string? website = null)
+        private Task<CreateBookingResult> Book(string email = "dana@example.com", string? siteHost = Site, string? website = null, string? previewKey = null)
         {
             var built = Services(host.Context);
             var handler = new CreateBookingCommandHandler(host.Context, built.Availability, calendar, human.Object, built.Mailer, built.Deposits,
                 built.Payments, built.Connections, gateway, host.TenantAccessor, clock, NullLogger<CreateBookingCommandHandler>.Instance);
             return handler.Handle(new CreateBookingCommand(start, "Dana Castillo", email, "850 555 0100", "Our first family photos", true,
-                "America/Chicago", "turnstile-token", website, "Instagram") { Slug = Slug, SiteHost = siteHost }, default);
+                "America/Chicago", "turnstile-token", website, "Instagram") { Slug = Slug, SiteHost = siteHost, PreviewKey = previewKey }, default);
         }
 
         /// <summary>The token Stripe would send the client back with</summary>
@@ -953,9 +953,9 @@ namespace Elysian.Tests.Payments
             new GetBookingsQueryHandler(context, calendar, clock, Services(context).Deposits, NullLogger<GetBookingsQueryHandler>.Instance)
                 .Handle(new GetBookingsQuery(), default);
 
-        private Task<BookingSessionModel> Session() =>
+        private Task<BookingSessionModel> Session(string? previewKey = null) =>
             new GetBookingSessionQueryHandler(host.Context, Mock.Of<IPhotoStorage>(), host.TenantAccessor, Services(host.Context).Deposits)
-                .Handle(new GetBookingSessionQuery(Slug), default);
+                .Handle(new GetBookingSessionQuery(Slug, previewKey), default);
 
         private Task<DepositSettingsModel> SaveDeposits(string? mode, int? amount) =>
             new SaveDepositSettingsCommandHandler(host.Context, cache, Services(host.Context).Connections, host.TenantAccessor,

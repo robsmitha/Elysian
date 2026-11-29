@@ -12,7 +12,12 @@ namespace Elysian.Application.Features.Booking.Queries
     /// <summary>
     /// Public, anonymous list of every session product (bookable or not) in display order
     /// </summary>
-    public record GetBookingSessionsQuery : IRequest<List<BookingSessionModel>>;
+    /// <param name="PreviewKey">The key of the site's payments preview link, when the visitor's browser holds one. Set by the host from a header.</param>
+    public record GetBookingSessionsQuery(string? PreviewKey = null) : IRequest<List<BookingSessionModel>>
+    {
+        // Keeps the key out of logging
+        public override string ToString() => nameof(GetBookingSessionsQuery);
+    }
 
     public class GetBookingSessionsQueryHandler(ElysianContext context, IPhotoStorage photoStorage,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, Payments.Deposits deposits)
@@ -22,7 +27,7 @@ namespace Elysian.Application.Features.Booking.Queries
         {
             var tenantIdentifier = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
             var rows = await context.QuerySessions().ToListAsync(cancellationToken);
-            var deposit = await deposits.ActiveAsync(cancellationToken);
+            var deposit = await deposits.ActiveAsync(deposits.Opens(request.PreviewKey), cancellationToken);
             return rows.Select(r => r.ToModel(photoStorage, tenantIdentifier, deposit)).ToList();
         }
     }
@@ -30,7 +35,12 @@ namespace Elysian.Application.Features.Booking.Queries
     /// <summary>
     /// Public, anonymous read of one session by its slug; 404 when there's no such session
     /// </summary>
-    public record GetBookingSessionQuery(string Slug) : IRequest<BookingSessionModel>;
+    /// <param name="PreviewKey">As on <see cref="GetBookingSessionsQuery"/></param>
+    public record GetBookingSessionQuery(string Slug, string? PreviewKey = null) : IRequest<BookingSessionModel>
+    {
+        // Keeps the key out of logging
+        public override string ToString() => $"{nameof(GetBookingSessionQuery)} {{ Slug = {Slug} }}";
+    }
 
     public class GetBookingSessionQueryHandler(ElysianContext context, IPhotoStorage photoStorage,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, Payments.Deposits deposits)
@@ -40,7 +50,7 @@ namespace Elysian.Application.Features.Booking.Queries
         {
             var tenantIdentifier = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
             var row = await context.FindSessionAsync(request.Slug, cancellationToken) ?? throw new NotFoundException();
-            return row.ToModel(photoStorage, tenantIdentifier, await deposits.ActiveAsync(cancellationToken));
+            return row.ToModel(photoStorage, tenantIdentifier, await deposits.ActiveAsync(deposits.Opens(request.PreviewKey), cancellationToken));
         }
     }
 }
