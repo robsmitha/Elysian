@@ -512,6 +512,40 @@ namespace Elysian.Tests.Billing
         }
 
         [Fact]
+        public async Task An_event_about_a_site_bought_before_there_were_records_is_heard_and_its_site_follows()
+        {
+            // As a site bought on an earlier version stands: an order, a site, and no record of its subscription
+            platform.Tenants.Add(new ElysianTenantInfo { Id = "t-old", Identifier = "old-site", Name = "Old", Status = TenantStatusNames.Active });
+            platform.SiteOrders.Add(new SiteOrder
+            {
+                SiteOrderId = Guid.NewGuid(), PlanKey = "pro", Interval = "monthly", SiteName = "Old", Identifier = "old-site", TenantIdentifier = "old-site",
+                OwnerName = "Sam", OwnerEmail = "sam@example.com", Status = SiteOrderStatuses.Provisioned, TokenHash = "A", InviteCodeHash = "B", IsLive = true,
+                RecurringCents = 20_00, ProviderCustomerId = "cus_old", ProviderSubscriptionId = "sub_old", PaidAt = Start.AddDays(-1),
+                CreatedByUserId = "seed", ModifiedByUserId = "seed",
+            });
+            await platform.SaveChangesAsync();
+            gateway.Subscriptions["sub_old"] = new SubscriptionState("sub_old", "cus_old", "canceled", Start.AddMonths(1), false, Start, Start.AddDays(-1), 20_00, "monthly");
+
+            await EventAsync(new BillingEvent("evt_1", "customer.subscription.deleted", true, true, "cus_old", "sub_old"));
+
+            Assert.Equal(new TenantJobMessage(Seller, TenantJobCatalog.SiteBillingSync), Assert.Single(queue.Sent));
+            Assert.Equal(new SyncedSiteBilling(1, 1), await RunJobAsync());
+
+            var row = await RowAsync("old-site");
+            Assert.Equal((SubscriptionStatuses.Canceled, true), (row.Status, row.SuspendedByBilling));
+            platform.ChangeTracker.Clear();
+            Assert.Equal(TenantStatusNames.Suspended, (await platform.Tenants.SingleAsync(t => t.Identifier == "old-site")).Status);
+            Assert.Contains(mailer.Sent, m => m.To == "sam@example.com" && m.Subject == "Your site Old has come off the web");
+
+            // By its customer alone too, as a refund names it
+            queue.Sent.Clear();
+            platform.SiteSubscriptions.RemoveRange(platform.SiteSubscriptions);
+            await platform.SaveChangesAsync();
+            await EventAsync(new BillingEvent("evt_2", "charge.refunded", true, true, "cus_old"));
+            Assert.Single(queue.Sent);
+        }
+
+        [Fact]
         public async Task Once_a_day_every_subscription_that_could_still_change_is_marked()
         {
             Task<bool> ReconcileAsync() =>

@@ -389,8 +389,13 @@ namespace Elysian.Application.Features.Billing
                 .ToListAsync(cancellationToken);
             if (rows.Count == 0)
             {
-                // A site still being made has no record yet. Its record is made marked, so nothing is missed.
-                return false;
+                // No record, but an order here made a site with this subscription: one bought before these
+                // records were kept, or whose record could not be saved with it. The job gives it its
+                // record, marked, and then asks Stripe. Without this its events would go unheard until the
+                // daily look. A site still being made needs nothing: its record is made marked.
+                return await platform.SiteOrders.AnyAsync(o => o.IsLive == live && o.Status == SiteOrderStatuses.Provisioned
+                    && ((subscription != null && o.ProviderSubscriptionId == subscription) || (subscription == null && o.ProviderCustomerId == customer)),
+                    cancellationToken);
             }
 
             var now = (timeProvider ?? TimeProvider.System).GetUtcNow();
