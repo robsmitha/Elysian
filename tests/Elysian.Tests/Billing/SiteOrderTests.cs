@@ -853,6 +853,10 @@ namespace Elysian.Tests.Billing
 
             public BillingEvent? ReadEvent(string payload, string? signature) => payload == "signed" ? Event : null;
 
+            public Task<SubscriptionState?> GetSubscriptionAsync(string subscriptionId, CancellationToken cancellationToken = default) => Task.FromResult<SubscriptionState?>(null);
+            public Task<IReadOnlyList<InvoiceState>> ListInvoicesAsync(string subscriptionId, DateTimeOffset chargesSince, CancellationToken cancellationToken = default) =>
+                Task.FromResult<IReadOnlyList<InvoiceState>>([]);
+
             public Task<string> CreatePriceAsync(NewBillingPrice price, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
             public Task SetPriceActiveAsync(string priceId, bool active, CancellationToken cancellationToken = default) => throw new NotSupportedException();

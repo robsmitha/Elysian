@@ -366,6 +366,9 @@ namespace Elysian.Tests.Billing
             public Task<SiteCheckoutState> GetSiteCheckoutAsync(string checkoutId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
             public Task<SiteCheckoutState> ExpireSiteCheckoutAsync(string checkoutId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
             public BillingEvent? ReadEvent(string payload, string? signature) => null;
+            public Task<SubscriptionState?> GetSubscriptionAsync(string subscriptionId, CancellationToken cancellationToken = default) => Task.FromResult<SubscriptionState?>(null);
+            public Task<IReadOnlyList<InvoiceState>> ListInvoicesAsync(string subscriptionId, DateTimeOffset chargesSince, CancellationToken cancellationToken = default) =>
+                Task.FromResult<IReadOnlyList<InvoiceState>>([]);
         }
 
         private sealed class Edge : IEdgeConfigStore

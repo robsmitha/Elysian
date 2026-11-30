@@ -50,6 +50,15 @@ namespace Elysian.Application.Features.Platform
         /// </summary>
         public const string SiteOrderSettle = "site-order-settle";
 
+        /// <summary>
+        /// Brings the record of each site's subscription and bills level with Stripe: queued by Stripe's
+        /// events and once a day, for the same one tenant
+        /// </summary>
+        public const string SiteBillingSync = "site-billing-sync";
+
+        /// <summary>The weekly email to the platform's owner: money in, and what is outstanding</summary>
+        public const string SiteBillingSummary = "site-billing-summary";
+
         public static readonly IReadOnlyList<TenantJobDefinition> All =
         [
             new(InstagramSync, ModuleNames.Instagram, () => new SyncInstagramPostsCommand()),
@@ -63,6 +72,8 @@ namespace Elysian.Application.Features.Platform
             new(PaymentAccountCheck, ModuleNames.Booking, () => new CheckPaymentAccountCommand()),
             new(PaymentRefundCheck, ModuleNames.Booking, () => new CheckBookingRefundsCommand(), OnRequest: true),
             new(SiteOrderSettle, null, () => new Billing.SettleSiteOrdersCommand(), OnRequest: true),
+            new(SiteBillingSync, null, () => new Billing.SyncSiteBillingCommand(), OnRequest: true),
+            new(SiteBillingSummary, null, () => new Billing.SendBillingSummaryCommand(), OnRequest: true),
         ];
 
         public static TenantJobDefinition? Find(string? key) =>

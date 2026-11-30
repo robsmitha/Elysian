@@ -474,6 +474,13 @@ namespace Elysian.Application.Features.Billing
                 order.Status = SiteOrderStatuses.Provisioned;
                 order.ProvisionedAt ??= now;
                 order.Problem = null;
+
+                // The record of what pays for the site, saved with it and marked to be brought level with Stripe
+                var subscriptionId = order.ProviderSubscriptionId;
+                if (subscriptionId != null && !await platform.SiteSubscriptions.AnyAsync(s => s.ProviderSubscriptionId == subscriptionId, cancellationToken))
+                {
+                    platform.SiteSubscriptions.Add(SiteBilling.From(order, now));
+                }
                 await platform.SaveChangesAsync(cancellationToken);
                 logger.LogInformation("Order {Order}: made the site {Tenant}", orderId, order.TenantIdentifier);
             }
@@ -634,7 +641,11 @@ namespace Elysian.Application.Features.Billing
     {
         private static string Encode(string? value) => WebUtility.HtmlEncode(value ?? string.Empty);
 
-        private static string Dollars(int cents) => cents % 100 == 0 ? $"${cents / 100:N0}" : $"${cents / 100m:N2}";
+        public static string Dollars(int cents) => cents % 100 == 0 ? $"${cents / 100:N0}" : $"${cents / 100m:N2}";
+
+        /// <summary>Plain lines as an email's HTML, each one its own paragraph and nothing in them trusted</summary>
+        public static string Paragraphs(IEnumerable<string> lines) =>
+            $"<div style=\"font-family: Arial, sans-serif; font-size: 15px; line-height: 1.5;\">{string.Join("", lines.Select(l => $"<p>{Encode(l)}</p>"))}</div>";
 
         public static OutgoingEmail Welcome(SiteOrder order, string claimUrl, int days, string? replyTo)
         {
@@ -685,7 +696,7 @@ namespace Elysian.Application.Features.Billing
 
             return new OutgoingEmail(to,
                 made ? $"New site: {order.SiteName}" : $"Needs attention: {order.SiteName} is paid and has no site",
-                $"<div style=\"font-family: Arial, sans-serif; font-size: 15px; line-height: 1.5;\">{string.Join("", lines.Select(l => $"<p>{Encode(l)}</p>"))}</div>",
+                Paragraphs(lines),
                 string.Join("\n\n", lines),
                 ReplyTo: order.OwnerEmail);
         }

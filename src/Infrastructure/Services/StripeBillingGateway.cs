@@ -183,13 +183,124 @@ namespace Elysian.Infrastructure.Services
                 // Checks the signature and that the event is recent. Only a few plain fields are read, so
                 // the library and the endpoint being on different versions of the API is fine.
                 var stripeEvent = Stripe.EventUtility.ConstructEvent(payload, signature, settings.BillingWebhookSecret, throwOnApiVersionMismatch: false);
-                return new BillingEvent(stripeEvent.Id, stripeEvent.Type, stripeEvent.Livemode, string.IsNullOrEmpty(stripeEvent.Account));
+                var (customer, subscription) = Subject(payload);
+                return new BillingEvent(stripeEvent.Id, stripeEvent.Type, stripeEvent.Livemode, string.IsNullOrEmpty(stripeEvent.Account), customer, subscription);
             }
             catch (Exception ex) when (ex is Stripe.StripeException or Newtonsoft.Json.JsonException or System.Text.Json.JsonException or ArgumentException or FormatException)
             {
                 return null;
             }
         }
+
+        /// <summary>
+        /// Who and what an event is about, read from its body as plain JSON so that it doesn't depend on
+        /// which version of the API the event was written in. A subscription's own event carries its
+        /// reference as "id"; an invoice names its subscription, in one of two places by version.
+        /// </summary>
+        public static (string? CustomerId, string? SubscriptionId) Subject(string payload)
+        {
+            try
+            {
+                var subject = Newtonsoft.Json.Linq.JObject.Parse(payload)["data"]?["object"] as Newtonsoft.Json.Linq.JObject;
+                if (subject == null)
+                {
+                    return (null, null);
+                }
+
+                static string? Text(Newtonsoft.Json.Linq.JToken? token) =>
+                    token?.Type == Newtonsoft.Json.Linq.JTokenType.String ? (string?)token : null;
+
+                var subscription = (string?)subject["object"] == "subscription"
+                    ? Text(subject["id"])
+                    : Text(subject["subscription"]) ?? Text(subject["parent"]?["subscription_details"]?["subscription"]);
+                return (Text(subject["customer"]), subscription);
+            }
+            catch (Newtonsoft.Json.JsonException)
+            {
+                return (null, null);
+            }
+        }
+
+        public async Task<SubscriptionState?> GetSubscriptionAsync(string subscriptionId, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                var subscription = await Client.V1.Subscriptions.GetAsync(subscriptionId, cancellationToken: cancellationToken);
+                var item = subscription.Items?.Data?.FirstOrDefault();
+                var metadata = subscription.Metadata ?? [];
+
+                return new SubscriptionState(subscription.Id, subscription.CustomerId, subscription.Status,
+                    When(item?.CurrentPeriodEnd), subscription.CancelAtPeriodEnd, When(subscription.CanceledAt), When(subscription.StartDate),
+                    Cents(item?.Price?.UnitAmount), IntervalOf(item?.Price?.Recurring?.Interval),
+                    metadata.GetValueOrDefault("site"), metadata.GetValueOrDefault("plan"));
+            }
+            catch (Stripe.StripeException ex) when (ex.HttpStatusCode == HttpStatusCode.NotFound)
+            {
+                return null;
+            }
+            catch (Stripe.StripeException ex)
+            {
+                throw Failed("read a subscription", ex);
+            }
+        }
+
+        public async Task<IReadOnlyList<InvoiceState>> ListInvoicesAsync(string subscriptionId, DateTimeOffset chargesSince, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                var invoices = await Client.V1.Invoices.ListAsync(new Stripe.InvoiceListOptions
+                {
+                    Subscription = subscriptionId,
+                    Limit = 100,
+                    Expand = ["data.payments"],
+                }, cancellationToken: cancellationToken);
+
+                var states = new List<InvoiceState>();
+                foreach (var invoice in invoices.Data)
+                {
+                    var created = When(invoice.Created) ?? DateTimeOffset.MinValue;
+                    int? refunded = null;
+                    bool? disputed = null;
+
+                    // What was given back or disputed is on the charge, two steps from the invoice. Only
+                    // recent bills are followed that far: an old one's refund would long since be recorded.
+                    if (invoice.Status == "paid" && created >= chargesSince)
+                    {
+                        refunded = 0;
+                        disputed = false;
+                        foreach (var paymentIntentId in (invoice.Payments?.Data ?? []).Select(p => p.Payment?.PaymentIntentId).Where(id => !string.IsNullOrEmpty(id)))
+                        {
+                            var intent = await Client.V1.PaymentIntents.GetAsync(paymentIntentId,
+                                new Stripe.PaymentIntentGetOptions { Expand = ["latest_charge"] }, cancellationToken: cancellationToken);
+                            refunded += Cents(intent.LatestCharge?.AmountRefunded);
+                            disputed |= intent.LatestCharge?.Disputed == true;
+                        }
+                    }
+
+                    states.Add(new InvoiceState(invoice.Id, invoice.Number, invoice.Status ?? "draft", Cents(invoice.AmountDue), Cents(invoice.AmountPaid),
+                        created, When(invoice.StatusTransitions?.PaidAt), invoice.BillingReason, invoice.HostedInvoiceUrl, refunded, disputed));
+                }
+
+                return states;
+            }
+            catch (Stripe.StripeException ex)
+            {
+                throw Failed("read a subscription's invoices", ex);
+            }
+        }
+
+        private static DateTimeOffset? When(DateTime? value) =>
+            value is { } time && time > DateTime.UnixEpoch ? new DateTimeOffset(DateTime.SpecifyKind(time, DateTimeKind.Utc)) : null;
+
+        private static int Cents(long? amount) => amount is > 0 and <= int.MaxValue ? (int)amount.Value : 0;
+
+        /// <summary>Stripe's "month" and "year" in this library's words; null for a period no plan here has</summary>
+        public static string? IntervalOf(string? interval) => interval switch
+        {
+            "month" => BillingIntervals.Monthly,
+            "year" => BillingIntervals.Yearly,
+            _ => null,
+        };
 
         /// <summary>The product a price belongs to: "site-pro" for what recurs, "site-pro-setup" for what is charged once</summary>
         public static string ProductId(string planKey, string kind) =>

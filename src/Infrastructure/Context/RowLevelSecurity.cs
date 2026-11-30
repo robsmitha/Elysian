@@ -55,7 +55,7 @@ namespace Elysian.Infrastructure.Context
         public static readonly IReadOnlyList<string> UnprotectedTables =
         [
             "BillingPlan", "BillingPrice", "EdgeClient", "Merchant", "MerchantType", "PriceType", "ProductType", "SignupPreviewKey",
-            "SiteOrder", "UnitType",
+            "SiteOrder", "SitePayment", "SiteSubscription", "UnitType",
         ];
 
         public static string FunctionFor(bool strict) => strict ? StrictFunction : LenientFunction;
