@@ -24,7 +24,7 @@ namespace Elysian.Infrastructure.Services
     /// </summary>
     public class ResendEmailService(IResend resend, ITenantSettings<ResendSettings> options, IOptions<ResendSettings> hostOptions,
         IOptions<PlatformEmailSettings> platform, IServiceProvider services, TimeProvider timeProvider, ILogger<ResendEmailService> logger,
-        IMultiTenantContextAccessor<ElysianTenantInfo>? multiTenantContextAccessor = null) : IEmailService
+        IMultiTenantContextAccessor<ElysianTenantInfo>? multiTenantContextAccessor = null, ILocalMailbox? localMailbox = null) : IEmailService
     {
         public async Task SendAsync(OutgoingEmail email, CancellationToken cancellationToken = default)
         {
@@ -37,6 +37,13 @@ namespace Elysian.Infrastructure.Services
             if (isCloud)
             {
                 await CountAsync(tenant!, cancellationToken);
+            }
+
+            // On a developer's machine: the same sender and the same count, delivered to a mail catcher
+            if (localMailbox != null)
+            {
+                await localMailbox.DeliverAsync(from, email, cancellationToken);
+                return;
             }
 
             var message = new EmailMessage

@@ -279,7 +279,51 @@ namespace Elysian.Tests.Contact
         private static ElysianTenantInfo Cloud(string name = "Harbor") =>
             new() { Id = TestHost.Tenant.Id, Identifier = "harbor", Name = name, Runtime = RuntimeNames.Cloud };
 
-        private ResendEmailService Service(ElysianTenantInfo tenant, string sendingDomain = "send.example.com", int dailyLimit = 200, string? tenantSender = null)
+        // ---- A developer's machine
+
+        [Fact]
+        public async Task With_a_local_mailbox_email_goes_there_from_the_same_sender_and_never_to_resend()
+        {
+            var mailbox = new FakeMailbox();
+
+            await Service(Cloud(name: "Harbor & Pine"), mailbox: mailbox).SendAsync(new OutgoingEmail("to@example.com", "Hi", "<p>Hi</p>", "Hi"));
+
+            Assert.Empty(sent);
+            var (from, email) = mailbox.Delivered.Single();
+            Assert.Equal("\"Harbor & Pine\" <harbor@send.example.com>", from);
+            Assert.Equal("to@example.com", email.To);
+            // Counted as it would be for real, so the allowance behaves the same locally
+            Assert.Equal(1, (await host.Context.TenantEmailCounts.SingleAsync()).Count);
+        }
+
+        [Theory]
+        [InlineData("localhost", true)]
+        [InlineData("127.0.0.1", true)]
+        [InlineData(" LocalHost ", true)]
+        [InlineData("::1", true)]
+        [InlineData("smtp.resend.com", false)]
+        [InlineData("localhost.example.com", false)]
+        [InlineData("10.0.0.5", false)]
+        [InlineData("", false)]
+        [InlineData(null, false)]
+        public void A_local_mailbox_can_only_be_on_this_machine(string? smtpHost, bool allowed)
+        {
+            Assert.Equal(allowed, LocalEmailSettings.IsLoopback(smtpHost));
+        }
+
+        private sealed class FakeMailbox : ILocalMailbox
+        {
+            public List<(string From, OutgoingEmail Email)> Delivered { get; } = [];
+
+            public Task DeliverAsync(string from, OutgoingEmail email, CancellationToken cancellationToken)
+            {
+                Delivered.Add((from, email));
+                return Task.CompletedTask;
+            }
+        }
+
+        private ResendEmailService Service(ElysianTenantInfo tenant, string sendingDomain = "send.example.com", int dailyLimit = 200, string? tenantSender = null,
+            ILocalMailbox? mailbox = null)
         {
             var resend = new Mock<IResend>();
             resend.Setup(r => r.EmailSendAsync(It.IsAny<EmailMessage>(), It.IsAny<CancellationToken>()))
@@ -295,7 +339,7 @@ namespace Elysian.Tests.Contact
                 new FixedSettings(new ResendSettings { FromEmailAddress = tenantSender ?? HostSender }),
                 Options.Create(new ResendSettings { FromEmailAddress = HostSender }),
                 Options.Create(new PlatformEmailSettings { SendingDomain = sendingDomain, DailyLimitPerTenant = dailyLimit }),
-                services, time, NullLogger<ResendEmailService>.Instance, accessor.Object);
+                services, time, NullLogger<ResendEmailService>.Instance, accessor.Object, mailbox);
         }
 
         private sealed class FixedSettings(ResendSettings value) : ITenantSettings<ResendSettings>

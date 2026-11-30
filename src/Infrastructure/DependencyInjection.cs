@@ -393,6 +393,20 @@ namespace Elysian.Infrastructure
             // AddElysianFeatures replaces this with the per-tenant reader; without it the host's values are used
             services.TryAddScoped(typeof(ITenantSettings<>), typeof(HostTenantSettings<>));
             services.AddResend(options => options.ApiToken = configuration[$"{ResendSettings.SectionName}:{nameof(ResendSettings.ApiKey)}"]!);
+
+            // A developer's machine: every email goes to a mail catcher on that machine instead of out through Resend
+            var local = configuration.GetSection(LocalEmailSettings.SectionName).Get<LocalEmailSettings>();
+            if (local?.IsConfigured == true)
+            {
+                if (!LocalEmailSettings.IsLoopback(local.SmtpHost))
+                {
+                    throw new InvalidOperationException(
+                        $"{LocalEmailSettings.SectionName}:{nameof(LocalEmailSettings.SmtpHost)} must be this machine (localhost). It is for local development only.");
+                }
+                services.Configure<LocalEmailSettings>(configuration.GetSection(LocalEmailSettings.SectionName));
+                services.TryAddSingleton<ILocalMailbox, SmtpLocalMailbox>();
+            }
+
             services.TryAddTransient<IEmailService, ResendEmailService>();
         }
 
