@@ -1,0 +1,639 @@
+using System.Net;
+using Elysian.Application.Exceptions;
+using Elysian.Application.Features.Platform;
+using Elysian.Application.Interfaces;
+using Elysian.Domain.Data;
+using Elysian.Domain.Platforms;
+using Elysian.Domain.Security;
+using Elysian.Infrastructure.Context;
+using Elysian.Infrastructure.Settings;
+using Finbuckle.MultiTenant.Abstractions;
+using MediatR;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace Elysian.Application.Features.Billing
+{
+    /// <summary>
+    /// The record of how each site is paid for, kept level with Stripe. Nothing here decides anything about
+    /// money: Stripe's events only mark a subscription as worth asking about, and what is written is what
+    /// Stripe then says. It runs as the tenant whose site sells sites, whose email settings tell the
+    /// platform's owner what changed.
+    /// </summary>
+    public class SiteBilling(PlatformContext platform, TimeProvider timeProvider, ILogger<SiteBilling> logger, IOptions<BillingSettings> billingOptions,
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, IBillingGateway? gateway = null,
+        IEmailService? emailService = null, ITenantSettings<ResendSettings>? resendSettings = null)
+    {
+        public const string Actor = "site-billing";
+
+        /// <summary>How far back a bill's refund or dispute is still looked for. A dispute can arrive months after a payment.</summary>
+        public static readonly TimeSpan ChargesWatched = TimeSpan.FromDays(120);
+
+        public bool ProviderReady => gateway is { IsConfigured: true };
+
+        public bool IsLive => gateway is { IsLive: true };
+
+        public void EnsureSignupTenant()
+        {
+            if (!billingOptions.Value.IsSignupTenant(multiTenantContextAccessor.MultiTenantContext?.TenantInfo?.Identifier))
+            {
+                throw new NotFoundException("Job", "billing");
+            }
+        }
+
+        /// <summary>The record of the subscription an order's payment started, before Stripe has been asked about it</summary>
+        public static SiteSubscription From(SiteOrder order, DateTimeOffset now) => PlatformContext.Stamp(new SiteSubscription
+        {
+            TenantIdentifier = order.TenantIdentifier ?? order.Identifier,
+            Kind = SiteBillingKinds.Subscription,
+            PlanKey = order.PlanKey,
+            Interval = order.Interval,
+            AmountCents = order.RecurringCents,
+            ProviderCustomerId = order.ProviderCustomerId,
+            ProviderSubscriptionId = order.ProviderSubscriptionId,
+            Status = SubscriptionStatuses.Unknown,
+            StartedAt = order.PaidAt,
+            IsLive = order.IsLive,
+            SiteOrderId = order.SiteOrderId,
+            SyncRequestedAt = now,
+        }, Actor, now);
+
+        /// <summary>
+        /// Gives every site an order made a record of its subscription. An order made before these records
+        /// existed has none, and one whose record could not be saved with it gets it here.
+        /// </summary>
+        /// <returns>How many were added</returns>
+        public async Task<int> BackfillAsync(CancellationToken cancellationToken)
+        {
+            var now = timeProvider.GetUtcNow();
+            var orders = await platform.SiteOrders.AsNoTracking()
+                .Where(o => o.Status == SiteOrderStatuses.Provisioned && o.ProviderSubscriptionId != null
+                    && !platform.SiteSubscriptions.Any(s => s.ProviderSubscriptionId == o.ProviderSubscriptionId))
+                .ToListAsync(cancellationToken);
+
+            foreach (var order in orders)
+            {
+                platform.SiteSubscriptions.Add(From(order, now));
+            }
+            if (orders.Count > 0)
+            {
+                await platform.SaveChangesAsync(cancellationToken);
+            }
+            return orders.Count;
+        }
+
+        /// <summary>
+        /// Asks Stripe about one subscription and its bills, and writes down what it says.
+        /// </summary>
+        /// <returns>What changed that the platform's owner should hear about</returns>
+        /// <exception cref="PaymentGatewayException">Stripe couldn't be asked. The subscription is left marked to be asked about again.</exception>
+        public async Task<List<string>> SyncAsync(SiteSubscription row, CancellationToken cancellationToken)
+        {
+            var news = new List<string>();
+            if (!ProviderReady || row.Kind != SiteBillingKinds.Subscription || row.ProviderSubscriptionId == null || row.IsLive != IsLive)
+            {
+                return news;
+            }
+
+            // Cleared before Stripe is asked, so word that arrives while it is being asked marks it again
+            var requested = row.SyncRequestedAt;
+            row.SyncRequestedAt = null;
+            await platform.SaveChangesAsync(cancellationToken);
+
+            SubscriptionState? state;
+            IReadOnlyList<InvoiceState> invoices;
+            var now = timeProvider.GetUtcNow();
+            try
+            {
+                state = await gateway!.GetSubscriptionAsync(row.ProviderSubscriptionId, cancellationToken);
+                invoices = state == null ? [] : await gateway.ListInvoicesAsync(row.ProviderSubscriptionId, now - ChargesWatched, cancellationToken);
+            }
+            catch (PaymentGatewayException)
+            {
+                row.SyncRequestedAt = requested ?? now;
+                await platform.SaveChangesAsync(cancellationToken);
+                throw;
+            }
+
+            var before = (row.Status, row.CancelAtPeriodEnd);
+            if (state == null)
+            {
+                // Stripe has no such subscription any more: removed there by hand
+                logger.LogWarning("Stripe has no subscription {Subscription} for {Tenant} any more", row.ProviderSubscriptionId, row.TenantIdentifier);
+                row.Status = SubscriptionStatuses.Canceled;
+                row.CanceledAt ??= now;
+            }
+            else
+            {
+                row.Status = state.Status;
+                row.ProviderCustomerId = state.CustomerId ?? row.ProviderCustomerId;
+                row.CurrentPeriodEnd = state.CurrentPeriodEnd;
+                row.CancelAtPeriodEnd = state.CancelAtPeriodEnd;
+                row.CanceledAt = state.CanceledAt;
+                row.StartedAt = state.StartedAt ?? row.StartedAt;
+                row.Interval = state.Interval ?? row.Interval;
+                if (state.AmountCents > 0)
+                {
+                    row.AmountCents = state.AmountCents;
+                }
+            }
+
+            var known = await platform.SitePayments.Where(p => p.ProviderSubscriptionId == row.ProviderSubscriptionId).ToListAsync(cancellationToken);
+            foreach (var invoice in invoices)
+            {
+                var payment = known.FirstOrDefault(p => p.ProviderInvoiceId == invoice.Id);
+                if (payment == null)
+                {
+                    payment = PlatformContext.Stamp(new SitePayment
+                    {
+                        TenantIdentifier = row.TenantIdentifier,
+                        ProviderSubscriptionId = row.ProviderSubscriptionId,
+                        ProviderInvoiceId = invoice.Id,
+                        IsLive = row.IsLive,
+                    }, Actor, now);
+                    platform.SitePayments.Add(payment);
+                }
+
+                var wasDisputed = payment.IsDisputed;
+                payment.Number = invoice.Number;
+                payment.Status = invoice.Status;
+                payment.AmountDueCents = invoice.AmountDueCents;
+                payment.AmountPaidCents = invoice.AmountPaidCents;
+                payment.Reason = invoice.Reason;
+                payment.InvoicedAt = invoice.CreatedAt;
+                payment.PaidAt = invoice.PaidAt;
+                payment.InvoiceUrl = invoice.Url is { Length: <= 2000 } ? invoice.Url : null;
+                // Left as they were for a bill too old to have been looked into
+                payment.RefundedCents = invoice.RefundedCents ?? payment.RefundedCents;
+                payment.IsDisputed = invoice.Disputed ?? payment.IsDisputed;
+                payment.ModifiedAt = now;
+
+                if (payment.IsDisputed && !wasDisputed)
+                {
+                    news.Add($"A payment of {SiteOrderEmails.Dollars(payment.AmountPaidCents)} was disputed with the payer's bank. Answer it in Stripe's dashboard.");
+                }
+            }
+
+            if (row.Status != before.Status && before.Status != SubscriptionStatuses.Unknown)
+            {
+                if (row.Status == SubscriptionStatuses.Unpaid)
+                {
+                    news.Add("Stripe has given up collecting a payment. The subscription is unpaid.");
+                }
+                else if (row.Status == SubscriptionStatuses.Canceled)
+                {
+                    news.Add("The subscription has ended.");
+                }
+            }
+            if (row.CancelAtPeriodEnd && !before.CancelAtPeriodEnd && !SubscriptionStatuses.IsOver(row.Status))
+            {
+                news.Add($"Its owner has cancelled. It runs until {row.CurrentPeriodEnd:d MMMM yyyy} and will not renew.");
+            }
+
+            row.LastSyncedAt = now;
+            row.ModifiedAt = now;
+            row.ModifiedByUserId = Actor;
+            await platform.SaveChangesAsync(cancellationToken);
+            return news;
+        }
+
+        /// <summary>Never why a sync fails: what changed is recorded whether or not anyone is told</summary>
+        public async Task TellPlatformOwnerAsync(SiteSubscription row, IReadOnlyList<string> news, CancellationToken cancellationToken)
+        {
+            try
+            {
+                var to = resendSettings?.Value.ToEmailAddress;
+                if (emailService == null || string.IsNullOrWhiteSpace(to) || news.Count == 0)
+                {
+                    return;
+                }
+
+                var lines = new List<string> { $"About {row.TenantIdentifier}{(row.IsLive ? "" : " (test mode, not real money)")}:" };
+                lines.AddRange(news);
+                await emailService.SendAsync(new OutgoingEmail(to, $"Billing: {row.TenantIdentifier}",
+                    SiteOrderEmails.Paragraphs(lines), string.Join("\n\n", lines)), cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError(ex, "The platform's owner could not be told what changed for {Tenant}", row.TenantIdentifier);
+            }
+        }
+
+        /// <summary>The subscriptions that count as this deployment's: made in the mode its key is in</summary>
+        public IQueryable<SiteSubscription> Subscriptions()
+        {
+            var live = IsLive;
+            return platform.SiteSubscriptions.Where(s => s.Kind == SiteBillingKinds.Subscription && s.IsLive == live);
+        }
+
+        /// <summary>What a subscription brings in each month: a year's price is spread over twelve</summary>
+        public static int MonthlyCents(SiteSubscription subscription) =>
+            subscription.Interval == BillingIntervals.Yearly ? subscription.AmountCents / 12 : subscription.AmountCents;
+    }
+
+    // ---- The queue
+
+    /// <param name="Synced">How many subscriptions Stripe was asked about</param>
+    /// <param name="Added">How many sites were given a record they were missing</param>
+    public record SyncedSiteBilling(int Synced, int Added);
+
+    /// <summary>
+    /// The queued job (TenantJobCatalog.SiteBillingSync): asks Stripe about every subscription marked as
+    /// worth asking about, and tells the platform's owner what changed.
+    /// </summary>
+    public record SyncSiteBillingCommand : IRequest<SyncedSiteBilling>;
+
+    public class SyncSiteBillingCommandHandler(SiteBilling billing, PlatformContext platform, ILogger<SyncSiteBillingCommandHandler> logger)
+        : IRequestHandler<SyncSiteBillingCommand, SyncedSiteBilling>
+    {
+        public async Task<SyncedSiteBilling> Handle(SyncSiteBillingCommand request, CancellationToken cancellationToken)
+        {
+            billing.EnsureSignupTenant();
+            if (!billing.ProviderReady)
+            {
+                return new SyncedSiteBilling(0, 0);
+            }
+
+            var added = await billing.BackfillAsync(cancellationToken);
+            var ids = await billing.Subscriptions().Where(s => s.SyncRequestedAt != null).Select(s => s.SiteSubscriptionId).ToListAsync(cancellationToken);
+
+            var failed = 0;
+            foreach (var id in ids)
+            {
+                platform.ChangeTracker.Clear();
+                var row = await platform.SiteSubscriptions.FirstOrDefaultAsync(s => s.SiteSubscriptionId == id, cancellationToken);
+                if (row == null)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var news = await billing.SyncAsync(row, cancellationToken);
+                    await billing.TellPlatformOwnerAsync(row, news, cancellationToken);
+                }
+                catch (PaymentGatewayException ex)
+                {
+                    failed++;
+                    logger.LogWarning(ex, "Stripe couldn't be asked about {Tenant}'s subscription", row.TenantIdentifier);
+                }
+            }
+
+            if (failed > 0)
+            {
+                // Thrown so the queue runs the job again: the ones that failed are still marked
+                throw new InvalidOperationException($"{failed} of {ids.Count} subscriptions couldn't be brought level because Stripe couldn't be asked.");
+            }
+
+            return new SyncedSiteBilling(ids.Count, added);
+        }
+    }
+
+    /// <summary>
+    /// Once a day, outside any tenant: marks every subscription that could still change as worth asking
+    /// about and queues the job, so word from Stripe that never arrived is caught within a day.
+    /// </summary>
+    /// <returns>Whether the job was queued</returns>
+    public record EnqueueBillingReconcileCommand : IRequest<bool>;
+
+    public class EnqueueBillingReconcileCommandHandler(PlatformContext platform, ITenantJobQueue queue, TimeProvider timeProvider,
+        IOptions<BillingSettings> options, IBillingGateway? gateway = null) : IRequestHandler<EnqueueBillingReconcileCommand, bool>
+    {
+        public async Task<bool> Handle(EnqueueBillingReconcileCommand request, CancellationToken cancellationToken)
+        {
+            var tenant = options.Value.SignupTenant?.Trim();
+            if (gateway is not { IsConfigured: true } || string.IsNullOrEmpty(tenant))
+            {
+                return false;
+            }
+
+            var now = timeProvider.GetUtcNow();
+            var live = gateway.IsLive;
+            var watched = now - SiteBilling.ChargesWatched;
+            // One that has ended is still asked about for a while: its last payment can yet be refunded or disputed
+            var rows = await platform.SiteSubscriptions
+                .Where(s => s.Kind == SiteBillingKinds.Subscription && s.IsLive == live && s.SyncRequestedAt == null
+                    && (s.Status != SubscriptionStatuses.Canceled || s.CanceledAt == null || s.CanceledAt > watched))
+                .ToListAsync(cancellationToken);
+            foreach (var row in rows)
+            {
+                row.SyncRequestedAt = now;
+            }
+            if (rows.Count > 0)
+            {
+                await platform.SaveChangesAsync(cancellationToken);
+            }
+
+            var waiting = rows.Count > 0
+                || await platform.SiteSubscriptions.AnyAsync(s => s.Kind == SiteBillingKinds.Subscription && s.IsLive == live && s.SyncRequestedAt != null, cancellationToken)
+                || await platform.SiteOrders.AnyAsync(o => o.IsLive == live && o.Status == SiteOrderStatuses.Provisioned && o.ProviderSubscriptionId != null
+                    && !platform.SiteSubscriptions.Any(s => s.ProviderSubscriptionId == o.ProviderSubscriptionId), cancellationToken);
+            if (!waiting)
+            {
+                return false;
+            }
+
+            await queue.EnqueueAsync(new TenantJobMessage(tenant, TenantJobCatalog.SiteBillingSync), cancellationToken);
+            return true;
+        }
+    }
+
+    // ---- The weekly summary
+
+    /// <summary>Once a week, outside any tenant: queues the summary for the tenant whose email settings send it</summary>
+    public record EnqueueBillingSummaryCommand : IRequest<bool>;
+
+    public class EnqueueBillingSummaryCommandHandler(ITenantJobQueue queue, IOptions<BillingSettings> options, IBillingGateway? gateway = null)
+        : IRequestHandler<EnqueueBillingSummaryCommand, bool>
+    {
+        public async Task<bool> Handle(EnqueueBillingSummaryCommand request, CancellationToken cancellationToken)
+        {
+            var tenant = options.Value.SignupTenant?.Trim();
+            if (gateway is not { IsConfigured: true } || string.IsNullOrEmpty(tenant))
+            {
+                return false;
+            }
+
+            await queue.EnqueueAsync(new TenantJobMessage(tenant, TenantJobCatalog.SiteBillingSummary), cancellationToken);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// The queued job (TenantJobCatalog.SiteBillingSummary): emails the platform's owner the week's money and
+    /// what is outstanding. Says nothing in a week with nothing to say and no site that pays.
+    /// </summary>
+    /// <returns>Whether an email was sent</returns>
+    public record SendBillingSummaryCommand : IRequest<bool>;
+
+    public class SendBillingSummaryCommandHandler(SiteBilling billing, PlatformContext platform, TimeProvider timeProvider,
+        IEmailService? emailService = null, ITenantSettings<ResendSettings>? resendSettings = null) : IRequestHandler<SendBillingSummaryCommand, bool>
+    {
+        public async Task<bool> Handle(SendBillingSummaryCommand request, CancellationToken cancellationToken)
+        {
+            billing.EnsureSignupTenant();
+            var to = resendSettings?.Value.ToEmailAddress;
+            if (emailService == null || string.IsNullOrWhiteSpace(to) || !billing.ProviderReady)
+            {
+                return false;
+            }
+
+            var overview = await new GetBillingOverviewQueryHandler(billing, platform, timeProvider).Read(TimeSpan.FromDays(7), cancellationToken);
+            if (overview.PayingSites == 0 && overview.PaidCents == 0 && overview.Attention.Count == 0)
+            {
+                return false;
+            }
+
+            var lines = new List<string>
+            {
+                $"The last 7 days{(overview.TestMode ? " (test mode, not real money)" : "")}:",
+                $"Paid in: {SiteOrderEmails.Dollars(overview.PaidCents)} across {overview.Payments} payment{(overview.Payments == 1 ? "" : "s")}.",
+                $"New sites: {overview.NewSites}. Ended: {overview.EndedSites}.",
+                $"Sites paying now: {overview.PayingSites}, bringing in {SiteOrderEmails.Dollars(overview.MonthlyCents)} a month.",
+            };
+            if (overview.Attention.Count > 0)
+            {
+                lines.Add("Needs attention:");
+                lines.AddRange(overview.Attention.Select(a => $"- {a.Site}: {a.Text}"));
+            }
+
+            await emailService.SendAsync(new OutgoingEmail(to, $"Billing this week: {SiteOrderEmails.Dollars(overview.PaidCents)} in",
+                SiteOrderEmails.Paragraphs(lines), string.Join("\n\n", lines)), cancellationToken);
+            return true;
+        }
+    }
+
+    // ---- The back office, read only
+
+    public static class BillingAttentionKinds
+    {
+        /// <summary>Paid for, and the site could not be made</summary>
+        public const string Order = "order";
+        public const string Unpaid = "unpaid";
+        public const string PastDue = "past_due";
+        public const string Dispute = "dispute";
+
+        /// <summary>A site nobody pays for and nobody has said is free</summary>
+        public const string Unbilled = "unbilled";
+    }
+
+    /// <param name="Kind">One of <see cref="BillingAttentionKinds"/></param>
+    /// <param name="Site">The site's identifier</param>
+    /// <param name="OrderId">The order to try again, for one of that kind</param>
+    public record BillingAttentionItem(string Kind, string Site, string Text, DateTimeOffset? Since = null, Guid? OrderId = null);
+
+    /// <param name="SiteStatus">The site's own status ("active", "suspended"...); null when the site is gone</param>
+    /// <param name="Kind">One of SiteBillingKinds</param>
+    /// <param name="Status">Stripe's word for the subscription; "complimentary" for a site that is never billed</param>
+    public record SiteSubscriptionModel(string Site, string? SiteName, string? SiteStatus, string Kind, string? PlanKey, string? Interval, int AmountCents,
+        string Status, DateTimeOffset? PaidThrough, bool CancelAtPeriodEnd, DateTimeOffset? StartedAt, DateTimeOffset? LastPaidAt, int LastPaidCents,
+        DateTimeOffset? LastSyncedAt);
+
+    /// <param name="Claimed">Its buyer has signed in and taken the site</param>
+    /// <param name="Published">The site has been published at least once</param>
+    public record SiteOrderModelRow(Guid Id, DateTimeOffset CreatedAt, string SiteName, string Identifier, string OwnerName, string OwnerEmail,
+        string PlanKey, string Interval, int SetupCents, int RecurringCents, string Status, string? Problem, int Attempts, string? DomainNote,
+        bool Claimed, bool Published)
+    {
+        // A buyer's name and address
+        public override string ToString() => $"{nameof(SiteOrderModelRow)} {{ Id = {Id}, Status = {Status} }}";
+    }
+
+    /// <param name="TestMode">Everything here was paid with Stripe's test cards: none of it is real money</param>
+    /// <param name="PayingSites">Sites whose subscription is in good standing or being retried</param>
+    /// <param name="MonthlyCents">What they bring in each month, a year's price spread over twelve</param>
+    /// <param name="PaidCents">Paid in over the period, less what was given back</param>
+    /// <param name="LastHeardAt">When Stripe last sent word about any subscription; null when it never has</param>
+    public record BillingOverviewModel(bool ProviderAvailable, bool TestMode, int PayingSites, int MonthlyCents, int PaidCents, int Payments,
+        int NewSites, int EndedSites, DateTimeOffset? LastHeardAt, IReadOnlyList<BillingAttentionItem> Attention,
+        IReadOnlyList<SiteSubscriptionModel> Subscriptions, IReadOnlyList<SiteOrderModelRow> Orders);
+
+    /// <summary>Everything the Billing page shows, over the last 30 days, in one answer</summary>
+    [RequiresPlatformAdmin]
+    public record GetBillingOverviewQuery : IRequest<BillingOverviewModel>;
+
+    public class GetBillingOverviewQueryHandler(SiteBilling billing, PlatformContext platform, TimeProvider timeProvider)
+        : IRequestHandler<GetBillingOverviewQuery, BillingOverviewModel>
+    {
+        public Task<BillingOverviewModel> Handle(GetBillingOverviewQuery request, CancellationToken cancellationToken) =>
+            Read(TimeSpan.FromDays(30), cancellationToken);
+
+        /// <summary>Also read by the weekly summary, over its own seven days</summary>
+        public async Task<BillingOverviewModel> Read(TimeSpan period, CancellationToken cancellationToken)
+        {
+            var now = timeProvider.GetUtcNow();
+            var since = now - period;
+            var live = billing.IsLive;
+
+            var tenants = await platform.Tenants.AsNoTracking().ToListAsync(cancellationToken);
+            var rows = await platform.SiteSubscriptions.AsNoTracking()
+                .Where(s => s.Kind == SiteBillingKinds.Complimentary || s.IsLive == live)
+                .ToListAsync(cancellationToken);
+            var payments = await platform.SitePayments.AsNoTracking().Where(p => p.IsLive == live).ToListAsync(cancellationToken);
+            var orders = await platform.SiteOrders.AsNoTracking().Where(o => o.IsLive == live)
+                .OrderByDescending(o => o.CreatedAt).Take(200).ToListAsync(cancellationToken);
+
+            var subscriptions = rows.Where(r => r.Kind == SiteBillingKinds.Subscription).ToList();
+            var paying = subscriptions.Where(s => SubscriptionStatuses.IsPaying(s.Status) || s.Status == SubscriptionStatuses.PastDue).ToList();
+            var paid = payments.Where(p => p.PaidAt >= since).ToList();
+
+            // ---- What needs a person
+            var attention = new List<BillingAttentionItem>();
+            attention.AddRange(orders.Where(o => o.Status == SiteOrderStatuses.NeedsAttention)
+                .Select(o => new BillingAttentionItem(BillingAttentionKinds.Order, o.Identifier,
+                    $"Paid for by {o.OwnerName} and the site could not be made: {o.Problem}", o.PaidAt, o.SiteOrderId)));
+            attention.AddRange(subscriptions.Where(s => s.Status == SubscriptionStatuses.Unpaid)
+                .Select(s => new BillingAttentionItem(BillingAttentionKinds.Unpaid, s.TenantIdentifier, "Stripe has given up collecting its payment.", s.CurrentPeriodEnd)));
+            attention.AddRange(subscriptions.Where(s => s.Status == SubscriptionStatuses.PastDue)
+                .Select(s => new BillingAttentionItem(BillingAttentionKinds.PastDue, s.TenantIdentifier, "A payment failed. Stripe is retrying it and has emailed its owner.", s.CurrentPeriodEnd)));
+            attention.AddRange(payments.Where(p => p.IsDisputed)
+                .Select(p => new BillingAttentionItem(BillingAttentionKinds.Dispute, p.TenantIdentifier,
+                    $"A payment of {SiteOrderEmails.Dollars(p.AmountPaidCents)} was disputed. Answer it in Stripe's dashboard.", p.PaidAt)));
+
+            var covered = rows.Where(r => r.Kind == SiteBillingKinds.Complimentary || !SubscriptionStatuses.IsOver(r.Status))
+                .Select(r => r.TenantIdentifier).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            attention.AddRange(tenants.Where(t => t.Status != TenantStatusNames.Deleting && !covered.Contains(t.Identifier ?? string.Empty))
+                .OrderBy(t => t.Identifier)
+                .Select(t => new BillingAttentionItem(BillingAttentionKinds.Unbilled, t.Identifier!, "Nobody pays for this site, and it isn't marked as free.")));
+
+            // ---- Every site and how it is paid for
+            var models = rows
+                .OrderBy(r => r.TenantIdentifier, StringComparer.OrdinalIgnoreCase).ThenByDescending(r => r.SiteSubscriptionId)
+                .Select(r =>
+                {
+                    var tenant = tenants.FirstOrDefault(t => string.Equals(t.Identifier, r.TenantIdentifier, StringComparison.OrdinalIgnoreCase));
+                    var last = payments.Where(p => p.ProviderSubscriptionId == r.ProviderSubscriptionId && p.PaidAt != null)
+                        .OrderByDescending(p => p.PaidAt).FirstOrDefault();
+                    return new SiteSubscriptionModel(r.TenantIdentifier, tenant?.Name, tenant?.Status, r.Kind, r.PlanKey, r.Interval, r.AmountCents,
+                        r.Status, r.CurrentPeriodEnd, r.CancelAtPeriodEnd, r.StartedAt, last?.PaidAt, last?.AmountPaidCents ?? 0, r.LastSyncedAt);
+                }).ToList();
+
+            // ---- Sign-ups, and how far each new site has got
+            var made = orders.Where(o => o.TenantIdentifier != null).Select(o => o.TenantIdentifier!).ToList();
+            var madeIds = tenants.Where(t => made.Contains(t.Identifier ?? string.Empty)).Select(t => t.Id!).ToList();
+            var claimed = await platform.TenantMemberships.AsNoTracking()
+                .Where(m => madeIds.Contains(m.TenantId) && m.Subject != null).Select(m => m.TenantId).Distinct().ToListAsync(cancellationToken);
+
+            var orderRows = orders.Select(o =>
+            {
+                var tenant = o.TenantIdentifier == null ? null : tenants.FirstOrDefault(t => t.Identifier == o.TenantIdentifier);
+                return new SiteOrderModelRow(o.SiteOrderId, o.CreatedAt, o.SiteName, o.Identifier, o.OwnerName, o.OwnerEmail, o.PlanKey, o.Interval,
+                    o.SetupCents, o.RecurringCents, o.Status, o.Problem, o.Attempts, o.DomainNote,
+                    tenant != null && claimed.Contains(tenant.Id!), tenant?.ContentVersion != null);
+            }).ToList();
+
+            return new BillingOverviewModel(billing.ProviderReady, billing.ProviderReady && !live,
+                paying.Count, paying.Sum(SiteBilling.MonthlyCents),
+                paid.Sum(p => Math.Max(0, p.AmountPaidCents - p.RefundedCents)), paid.Count,
+                subscriptions.Count(s => s.StartedAt >= since),
+                subscriptions.Count(s => s.Status == SubscriptionStatuses.Canceled && s.CanceledAt >= since),
+                subscriptions.Select(s => s.LastEventAt).Max(), attention, models, orderRows);
+        }
+    }
+
+    /// <param name="InvoiceUrl">Stripe's own page for the invoice</param>
+    public record SitePaymentModel(string? Number, string Status, int AmountDueCents, int AmountPaidCents, int RefundedCents, bool IsDisputed,
+        string? Reason, DateTimeOffset InvoicedAt, DateTimeOffset? PaidAt, string? InvoiceUrl);
+
+    /// <summary>Every bill for one site, newest first</summary>
+    [RequiresPlatformAdmin]
+    public record GetSitePaymentsQuery(string? Identifier) : IRequest<List<SitePaymentModel>>;
+
+    public class GetSitePaymentsQueryHandler(PlatformContext platform, SiteBilling billing) : IRequestHandler<GetSitePaymentsQuery, List<SitePaymentModel>>
+    {
+        public async Task<List<SitePaymentModel>> Handle(GetSitePaymentsQuery request, CancellationToken cancellationToken)
+        {
+            var identifier = TenantIdentifiers.Normalize(request.Identifier);
+            var live = billing.IsLive;
+            return await platform.SitePayments.AsNoTracking()
+                .Where(p => p.TenantIdentifier == identifier && p.IsLive == live)
+                .OrderByDescending(p => p.InvoicedAt)
+                .Select(p => new SitePaymentModel(p.Number, p.Status, p.AmountDueCents, p.AmountPaidCents, p.RefundedCents, p.IsDisputed,
+                    p.Reason, p.InvoicedAt, p.PaidAt, p.InvoiceUrl))
+                .ToListAsync(cancellationToken);
+        }
+    }
+
+    // ---- The two things the back office can do before step 5
+
+    /// <summary>
+    /// Says a site is never billed (the platform's own sites, a gift), or takes that back. A site marked this
+    /// way is never suspended for not paying, and is not listed as unbilled.
+    /// </summary>
+    [RequiresPlatformAdmin]
+    public record SetSiteComplimentaryCommand(string? Identifier, bool Complimentary) : IRequest;
+
+    public class SetSiteComplimentaryCommandHandler(PlatformContext platform, IClaimsPrincipalAccessor claimsPrincipalAccessor, TimeProvider timeProvider)
+        : IRequestHandler<SetSiteComplimentaryCommand>
+    {
+        public async Task Handle(SetSiteComplimentaryCommand request, CancellationToken cancellationToken)
+        {
+            var identifier = TenantIdentifiers.Normalize(request.Identifier);
+            if (!await platform.Tenants.AnyAsync(t => t.Identifier == identifier, cancellationToken))
+            {
+                throw new NotFoundException("Site", identifier);
+            }
+
+            var actor = claimsPrincipalAccessor.UserId ?? "system";
+            var now = timeProvider.GetUtcNow();
+            var marks = await platform.SiteSubscriptions
+                .Where(s => s.TenantIdentifier == identifier && s.Kind == SiteBillingKinds.Complimentary).ToListAsync(cancellationToken);
+
+            if (request.Complimentary && marks.Count == 0)
+            {
+                platform.SiteSubscriptions.Add(PlatformContext.Stamp(new SiteSubscription
+                {
+                    TenantIdentifier = identifier,
+                    Kind = SiteBillingKinds.Complimentary,
+                    Status = SiteBillingKinds.Complimentary,
+                    IsLive = true,
+                    StartedAt = now,
+                }, actor, now));
+            }
+            else if (!request.Complimentary)
+            {
+                foreach (var mark in marks)
+                {
+                    mark.IsDeleted = true;
+                    mark.ModifiedByUserId = actor;
+                    mark.ModifiedAt = now;
+                }
+            }
+
+            await platform.SaveChangesAsync(cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Tries again to make the site of an order that was paid and is waiting for a person: its count of
+    /// tries starts over and the settling job is queued.
+    /// </summary>
+    [RequiresPlatformAdmin]
+    public record RetrySiteOrderCommand(Guid Id) : IRequest;
+
+    public class RetrySiteOrderCommandHandler(PlatformContext platform, ITenantJobQueue queue, IOptions<BillingSettings> options, TimeProvider timeProvider)
+        : IRequestHandler<RetrySiteOrderCommand>
+    {
+        public async Task Handle(RetrySiteOrderCommand request, CancellationToken cancellationToken)
+        {
+            var order = await platform.SiteOrders.FirstOrDefaultAsync(o => o.SiteOrderId == request.Id, cancellationToken)
+                ?? throw new NotFoundException("Order", request.Id.ToString());
+            if (order.Status != SiteOrderStatuses.NeedsAttention)
+            {
+                throw new ConflictException("That order isn't waiting to be tried again.");
+            }
+
+            var tenant = options.Value.SignupTenant?.Trim();
+            if (string.IsNullOrEmpty(tenant))
+            {
+                throw new ConflictException("This platform has no site that sells sites, so there is nothing to make the order's site.");
+            }
+
+            order.Attempts = 0;
+            order.ModifiedAt = timeProvider.GetUtcNow();
+            await platform.SaveChangesAsync(cancellationToken);
+            await queue.EnqueueAsync(new TenantJobMessage(tenant, TenantJobCatalog.SiteOrderSettle), cancellationToken);
+        }
+    }
+}

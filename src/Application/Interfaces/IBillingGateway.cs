@@ -51,6 +51,17 @@ namespace Elysian.Application.Interfaces
         /// out against the body exactly as it arrived. Null for anything that doesn't.
         /// </summary>
         BillingEvent? ReadEvent(string payload, string? signature);
+
+        /// <summary>A subscription as the provider has it now; null when the provider has none by that reference</summary>
+        /// <exception cref="PaymentGatewayException">The provider refused, or couldn't be reached</exception>
+        Task<SubscriptionState?> GetSubscriptionAsync(string subscriptionId, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// A subscription's bills, newest first. What was later refunded or disputed is looked up for the
+        /// ones raised since <paramref name="chargesSince"/>; older ones are reported without it.
+        /// </summary>
+        /// <exception cref="PaymentGatewayException">The provider refused, or couldn't be reached</exception>
+        Task<IReadOnlyList<InvoiceState>> ListInvoicesAsync(string subscriptionId, DateTimeOffset chargesSince, CancellationToken cancellationToken = default);
     }
 
     /// <param name="Kind">One of BillingPriceKinds: charged once, each month or each year</param>
@@ -82,5 +93,21 @@ namespace Elysian.Application.Interfaces
     public record SiteCheckoutState(SiteCheckoutStatus Status, string? CustomerId = null, string? SubscriptionId = null);
 
     /// <param name="OwnAccount">About the platform's own account. One about a connected account is a tenant's business, not billing's.</param>
-    public record BillingEvent(string Id, string Type, bool IsLive, bool OwnAccount);
+    /// <param name="CustomerId">The customer the event is about, when it names one</param>
+    /// <param name="SubscriptionId">The subscription it is about, when it names one</param>
+    public record BillingEvent(string Id, string Type, bool IsLive, bool OwnAccount, string? CustomerId = null, string? SubscriptionId = null);
+
+    /// <param name="Status">The provider's own word: "active", "past_due", "unpaid", "canceled" and so on</param>
+    /// <param name="CurrentPeriodEnd">The end of what has been paid for</param>
+    /// <param name="AmountCents">What is charged each period</param>
+    /// <param name="Interval">"monthly" or "yearly"; null for anything else</param>
+    /// <param name="Site">The site it pays for, as recorded on it when it was bought</param>
+    public record SubscriptionState(string Id, string? CustomerId, string Status, DateTimeOffset? CurrentPeriodEnd, bool CancelAtPeriodEnd,
+        DateTimeOffset? CanceledAt, DateTimeOffset? StartedAt, int AmountCents, string? Interval, string? Site = null, string? Plan = null);
+
+    /// <param name="Status">The provider's own word: "paid", "open", "void", "uncollectible" or "draft"</param>
+    /// <param name="RefundedCents">What of it was given back; null when that wasn't looked up</param>
+    /// <param name="Disputed">Whether its payer disputed it with their bank; null when that wasn't looked up</param>
+    public record InvoiceState(string Id, string? Number, string Status, int AmountDueCents, int AmountPaidCents, DateTimeOffset CreatedAt,
+        DateTimeOffset? PaidAt, string? Reason, string? Url, int? RefundedCents = null, bool? Disputed = null);
 }

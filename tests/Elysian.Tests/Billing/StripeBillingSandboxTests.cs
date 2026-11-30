@@ -87,5 +87,61 @@ namespace Elysian.Tests.Billing
 
             await Assert.ThrowsAsync<PaymentGatewayException>(() => gateway.GetSiteCheckoutAsync("cs_test_that_does_not_exist"));
         }
+
+        /// <summary>
+        /// Needs one subscription in the sandbox that somebody bought through the sign-up page; passes
+        /// without doing anything when there is none. Reads only, and changes nothing.
+        /// </summary>
+        [Fact]
+        public async Task A_bought_subscription_and_its_bills_can_be_read()
+        {
+            if (StripeSandboxTests.Key == null) return;
+
+            var settings = new StripeSettings { SecretKey = StripeSandboxTests.Key, AdminAppUrl = "https://manage.example.com" };
+            Assert.True(settings.IsTestMode, "Only a sandbox or test key may be used here.");
+            var gateway = new StripeBillingGateway(Options.Create(settings));
+
+            Assert.Null(await gateway.GetSubscriptionAsync("sub_that_does_not_exist"));
+
+            var bought = (await new Stripe.StripeClient(StripeSandboxTests.Key).V1.Subscriptions.ListAsync(new Stripe.SubscriptionListOptions { Status = "all", Limit = 20 }))
+                .Data.FirstOrDefault(s => s.Metadata != null && s.Metadata.ContainsKey("site"));
+            if (bought == null) return;
+
+            var subscription = await gateway.GetSubscriptionAsync(bought.Id);
+            Assert.NotNull(subscription);
+            Assert.Equal(bought.Id, subscription.Id);
+            Assert.False(string.IsNullOrEmpty(subscription.Status));
+            Assert.False(string.IsNullOrEmpty(subscription.CustomerId));
+            Assert.False(string.IsNullOrEmpty(subscription.Site));
+            Assert.False(string.IsNullOrEmpty(subscription.Plan));
+            Assert.Contains(subscription.Interval, new[] { BillingIntervals.Monthly, BillingIntervals.Yearly });
+            Assert.True(subscription.AmountCents > 0);
+            Assert.NotNull(subscription.StartedAt);
+            if (subscription.Status != "canceled")
+            {
+                Assert.NotNull(subscription.CurrentPeriodEnd);
+                Assert.True(subscription.CurrentPeriodEnd > subscription.StartedAt);
+            }
+
+            var invoices = await gateway.ListInvoicesAsync(bought.Id, DateTimeOffset.UtcNow.AddDays(-120));
+            var first = invoices.Last();
+            Assert.StartsWith("in_", first.Id);
+            Assert.Equal("subscription_create", first.Reason);
+            Assert.True(first.CreatedAt > DateTimeOffset.UtcNow.AddYears(-1));
+            if (first.Status == "paid")
+            {
+                Assert.True(first.AmountPaidCents > 0);
+                Assert.NotNull(first.PaidAt);
+                Assert.StartsWith("https://", first.Url);
+                // Followed through to its charge, which is where a refund or a dispute shows
+                Assert.NotNull(first.RefundedCents);
+                Assert.NotNull(first.Disputed);
+                Assert.InRange(first.RefundedCents.Value, 0, first.AmountPaidCents);
+            }
+
+            // Too old to follow to its charge: reported without, never as "not refunded"
+            var unfollowed = await gateway.ListInvoicesAsync(bought.Id, DateTimeOffset.UtcNow.AddDays(1));
+            Assert.All(unfollowed, i => Assert.Null(i.RefundedCents));
+        }
     }
 }

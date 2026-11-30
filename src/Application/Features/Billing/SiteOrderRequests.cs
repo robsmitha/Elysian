@@ -325,15 +325,26 @@ namespace Elysian.Application.Features.Billing
     }
 
     public class HandleBillingEventCommandHandler(ITenantJobQueue queue, IOptions<BillingSettings> options,
-        ILogger<HandleBillingEventCommandHandler> logger, IBillingGateway? gateway = null) : IRequestHandler<HandleBillingEventCommand, WebhookResult>
+        ILogger<HandleBillingEventCommandHandler> logger, IBillingGateway? gateway = null, PlatformContext? platform = null,
+        TimeProvider? timeProvider = null) : IRequestHandler<HandleBillingEventCommand, WebhookResult>
     {
-        /// <summary>The events that are followed. Every one of them means an order may have been paid, or its page closed.</summary>
-        public static readonly IReadOnlySet<string> Handled = new HashSet<string>(StringComparer.Ordinal)
+        /// <summary>
+        /// The events that are followed, and the job each one queues. An order's events mean it may have been
+        /// paid, or its page closed. The rest mean something about a subscription or one of its bills may
+        /// have changed.
+        /// </summary>
+        public static readonly IReadOnlyDictionary<string, string> Handled = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            "checkout.session.completed",
-            "checkout.session.expired",
-            "checkout.session.async_payment_succeeded",
-            "checkout.session.async_payment_failed",
+            ["checkout.session.completed"] = TenantJobCatalog.SiteOrderSettle,
+            ["checkout.session.expired"] = TenantJobCatalog.SiteOrderSettle,
+            ["checkout.session.async_payment_succeeded"] = TenantJobCatalog.SiteOrderSettle,
+            ["checkout.session.async_payment_failed"] = TenantJobCatalog.SiteOrderSettle,
+            ["invoice.paid"] = TenantJobCatalog.SiteBillingSync,
+            ["invoice.payment_failed"] = TenantJobCatalog.SiteBillingSync,
+            ["customer.subscription.updated"] = TenantJobCatalog.SiteBillingSync,
+            ["customer.subscription.deleted"] = TenantJobCatalog.SiteBillingSync,
+            ["charge.refunded"] = TenantJobCatalog.SiteBillingSync,
+            ["charge.dispute.created"] = TenantJobCatalog.SiteBillingSync,
         };
 
         public async Task<WebhookResult> Handle(HandleBillingEventCommand request, CancellationToken cancellationToken)
@@ -348,15 +359,56 @@ namespace Elysian.Application.Features.Billing
             // A sandbox event reaching a live deployment (or the other way round), one about a connected
             // account, or one of a kind nothing here follows: received, and nothing to do
             var tenant = options.Value.SignupTenant?.Trim();
-            if (billingEvent.IsLive != gateway!.IsLive || !billingEvent.OwnAccount || !Handled.Contains(billingEvent.Type) || string.IsNullOrEmpty(tenant))
+            if (billingEvent.IsLive != gateway!.IsLive || !billingEvent.OwnAccount || !Handled.TryGetValue(billingEvent.Type, out var job) || string.IsNullOrEmpty(tenant))
             {
                 return WebhookResult.Accepted;
             }
 
+            if (job == TenantJobCatalog.SiteBillingSync)
+            {
+                // Which subscription it is about is all that is taken from the event: it is marked, and the
+                // job asks Stripe what is true of it. One about nobody's subscription here needs no job.
+                if (platform == null || !await MarkAsync(billingEvent, cancellationToken))
+                {
+                    return WebhookResult.Accepted;
+                }
+            }
+
             // A failure here is thrown, so Stripe is told and sends the event again
-            await queue.EnqueueAsync(new TenantJobMessage(tenant, TenantJobCatalog.SiteOrderSettle), cancellationToken);
-            logger.LogInformation("Stripe event {Event} ({Type}): queued {Job}", billingEvent.Id, billingEvent.Type, TenantJobCatalog.SiteOrderSettle);
+            await queue.EnqueueAsync(new TenantJobMessage(tenant, job), cancellationToken);
+            logger.LogInformation("Stripe event {Event} ({Type}): queued {Job}", billingEvent.Id, billingEvent.Type, job);
             return WebhookResult.Accepted;
+        }
+
+        /// <returns>False when the event is about no subscription recorded here</returns>
+        private async Task<bool> MarkAsync(BillingEvent billingEvent, CancellationToken cancellationToken)
+        {
+            var subscription = billingEvent.SubscriptionId;
+            var customer = billingEvent.CustomerId;
+            if (subscription == null && customer == null)
+            {
+                return false;
+            }
+
+            var live = billingEvent.IsLive;
+            var rows = await platform!.SiteSubscriptions
+                .Where(s => s.Kind == SiteBillingKinds.Subscription && s.IsLive == live
+                    && ((subscription != null && s.ProviderSubscriptionId == subscription) || (subscription == null && s.ProviderCustomerId == customer)))
+                .ToListAsync(cancellationToken);
+            if (rows.Count == 0)
+            {
+                // A site still being made has no record yet. Its record is made marked, so nothing is missed.
+                return false;
+            }
+
+            var now = (timeProvider ?? TimeProvider.System).GetUtcNow();
+            foreach (var row in rows)
+            {
+                row.SyncRequestedAt ??= now;
+                row.LastEventAt = now;
+            }
+            await platform.SaveChangesAsync(cancellationToken);
+            return true;
         }
     }
 

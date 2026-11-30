@@ -21,6 +21,10 @@ namespace Elysian.Infrastructure.Context
         // Someone buying a site, which has no tenant until it is paid
         public DbSet<SiteOrder> SiteOrders { get; set; }
         public DbSet<SignupPreviewKey> SignupPreviewKeys { get; set; }
+
+        // How each site is paid for, and each bill
+        public DbSet<SiteSubscription> SiteSubscriptions { get; set; }
+        public DbSet<SitePayment> SitePayments { get; set; }
         public DbSet<Merchant> Merchants { get; set; }
         public DbSet<MerchantType> MerchantTypes { get; set; }
         public DbSet<ElysianTenantInfo> Tenants { get; set; }
@@ -47,6 +51,10 @@ namespace Elysian.Infrastructure.Context
             modelBuilder.Entity<SiteOrder>().HasQueryFilter(e => !e.IsDeleted);
             modelBuilder.ApplyConfiguration(new SignupPreviewKey.Configuration());
             modelBuilder.Entity<SignupPreviewKey>().HasQueryFilter(e => !e.IsDeleted);
+            modelBuilder.ApplyConfiguration(new SiteSubscription.Configuration());
+            modelBuilder.Entity<SiteSubscription>().HasQueryFilter(e => !e.IsDeleted);
+            modelBuilder.ApplyConfiguration(new SitePayment.Configuration());
+            modelBuilder.Entity<SitePayment>().HasQueryFilter(e => !e.IsDeleted);
 
             // The tenant store's table, so a new tenant and everything it needs are saved in one transaction
             modelBuilder.Entity<ElysianTenantInfo>(builder =>
