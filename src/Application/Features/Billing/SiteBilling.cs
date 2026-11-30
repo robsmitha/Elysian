@@ -23,9 +23,24 @@ namespace Elysian.Application.Features.Billing
     /// </summary>
     public class SiteBilling(PlatformContext platform, TimeProvider timeProvider, ILogger<SiteBilling> logger, IOptions<BillingSettings> billingOptions,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, IBillingGateway? gateway = null,
-        IEmailService? emailService = null, ITenantSettings<ResendSettings>? resendSettings = null)
+        IEmailService? emailService = null, ITenantSettings<ResendSettings>? resendSettings = null, IEdgeHostMap? hostMap = null)
     {
         public const string Actor = "site-billing";
+
+        /// <summary>What a look at a subscription did to its site</summary>
+        public enum SiteChange
+        {
+            None,
+
+            /// <summary>Taken off the web: its subscription is unpaid</summary>
+            SuspendedUnpaid,
+
+            /// <summary>Taken off the web: its subscription has ended</summary>
+            SuspendedEnded,
+
+            /// <summary>Put back: what was owed is paid</summary>
+            Restored,
+        }
 
         /// <summary>How far back a bill's refund or dispute is still looked for. A dispute can arrive months after a payment.</summary>
         public static readonly TimeSpan ChargesWatched = TimeSpan.FromDays(120);
@@ -186,16 +201,156 @@ namespace Elysian.Application.Features.Billing
                     news.Add("The subscription has ended.");
                 }
             }
-            if (row.CancelAtPeriodEnd && !before.CancelAtPeriodEnd && !SubscriptionStatuses.IsOver(row.Status))
+            var cancelling = row.CancelAtPeriodEnd && !before.CancelAtPeriodEnd && !SubscriptionStatuses.IsOver(row.Status);
+            if (cancelling)
             {
                 news.Add($"Its owner has cancelled. It runs until {row.CurrentPeriodEnd:d MMMM yyyy} and will not renew.");
+            }
+
+            var change = await ApplyToSiteAsync(row, now, cancellationToken);
+            if (change is SiteChange.SuspendedUnpaid or SiteChange.SuspendedEnded)
+            {
+                news.Add("Its site has been taken off the web.");
+            }
+            else if (change == SiteChange.Restored)
+            {
+                news.Add("It is paid, and its site is back on the web.");
             }
 
             row.LastSyncedAt = now;
             row.ModifiedAt = now;
             row.ModifiedByUserId = Actor;
+            // The site's state and the record of why are saved together
             await platform.SaveChangesAsync(cancellationToken);
+
+            if (change != SiteChange.None)
+            {
+                logger.LogInformation("{Tenant}: {Change}, because its subscription is {Status}", row.TenantIdentifier, change, row.Status);
+                await TellEdgeAsync(row.TenantIdentifier, cancellationToken);
+            }
+            if (change != SiteChange.None || cancelling)
+            {
+                var subscriptionId = row.ProviderSubscriptionId;
+                var payUrl = await platform.SitePayments.AsNoTracking()
+                    .Where(p => p.ProviderSubscriptionId == subscriptionId && p.Status == "open" && p.InvoiceUrl != null)
+                    .OrderByDescending(p => p.InvoicedAt).Select(p => p.InvoiceUrl).FirstOrDefaultAsync(cancellationToken);
+                await TellSiteOwnerAsync(row, change, cancelling, payUrl, cancellationToken);
+            }
             return news;
+        }
+
+        /// <summary>
+        /// Makes the site follow its subscription. A subscription that has stopped paying takes its site off
+        /// the web, once, unless something else pays for the site or it is marked as free. Paying puts back
+        /// a site this took off, and only such a site: one a person suspended stays suspended.
+        /// Nothing is deleted here, ever.
+        /// </summary>
+        private async Task<SiteChange> ApplyToSiteAsync(SiteSubscription row, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var identifier = row.TenantIdentifier;
+            var tenant = await platform.Tenants.FirstOrDefaultAsync(t => t.Identifier == identifier, cancellationToken);
+            var stopped = row.Status == SubscriptionStatuses.Unpaid || SubscriptionStatuses.IsOver(row.Status);
+
+            if (stopped && row.SuspendedAt == null)
+            {
+                row.SuspendedAt = now;
+
+                var live = row.IsLive;
+                var id = row.SiteSubscriptionId;
+                var paidAnotherWay = await platform.SiteSubscriptions.AnyAsync(s => s.TenantIdentifier == identifier && s.SiteSubscriptionId != id
+                    && (s.Kind == SiteBillingKinds.Complimentary || (s.IsLive == live
+                        && (s.Status == SubscriptionStatuses.Active || s.Status == SubscriptionStatuses.Trialing || s.Status == SubscriptionStatuses.PastDue))),
+                    cancellationToken);
+                if (paidAnotherWay || tenant == null || (tenant.Status != TenantStatusNames.Active && tenant.Status != TenantStatusNames.Trial))
+                {
+                    return SiteChange.None;
+                }
+
+                tenant.Status = TenantStatusNames.Suspended;
+                row.SuspendedByBilling = true;
+                return row.Status == SubscriptionStatuses.Unpaid ? SiteChange.SuspendedUnpaid : SiteChange.SuspendedEnded;
+            }
+
+            if (SubscriptionStatuses.IsPaying(row.Status) && row.SuspendedAt != null)
+            {
+                var ours = row.SuspendedByBilling;
+                row.SuspendedAt = null;
+                row.SuspendedByBilling = false;
+                if (ours && tenant?.Status == TenantStatusNames.Suspended)
+                {
+                    tenant.Status = TenantStatusNames.Active;
+                    return SiteChange.Restored;
+                }
+            }
+
+            return SiteChange.None;
+        }
+
+        /// <summary>The Worker that serves shared-template sites reads a site's status from the edge. The site's state is saved whether or not this works.</summary>
+        private async Task TellEdgeAsync(string identifier, CancellationToken cancellationToken)
+        {
+            if (hostMap == null)
+            {
+                return;
+            }
+
+            try
+            {
+                await hostMap.SyncAsync(identifier, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError(ex, "{Tenant}'s status changed, but the edge could not be told", identifier);
+            }
+        }
+
+        /// <summary>Who to write to about a site's billing: whoever bought it, or else its owners</summary>
+        public async Task<List<string>> OwnerEmailsAsync(SiteSubscription row, CancellationToken cancellationToken)
+        {
+            if (row.SiteOrderId is { } orderId)
+            {
+                var buyer = await platform.SiteOrders.AsNoTracking().Where(o => o.SiteOrderId == orderId).Select(o => o.OwnerEmail).FirstOrDefaultAsync(cancellationToken);
+                if (!string.IsNullOrWhiteSpace(buyer))
+                {
+                    return [buyer];
+                }
+            }
+
+            var identifier = row.TenantIdentifier;
+            var tenantId = await platform.Tenants.AsNoTracking().Where(t => t.Identifier == identifier).Select(t => t.Id).FirstOrDefaultAsync(cancellationToken);
+            return tenantId == null
+                ? []
+                : await platform.TenantMemberships.AsNoTracking()
+                    .Where(m => m.TenantId == tenantId && m.Role == RoleNames.Owner && m.Email != null)
+                    .Select(m => m.Email!).Distinct().ToListAsync(cancellationToken);
+        }
+
+        /// <summary>Never why a sync fails: what happened to the site is recorded whether or not its owner is told</summary>
+        private async Task TellSiteOwnerAsync(SiteSubscription row, SiteChange change, bool cancelling, string? payUrl, CancellationToken cancellationToken)
+        {
+            try
+            {
+                if (emailService == null)
+                {
+                    return;
+                }
+
+                var identifier = row.TenantIdentifier;
+                var siteName = await platform.Tenants.AsNoTracking().Where(t => t.Identifier == identifier).Select(t => t.Name).FirstOrDefaultAsync(cancellationToken) ?? identifier;
+                var replyTo = resendSettings?.Value.ToEmailAddress;
+                foreach (var to in await OwnerEmailsAsync(row, cancellationToken))
+                {
+                    var email = SiteBillingEmails.For(to, siteName, change, cancelling, row.CurrentPeriodEnd, payUrl, string.IsNullOrWhiteSpace(replyTo) ? null : replyTo);
+                    if (email != null)
+                    {
+                        await emailService.SendAsync(email, cancellationToken);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError(ex, "The owner of {Tenant} could not be told what happened to their site", row.TenantIdentifier);
+            }
         }
 
         /// <summary>Never why a sync fails: what changed is recorded whether or not anyone is told</summary>
@@ -230,6 +385,129 @@ namespace Elysian.Application.Features.Billing
         /// <summary>What a subscription brings in each month: a year's price is spread over twelve</summary>
         public static int MonthlyCents(SiteSubscription subscription) =>
             subscription.Interval == BillingIntervals.Yearly ? subscription.AmountCents / 12 : subscription.AmountCents;
+    }
+
+    /// <summary>What a site's owner is written about its billing. Each is sent once, when the thing happens.</summary>
+    public static class SiteBillingEmails
+    {
+        public static OutgoingEmail? For(string to, string siteName, SiteBilling.SiteChange change, bool cancelling, DateTimeOffset? paidThrough,
+            string? payUrl, string? replyTo)
+        {
+            var (subject, lines) = change switch
+            {
+                SiteBilling.SiteChange.SuspendedUnpaid => ($"Your site {siteName} is paused until its payment is made", new List<string>
+                {
+                    $"We could not collect the payment for {siteName}, and the retries have run out. Your site has been taken off the web for now.",
+                    payUrl == null ? "To bring it back, reply to this email and we will send you a link to pay." : $"To bring it back, pay here: {payUrl}",
+                    "It comes back as soon as the payment goes through. Nothing has been deleted: your photos, wording and settings are all as you left them.",
+                }),
+                SiteBilling.SiteChange.SuspendedEnded => ($"Your site {siteName} has come off the web", new List<string>
+                {
+                    $"The subscription for {siteName} has ended, so your site has been taken off the web.",
+                    "Nothing has been deleted. If you would like a copy of your photos and wording, or want your site back, reply to this email.",
+                }),
+                SiteBilling.SiteChange.Restored => ($"Your site {siteName} is back", new List<string>
+                {
+                    $"Thank you. The payment for {siteName} went through, and your site is back on the web, just as you left it.",
+                }),
+                _ when cancelling => ($"Your site {siteName} will not renew", new List<string>
+                {
+                    paidThrough == null
+                        ? $"You have cancelled the subscription for {siteName}. It will not renew."
+                        : $"You have cancelled the subscription for {siteName}. Your site stays up until {paidThrough:d MMMM yyyy} and will not renew.",
+                    "After that it comes off the web. Nothing is deleted then. If you would like a copy of your photos and wording first, reply to this email.",
+                    "Changed your mind? You can undo this from the billing link in any of your receipts, or reply here.",
+                }),
+                _ => (null, null),
+            };
+
+            return subject == null
+                ? null
+                : new OutgoingEmail(to, subject, SiteOrderEmails.Paragraphs(lines!), string.Join("\n\n", lines!), ReplyTo: replyTo);
+        }
+    }
+
+    // ---- A site's own view of how it is paid for
+
+    public static class SiteBillingStates
+    {
+        /// <summary>Nothing is recorded for the site: nothing to say</summary>
+        public const string None = "none";
+        public const string Free = "free";
+        public const string Ok = "ok";
+
+        /// <summary>A payment failed and is being retried. The site is still up.</summary>
+        public const string PastDue = "past_due";
+
+        /// <summary>Retries ran out. The site is off the web until it is paid.</summary>
+        public const string Unpaid = "unpaid";
+
+        /// <summary>Cancelled by its owner: up until what was paid for runs out</summary>
+        public const string Cancelling = "cancelling";
+        public const string Ended = "ended";
+    }
+
+    /// <param name="State">One of <see cref="SiteBillingStates"/></param>
+    /// <param name="PaidThrough">The end of what has been paid for</param>
+    /// <param name="PayUrl">Stripe's page for the bill that is owed, when one is</param>
+    /// <param name="TestMode">Paid with Stripe's test cards: none of it is real money</param>
+    public record SiteBillingModel(string State, DateTimeOffset? PaidThrough = null, string? PayUrl = null, bool TestMode = false);
+
+    /// <summary>
+    /// How the site in hand is paid for, for the people who manage it: whether a payment has failed, the
+    /// site has been taken off the web for it, or it has been cancelled. Says nothing of amounts.
+    /// </summary>
+    [Authorize(Policy = PolicyNames.PhotoRead)]
+    public record GetSiteBillingQuery : IRequest<SiteBillingModel>;
+
+    public class GetSiteBillingQueryHandler(PlatformContext platform, IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor,
+        IBillingGateway? gateway = null) : IRequestHandler<GetSiteBillingQuery, SiteBillingModel>
+    {
+        public async Task<SiteBillingModel> Handle(GetSiteBillingQuery request, CancellationToken cancellationToken)
+        {
+            var identifier = multiTenantContextAccessor.MultiTenantContext?.TenantInfo?.Identifier;
+            if (string.IsNullOrEmpty(identifier))
+            {
+                return new SiteBillingModel(SiteBillingStates.None);
+            }
+
+            var live = gateway is { IsLive: true };
+            var rows = await platform.SiteSubscriptions.AsNoTracking()
+                .Where(s => s.TenantIdentifier == identifier && (s.Kind == SiteBillingKinds.Complimentary || s.IsLive == live))
+                .OrderByDescending(s => s.SiteSubscriptionId)
+                .ToListAsync(cancellationToken);
+            if (rows.Any(r => r.Kind == SiteBillingKinds.Complimentary))
+            {
+                return new SiteBillingModel(SiteBillingStates.Free);
+            }
+
+            // The one that pays, if any does; else the newest, which says why none does
+            var row = rows.FirstOrDefault(r => !SubscriptionStatuses.IsOver(r.Status)) ?? rows.FirstOrDefault();
+            if (row == null)
+            {
+                return new SiteBillingModel(SiteBillingStates.None);
+            }
+
+            var state = row.Status switch
+            {
+                SubscriptionStatuses.PastDue => SiteBillingStates.PastDue,
+                SubscriptionStatuses.Unpaid => SiteBillingStates.Unpaid,
+                SubscriptionStatuses.Canceled or SubscriptionStatuses.IncompleteExpired => SiteBillingStates.Ended,
+                _ when row.CancelAtPeriodEnd => SiteBillingStates.Cancelling,
+                _ => SiteBillingStates.Ok,
+            };
+
+            string? payUrl = null;
+            if (state is SiteBillingStates.PastDue or SiteBillingStates.Unpaid)
+            {
+                var subscription = row.ProviderSubscriptionId;
+                payUrl = await platform.SitePayments.AsNoTracking()
+                    .Where(p => p.ProviderSubscriptionId == subscription && p.Status == "open" && p.InvoiceUrl != null)
+                    .OrderByDescending(p => p.InvoicedAt).Select(p => p.InvoiceUrl).FirstOrDefaultAsync(cancellationToken);
+            }
+
+            return new SiteBillingModel(state, row.CurrentPeriodEnd, payUrl, !row.IsLive);
+        }
     }
 
     // ---- The queue

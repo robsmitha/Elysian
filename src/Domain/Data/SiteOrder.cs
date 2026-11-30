@@ -105,6 +105,9 @@ namespace Elysian.Domain.Data
         /// <summary>When the owner was emailed their way in; null until that email is sent</summary>
         public DateTimeOffset? InviteEmailedAt { get; set; }
 
+        /// <summary>When the owner was reminded that the site is waiting to be claimed, or found to have claimed it; null until then</summary>
+        public DateTimeOffset? InviteRemindedAt { get; set; }
+
         /// <summary>When the platform's owner was told about it; null until then</summary>
         public DateTimeOffset? AlertedAt { get; set; }
 

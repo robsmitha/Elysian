@@ -34,6 +34,9 @@ namespace Elysian.Infrastructure.Settings
         /// <summary>How long a buyer has to claim their site before the links they were given stop working</summary>
         public int InviteLifetimeDays { get; set; } = 30;
 
+        /// <summary>How long after a site is made its buyer is reminded, once, if they still haven't claimed it</summary>
+        public int InviteReminderDays { get; set; } = 3;
+
         /// <summary>How many times making a paid site is tried before it is left for a person</summary>
         public int MaxAttempts { get; set; } = 6;
 

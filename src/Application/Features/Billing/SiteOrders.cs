@@ -362,6 +362,10 @@ namespace Elysian.Application.Features.Billing
                     order.Attempts++;
                     await EmailOwnerAsync(order, null, cancellationToken);
                     return;
+
+                case SiteOrderStatuses.Provisioned when order.InviteRemindedAt == null && order.InviteEmailedAt <= now - ReminderAfter:
+                    await RemindOwnerAsync(order, cancellationToken);
+                    return;
             }
         }
 
@@ -577,6 +581,50 @@ namespace Elysian.Application.Features.Billing
             }
         }
 
+        private TimeSpan ReminderAfter => TimeSpan.FromDays(Math.Max(1, Settings.InviteReminderDays));
+
+        /// <summary>
+        /// Some days after a site was made and nobody has signed in to it: its buyer is sent the way in again,
+        /// once. Whatever happens it is not tried twice, so nobody is written to over and over.
+        /// </summary>
+        private async Task RemindOwnerAsync(SiteOrder order, CancellationToken cancellationToken)
+        {
+            var now = timeProvider.GetUtcNow();
+            var identifier = order.TenantIdentifier;
+            var tenantId = await platform.Tenants.AsNoTracking().Where(t => t.Identifier == identifier).Select(t => t.Id).FirstOrDefaultAsync(cancellationToken);
+            var claimed = tenantId == null
+                || await platform.TenantMemberships.AnyAsync(m => m.TenantId == tenantId && m.Subject != null, cancellationToken);
+
+            order.InviteRemindedAt = now;
+            order.ModifiedAt = now;
+            await platform.SaveChangesAsync(cancellationToken);
+            if (claimed || emailService == null)
+            {
+                return;
+            }
+
+            try
+            {
+                var code = InviteCodes.Generate();
+                platform.TenantInvites.Add(PlatformContext.Stamp(new TenantInvite
+                {
+                    TenantId = tenantId!,
+                    CodeHash = InviteCodes.Hash(code),
+                    Role = Domain.Security.RoleNames.Owner,
+                    ExpiresAt = now.AddDays(Math.Max(1, Settings.InviteLifetimeDays)),
+                }, Actor, now));
+                await platform.SaveChangesAsync(cancellationToken);
+
+                var replyTo = resendSettings?.Value.ToEmailAddress;
+                await emailService.SendAsync(SiteOrderEmails.Reminder(order, SiteOrderLinks.Claim(stripeOptions.Value.AdminAppUrl, code),
+                    Math.Max(1, Settings.InviteLifetimeDays), string.IsNullOrWhiteSpace(replyTo) ? null : replyTo), cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError(ex, "Order {Order}: the owner of {Tenant} could not be reminded that it is waiting", order.SiteOrderId, order.TenantIdentifier);
+            }
+        }
+
         /// <summary>Once for a site that was made, and once for one that could not be. Never why an order fails.</summary>
         private async Task TellPlatformOwnerAsync(SiteOrder order, bool made, CancellationToken cancellationToken)
         {
@@ -604,16 +652,20 @@ namespace Elysian.Application.Features.Billing
         // ---- The queue's side
 
         /// <summary>The orders with something to settle that nobody's page is asking about</summary>
-        public IQueryable<SiteOrder> Due(DateTimeOffset now)
+        public IQueryable<SiteOrder> Due(DateTimeOffset now) => Due(platform, now, IsLive, Settings);
+
+        /// <summary>The same question for the sweep, which runs outside any tenant and has no service to ask</summary>
+        public static IQueryable<SiteOrder> Due(PlatformContext platform, DateTimeOffset now, bool live, BillingSettings settings)
         {
-            var live = IsLive;
-            var max = Settings.MaxAttempts;
+            var max = settings.MaxAttempts;
             var abandoned = now - Abandoned;
+            var remind = now - TimeSpan.FromDays(Math.Max(1, settings.InviteReminderDays));
             return platform.SiteOrders.Where(o => o.IsLive == live && (
                 (o.Status == SiteOrderStatuses.Pending && o.HoldEndsAt <= now)
                 || (o.Status == SiteOrderStatuses.NeedsAttention && o.Attempts < max)
                 || (o.Status == SiteOrderStatuses.Provisioning && o.ModifiedAt <= abandoned)
-                || (o.Status == SiteOrderStatuses.Provisioned && o.InviteEmailedAt == null && o.Attempts < max)));
+                || (o.Status == SiteOrderStatuses.Provisioned && o.InviteEmailedAt == null && o.Attempts < max)
+                || (o.Status == SiteOrderStatuses.Provisioned && o.InviteRemindedAt == null && o.InviteEmailedAt <= remind)));
         }
 
         public static CustomValidationException Invalid(string field, string message) => new([new ValidationFailure(field, message)]);
@@ -675,6 +727,19 @@ namespace Elysian.Application.Features.Billing
                 """;
 
             return new OutgoingEmail(order.OwnerEmail, $"Your site {order.SiteName} is ready", html, text, ReplyTo: replyTo);
+        }
+
+        public static OutgoingEmail Reminder(SiteOrder order, string claimUrl, int days, string? replyTo)
+        {
+            var lines = new List<string>
+            {
+                $"Hi {order.OwnerName},",
+                $"Your site, {order.SiteName}, is made and waiting for you. Nobody has signed in to it yet.",
+                $"Sign in and make it yours: {claimUrl}",
+                $"That link works once, for the next {days} days. Sign in with any email address you like.",
+                "If you get stuck, reply to this email.",
+            };
+            return new OutgoingEmail(order.OwnerEmail, $"Your site {order.SiteName} is waiting for you", Paragraphs(lines), string.Join("\n\n", lines), ReplyTo: replyTo);
         }
 
         public static OutgoingEmail ForPlatformOwner(SiteOrder order, string to, bool made)

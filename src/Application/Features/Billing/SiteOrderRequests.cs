@@ -296,15 +296,7 @@ namespace Elysian.Application.Features.Billing
                 return false;
             }
 
-            var now = timeProvider.GetUtcNow();
-            var live = gateway.IsLive;
-            var max = settings.MaxAttempts;
-            var abandoned = now - SiteOrders.Abandoned;
-            var due = await platform.SiteOrders.AsNoTracking().AnyAsync(o => o.IsLive == live && (
-                (o.Status == SiteOrderStatuses.Pending && o.HoldEndsAt <= now)
-                || (o.Status == SiteOrderStatuses.NeedsAttention && o.Attempts < max)
-                || (o.Status == SiteOrderStatuses.Provisioning && o.ModifiedAt <= abandoned)
-                || (o.Status == SiteOrderStatuses.Provisioned && o.InviteEmailedAt == null && o.Attempts < max)), cancellationToken);
+            var due = await SiteOrders.Due(platform, timeProvider.GetUtcNow(), gateway.IsLive, settings).AsNoTracking().AnyAsync(cancellationToken);
             if (!due)
             {
                 return false;

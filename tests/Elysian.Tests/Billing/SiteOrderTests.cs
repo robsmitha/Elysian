@@ -535,6 +535,53 @@ namespace Elysian.Tests.Billing
             Assert.False(await SweepAsync());
         }
 
+        [Fact]
+        public async Task A_site_nobody_has_claimed_after_three_days_gets_one_reminder_with_a_new_way_in()
+        {
+            var token = await StartedAsync();
+            gateway.Pay();
+            await CheckAsync(token);
+            mailer.Sent.Clear();
+
+            clock.Now = clock.Now.AddDays(2);
+            Assert.False(await SweepAsync());
+
+            clock.Now = clock.Now.AddDays(1);
+            Assert.True(await SweepAsync());
+            await RunJobAsync();
+
+            var reminder = Assert.Single(mailer.Sent);
+            Assert.Equal(("sam@example.com", "Your site Harbor & Pine is waiting for you"), (reminder.To, reminder.Subject));
+            var code = Uri.UnescapeDataString(reminder.TextBody.Split("invite?code=")[1].Split('\n')[0].Trim());
+            Assert.Contains(await platform.TenantInvites.ToListAsync(), i => i.CodeHash == InviteCodes.Hash(code) && i.Role == RoleNames.Owner);
+
+            // Once only
+            clock.Now = clock.Now.AddDays(10);
+            Assert.False(await SweepAsync());
+            await RunJobAsync();
+            Assert.Single(mailer.Sent);
+        }
+
+        [Fact]
+        public async Task Someone_who_has_claimed_their_site_is_not_reminded()
+        {
+            var token = await StartedAsync();
+            gateway.Pay();
+            await CheckAsync(token);
+            var site = await platform.Tenants.SingleAsync();
+            platform.TenantMemberships.Add(PlatformContext.Stamp(new TenantMembership { TenantId = site.Id!, Subject = "oid-1", Role = RoleNames.Owner }, "seed", clock.Now));
+            await platform.SaveChangesAsync();
+            mailer.Sent.Clear();
+
+            clock.Now = clock.Now.AddDays(4);
+            Assert.True(await SweepAsync());
+            await RunJobAsync();
+
+            Assert.Empty(mailer.Sent);
+            Assert.NotNull((await OrderAsync()).InviteRemindedAt);
+            Assert.False(await SweepAsync());
+        }
+
         // ---- Not paid
 
         [Fact]

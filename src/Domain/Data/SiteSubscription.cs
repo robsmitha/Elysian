@@ -88,6 +88,18 @@ namespace Elysian.Domain.Data
         /// <summary>The order that made the site, when one did</summary>
         public Guid? SiteOrderId { get; set; }
 
+        /// <summary>
+        /// When this subscription was found to have stopped paying for the site (unpaid, or ended); null
+        /// while it pays. Set once, so what is done about it is done once.
+        /// </summary>
+        public DateTimeOffset? SuspendedAt { get; set; }
+
+        /// <summary>
+        /// The site was taken off the web then, by this. Only such a site is put back when the subscription
+        /// is paid: one suspended by a person stays suspended whatever is paid.
+        /// </summary>
+        public bool SuspendedByBilling { get; set; }
+
         /// <summary>Set when something may have changed at the provider; cleared once the provider has been asked</summary>
         public DateTimeOffset? SyncRequestedAt { get; set; }
 
