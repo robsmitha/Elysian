@@ -3173,6 +3173,9 @@ namespace Elysian.Migrations
                     b.Property<DateTimeOffset?>("InviteEmailedAt")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<DateTimeOffset?>("InviteRemindedAt")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("bit");
 
@@ -3434,6 +3437,12 @@ namespace Elysian.Migrations
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("nvarchar(32)");
+
+                    b.Property<DateTimeOffset?>("SuspendedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<bool>("SuspendedByBilling")
+                        .HasColumnType("bit");
 
                     b.Property<DateTimeOffset?>("SyncRequestedAt")
                         .HasColumnType("datetimeoffset");

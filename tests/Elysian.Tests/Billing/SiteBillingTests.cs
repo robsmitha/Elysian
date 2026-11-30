@@ -28,6 +28,7 @@ namespace Elysian.Tests.Billing
         private readonly Gateway gateway = new() { IsLive = true };
         private readonly Mailer mailer = new();
         private readonly Queue queue = new();
+        private readonly HostMap hostMap = new();
         private readonly BillingSettings settings = new() { Signup = BillingSettings.Open, SignupTenant = Seller, SiteUrl = "https://smithadigital.example" };
         private string tenant = Seller;
 
@@ -39,7 +40,7 @@ namespace Elysian.Tests.Billing
             accessor.Setup(a => a.MultiTenantContext).Returns(() => new MultiTenantContext<ElysianTenantInfo> { TenantInfo = new ElysianTenantInfo { Id = "t", Identifier = tenant } });
             var resend = new Mock<ITenantSettings<ResendSettings>>();
             resend.SetupGet(r => r.Value).Returns(new ResendSettings { ToEmailAddress = Inbox });
-            return new SiteBilling(platform, clock, NullLogger<SiteBilling>.Instance, Options.Create(settings), accessor.Object, gateway, mailer, resend.Object);
+            return new SiteBilling(platform, clock, NullLogger<SiteBilling>.Instance, Options.Create(settings), accessor.Object, gateway, mailer, resend.Object, hostMap);
         }
 
         private Task<SyncedSiteBilling> RunJobAsync() =>
@@ -253,6 +254,218 @@ namespace Elysian.Tests.Billing
             tenant = "aspensmitha";
             await Assert.ThrowsAsync<NotFoundException>(() => RunJobAsync());
             await Assert.ThrowsAsync<NotFoundException>(() => new SendBillingSummaryCommandHandler(Billing(), platform, clock, mailer).Handle(new SendBillingSummaryCommand(), default));
+        }
+
+        // ---- The site follows its subscription
+
+        /// <summary>A site somebody bought, paying, with its buyer on record</summary>
+        private async Task<SiteSubscription> BoughtAsync(string identifier = "harbor-pine")
+        {
+            var row = await SiteAsync(identifier, status: SubscriptionStatuses.Active);
+            platform.SiteOrders.Add(new SiteOrder
+            {
+                SiteOrderId = row.SiteOrderId!.Value, PlanKey = "pro", Interval = "monthly", SiteName = identifier, Identifier = identifier, TenantIdentifier = identifier,
+                OwnerName = "Sam", OwnerEmail = $"owner@{identifier}.example", Status = SiteOrderStatuses.Provisioned, TokenHash = identifier, InviteCodeHash = "B",
+                IsLive = true, ProviderSubscriptionId = row.ProviderSubscriptionId, CreatedByUserId = "seed", ModifiedByUserId = "seed",
+            });
+            await platform.SaveChangesAsync();
+            return row;
+        }
+
+        /// <summary>Stripe now says this of the subscription, and the job hears of it</summary>
+        private async Task NowAsync(string identifier, Func<SubscriptionState, SubscriptionState> change, List<InvoiceState>? invoices = null)
+        {
+            mailer.Sent.Clear();
+            hostMap.Synced.Clear();
+            var id = $"sub_{identifier}";
+            gateway.Subscriptions[id] = change(gateway.Subscriptions[id]!);
+            if (invoices != null) gateway.Invoices[id] = invoices;
+            platform.ChangeTracker.Clear();
+            (await platform.SiteSubscriptions.SingleAsync(s => s.ProviderSubscriptionId == id)).SyncRequestedAt = clock.Now;
+            await platform.SaveChangesAsync();
+            await RunJobAsync();
+        }
+
+        private async Task<string?> SiteStatusAsync(string identifier = "harbor-pine")
+        {
+            platform.ChangeTracker.Clear();
+            return (await platform.Tenants.SingleAsync(t => t.Identifier == identifier)).Status;
+        }
+
+        [Fact]
+        public async Task A_failed_payment_leaves_the_site_up_and_when_Stripe_gives_up_the_site_comes_off_until_it_is_paid()
+        {
+            await BoughtAsync();
+
+            // Being retried: nothing happens to the site, and nobody is written to (Stripe has done that)
+            await NowAsync("harbor-pine", s => s with { Status = "past_due" });
+            Assert.Equal(TenantStatusNames.Active, await SiteStatusAsync());
+            Assert.Empty(mailer.Sent);
+            Assert.Empty(hostMap.Synced);
+
+            await NowAsync("harbor-pine", s => s with { Status = "unpaid" }, [Invoice("in_2", 20_00, "open", Start.AddMonths(1)), Invoice("in_1")]);
+
+            Assert.Equal(TenantStatusNames.Suspended, await SiteStatusAsync());
+            var row = await RowAsync();
+            Assert.Equal((Start, true), (row.SuspendedAt, row.SuspendedByBilling));
+            // The Worker that serves it is told
+            Assert.Equal(["harbor-pine"], hostMap.Synced);
+
+            var toOwner = mailer.Sent.Single(m => m.To == "owner@harbor-pine.example");
+            Assert.Equal("Your site harbor-pine is paused until its payment is made", toOwner.Subject);
+            Assert.Contains("pay here: https://invoice.stripe.example/in_2", toOwner.TextBody);
+            Assert.Contains("Nothing has been deleted", toOwner.TextBody);
+            Assert.Equal(Inbox, toOwner.ReplyTo);
+            var toPlatform = mailer.Sent.Single(m => m.To == Inbox);
+            Assert.Contains("given up collecting", toPlatform.TextBody);
+            Assert.Contains("taken off the web", toPlatform.TextBody);
+
+            // Paid: back at once, and both are told
+            await NowAsync("harbor-pine", s => s with { Status = "active" }, [Invoice("in_2", 20_00, at: Start.AddMonths(1)), Invoice("in_1")]);
+
+            Assert.Equal(TenantStatusNames.Active, await SiteStatusAsync());
+            row = await RowAsync();
+            Assert.Equal(((DateTimeOffset?)null, false), (row.SuspendedAt, row.SuspendedByBilling));
+            Assert.Equal(["harbor-pine"], hostMap.Synced);
+            Assert.Equal("Your site harbor-pine is back", mailer.Sent.Single(m => m.To == "owner@harbor-pine.example").Subject);
+            Assert.Contains("back on the web", mailer.Sent.Single(m => m.To == Inbox).TextBody);
+        }
+
+        [Fact]
+        public async Task A_site_a_person_suspended_is_not_put_back_by_a_payment()
+        {
+            await BoughtAsync();
+            (await platform.Tenants.SingleAsync(t => t.Identifier == "harbor-pine")).Status = TenantStatusNames.Suspended;
+            await platform.SaveChangesAsync();
+
+            await NowAsync("harbor-pine", s => s with { Status = "unpaid" });
+            var row = await RowAsync();
+            Assert.Equal((Start, false), (row.SuspendedAt, row.SuspendedByBilling));
+            Assert.DoesNotContain(mailer.Sent, m => m.To == "owner@harbor-pine.example");
+
+            await NowAsync("harbor-pine", s => s with { Status = "active" });
+            Assert.Equal(TenantStatusNames.Suspended, await SiteStatusAsync());
+            Assert.Empty(hostMap.Synced);
+        }
+
+        [Fact]
+        public async Task What_is_done_about_a_subscription_that_stopped_paying_is_done_once()
+        {
+            await BoughtAsync();
+            await NowAsync("harbor-pine", s => s with { Status = "unpaid" });
+
+            // The platform's owner puts the site back by hand while it is still unpaid
+            (await platform.Tenants.SingleAsync(t => t.Identifier == "harbor-pine")).Status = TenantStatusNames.Active;
+            await platform.SaveChangesAsync();
+            await NowAsync("harbor-pine", s => s);
+
+            Assert.Equal(TenantStatusNames.Active, await SiteStatusAsync());
+            Assert.Empty(mailer.Sent);
+        }
+
+        [Fact]
+        public async Task A_site_that_is_free_or_paid_for_another_way_is_never_taken_off()
+        {
+            await BoughtAsync("gifted");
+            platform.SiteSubscriptions.Add(PlatformContext.Stamp(new SiteSubscription
+            {
+                TenantIdentifier = "gifted", Kind = SiteBillingKinds.Complimentary, Status = SiteBillingKinds.Complimentary, IsLive = true,
+            }, "seed", Start));
+            await BoughtAsync("resubscribed");
+            platform.SiteSubscriptions.Add(PlatformContext.Stamp(new SiteSubscription
+            {
+                TenantIdentifier = "resubscribed", Kind = SiteBillingKinds.Subscription, Status = SubscriptionStatuses.Active, IsLive = true,
+                ProviderSubscriptionId = "sub_newer", ProviderCustomerId = "cus_newer",
+            }, "seed", Start));
+            await BoughtAsync("going");
+            (await platform.Tenants.SingleAsync(t => t.Identifier == "going")).Status = TenantStatusNames.Deleting;
+            await platform.SaveChangesAsync();
+
+            foreach (var site in new[] { "gifted", "resubscribed", "going" })
+            {
+                await NowAsync(site, s => s with { Status = "canceled", CanceledAt = clock.Now });
+            }
+
+            Assert.Equal(TenantStatusNames.Active, await SiteStatusAsync("gifted"));
+            Assert.Equal(TenantStatusNames.Active, await SiteStatusAsync("resubscribed"));
+            Assert.Equal(TenantStatusNames.Deleting, await SiteStatusAsync("going"));
+            Assert.Empty(hostMap.Synced);
+        }
+
+        [Fact]
+        public async Task Cancelling_is_confirmed_at_once_and_the_site_comes_off_only_when_what_was_paid_for_runs_out()
+        {
+            await BoughtAsync();
+
+            await NowAsync("harbor-pine", s => s with { CancelAtPeriodEnd = true });
+
+            Assert.Equal(TenantStatusNames.Active, await SiteStatusAsync());
+            var confirmed = mailer.Sent.Single(m => m.To == "owner@harbor-pine.example");
+            Assert.Equal("Your site harbor-pine will not renew", confirmed.Subject);
+            Assert.Contains("stays up until 29 December 2026", confirmed.TextBody);
+            Assert.Contains("copy of your photos and wording", confirmed.TextBody);
+
+            await NowAsync("harbor-pine", s => s with { Status = "canceled", CanceledAt = clock.Now });
+
+            Assert.Equal(TenantStatusNames.Suspended, await SiteStatusAsync());
+            var ended = mailer.Sent.Single(m => m.To == "owner@harbor-pine.example");
+            Assert.Equal("Your site harbor-pine has come off the web", ended.Subject);
+            Assert.Contains("Nothing has been deleted", ended.TextBody);
+        }
+
+        [Fact]
+        public async Task A_site_with_no_buyer_on_record_has_its_owners_written_to()
+        {
+            await SiteAsync(status: SubscriptionStatuses.Active);
+            platform.TenantMemberships.AddRange(
+                PlatformContext.Stamp(new TenantMembership { TenantId = "t-harbor-pine", Subject = "oid-1", Email = "sam@example.com", Role = RoleNames.Owner }, "seed", Start),
+                PlatformContext.Stamp(new TenantMembership { TenantId = "t-harbor-pine", Subject = "oid-2", Email = "editor@example.com", Role = "editor" }, "seed", Start));
+            await platform.SaveChangesAsync();
+
+            await NowAsync("harbor-pine", s => s with { Status = "unpaid" });
+
+            Assert.Contains(mailer.Sent, m => m.To == "sam@example.com");
+            Assert.DoesNotContain(mailer.Sent, m => m.To == "editor@example.com");
+        }
+
+        [Fact]
+        public async Task The_people_who_manage_a_site_can_see_how_it_stands()
+        {
+            async Task<SiteBillingModel> AsAsync(string site)
+            {
+                var accessor = new Mock<IMultiTenantContextAccessor<ElysianTenantInfo>>();
+                accessor.Setup(a => a.MultiTenantContext).Returns(new MultiTenantContext<ElysianTenantInfo> { TenantInfo = new ElysianTenantInfo { Id = "t", Identifier = site } });
+                platform.ChangeTracker.Clear();
+                return await new GetSiteBillingQueryHandler(platform, accessor.Object, gateway).Handle(new GetSiteBillingQuery(), default);
+            }
+
+            Assert.Equal(new SiteBillingModel(SiteBillingStates.None), await AsAsync("nobody-pays"));
+
+            await SiteAsync("fine", status: SubscriptionStatuses.Active);
+            await SiteAsync("late", status: SubscriptionStatuses.PastDue);
+            await SiteAsync("off", status: SubscriptionStatuses.Unpaid);
+            await SiteAsync("gone", status: SubscriptionStatuses.Canceled);
+            var leaving = await SiteAsync("leaving", status: SubscriptionStatuses.Active);
+            leaving.CancelAtPeriodEnd = true;
+            leaving.CurrentPeriodEnd = Start.AddDays(9);
+            platform.SiteSubscriptions.Add(PlatformContext.Stamp(new SiteSubscription
+            {
+                TenantIdentifier = "gifted", Kind = SiteBillingKinds.Complimentary, Status = SiteBillingKinds.Complimentary, IsLive = true,
+            }, "seed", Start));
+            platform.SitePayments.AddRange(
+                Payment("late", "in_late", 20_00, null, status: "open"),
+                Payment("off", "in_off_old", 20_00, Start.AddDays(-40)),
+                Payment("off", "in_off", 20_00, null, status: "open"));
+            await platform.SaveChangesAsync();
+
+            Assert.Equal(SiteBillingStates.Ok, (await AsAsync("fine")).State);
+            Assert.Equal(new SiteBillingModel(SiteBillingStates.PastDue, null, "https://invoice.stripe.example/in_late"), await AsAsync("late"));
+            Assert.Equal((SiteBillingStates.Unpaid, "https://invoice.stripe.example/in_off"), ((await AsAsync("off")).State, (await AsAsync("off")).PayUrl));
+            Assert.Equal(new SiteBillingModel(SiteBillingStates.Cancelling, Start.AddDays(9)), await AsAsync("leaving"));
+            Assert.Equal(SiteBillingStates.Ended, (await AsAsync("gone")).State);
+            Assert.Equal(SiteBillingStates.Free, (await AsAsync("gifted")).State);
+            // It says nothing of money
+            Assert.DoesNotContain("Cents", string.Join(",", typeof(SiteBillingModel).GetProperties().Select(p => p.Name)));
         }
 
         // ---- Word from Stripe, and the daily look
@@ -603,6 +816,19 @@ namespace Elysian.Tests.Billing
                 Sent.Add(email);
                 return Task.CompletedTask;
             }
+        }
+
+        private sealed class HostMap : IEdgeHostMap
+        {
+            public List<string> Synced { get; } = [];
+
+            public Task SyncAsync(string tenantIdentifier, CancellationToken cancellationToken)
+            {
+                Synced.Add(tenantIdentifier);
+                return Task.CompletedTask;
+            }
+
+            public Task RemoveAsync(string host, CancellationToken cancellationToken) => Task.CompletedTask;
         }
 
         private sealed class Queue : ITenantJobQueue
