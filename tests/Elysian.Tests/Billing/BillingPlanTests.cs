@@ -324,7 +324,7 @@ namespace Elysian.Tests.Billing
             public override DateTimeOffset GetUtcNow() => Now;
         }
 
-        private sealed class Gateway : IBillingGateway
+        private sealed partial class Gateway : IBillingGateway
         {
             public bool IsConfigured => true;
             public bool IsLive { get; set; }
@@ -358,6 +358,14 @@ namespace Elysian.Tests.Billing
                 Calls.Add($"switch {priceId} {active}");
                 return Task.CompletedTask;
             }
+        }
+
+        private sealed partial class Gateway
+        {
+            public Task<CheckoutPage> CreateSiteCheckoutAsync(NewSiteCheckout checkout, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+            public Task<SiteCheckoutState> GetSiteCheckoutAsync(string checkoutId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+            public Task<SiteCheckoutState> ExpireSiteCheckoutAsync(string checkoutId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+            public BillingEvent? ReadEvent(string payload, string? signature) => null;
         }
 
         private sealed class Edge : IEdgeConfigStore

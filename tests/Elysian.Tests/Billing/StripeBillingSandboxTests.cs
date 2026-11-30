@@ -46,5 +46,46 @@ namespace Elysian.Tests.Billing
             var ex = await Assert.ThrowsAsync<PaymentGatewayException>(() => gateway.SetPriceActiveAsync("price_that_does_not_exist", false));
             Assert.Contains("retire a price", ex.Message);
         }
+
+        /// <summary>Leaves one expired checkout and two retired prices in the sandbox. Nobody is charged: the page is never paid.</summary>
+        [Fact]
+        public async Task A_sites_payment_page_can_be_made_read_and_closed()
+        {
+            if (StripeSandboxTests.Key == null) return;
+
+            var settings = new StripeSettings { SecretKey = StripeSandboxTests.Key, AdminAppUrl = "https://manage.example.com" };
+            Assert.True(settings.IsTestMode, "Only a sandbox or test key may be used here.");
+            var gateway = new StripeBillingGateway(Options.Create(settings));
+
+            var monthly = await gateway.CreatePriceAsync(new NewBillingPrice("elysian-test", "Elysian automated test", BillingPriceKinds.Monthly, 20_00));
+            var setup = await gateway.CreatePriceAsync(new NewBillingPrice("elysian-test", "Elysian automated test", BillingPriceKinds.Setup, 400_00));
+            try
+            {
+                var page = await gateway.CreateSiteCheckoutAsync(new NewSiteCheckout(Guid.NewGuid(), "elysian-test", "elysian-test-site", monthly, setup,
+                    "buyer@example.com", "https://example.com/start/done/?order=test", "https://example.com/start/?cancelled=test",
+                    DateTimeOffset.UtcNow.AddMinutes(45)));
+
+                Assert.StartsWith("cs_test_", page.Id);
+                var address = new Uri(page.Url);
+                Assert.True(address.Host == "stripe.com" || address.Host.EndsWith(".stripe.com", StringComparison.Ordinal),
+                    $"The payment page is expected on a stripe.com host, not {address.Host}.");
+
+                var open = await gateway.GetSiteCheckoutAsync(page.Id);
+                Assert.Equal(SiteCheckoutStatus.Open, open.Status);
+                Assert.Null(open.SubscriptionId);
+
+                Assert.Equal(SiteCheckoutStatus.Closed, (await gateway.ExpireSiteCheckoutAsync(page.Id)).Status);
+                // Closing one that is already closed asks Stripe what became of it
+                Assert.Equal(SiteCheckoutStatus.Closed, (await gateway.ExpireSiteCheckoutAsync(page.Id)).Status);
+                Assert.Equal(SiteCheckoutStatus.Closed, (await gateway.GetSiteCheckoutAsync(page.Id)).Status);
+            }
+            finally
+            {
+                await gateway.SetPriceActiveAsync(monthly, false);
+                await gateway.SetPriceActiveAsync(setup, false);
+            }
+
+            await Assert.ThrowsAsync<PaymentGatewayException>(() => gateway.GetSiteCheckoutAsync("cs_test_that_does_not_exist"));
+        }
     }
 }
