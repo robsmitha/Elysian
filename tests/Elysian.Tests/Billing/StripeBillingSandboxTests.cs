@@ -88,6 +88,50 @@ namespace Elysian.Tests.Billing
             await Assert.ThrowsAsync<PaymentGatewayException>(() => gateway.GetSiteCheckoutAsync("cs_test_that_does_not_exist"));
         }
 
+        /// <summary>Leaves one expired checkout and two "Elysian automated test" products in the sandbox. Nobody is charged.</summary>
+        [Fact]
+        public async Task A_bills_payment_page_can_be_made_for_any_amount_and_closed()
+        {
+            if (StripeSandboxTests.Key == null) return;
+
+            var settings = new StripeSettings { SecretKey = StripeSandboxTests.Key, AdminAppUrl = "https://manage.example.com" };
+            Assert.True(settings.IsTestMode, "Only a sandbox or test key may be used here.");
+            var gateway = new StripeBillingGateway(Options.Create(settings));
+
+            var page = await gateway.CreateBillCheckoutAsync(new NewBillCheckout(Guid.NewGuid(), 1, "elysian-test", "Elysian automated test", "elysian-test-site",
+                BillingIntervals.Yearly, 612_34, 150_00, "payer@example.com", "https://example.com/start/done/?order=test", "https://example.com/start/pay/?bill=test",
+                DateTimeOffset.UtcNow.AddMinutes(45)));
+
+            Assert.StartsWith("cs_test_", page.Id);
+            Assert.EndsWith("stripe.com", new Uri(page.Url).Host);
+            Assert.Equal(SiteCheckoutStatus.Open, (await gateway.GetSiteCheckoutAsync(page.Id)).Status);
+            Assert.Equal(SiteCheckoutStatus.Closed, (await gateway.ExpireSiteCheckoutAsync(page.Id)).Status);
+        }
+
+        /// <summary>
+        /// Needs one subscription in the sandbox that somebody bought, and the customer portal switched on
+        /// there; passes without doing anything when there is no such subscription. Makes a link and nothing else.
+        /// </summary>
+        [Fact]
+        public async Task A_customers_billing_page_can_be_opened()
+        {
+            if (StripeSandboxTests.Key == null) return;
+
+            var settings = new StripeSettings { SecretKey = StripeSandboxTests.Key, AdminAppUrl = "https://manage.example.com" };
+            Assert.True(settings.IsTestMode, "Only a sandbox or test key may be used here.");
+            var gateway = new StripeBillingGateway(Options.Create(settings));
+
+            var bought = (await new Stripe.StripeClient(StripeSandboxTests.Key).V1.Subscriptions.ListAsync(new Stripe.SubscriptionListOptions { Status = "all", Limit = 20 }))
+                .Data.FirstOrDefault(s => s.Metadata != null && s.Metadata.ContainsKey("site"));
+            if (bought == null) return;
+
+            var url = await gateway.CreatePortalLinkAsync(bought.CustomerId, "https://manage.example.com/s/elysian-test/plan");
+
+            var address = new Uri(url);
+            Assert.Equal(Uri.UriSchemeHttps, address.Scheme);
+            Assert.EndsWith("stripe.com", address.Host);
+        }
+
         /// <summary>
         /// Needs one subscription in the sandbox that somebody bought through the sign-up page; passes
         /// without doing anything when there is none. Reads only, and changes nothing.

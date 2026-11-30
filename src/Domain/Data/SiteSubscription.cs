@@ -214,4 +214,64 @@ namespace Elysian.Domain.Data
             }
         }
     }
+
+    public static class BillingActionKinds
+    {
+        public const string Refund = "refund";
+        public const string Cancel = "cancel";
+        public const string Resume = "resume";
+        public const string ChangePlan = "plan";
+        public const string FreeTime = "free-time";
+        public const string Complimentary = "complimentary";
+        public const string Bill = "bill";
+    }
+
+    /// <summary>
+    /// Something a person did to how a site is paid for: who, what, and why. Written once and never changed.
+    /// What Stripe did on its own (a renewal, a failed payment) is not here; that is in the payments.
+    /// </summary>
+    public class BillingAction : AuditableEntity
+    {
+        public int BillingActionId { get; set; }
+
+        public string TenantIdentifier { get; set; }
+
+        /// <summary>One of <see cref="BillingActionKinds"/></summary>
+        public string Action { get; set; }
+
+        /// <summary>What was done, in words: "Refunded $20 of invoice ABC-0002"</summary>
+        public string Detail { get; set; }
+
+        /// <summary>Why, as the person who did it wrote</summary>
+        public string? Reason { get; set; }
+
+        public int? AmountCents { get; set; }
+
+        /// <summary>Who did it, as they are known: a name or an email address. Their id is in CreatedByUserId.</summary>
+        public string? ActorName { get; set; }
+
+        public class Configuration : AuditableEntityConfiguration<BillingAction>
+        {
+            public override void Configure(EntityTypeBuilder<BillingAction> builder)
+            {
+                base.Configure(builder);
+                ConfigureColumns(builder);
+            }
+
+            public static void ConfigureColumns(EntityTypeBuilder<BillingAction> builder)
+            {
+                builder.HasKey(k => k.BillingActionId);
+                builder.Property(e => e.TenantIdentifier).IsRequired().HasMaxLength(63);
+                builder.Property(e => e.Action).IsRequired().HasMaxLength(32);
+                builder.Property(e => e.Detail).IsRequired().HasMaxLength(500);
+                builder.Property(e => e.Reason).HasMaxLength(500);
+                builder.Property(e => e.ActorName).HasMaxLength(320);
+
+                builder.HasIndex(e => new { e.TenantIdentifier, e.CreatedAt })
+                    .HasDatabaseName("IX_BillingAction_Tenant");
+
+                builder.ToTable("BillingAction");
+            }
+        }
+    }
 }

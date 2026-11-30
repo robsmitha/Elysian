@@ -21,8 +21,24 @@ namespace Elysian.Domain.Data
         /// <summary>Never paid: the buyer went back, or the payment page ran out. The name is free again.</summary>
         public const string Closed = "closed";
 
+        /// <summary>
+        /// A bill sent for a site that already exists, waiting for its owner to open the link and pay. It has
+        /// no payment page yet: one is made each time the link is used, because a payment page lasts a day
+        /// at most and a bill has to last longer.
+        /// </summary>
+        public const string Offered = "offered";
+
         /// <summary>The states in which the order still holds its name</summary>
         public static readonly IReadOnlyList<string> Holding = [Pending, Provisioning, NeedsAttention];
+    }
+
+    public static class SiteOrderKinds
+    {
+        /// <summary>Someone buying a new site on the sign-up page</summary>
+        public const string Signup = "signup";
+
+        /// <summary>A bill the platform's owner sent for a site that already exists</summary>
+        public const string Bill = "bill";
     }
 
     public static class BillingIntervals
@@ -45,6 +61,10 @@ namespace Elysian.Domain.Data
     {
         public Guid SiteOrderId { get; set; }
 
+        /// <summary>One of <see cref="SiteOrderKinds"/></summary>
+        public string Kind { get; set; } = SiteOrderKinds.Signup;
+
+        /// <summary>The plan bought. For a bill it may be "custom": an amount agreed by hand, for a site that keeps what it has.</summary>
         public string PlanKey { get; set; }
 
         /// <summary>One of <see cref="BillingIntervals"/></summary>
@@ -85,6 +105,12 @@ namespace Elysian.Domain.Data
 
         /// <summary>Until when the name is held without a payment</summary>
         public DateTimeOffset HoldEndsAt { get; set; }
+
+        /// <summary>For a bill: until when its link can be used to pay</summary>
+        public DateTimeOffset? OfferEndsAt { get; set; }
+
+        /// <summary>How many payment pages have been made for it. Each needs a reference of its own at the provider.</summary>
+        public int CheckoutCount { get; set; }
 
         public DateTimeOffset? TermsAcceptedAt { get; set; }
 
@@ -130,6 +156,7 @@ namespace Elysian.Domain.Data
             public static void ConfigureColumns(EntityTypeBuilder<SiteOrder> builder)
             {
                 builder.HasKey(k => k.SiteOrderId);
+                builder.Property(e => e.Kind).IsRequired().HasMaxLength(16).HasDefaultValue(SiteOrderKinds.Signup);
                 builder.Property(e => e.PlanKey).IsRequired().HasMaxLength(64);
                 builder.Property(e => e.Interval).IsRequired().HasMaxLength(16);
                 builder.Property(e => e.SiteName).IsRequired().HasMaxLength(256);

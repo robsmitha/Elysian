@@ -706,13 +706,13 @@ namespace Elysian.Application.Features.Billing
     /// <param name="Status">Stripe's word for the subscription; "complimentary" for a site that is never billed</param>
     public record SiteSubscriptionModel(string Site, string? SiteName, string? SiteStatus, string Kind, string? PlanKey, string? Interval, int AmountCents,
         string Status, DateTimeOffset? PaidThrough, bool CancelAtPeriodEnd, DateTimeOffset? StartedAt, DateTimeOffset? LastPaidAt, int LastPaidCents,
-        DateTimeOffset? LastSyncedAt);
+        DateTimeOffset? LastSyncedAt, string? ProviderSubscriptionId = null);
 
     /// <param name="Claimed">Its buyer has signed in and taken the site</param>
     /// <param name="Published">The site has been published at least once</param>
     public record SiteOrderModelRow(Guid Id, DateTimeOffset CreatedAt, string SiteName, string Identifier, string OwnerName, string OwnerEmail,
         string PlanKey, string Interval, int SetupCents, int RecurringCents, string Status, string? Problem, int Attempts, string? DomainNote,
-        bool Claimed, bool Published)
+        bool Claimed, bool Published, string Kind = SiteOrderKinds.Signup)
     {
         // A buyer's name and address
         public override string ToString() => $"{nameof(SiteOrderModelRow)} {{ Id = {Id}, Status = {Status} }}";
@@ -784,7 +784,8 @@ namespace Elysian.Application.Features.Billing
                     var last = payments.Where(p => p.ProviderSubscriptionId == r.ProviderSubscriptionId && p.PaidAt != null)
                         .OrderByDescending(p => p.PaidAt).FirstOrDefault();
                     return new SiteSubscriptionModel(r.TenantIdentifier, tenant?.Name, tenant?.Status, r.Kind, r.PlanKey, r.Interval, r.AmountCents,
-                        r.Status, r.CurrentPeriodEnd, r.CancelAtPeriodEnd, r.StartedAt, last?.PaidAt, last?.AmountPaidCents ?? 0, r.LastSyncedAt);
+                        r.Status, r.CurrentPeriodEnd, r.CancelAtPeriodEnd, r.StartedAt, last?.PaidAt, last?.AmountPaidCents ?? 0, r.LastSyncedAt,
+                        r.ProviderSubscriptionId);
                 }).ToList();
 
             // ---- Sign-ups, and how far each new site has got
@@ -798,7 +799,7 @@ namespace Elysian.Application.Features.Billing
                 var tenant = o.TenantIdentifier == null ? null : tenants.FirstOrDefault(t => t.Identifier == o.TenantIdentifier);
                 return new SiteOrderModelRow(o.SiteOrderId, o.CreatedAt, o.SiteName, o.Identifier, o.OwnerName, o.OwnerEmail, o.PlanKey, o.Interval,
                     o.SetupCents, o.RecurringCents, o.Status, o.Problem, o.Attempts, o.DomainNote,
-                    tenant != null && claimed.Contains(tenant.Id!), tenant?.ContentVersion != null);
+                    tenant != null && claimed.Contains(tenant.Id!), tenant?.ContentVersion != null, o.Kind);
             }).ToList();
 
             return new BillingOverviewModel(billing.ProviderReady, billing.ProviderReady && !live,
@@ -811,8 +812,9 @@ namespace Elysian.Application.Features.Billing
     }
 
     /// <param name="InvoiceUrl">Stripe's own page for the invoice</param>
+    /// <param name="Id">What to name the payment by when giving it back</param>
     public record SitePaymentModel(string? Number, string Status, int AmountDueCents, int AmountPaidCents, int RefundedCents, bool IsDisputed,
-        string? Reason, DateTimeOffset InvoicedAt, DateTimeOffset? PaidAt, string? InvoiceUrl);
+        string? Reason, DateTimeOffset InvoicedAt, DateTimeOffset? PaidAt, string? InvoiceUrl, int Id = 0);
 
     /// <summary>Every bill for one site, newest first</summary>
     [RequiresPlatformAdmin]
@@ -828,7 +830,7 @@ namespace Elysian.Application.Features.Billing
                 .Where(p => p.TenantIdentifier == identifier && p.IsLive == live)
                 .OrderByDescending(p => p.InvoicedAt)
                 .Select(p => new SitePaymentModel(p.Number, p.Status, p.AmountDueCents, p.AmountPaidCents, p.RefundedCents, p.IsDisputed,
-                    p.Reason, p.InvoicedAt, p.PaidAt, p.InvoiceUrl))
+                    p.Reason, p.InvoicedAt, p.PaidAt, p.InvoiceUrl, p.SitePaymentId))
                 .ToListAsync(cancellationToken);
         }
     }
@@ -857,6 +859,19 @@ namespace Elysian.Application.Features.Billing
             var now = timeProvider.GetUtcNow();
             var marks = await platform.SiteSubscriptions
                 .Where(s => s.TenantIdentifier == identifier && s.Kind == SiteBillingKinds.Complimentary).ToListAsync(cancellationToken);
+
+            var changed = request.Complimentary ? marks.Count == 0 : marks.Count > 0;
+            if (changed)
+            {
+                // On the record with everything else a person does to how a site is paid for
+                platform.BillingActions.Add(PlatformContext.Stamp(new BillingAction
+                {
+                    TenantIdentifier = identifier,
+                    Action = BillingActionKinds.Complimentary,
+                    Detail = request.Complimentary ? "Marked as free: never billed, never suspended for not paying" : "No longer marked as free",
+                    ActorName = claimsPrincipalAccessor.UserName,
+                }, actor, now));
+            }
 
             if (request.Complimentary && marks.Count == 0)
             {

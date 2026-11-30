@@ -214,6 +214,74 @@ namespace Elysian.Application.Features.Billing
         }
     }
 
+    // ---- A bill for a site that already exists, from the link its owner was sent
+
+    public static class SiteBillStates
+    {
+        public const string Open = "open";
+        public const string Paid = "paid";
+
+        /// <summary>Its link has run out</summary>
+        public const string Closed = "closed";
+    }
+
+    /// <param name="State">One of <see cref="SiteBillStates"/></param>
+    public record SiteBillModel(string State, string SiteName, string Interval, int RecurringCents, int SetupCents, bool TestMode);
+
+    /// <summary>What a bill is for, for the page its link leads to. Whoever holds the link may see it.</summary>
+    public record GetSiteBillQuery(string? Token) : IRequest<SiteBillModel>
+    {
+        public override string ToString() => nameof(GetSiteBillQuery);
+    }
+
+    public class GetSiteBillQueryHandler(SiteOrders orders, TimeProvider timeProvider) : IRequestHandler<GetSiteBillQuery, SiteBillModel>
+    {
+        public async Task<SiteBillModel> Handle(GetSiteBillQuery request, CancellationToken cancellationToken)
+        {
+            orders.EnsureSignupTenant();
+            var order = await orders.FindAsync(request.Token, cancellationToken);
+            if (order is not { Kind: SiteOrderKinds.Bill })
+            {
+                throw new Exceptions.NotFoundException("Bill", "that link");
+            }
+
+            var state = order.Status switch
+            {
+                SiteOrderStatuses.Offered or SiteOrderStatuses.Pending => order.OfferEndsAt > timeProvider.GetUtcNow() || order.Status == SiteOrderStatuses.Pending
+                    ? SiteBillStates.Open
+                    : SiteBillStates.Closed,
+                SiteOrderStatuses.Closed => SiteBillStates.Closed,
+                _ => SiteBillStates.Paid,
+            };
+            return new SiteBillModel(state, order.SiteName, order.Interval, order.RecurringCents, order.SetupCents, !order.IsLive);
+        }
+    }
+
+    /// <summary>The bill's payer pressed the button: answers with Stripe's page to pay on</summary>
+    public record StartSiteBillCommand(string? Token) : IRequest<StartedSiteOrder>
+    {
+        public override string ToString() => nameof(StartSiteBillCommand);
+    }
+
+    public class StartSiteBillCommandHandler(SiteOrders orders, ILogger<StartSiteBillCommandHandler> logger) : IRequestHandler<StartSiteBillCommand, StartedSiteOrder>
+    {
+        public async Task<StartedSiteOrder> Handle(StartSiteBillCommand request, CancellationToken cancellationToken)
+        {
+            orders.EnsureSignupTenant();
+            var order = await orders.FindAsync(request.Token, cancellationToken) ?? throw new Exceptions.NotFoundException("Bill", "that link");
+
+            try
+            {
+                return new StartedSiteOrder(await orders.StartBillAsync(order, request.Token!, cancellationToken));
+            }
+            catch (PaymentGatewayException ex)
+            {
+                logger.LogError(ex, "Order {Order}: the payment page for its bill could not be made", order.SiteOrderId);
+                throw SiteOrders.Invalid("Bill", "The payment page couldn't be opened. Please try again in a moment.");
+            }
+        }
+    }
+
     // ---- The queue
 
     /// <param name="Settled">How many orders were looked at</param>

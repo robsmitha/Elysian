@@ -85,7 +85,8 @@ namespace Elysian.Application.Features.Billing
 
     /// <param name="State">One of <see cref="SiteOrderStates"/></param>
     /// <param name="ClaimUrl">Where the buyer signs in and takes ownership of the site; null until it exists</param>
-    public record SiteOrderModel(string State, string SiteName, string? Address, string? ClaimUrl, string Email)
+    /// <param name="Kind">One of SiteOrderKinds: a new site bought, or a bill paid for one that exists</param>
+    public record SiteOrderModel(string State, string SiteName, string? Address, string? ClaimUrl, string Email, string Kind = SiteOrderKinds.Signup)
     {
         // The link is a way in to the site
         public override string ToString() => $"{nameof(SiteOrderModel)} {{ State = {State} }}";
@@ -103,7 +104,7 @@ namespace Elysian.Application.Features.Billing
     public class SiteOrders(PlatformContext platform, IOptions<BillingSettings> billingOptions, IOptions<StripeSettings> stripeOptions,
         TimeProvider timeProvider, ILogger<SiteOrders> logger, IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor,
         IRequestHandler<CreateTenantCommand, CreatedTenant> createTenant, IBillingGateway? gateway = null, IEmailService? emailService = null,
-        ITenantSettings<ResendSettings>? resendSettings = null, IOptions<PlatformDomainSettings>? domains = null)
+        ITenantSettings<ResendSettings>? resendSettings = null, IOptions<PlatformDomainSettings>? domains = null, IEdgeHostMap? hostMap = null)
     {
         /// <summary>Recorded as who made a site that a payment made</summary>
         public const string Actor = "site-order";
@@ -294,15 +295,19 @@ namespace Elysian.Application.Features.Billing
         public SiteOrderModel Model(SiteOrder order, string token) => new(
             order.Status switch
             {
-                SiteOrderStatuses.Pending => SiteOrderStates.Paying,
+                SiteOrderStatuses.Pending or SiteOrderStatuses.Offered => SiteOrderStates.Paying,
                 SiteOrderStatuses.Provisioned => SiteOrderStates.Ready,
                 SiteOrderStatuses.Closed => SiteOrderStates.Closed,
                 _ => SiteOrderStates.Making,
             },
             order.SiteName,
             order.Status == SiteOrderStatuses.Provisioned ? order.Address : null,
-            order.Status == SiteOrderStatuses.Provisioned ? SiteOrderLinks.Claim(stripeOptions.Value.AdminAppUrl, SiteOrderTokens.InviteCode(token)) : null,
-            order.OwnerEmail);
+            // A site that already exists has its owner already: there is nothing to claim
+            order.Status == SiteOrderStatuses.Provisioned && order.Kind != SiteOrderKinds.Bill
+                ? SiteOrderLinks.Claim(stripeOptions.Value.AdminAppUrl, SiteOrderTokens.InviteCode(token))
+                : null,
+            order.OwnerEmail,
+            order.Kind);
 
         // ---- Settling
 
@@ -353,6 +358,12 @@ namespace Elysian.Application.Features.Billing
                     }
                     return;
 
+                case SiteOrderStatuses.Offered when order.OfferEndsAt <= now:
+                    // A bill nobody paid, past the life of its link
+                    Close(order, now);
+                    await SaveAsync(order, cancellationToken);
+                    return;
+
                 case SiteOrderStatuses.NeedsAttention when order.Attempts < Settings.MaxAttempts:
                 case SiteOrderStatuses.Provisioning when order.ModifiedAt <= now - Abandoned:
                     await ProvisionAsync(order, null, cancellationToken);
@@ -396,12 +407,115 @@ namespace Elysian.Application.Features.Billing
             }
         }
 
+        /// <summary>
+        /// A payment page that was not paid ends a sign-up. It does not end a bill: the bill goes back to
+        /// waiting for its link to be used again, until the link's own life runs out.
+        /// </summary>
         private void Close(SiteOrder order, DateTimeOffset now)
         {
-            order.Status = SiteOrderStatuses.Closed;
-            order.ClosedAt = now;
+            if (order.Kind == SiteOrderKinds.Bill && order.OfferEndsAt > now)
+            {
+                order.Status = SiteOrderStatuses.Offered;
+                order.CheckoutId = null;
+            }
+            else
+            {
+                order.Status = SiteOrderStatuses.Closed;
+                order.ClosedAt = now;
+            }
             order.ModifiedAt = now;
             order.ModifiedByUserId = Actor;
+        }
+
+        // ---- A bill for a site that already exists
+
+        /// <summary>
+        /// Makes a payment page for a bill, each time its link is used: a payment page lasts a day at most
+        /// and a bill has to last longer. A page left open from an earlier visit is closed first, so a bill
+        /// can only ever be paid once.
+        /// </summary>
+        /// <exception cref="PaymentGatewayException">Stripe couldn't be asked</exception>
+        public async Task<string> StartBillAsync(SiteOrder order, string token, CancellationToken cancellationToken)
+        {
+            if (order.Kind != SiteOrderKinds.Bill)
+            {
+                throw new NotFoundException("Bill", "that link");
+            }
+            if (!ProviderReady || order.IsLive != IsLive)
+            {
+                throw Invalid("Bill", "This link can't be used right now.");
+            }
+
+            if (order.Status == SiteOrderStatuses.Pending)
+            {
+                await CancelAsync(order, cancellationToken);
+            }
+
+            var now = timeProvider.GetUtcNow();
+            if (order.Status == SiteOrderStatuses.Offered && order.OfferEndsAt <= now)
+            {
+                Close(order, now);
+                await SaveAsync(order, cancellationToken);
+            }
+            if (order.Status != SiteOrderStatuses.Offered)
+            {
+                throw Invalid("Bill", order.Status == SiteOrderStatuses.Closed
+                    ? "This link has run out. Please ask for a new one."
+                    : "This has already been paid. Thank you.");
+            }
+
+            var plan = SitePlanCatalog.Find(order.PlanKey);
+            order.CheckoutCount++;
+            order.HoldEndsAt = DateTimeOffset.FromUnixTimeSeconds(now.AddMinutes(Math.Clamp(Settings.HoldMinutes, 30, 24 * 60)).ToUnixTimeSeconds());
+            var page = await gateway!.CreateBillCheckoutAsync(new NewBillCheckout(order.SiteOrderId, order.CheckoutCount, plan?.Key ?? "custom", plan?.Name ?? "Custom",
+                order.Identifier, order.Interval, order.RecurringCents, order.SetupCents, order.OwnerEmail,
+                $"{Settings.Page(SiteOrderLinks.DonePath)}?{SiteOrderLinks.OrderParameter}={token}",
+                $"{Settings.Page(SiteOrderLinks.PayPath)}?{SiteOrderLinks.BillParameter}={token}",
+                order.HoldEndsAt), cancellationToken);
+
+            order.Status = SiteOrderStatuses.Pending;
+            order.CheckoutId = page.Id;
+            order.ModifiedAt = now;
+            await platform.SaveChangesAsync(cancellationToken);
+            return page.Url;
+        }
+
+        /// <summary>
+        /// What a paid bill does to its site: the plan it was for, if it was for one, no longer marked as
+        /// free, and back on the web if it was off for not being paid. The site's own content is not touched.
+        /// </summary>
+        private async Task ApplyBillAsync(SiteOrder order, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var identifier = order.Identifier;
+            var tenant = await platform.Tenants.FirstOrDefaultAsync(t => t.Identifier == identifier, cancellationToken)
+                ?? throw new InvalidOperationException($"The site {identifier} no longer exists.");
+
+            if (SitePlanCatalog.Find(order.PlanKey) is { } plan)
+            {
+                await SitePlans.ApplyAsync(platform, identifier, plan, order.ProviderSubscriptionId, Actor, now, cancellationToken);
+            }
+
+            foreach (var mark in await platform.SiteSubscriptions
+                .Where(s => s.TenantIdentifier == identifier && s.Kind == SiteBillingKinds.Complimentary).ToListAsync(cancellationToken))
+            {
+                mark.IsDeleted = true;
+                mark.ModifiedAt = now;
+                mark.ModifiedByUserId = Actor;
+            }
+
+            var took = await platform.SiteSubscriptions.Where(s => s.TenantIdentifier == identifier && s.SuspendedByBilling).ToListAsync(cancellationToken);
+            if (took.Count > 0 && tenant.Status == TenantStatusNames.Suspended)
+            {
+                tenant.Status = TenantStatusNames.Active;
+            }
+            foreach (var row in took)
+            {
+                row.SuspendedByBilling = false;
+            }
+
+            order.TenantIdentifier = identifier;
+            order.Address = await platform.TenantDomains.AsNoTracking()
+                .Where(d => d.TenantId == tenant.Id && d.IsPrimary).Select(d => d.Host).FirstOrDefaultAsync(cancellationToken);
         }
 
         /// <summary>Saves an order, or finds that another request got there first and reads what it left</summary>
@@ -444,7 +558,14 @@ namespace Elysian.Application.Features.Billing
             string? emailCode = null;
             try
             {
-                if (order.TenantIdentifier == null)
+                if (order.Kind == SiteOrderKinds.Bill)
+                {
+                    if (order.TenantIdentifier == null)
+                    {
+                        await ApplyBillAsync(order, now, cancellationToken);
+                    }
+                }
+                else if (order.TenantIdentifier == null)
                 {
                     var plan = SitePlanCatalog.Find(order.PlanKey)
                         ?? throw new InvalidOperationException($"There is no plan named {order.PlanKey} any more.");
@@ -505,7 +626,25 @@ namespace Elysian.Application.Features.Billing
 
             // The site exists whether or not these arrive: the buyer's own page shows the way in, and an
             // email that wasn't sent is tried again by the sweep
-            await EmailOwnerAsync(order, emailCode, cancellationToken);
+            if (order.Kind == SiteOrderKinds.Bill)
+            {
+                // Its modules or its status may have changed, and the Worker that serves it reads both at the edge
+                if (hostMap != null)
+                {
+                    try
+                    {
+                        await hostMap.SyncAsync(order.Identifier, cancellationToken);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        logger.LogError(ex, "Order {Order}: the bill for {Tenant} is paid, but the edge could not be told", orderId, order.Identifier);
+                    }
+                }
+            }
+            else
+            {
+                await EmailOwnerAsync(order, emailCode, cancellationToken);
+            }
             await TellPlatformOwnerAsync(order, made: true, cancellationToken);
         }
 
@@ -662,6 +801,7 @@ namespace Elysian.Application.Features.Billing
             var remind = now - TimeSpan.FromDays(Math.Max(1, settings.InviteReminderDays));
             return platform.SiteOrders.Where(o => o.IsLive == live && (
                 (o.Status == SiteOrderStatuses.Pending && o.HoldEndsAt <= now)
+                || (o.Status == SiteOrderStatuses.Offered && o.OfferEndsAt <= now)
                 || (o.Status == SiteOrderStatuses.NeedsAttention && o.Attempts < max)
                 || (o.Status == SiteOrderStatuses.Provisioning && o.ModifiedAt <= abandoned)
                 || (o.Status == SiteOrderStatuses.Provisioned && o.InviteEmailedAt == null && o.Attempts < max)
@@ -682,6 +822,12 @@ namespace Elysian.Application.Features.Billing
 
         /// <summary>Carries it back to the sign-up page when they went back without paying</summary>
         public const string CancelledParameter = "cancelled";
+
+        /// <summary>Where a bill's link leads: a page that shows what is owed and sends its payer on to pay</summary>
+        public const string PayPath = "/start/pay/";
+
+        /// <summary>Carries a bill's token to that page</summary>
+        public const string BillParameter = "bill";
 
         /// <summary>Carries the owner's preview key to the sign-up page</summary>
         public const string PreviewParameter = "signup";
@@ -742,8 +888,32 @@ namespace Elysian.Application.Features.Billing
             return new OutgoingEmail(order.OwnerEmail, $"Your site {order.SiteName} is waiting for you", Paragraphs(lines), string.Join("\n\n", lines), ReplyTo: replyTo);
         }
 
+        public static OutgoingEmail Bill(SiteOrder order, string url, int days)
+        {
+            var period = order.Interval == BillingIntervals.Yearly ? "year" : "month";
+            var lines = new List<string>
+            {
+                $"Hi {order.OwnerName},",
+                $"Here is the link to start paying for your site, {order.SiteName}: {Dollars(order.RecurringCents)} a {period}{(order.SetupCents > 0 ? $", plus {Dollars(order.SetupCents)} once with the first payment" : "")}.",
+                $"Pay here: {url}",
+                $"You pay by card on a page run by Stripe, and it renews each {period} until you cancel. The link works for the next {days} days.",
+                "Questions? Reply to this email.",
+            };
+            return new OutgoingEmail(order.OwnerEmail, $"Paying for your site {order.SiteName}", Paragraphs(lines), string.Join("\n\n", lines));
+        }
+
         public static OutgoingEmail ForPlatformOwner(SiteOrder order, string to, bool made)
         {
+            if (order.Kind == SiteOrderKinds.Bill && made)
+            {
+                var billed = new List<string>
+                {
+                    $"The bill for {order.SiteName} ({order.Identifier}) was paid by {order.OwnerEmail}.",
+                    $"Paid: {Dollars(order.RecurringCents)} each {(order.Interval == BillingIntervals.Yearly ? "year" : "month")}{(order.SetupCents > 0 ? $" plus {Dollars(order.SetupCents)} once" : "")}{(order.IsLive ? "" : " (test mode, not real money)")}.",
+                };
+                return new OutgoingEmail(to, $"Bill paid: {order.SiteName}", Paragraphs(billed), string.Join("\n\n", billed), ReplyTo: order.OwnerEmail);
+            }
+
             var paid = $"{order.PlanKey}, {order.Interval}: {Dollars(order.RecurringCents)}{(order.SetupCents > 0 ? $" plus {Dollars(order.SetupCents)} setup" : "")}{(order.IsLive ? "" : " (test mode, not real money)")}";
             var lines = new List<string>
             {
