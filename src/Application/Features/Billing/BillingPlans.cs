@@ -74,9 +74,14 @@ namespace Elysian.Application.Features.Billing
         public const string Key = "billing:plans";
 
         /// <param name="version">Changes whenever the amounts may have, so a browser's kept copy of the page is known to be stale</param>
-        public static string Json(IEnumerable<BillingPlanModel> plans, long version) => new JObject
+        /// <param name="signupOpen">
+        /// Anyone may buy a site: the page's buttons then lead to the sign-up form. Otherwise they lead to
+        /// the contact form, as they always did, so nobody is sent to a form that would turn them away.
+        /// </param>
+        public static string Json(IEnumerable<BillingPlanModel> plans, long version, bool signupOpen = false) => new JObject
         {
             ["version"] = version,
+            ["signup"] = signupOpen,
             ["plans"] = new JObject(plans.Select(p => new JProperty(p.Key, new JObject
             {
                 ["setup"] = p.SetupCents,
@@ -137,7 +142,8 @@ namespace Elysian.Application.Features.Billing
 
     public class SaveBillingPlanCommandHandler(PlatformContext platform, IClaimsPrincipalAccessor claimsPrincipalAccessor,
         TimeProvider timeProvider, ILogger<SaveBillingPlanCommandHandler> logger, IBillingGateway? gateway = null,
-        IEdgeConfigStore? edge = null) : IRequestHandler<SaveBillingPlanCommand, BillingPlansModel>
+        IEdgeConfigStore? edge = null, Microsoft.Extensions.Options.IOptions<Infrastructure.Settings.BillingSettings>? billing = null)
+        : IRequestHandler<SaveBillingPlanCommand, BillingPlansModel>
     {
         public async Task<BillingPlansModel> Handle(SaveBillingPlanCommand request, CancellationToken cancellationToken)
         {
@@ -265,7 +271,9 @@ namespace Elysian.Application.Features.Billing
 
             try
             {
-                await edge.PutAsync(BillingPlanEdge.Key, BillingPlanEdge.Json(plans, now.ToUnixTimeSeconds()), cancellationToken);
+                // Open to all only when the setting says so and the key is a live one, as the sign-up itself decides
+                var open = gateway is { IsConfigured: true } && billing?.Value.Mode(gateway.IsLive) == Infrastructure.Settings.BillingSettings.Open;
+                await edge.PutAsync(BillingPlanEdge.Key, BillingPlanEdge.Json(plans, now.ToUnixTimeSeconds(), open), cancellationToken);
                 return true;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
