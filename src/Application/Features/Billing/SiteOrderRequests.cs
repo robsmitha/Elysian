@@ -1,0 +1,418 @@
+using System.Text.Json.Serialization;
+using Elysian.Application.Features.Platform;
+using Elysian.Application.Interfaces;
+using Elysian.Domain.Data;
+using Elysian.Domain.Platforms;
+using Elysian.Domain.Security;
+using Elysian.Infrastructure.Context;
+using Elysian.Infrastructure.Settings;
+using FluentValidation;
+using MediatR;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace Elysian.Application.Features.Billing
+{
+    // ---- The sign-up page. Anonymous by design: these arrive from the public site that sells sites.
+
+    /// <summary>
+    /// Whether whoever is asking may buy a site, and what there is to buy. Says nothing of the plans to
+    /// someone who may not.
+    /// </summary>
+    /// <param name="PreviewKey">The key from the owner's private link, when the page was opened with one</param>
+    public record GetSignupStateQuery(string? PreviewKey = null) : IRequest<SignupStateModel>
+    {
+        public override string ToString() => nameof(GetSignupStateQuery);
+    }
+
+    public class GetSignupStateQueryHandler(SiteOrders orders) : IRequestHandler<GetSignupStateQuery, SignupStateModel>
+    {
+        public async Task<SignupStateModel> Handle(GetSignupStateQuery request, CancellationToken cancellationToken)
+        {
+            orders.EnsureSignupTenant();
+            return await orders.StateAsync(request.PreviewKey, cancellationToken);
+        }
+    }
+
+    /// <summary>Whether a name is free for a new site, asked as it is typed. Hosts should rate limit it per client.</summary>
+    public record CheckSiteAddressQuery(string? Name, string? PreviewKey = null) : IRequest<SiteAddressModel>
+    {
+        public override string ToString() => nameof(CheckSiteAddressQuery);
+    }
+
+    public class CheckSiteAddressQueryHandler(SiteOrders orders) : IRequestHandler<CheckSiteAddressQuery, SiteAddressModel>
+    {
+        public async Task<SiteAddressModel> Handle(CheckSiteAddressQuery request, CancellationToken cancellationToken)
+        {
+            orders.EnsureSignupTenant();
+            // Which names are taken is only for someone who could take one
+            if (!await orders.MayBuyAsync(request.PreviewKey, cancellationToken))
+            {
+                throw SiteOrders.Invalid(nameof(request.Name), StartSiteOrderCommandHandler.NotOpen);
+            }
+
+            return await orders.CheckAddressAsync(request.Name, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// The sign-up form: holds the site's name and answers with the payment page to send the buyer to.
+    /// Protected by a honeypot (<see cref="Website"/>) and human verification (<see cref="TurnstileToken"/>).
+    /// Hosts should also rate limit it per client. Nothing is made and nobody is charged here.
+    /// </summary>
+    /// <param name="Identifier">The name the site will have, and the first part of its address</param>
+    /// <param name="Name">The buyer's own name</param>
+    /// <param name="DomainNote">A domain they own or want, in their own words. Optional.</param>
+    public record StartSiteOrderCommand(
+        string? Plan,
+        string? Interval,
+        string? SiteName,
+        string? Identifier,
+        string? Name,
+        string? Email,
+        string? DomainNote,
+        bool AcceptTerms,
+        string? TurnstileToken,
+        string? Website = null,
+        string? PreviewKey = null) : IRequest<StartedSiteOrder>
+    {
+        /// <summary>Caller's IP, passed to the verification provider. Set by the host, never read from the request body.</summary>
+        [JsonIgnore]
+        public string? RemoteIp { get; init; }
+
+        /// <summary>Honeypot: hidden from people, so anything filled in here came from a bot</summary>
+        public bool IsBot => !string.IsNullOrWhiteSpace(Website);
+
+        // Keeps the buyer's details, the single-use token and the preview key out of request logging
+        public override string ToString() => $"{nameof(StartSiteOrderCommand)} {{ Plan = {Plan}, Interval = {Interval}, IsBot = {IsBot} }}";
+    }
+
+    public class StartSiteOrderCommandValidator : AbstractValidator<StartSiteOrderCommand>
+    {
+        public StartSiteOrderCommandValidator()
+        {
+            // Bots get a quiet answer from the handler rather than a list of what to fix
+            When(v => !v.IsBot, () =>
+            {
+                RuleFor(v => v.Plan)
+                    .Must(p => SitePlanCatalog.Find(p) != null).WithMessage("Please choose a plan.");
+                RuleFor(v => v.Interval)
+                    .Must(i => BillingIntervals.Find(i) != null).WithMessage("Please choose monthly or yearly.");
+                RuleFor(v => v.SiteName)
+                    .NotEmpty().WithMessage("Please enter your site's name.")
+                    .MaximumLength(100).WithMessage("The site's name must be 100 characters or fewer.");
+                RuleFor(v => v.Identifier)
+                    .Must(i => TenantIdentifiers.IsWellFormed(TenantIdentifiers.Normalize(i)))
+                    .WithMessage("Use 3 to 63 lowercase letters, digits and dashes, starting and ending with a letter or digit.")
+                    .Must(i => !TenantIdentifiers.IsReserved(TenantIdentifiers.Normalize(i)))
+                    .WithMessage("That name is reserved. Please choose another.");
+                RuleFor(v => v.Name)
+                    .NotEmpty().WithMessage("Please enter your name.")
+                    .MaximumLength(200).WithMessage("Your name must be 200 characters or fewer.");
+                RuleFor(v => v.Email)
+                    .NotEmpty().WithMessage("Please enter your email.")
+                    .EmailAddress().WithMessage("Please enter a valid email address.")
+                    .MaximumLength(320).WithMessage("Email must be 320 characters or fewer.");
+                RuleFor(v => v.DomainNote)
+                    .MaximumLength(500).WithMessage("The note about your domain must be 500 characters or fewer.");
+                RuleFor(v => v.AcceptTerms)
+                    .Equal(true).WithMessage("Please agree to the terms to continue.");
+                RuleFor(v => v.TurnstileToken)
+                    .NotEmpty().WithMessage("Please complete the verification.");
+            });
+        }
+    }
+
+    public class StartSiteOrderCommandHandler(SiteOrders orders, IHumanVerificationService humanVerificationService,
+        IOptions<BillingSettings> options, ILogger<StartSiteOrderCommandHandler> logger) : IRequestHandler<StartSiteOrderCommand, StartedSiteOrder>
+    {
+        public const string NotOpen = "Sign-up isn't open yet. Please get in touch and we'll set your site up with you.";
+
+        public async Task<StartedSiteOrder> Handle(StartSiteOrderCommand request, CancellationToken cancellationToken)
+        {
+            orders.EnsureSignupTenant();
+
+            if (request.IsBot)
+            {
+                logger.LogInformation("Sign-up dropped by honeypot");
+                return new StartedSiteOrder(options.Value.Page(SiteOrderLinks.StartPath));
+            }
+
+            if (!await orders.MayBuyAsync(request.PreviewKey, cancellationToken))
+            {
+                throw SiteOrders.Invalid(nameof(request.Plan), NotOpen);
+            }
+
+            if (!await humanVerificationService.VerifyAsync(request.TurnstileToken!, request.RemoteIp, cancellationToken))
+            {
+                throw SiteOrders.Invalid(nameof(request.TurnstileToken), "We couldn't verify you're human. Please complete the verification again and resubmit.");
+            }
+
+            var (_, _, checkoutUrl) = await orders.StartAsync(request, cancellationToken);
+            return new StartedSiteOrder(checkoutUrl);
+        }
+    }
+
+    /// <summary>
+    /// What became of an order, for the page its buyer lands on. It asks Stripe first, so the page never
+    /// depends on Stripe's own word having arrived, and it is what makes the site when it gets there first.
+    /// </summary>
+    /// <param name="Token">From the buyer's own link. Whoever holds it may see the order and the way in to its site.</param>
+    public record CheckSiteOrderCommand(string? Token) : IRequest<SiteOrderModel>
+    {
+        public override string ToString() => nameof(CheckSiteOrderCommand);
+    }
+
+    public class CheckSiteOrderCommandHandler(SiteOrders orders, ILogger<CheckSiteOrderCommandHandler> logger)
+        : IRequestHandler<CheckSiteOrderCommand, SiteOrderModel>
+    {
+        public async Task<SiteOrderModel> Handle(CheckSiteOrderCommand request, CancellationToken cancellationToken)
+        {
+            orders.EnsureSignupTenant();
+            var order = await orders.FindAsync(request.Token, cancellationToken) ?? throw new Exceptions.NotFoundException("Order", "that link");
+
+            try
+            {
+                await orders.SettleAsync(order, cancellationToken);
+            }
+            catch (PaymentGatewayException ex)
+            {
+                // The page shows what is known and asks again shortly
+                logger.LogWarning(ex, "Order {Order}: Stripe couldn't be asked about it", order.SiteOrderId);
+            }
+
+            return orders.Model(order, request.Token!);
+        }
+    }
+
+    /// <summary>The buyer came back from the payment page without paying: the page is closed and the name is free</summary>
+    public record CancelSiteOrderCommand(string? Token) : IRequest<SiteOrderModel>
+    {
+        public override string ToString() => nameof(CancelSiteOrderCommand);
+    }
+
+    public class CancelSiteOrderCommandHandler(SiteOrders orders, ILogger<CancelSiteOrderCommandHandler> logger)
+        : IRequestHandler<CancelSiteOrderCommand, SiteOrderModel>
+    {
+        public async Task<SiteOrderModel> Handle(CancelSiteOrderCommand request, CancellationToken cancellationToken)
+        {
+            orders.EnsureSignupTenant();
+            var order = await orders.FindAsync(request.Token, cancellationToken) ?? throw new Exceptions.NotFoundException("Order", "that link");
+
+            try
+            {
+                await orders.CancelAsync(order, cancellationToken);
+            }
+            catch (PaymentGatewayException ex)
+            {
+                // Left as it is: its payment page runs out on its own, and the sweep closes it then
+                logger.LogWarning(ex, "Order {Order}: its payment page couldn't be closed", order.SiteOrderId);
+            }
+
+            return orders.Model(order, request.Token!);
+        }
+    }
+
+    // ---- The queue
+
+    /// <param name="Settled">How many orders were looked at</param>
+    /// <param name="Failed">How many of them Stripe couldn't be asked about</param>
+    public record SettledSiteOrders(int Settled, int Failed);
+
+    /// <summary>
+    /// The queued job (TenantJobCatalog.SiteOrderSettle): settles every order still waiting to be paid, and
+    /// every one with part of its site still to make. Stripe's events say only that something happened to
+    /// some order; this asks Stripe what.
+    /// </summary>
+    public record SettleSiteOrdersCommand : IRequest<SettledSiteOrders>;
+
+    public class SettleSiteOrdersCommandHandler(SiteOrders orders, PlatformContext platform, TimeProvider timeProvider,
+        ILogger<SettleSiteOrdersCommandHandler> logger) : IRequestHandler<SettleSiteOrdersCommand, SettledSiteOrders>
+    {
+        public async Task<SettledSiteOrders> Handle(SettleSiteOrdersCommand request, CancellationToken cancellationToken)
+        {
+            orders.EnsureSignupTenant();
+            if (!orders.ProviderReady)
+            {
+                return new SettledSiteOrders(0, 0);
+            }
+
+            var live = orders.IsLive;
+            var ids = await platform.SiteOrders.AsNoTracking()
+                .Where(o => o.IsLive == live && o.Status == SiteOrderStatuses.Pending && o.CheckoutId != null)
+                .Select(o => o.SiteOrderId)
+                .Union(orders.Due(timeProvider.GetUtcNow()).Select(o => o.SiteOrderId))
+                .ToListAsync(cancellationToken);
+
+            var failed = 0;
+            foreach (var id in ids)
+            {
+                // Each order starts from what is saved, with nothing left over from the one before
+                platform.ChangeTracker.Clear();
+                var order = await platform.SiteOrders.FirstOrDefaultAsync(o => o.SiteOrderId == id, cancellationToken);
+                if (order == null)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    await orders.SettleAsync(order, cancellationToken);
+                }
+                catch (PaymentGatewayException ex)
+                {
+                    failed++;
+                    logger.LogWarning(ex, "Order {Order}: Stripe couldn't be asked about it", id);
+                }
+            }
+
+            if (failed > 0)
+            {
+                // Thrown so the queue runs the job again: settling twice is safe, and never settling is not
+                throw new InvalidOperationException($"{failed} of {ids.Count} orders couldn't be settled because Stripe couldn't be asked.");
+            }
+
+            return new SettledSiteOrders(ids.Count, failed);
+        }
+    }
+
+    /// <summary>
+    /// The sweep, run every few minutes outside any tenant: queues the settling job when some order's payment
+    /// page has run out, or some paid order's site is not finished, in case Stripe's event never came.
+    /// Queues nothing when there is nothing to do.
+    /// </summary>
+    /// <returns>Whether the job was queued</returns>
+    public record EnqueueDueSiteOrdersCommand : IRequest<bool>;
+
+    public class EnqueueDueSiteOrdersCommandHandler(PlatformContext platform, ITenantJobQueue queue, TimeProvider timeProvider,
+        IOptions<BillingSettings> options, IBillingGateway? gateway = null) : IRequestHandler<EnqueueDueSiteOrdersCommand, bool>
+    {
+        public async Task<bool> Handle(EnqueueDueSiteOrdersCommand request, CancellationToken cancellationToken)
+        {
+            var settings = options.Value;
+            if (gateway is not { IsConfigured: true } || string.IsNullOrWhiteSpace(settings.SignupTenant))
+            {
+                return false;
+            }
+
+            var now = timeProvider.GetUtcNow();
+            var live = gateway.IsLive;
+            var max = settings.MaxAttempts;
+            var abandoned = now - SiteOrders.Abandoned;
+            var due = await platform.SiteOrders.AsNoTracking().AnyAsync(o => o.IsLive == live && (
+                (o.Status == SiteOrderStatuses.Pending && o.HoldEndsAt <= now)
+                || (o.Status == SiteOrderStatuses.NeedsAttention && o.Attempts < max)
+                || (o.Status == SiteOrderStatuses.Provisioning && o.ModifiedAt <= abandoned)
+                || (o.Status == SiteOrderStatuses.Provisioned && o.InviteEmailedAt == null && o.Attempts < max)), cancellationToken);
+            if (!due)
+            {
+                return false;
+            }
+
+            await queue.EnqueueAsync(new TenantJobMessage(settings.SignupTenant.Trim(), TenantJobCatalog.SiteOrderSettle), cancellationToken);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// An event Stripe posted about the platform's own account. It is believed only once its signature checks
+    /// out, and even then only as a nudge: the settling job is queued, and that asks Stripe what happened.
+    /// </summary>
+    public record HandleBillingEventCommand(string Payload, string? Signature) : IRequest<WebhookResult>
+    {
+        public override string ToString() => nameof(HandleBillingEventCommand);
+    }
+
+    public class HandleBillingEventCommandHandler(ITenantJobQueue queue, IOptions<BillingSettings> options,
+        ILogger<HandleBillingEventCommandHandler> logger, IBillingGateway? gateway = null) : IRequestHandler<HandleBillingEventCommand, WebhookResult>
+    {
+        /// <summary>The events that are followed. Every one of them means an order may have been paid, or its page closed.</summary>
+        public static readonly IReadOnlySet<string> Handled = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "checkout.session.completed",
+            "checkout.session.expired",
+            "checkout.session.async_payment_succeeded",
+            "checkout.session.async_payment_failed",
+        };
+
+        public async Task<WebhookResult> Handle(HandleBillingEventCommand request, CancellationToken cancellationToken)
+        {
+            var billingEvent = gateway?.ReadEvent(request.Payload, request.Signature);
+            if (billingEvent == null)
+            {
+                logger.LogWarning("An event claiming to be from Stripe was refused: its signature didn't check out");
+                return WebhookResult.Rejected;
+            }
+
+            // A sandbox event reaching a live deployment (or the other way round), one about a connected
+            // account, or one of a kind nothing here follows: received, and nothing to do
+            var tenant = options.Value.SignupTenant?.Trim();
+            if (billingEvent.IsLive != gateway!.IsLive || !billingEvent.OwnAccount || !Handled.Contains(billingEvent.Type) || string.IsNullOrEmpty(tenant))
+            {
+                return WebhookResult.Accepted;
+            }
+
+            // A failure here is thrown, so Stripe is told and sends the event again
+            await queue.EnqueueAsync(new TenantJobMessage(tenant, TenantJobCatalog.SiteOrderSettle), cancellationToken);
+            logger.LogInformation("Stripe event {Event} ({Type}): queued {Job}", billingEvent.Id, billingEvent.Type, TenantJobCatalog.SiteOrderSettle);
+            return WebhookResult.Accepted;
+        }
+    }
+
+    // ---- The platform's owner
+
+    /// <param name="Mode">"closed", "preview" or "open": who may buy a site right now</param>
+    /// <param name="HasPreviewLink">A private link to the sign-up page has been made, and still works</param>
+    public record SignupSettingsModel(string Mode, bool HasPreviewLink);
+
+    [RequiresPlatformAdmin]
+    public record GetSignupSettingsQuery : IRequest<SignupSettingsModel>;
+
+    public class GetSignupSettingsQueryHandler(SiteOrders orders, PlatformContext platform) : IRequestHandler<GetSignupSettingsQuery, SignupSettingsModel>
+    {
+        public async Task<SignupSettingsModel> Handle(GetSignupSettingsQuery request, CancellationToken cancellationToken) =>
+            new(orders.Mode, await platform.SignupPreviewKeys.AnyAsync(cancellationToken));
+    }
+
+    /// <param name="Url">Shown once: only a hash of its key is kept</param>
+    public record SignupPreviewLinkModel(string Url)
+    {
+        public override string ToString() => nameof(SignupPreviewLinkModel);
+    }
+
+    /// <summary>
+    /// Makes the owner's private link to the sign-up page, for while that page is not open to everyone.
+    /// A new link ends the one before it.
+    /// </summary>
+    [RequiresPlatformAdmin]
+    public record CreateSignupPreviewLinkCommand : IRequest<SignupPreviewLinkModel>;
+
+    public class CreateSignupPreviewLinkCommandHandler(PlatformContext platform, IClaimsPrincipalAccessor claimsPrincipalAccessor,
+        TimeProvider timeProvider, IOptions<BillingSettings> options) : IRequestHandler<CreateSignupPreviewLinkCommand, SignupPreviewLinkModel>
+    {
+        public async Task<SignupPreviewLinkModel> Handle(CreateSignupPreviewLinkCommand request, CancellationToken cancellationToken)
+        {
+            var settings = options.Value;
+            if (!settings.HasSite)
+            {
+                throw SiteOrders.Invalid("Signup", "This platform has no site that sells sites yet, so there is nowhere for a link to lead.");
+            }
+
+            var actor = claimsPrincipalAccessor.UserId ?? "system";
+            var now = timeProvider.GetUtcNow();
+            foreach (var old in await platform.SignupPreviewKeys.ToListAsync(cancellationToken))
+            {
+                old.IsDeleted = true;
+                old.ModifiedByUserId = actor;
+                old.ModifiedAt = now;
+            }
+
+            var key = SiteOrderTokens.New();
+            platform.SignupPreviewKeys.Add(PlatformContext.Stamp(new SignupPreviewKey { KeyHash = SiteOrderTokens.Hash(key) }, actor, now));
+            await platform.SaveChangesAsync(cancellationToken);
+
+            return new SignupPreviewLinkModel($"{settings.Page(SiteOrderLinks.StartPath)}?{SiteOrderLinks.PreviewParameter}={key}");
+        }
+    }
+}

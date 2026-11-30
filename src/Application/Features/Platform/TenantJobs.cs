@@ -44,6 +44,12 @@ namespace Elysian.Application.Features.Platform
         /// <summary>Asks Stripe which of a site's deposits were refunded: queued when Stripe says one was</summary>
         public const string PaymentRefundCheck = "payment-refund-check";
 
+        /// <summary>
+        /// Settles the orders for new sites with Stripe: queued by Stripe's events and by the sweep, and only
+        /// ever for the one tenant whose site sells sites, whose email settings send what a buyer is emailed
+        /// </summary>
+        public const string SiteOrderSettle = "site-order-settle";
+
         public static readonly IReadOnlyList<TenantJobDefinition> All =
         [
             new(InstagramSync, ModuleNames.Instagram, () => new SyncInstagramPostsCommand()),
@@ -56,6 +62,7 @@ namespace Elysian.Application.Features.Platform
             new(PaymentSettle, ModuleNames.Booking, () => new SettleBookingPaymentsCommand(), OnRequest: true),
             new(PaymentAccountCheck, ModuleNames.Booking, () => new CheckPaymentAccountCommand()),
             new(PaymentRefundCheck, ModuleNames.Booking, () => new CheckBookingRefundsCommand(), OnRequest: true),
+            new(SiteOrderSettle, null, () => new Billing.SettleSiteOrdersCommand(), OnRequest: true),
         ];
 
         public static TenantJobDefinition? Find(string? key) =>

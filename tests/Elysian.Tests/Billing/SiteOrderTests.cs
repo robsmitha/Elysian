@@ -1,0 +1,897 @@
+using Elysian.Application.Exceptions;
+using Elysian.Application.Features.Billing;
+using Elysian.Application.Features.Platform;
+using Elysian.Application.Features.Platform.Commands;
+using Elysian.Application.Features.SiteContent;
+using Elysian.Application.Interfaces;
+using Elysian.Domain.Data;
+using Elysian.Domain.Platforms;
+using Elysian.Domain.Security;
+using Elysian.Infrastructure.Context;
+using Elysian.Infrastructure.Identity;
+using Elysian.Infrastructure.Services;
+using Elysian.Infrastructure.Settings;
+using Finbuckle.MultiTenant;
+using Finbuckle.MultiTenant.Abstractions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Moq;
+
+namespace Elysian.Tests.Billing
+{
+    public sealed class SiteOrderTests : IDisposable
+    {
+        private const string Seller = "smithadigital";
+        private const string Inbox = "owner@smithadigital.example";
+
+        private readonly string database = Guid.NewGuid().ToString();
+        private readonly PlatformContext platform;
+        private readonly Clock clock = new();
+        private readonly Gateway gateway = new();
+        private readonly Mailer mailer = new();
+        private readonly Queue queue = new();
+        private readonly Human human = new();
+        private readonly BillingSettings billing = new() { Signup = BillingSettings.Open, SignupTenant = Seller, SiteUrl = "https://smithadigital.example" };
+        private readonly StripeSettings stripe = new() { AdminAppUrl = "https://manage.example.com" };
+        private readonly PlatformDomainSettings domains = new() { Domains = { ["photography"] = "framenice.example" } };
+        private SiteTemplateCatalog templates = SiteTemplateCatalog.FromJson(TemplateJson("classic", 1));
+        private string tenant = Seller;
+
+        public SiteOrderTests()
+        {
+            platform = Context();
+            platform.MerchantTypes.Add(PlatformContext.Stamp(new MerchantType { MerchantTypeId = 2, Name = "Store", Description = "Store" }, "seed", clock.Now));
+            // Both plans have been saved, so Stripe has their prices
+            foreach (var plan in SitePlanCatalog.All)
+            {
+                platform.BillingPrices.AddRange(
+                    Price(plan.Key, BillingPriceKinds.Setup, plan.SetupCents),
+                    Price(plan.Key, BillingPriceKinds.Monthly, plan.MonthlyCents),
+                    Price(plan.Key, BillingPriceKinds.Yearly, plan.YearlyCents));
+            }
+            platform.SaveChanges();
+            // The sandbox is not open to everyone, so most tests run as it will be when live
+            gateway.IsLive = true;
+            foreach (var price in platform.BillingPrices) price.IsLive = true;
+            platform.SaveChanges();
+        }
+
+        public void Dispose() => platform.Dispose();
+
+        private PlatformContext Context() => new(new DbContextOptionsBuilder<PlatformContext>().UseInMemoryDatabase(database).Options);
+
+        private BillingPrice Price(string plan, string kind, int cents) => PlatformContext.Stamp(
+            new BillingPrice { PlanKey = plan, Kind = kind, AmountCents = cents, ProviderPriceId = $"price_{plan}_{kind}" }, "seed", clock.Now);
+
+        private static string TemplateJson(string key, int version) => $$"""
+            {
+              "key": "{{key}}", "version": {{version}}, "name": "{{key}}",
+              "palettes": [ { "key": "paper", "name": "Paper", "background": "#ffffff", "surface": "#f3f5f7", "text": "#16181d", "muted": "#4a5160", "accent": "#1f5f4f", "onAccent": "#ffffff" } ],
+              "fonts": [ { "key": "sans", "name": "Sans" } ],
+              "fields": [],
+              "links": [],
+              "categories": [ { "slug": "weddings", "name": "Weddings" } ]
+            }
+            """;
+
+        private SiteOrders Orders(PlatformContext? context = null, IEmailService? email = null)
+        {
+            context ??= platform;
+            var accessor = new Mock<IMultiTenantContextAccessor<ElysianTenantInfo>>();
+            accessor.Setup(a => a.MultiTenantContext).Returns(() => new MultiTenantContext<ElysianTenantInfo> { TenantInfo = new ElysianTenantInfo { Id = "t", Identifier = tenant } });
+            var resend = new Mock<ITenantSettings<ResendSettings>>();
+            resend.SetupGet(r => r.Value).Returns(new ResendSettings { ToEmailAddress = Inbox });
+            var create = new CreateTenantCommandHandler(context, new ClaimsPrincipalAccessor(), clock, Options.Create(new AuthSettings()), templates,
+                domains: Options.Create(domains));
+            return new SiteOrders(context, Options.Create(billing), Options.Create(stripe), clock, NullLogger<SiteOrders>.Instance, accessor.Object,
+                create, gateway, email ?? mailer, resend.Object, Options.Create(domains));
+        }
+
+        private static StartSiteOrderCommand Form(string plan = "pro", string interval = "monthly", string identifier = "harbor-pine", string? previewKey = null,
+            string? website = null) =>
+            new(plan, interval, "Harbor & Pine", identifier, "Sam Rivera", "sam@example.com", "I own harborpine.com", true, "turnstile-token", website, previewKey);
+
+        private Task<StartedSiteOrder> StartAsync(StartSiteOrderCommand? form = null) =>
+            new StartSiteOrderCommandHandler(Orders(), human, Options.Create(billing), NullLogger<StartSiteOrderCommandHandler>.Instance)
+                .Handle((form ?? Form()) with { RemoteIp = "203.0.113.9" }, default);
+
+        private Task<SiteOrderModel> CheckAsync(string token, SiteOrders? orders = null) =>
+            new CheckSiteOrderCommandHandler(orders ?? Orders(), NullLogger<CheckSiteOrderCommandHandler>.Instance).Handle(new CheckSiteOrderCommand(token), default);
+
+        private Task<SiteOrderModel> CancelAsync(string token) =>
+            new CancelSiteOrderCommandHandler(Orders(), NullLogger<CancelSiteOrderCommandHandler>.Instance).Handle(new CancelSiteOrderCommand(token), default);
+
+        private Task<SettledSiteOrders> RunJobAsync(IEmailService? email = null) =>
+            new SettleSiteOrdersCommandHandler(Orders(email: email), platform, clock, NullLogger<SettleSiteOrdersCommandHandler>.Instance)
+                .Handle(new SettleSiteOrdersCommand(), default);
+
+        private Task<bool> SweepAsync() =>
+            new EnqueueDueSiteOrdersCommandHandler(platform, queue, clock, Options.Create(billing), gateway).Handle(new EnqueueDueSiteOrdersCommand(), default);
+
+        /// <summary>Starts an order and returns the token Stripe would bring the buyer back with</summary>
+        private async Task<string> StartedAsync(StartSiteOrderCommand? form = null)
+        {
+            await StartAsync(form);
+            return gateway.Checkouts.Last().SuccessUrl.Split("order=")[1];
+        }
+
+        private async Task<SiteOrder> OrderAsync()
+        {
+            platform.ChangeTracker.Clear();
+            return await platform.SiteOrders.SingleAsync();
+        }
+
+        // ---- Who may buy
+
+        [Fact]
+        public async Task Sign_up_is_closed_until_it_is_opened_and_says_nothing_of_the_plans()
+        {
+            billing.Signup = "anything else";
+            var state = await Orders().StateAsync(null, default);
+            Assert.False(state.Open);
+            Assert.Empty(state.Plans);
+            Assert.Null(state.AddressSuffix);
+
+            var ex = await Assert.ThrowsAsync<CustomValidationException>(() => StartAsync());
+            Assert.Contains("isn't open yet", ex.Errors.Values.SelectMany(v => v).Single());
+            Assert.Empty(platform.SiteOrders);
+        }
+
+        [Fact]
+        public async Task Open_shows_the_plans_that_can_be_bought_and_what_follows_a_sites_name()
+        {
+            var state = await Orders().StateAsync(null, default);
+
+            Assert.True(state.Open);
+            Assert.False(state.TestMode);
+            Assert.Equal(".framenice.example", state.AddressSuffix);
+            Assert.Equal(["basic", "pro"], state.Plans.Select(p => p.Key));
+            Assert.Equal((400_00, 20_00, 200_00), (state.Plans[1].SetupCents, state.Plans[1].MonthlyCents, state.Plans[1].YearlyCents));
+        }
+
+        [Fact]
+        public async Task A_plan_that_is_not_offered_or_has_no_price_at_the_provider_cannot_be_bought()
+        {
+            platform.BillingPlans.Add(PlatformContext.Stamp(new BillingPlan { PlanKey = "basic", SetupCents = 200_00, MonthlyCents = 20_00, YearlyCents = 200_00, IsOffered = false }, "seed", clock.Now));
+            platform.BillingPrices.Remove(await platform.BillingPrices.SingleAsync(p => p.PlanKey == "pro" && p.Kind == "yearly"));
+            await platform.SaveChangesAsync();
+
+            Assert.Empty((await Orders().StateAsync(null, default)).Plans);
+            await Assert.ThrowsAsync<CustomValidationException>(() => StartAsync());
+        }
+
+        [Fact]
+        public async Task With_a_sandbox_key_open_means_preview_and_only_the_owners_link_gets_in()
+        {
+            gateway.IsLive = false;
+            foreach (var price in platform.BillingPrices) price.IsLive = false;
+            await platform.SaveChangesAsync();
+
+            Assert.Equal(BillingSettings.Preview, Orders().Mode);
+            Assert.False((await Orders().StateAsync(null, default)).Open);
+
+            var admin = new Mock<IClaimsPrincipalAccessor>();
+            var link = await new CreateSignupPreviewLinkCommandHandler(platform, admin.Object, clock, Options.Create(billing)).Handle(new CreateSignupPreviewLinkCommand(), default);
+            Assert.StartsWith("https://smithadigital.example/start/?signup=", link.Url);
+            var key = link.Url.Split("signup=")[1];
+
+            var state = await Orders().StateAsync(key, default);
+            Assert.True(state.Open);
+            Assert.True(state.TestMode);
+            Assert.False((await Orders().StateAsync(key + "x", default)).Open);
+            Assert.False((await Orders().StateAsync(new string('a', 43), default)).Open);
+
+            await Assert.ThrowsAsync<CustomValidationException>(() => StartAsync());
+            await StartAsync(Form(previewKey: key));
+            Assert.False((await OrderAsync()).IsLive);
+
+            // A new link ends the old one
+            var second = await new CreateSignupPreviewLinkCommandHandler(platform, admin.Object, clock, Options.Create(billing)).Handle(new CreateSignupPreviewLinkCommand(), default);
+            Assert.False((await Orders().StateAsync(key, default)).Open);
+            Assert.True((await Orders().StateAsync(second.Url.Split("signup=")[1], default)).Open);
+
+            var settings = await new GetSignupSettingsQueryHandler(Orders(), platform).Handle(new GetSignupSettingsQuery(), default);
+            Assert.Equal(new SignupSettingsModel(BillingSettings.Preview, true), settings);
+        }
+
+        [Fact]
+        public async Task Only_the_site_that_sells_sites_can_reach_any_of_it()
+        {
+            var token = await StartedAsync();
+            tenant = "aspensmitha";
+
+            await Assert.ThrowsAsync<NotFoundException>(() => StartAsync(Form(identifier: "other")));
+            await Assert.ThrowsAsync<NotFoundException>(() => CheckAsync(token));
+            await Assert.ThrowsAsync<NotFoundException>(() => CancelAsync(token));
+            await Assert.ThrowsAsync<NotFoundException>(() => RunJobAsync());
+            await Assert.ThrowsAsync<NotFoundException>(() => new GetSignupStateQueryHandler(Orders()).Handle(new GetSignupStateQuery(), default));
+            await Assert.ThrowsAsync<NotFoundException>(() => new CheckSiteAddressQueryHandler(Orders()).Handle(new CheckSiteAddressQuery("free-name"), default));
+        }
+
+        // ---- The site's name
+
+        [Fact]
+        public async Task A_name_is_free_unless_it_is_malformed_reserved_taken_or_being_paid_for()
+        {
+            var orders = Orders();
+            Assert.Equal(new SiteAddressModel(true, "harbor-pine", "harbor-pine.framenice.example", null), await orders.CheckAddressAsync(" Harbor-Pine ", default));
+            Assert.False((await orders.CheckAddressAsync("ab", default)).Available);
+            Assert.False((await orders.CheckAddressAsync("har bor", default)).Available);
+            Assert.Contains("reserved", (await orders.CheckAddressAsync(TenantIdentifiers.Reserved.First(), default)).Problem);
+
+            await StartAsync();
+            var held = await orders.CheckAddressAsync("harbor-pine", default);
+            Assert.False(held.Available);
+            Assert.Contains("taken", held.Problem);
+            var ex = await Assert.ThrowsAsync<CustomValidationException>(() => StartAsync());
+            Assert.True(ex.Errors.ContainsKey(nameof(StartSiteOrderCommand.Identifier)));
+
+            // The hold runs out with the payment page
+            clock.Now = clock.Now.AddMinutes(61);
+            Assert.True((await orders.CheckAddressAsync("harbor-pine", default)).Available);
+        }
+
+        // ---- Starting
+
+        [Fact]
+        public async Task The_form_holds_the_name_and_sends_the_buyer_to_a_page_for_the_plan_and_its_setup()
+        {
+            var started = await StartAsync();
+
+            var checkout = Assert.Single(gateway.Checkouts);
+            Assert.Equal(gateway.Url(checkout), started.CheckoutUrl);
+            Assert.Equal(("pro", "harbor-pine", "price_pro_monthly", "price_pro_setup", "sam@example.com"),
+                (checkout.PlanKey, checkout.Identifier, checkout.RecurringPriceId, checkout.SetupPriceId, checkout.Email));
+            Assert.StartsWith("https://smithadigital.example/start/done/?order=", checkout.SuccessUrl);
+            Assert.StartsWith("https://smithadigital.example/start/?cancelled=", checkout.CancelUrl);
+            Assert.Equal(clock.Now.AddMinutes(60), checkout.ExpiresAt);
+            Assert.Equal("203.0.113.9", human.LastIp);
+
+            var order = await OrderAsync();
+            Assert.Equal(checkout.OrderId, order.SiteOrderId);
+            Assert.Equal((SiteOrderStatuses.Pending, "pro", "monthly", "Harbor & Pine", "harbor-pine"), (order.Status, order.PlanKey, order.Interval, order.SiteName, order.Identifier));
+            Assert.Equal((400_00, 20_00, true), (order.SetupCents, order.RecurringCents, order.IsLive));
+            Assert.Equal("I own harborpine.com", order.DomainNote);
+            Assert.Equal(clock.Now, order.TermsAcceptedAt);
+            Assert.NotNull(order.CheckoutId);
+            // Of the buyer's link and the code it leads to, only hashes are kept
+            var token = checkout.SuccessUrl.Split("order=")[1];
+            Assert.Equal(SiteOrderTokens.Hash(token), order.TokenHash);
+            Assert.Equal(InviteCodes.Hash(SiteOrderTokens.InviteCode(token)), order.InviteCodeHash);
+            Assert.Empty(platform.Tenants);
+            Assert.Empty(mailer.Sent);
+        }
+
+        [Fact]
+        public async Task A_year_uses_the_yearly_price_and_a_plan_with_no_setup_fee_has_one_line()
+        {
+            platform.BillingPlans.Add(PlatformContext.Stamp(new BillingPlan { PlanKey = "basic", SetupCents = 0, MonthlyCents = 20_00, YearlyCents = 200_00 }, "seed", clock.Now));
+            await platform.SaveChangesAsync();
+
+            await StartAsync(Form(plan: "basic", interval: "YEARLY"));
+
+            var checkout = Assert.Single(gateway.Checkouts);
+            Assert.Equal(("price_basic_yearly", (string?)null), (checkout.RecurringPriceId, checkout.SetupPriceId));
+            var order = await OrderAsync();
+            Assert.Equal(("yearly", 0, 200_00), (order.Interval, order.SetupCents, order.RecurringCents));
+        }
+
+        [Fact]
+        public async Task A_bot_gets_a_quiet_answer_and_someone_who_fails_the_check_is_told()
+        {
+            var quiet = await StartAsync(Form(website: "https://spam.example"));
+            Assert.Equal("https://smithadigital.example/start/", quiet.CheckoutUrl);
+
+            human.Passes = false;
+            var ex = await Assert.ThrowsAsync<CustomValidationException>(() => StartAsync());
+            Assert.True(ex.Errors.ContainsKey(nameof(StartSiteOrderCommand.TurnstileToken)));
+
+            Assert.Empty(platform.SiteOrders);
+            Assert.Empty(gateway.Checkouts);
+        }
+
+        [Fact]
+        public async Task When_the_payment_page_cannot_be_made_the_name_is_free_again()
+        {
+            gateway.FailCreate = true;
+
+            var ex = await Assert.ThrowsAsync<CustomValidationException>(() => StartAsync());
+            Assert.Contains("couldn't be opened", ex.Errors.Values.SelectMany(v => v).Single());
+
+            Assert.Equal(SiteOrderStatuses.Closed, (await OrderAsync()).Status);
+            Assert.True((await Orders().CheckAddressAsync("harbor-pine", default)).Available);
+        }
+
+        // ---- Paid
+
+        [Fact]
+        public async Task A_paid_order_makes_the_site_with_its_plan_and_shows_and_emails_the_way_in()
+        {
+            var token = await StartedAsync();
+            Assert.Equal(SiteOrderStates.Paying, (await CheckAsync(token)).State);
+
+            gateway.Pay();
+            var model = await CheckAsync(token);
+
+            Assert.Equal(SiteOrderStates.Ready, model.State);
+            Assert.Equal(("Harbor & Pine", "harbor-pine.framenice.example", "sam@example.com"), (model.SiteName, model.Address, model.Email));
+
+            var site = await platform.Tenants.SingleAsync();
+            Assert.Equal(("harbor-pine", "Harbor & Pine", PlatformNames.Photography, RuntimeNames.Cloud, TenantStatusNames.Active),
+                (site.Identifier, site.Name, site.Platform, site.Runtime, site.Status));
+            var modules = await platform.TenantModules.ToListAsync();
+            Assert.Equal([ModuleNames.Booking, ModuleNames.Instagram, ModuleNames.Photos], modules.Select(m => m.ModuleKey).Order());
+            Assert.All(modules, m => Assert.Equal("sub_1", m.BillingReference));
+
+            // The page's link leads to a code that really is one of the site's invites, for an owner, for 30 days
+            Assert.StartsWith("https://manage.example.com/invite?code=", model.ClaimUrl);
+            var pageCode = Uri.UnescapeDataString(model.ClaimUrl!.Split("code=")[1]);
+            var invites = await platform.TenantInvites.ToListAsync();
+            Assert.Equal(2, invites.Count);
+            Assert.Contains(invites, i => i.CodeHash == InviteCodes.Hash(pageCode));
+            Assert.All(invites, i =>
+            {
+                Assert.Equal(RoleNames.Owner, i.Role);
+                Assert.Null(i.Email);
+                Assert.Equal(clock.Now.AddDays(30), i.ExpiresAt);
+            });
+
+            // The email carries the site's other invite
+            var welcome = mailer.Sent.Single(m => m.To == "sam@example.com");
+            Assert.Equal("Your site Harbor & Pine is ready", welcome.Subject);
+            Assert.Equal(Inbox, welcome.ReplyTo);
+            var emailCode = Uri.UnescapeDataString(welcome.TextBody.Split("invite?code=")[1].Split('\n')[0].Trim());
+            Assert.NotEqual(pageCode, emailCode);
+            Assert.Contains(invites, i => i.CodeHash == InviteCodes.Hash(emailCode));
+            Assert.Contains("Harbor &amp; Pine", welcome.HtmlBody);
+            Assert.Contains("https://harbor-pine.framenice.example", welcome.TextBody);
+
+            var told = mailer.Sent.Single(m => m.To == Inbox);
+            Assert.Equal("New site: Harbor & Pine", told.Subject);
+            Assert.Contains("I own harborpine.com", told.TextBody);
+            Assert.Contains("$20 plus $400 setup", told.TextBody);
+
+            var order = await OrderAsync();
+            Assert.Equal((SiteOrderStatuses.Provisioned, "harbor-pine", "cus_1", "sub_1", 1), (order.Status, order.TenantIdentifier, order.ProviderCustomerId, order.ProviderSubscriptionId, order.Attempts));
+            Assert.Equal((clock.Now, clock.Now, clock.Now), (order.PaidAt, order.ProvisionedAt, order.InviteEmailedAt));
+        }
+
+        [Fact]
+        public async Task A_basic_site_gets_only_what_basic_includes_and_its_plans_storage()
+        {
+            platform.BillingPlans.Add(PlatformContext.Stamp(new BillingPlan { PlanKey = "basic", SetupCents = 200_00, MonthlyCents = 20_00, YearlyCents = 200_00, StorageQuotaGb = 25 }, "seed", clock.Now));
+            await platform.SaveChangesAsync();
+            var token = await StartedAsync(Form(plan: "basic"));
+            gateway.Pay();
+
+            await CheckAsync(token);
+
+            Assert.Equal([ModuleNames.Photos], await platform.TenantModules.Select(m => m.ModuleKey).ToListAsync());
+            Assert.Equal(25, (await platform.Tenants.SingleAsync()).StorageQuotaGb);
+        }
+
+        [Fact]
+        public async Task However_often_it_is_asked_about_a_payment_makes_one_site_and_one_email()
+        {
+            var token = await StartedAsync();
+            gateway.Pay();
+
+            await CheckAsync(token);
+            await CheckAsync(token);
+            await RunJobAsync();
+            Assert.Equal(SiteOrderStates.Ready, (await CheckAsync(token)).State);
+
+            Assert.Equal(1, await platform.Tenants.CountAsync());
+            Assert.Equal(2, await platform.TenantInvites.CountAsync());
+            Assert.Single(mailer.Sent, m => m.To == "sam@example.com");
+            Assert.Single(mailer.Sent, m => m.To == Inbox);
+        }
+
+        [Fact]
+        public async Task Two_requests_that_find_it_paid_at_once_make_one_site()
+        {
+            var token = await StartedAsync();
+            gateway.Pay();
+
+            // Both read the order while it is still waiting to be paid
+            await using var other = Context();
+            var first = Orders();
+            var second = Orders(other);
+            var a = await first.FindAsync(token, default);
+            var b = await second.FindAsync(token, default);
+
+            await first.SettleAsync(a!, default);
+            await second.SettleAsync(b!, default);
+
+            Assert.Equal(SiteOrderStatuses.Provisioned, b!.Status);
+            Assert.Equal(1, await platform.Tenants.CountAsync());
+            Assert.Single(mailer.Sent, m => m.To == "sam@example.com");
+        }
+
+        // ---- Paid, and the site could not be made
+
+        [Fact]
+        public async Task A_paid_order_whose_site_cannot_be_made_is_kept_tried_again_and_the_owner_is_told_once()
+        {
+            var token = await StartedAsync();
+            gateway.Pay();
+            templates = new SiteTemplateCatalog();
+
+            var model = await CheckAsync(token);
+
+            // The buyer is told the payment is safe, not that anything failed
+            Assert.Equal(SiteOrderStates.Making, model.State);
+            Assert.Null(model.ClaimUrl);
+            var order = await OrderAsync();
+            Assert.Equal((SiteOrderStatuses.NeedsAttention, 1), (order.Status, order.Attempts));
+            Assert.Contains("template", order.Problem);
+            Assert.NotNull(order.PaidAt);
+            Assert.Empty(platform.Tenants);
+            var alert = Assert.Single(mailer.Sent);
+            Assert.Equal((Inbox, "Needs attention: Harbor & Pine is paid and has no site"), (alert.To, alert.Subject));
+            Assert.Contains("nobody is charged twice", alert.TextBody);
+
+            // The name stays held, and the sweep sends the job after it
+            Assert.False((await Orders().CheckAddressAsync("harbor-pine", default)).Available);
+            Assert.True(await SweepAsync());
+            await RunJobAsync();
+            Assert.Equal(2, (await OrderAsync()).Attempts);
+            Assert.Single(mailer.Sent);
+
+            // Put right, the next try makes it
+            templates = SiteTemplateCatalog.FromJson(TemplateJson("classic", 1));
+            await RunJobAsync();
+            Assert.Equal(SiteOrderStates.Ready, (await CheckAsync(token)).State);
+            Assert.Equal(1, await platform.Tenants.CountAsync());
+            Assert.Null((await OrderAsync()).Problem);
+            Assert.False(await SweepAsync());
+        }
+
+        [Fact]
+        public async Task It_is_tried_only_so_many_times_before_it_is_left_for_a_person()
+        {
+            billing.MaxAttempts = 2;
+            var token = await StartedAsync();
+            gateway.Pay();
+            templates = new SiteTemplateCatalog();
+
+            await CheckAsync(token);
+            await RunJobAsync();
+            await RunJobAsync();
+            await CheckAsync(token);
+
+            Assert.Equal((SiteOrderStatuses.NeedsAttention, 2), ((await OrderAsync()).Status, (await OrderAsync()).Attempts));
+            Assert.False(await SweepAsync());
+        }
+
+        [Fact]
+        public async Task A_site_made_by_a_try_that_was_cut_off_is_recognised_and_not_made_twice()
+        {
+            var token = await StartedAsync();
+            gateway.Pay();
+            await CheckAsync(token);
+
+            // As if the process stopped after the site was saved and before the order could say so
+            var order = await OrderAsync();
+            order.Status = SiteOrderStatuses.Provisioning;
+            order.TenantIdentifier = null;
+            order.Address = null;
+            order.ProvisionedAt = null;
+            await platform.SaveChangesAsync();
+
+            Assert.Equal(SiteOrderStates.Making, (await CheckAsync(token)).State);
+            Assert.False(await SweepAsync());
+
+            clock.Now = clock.Now.AddMinutes(11);
+            Assert.True(await SweepAsync());
+            await RunJobAsync();
+
+            var model = await CheckAsync(token);
+            Assert.Equal((SiteOrderStates.Ready, "harbor-pine.framenice.example"), (model.State, model.Address));
+            Assert.Equal(1, await platform.Tenants.CountAsync());
+        }
+
+        [Fact]
+        public async Task A_name_someone_else_took_in_the_meantime_leaves_the_order_for_a_person()
+        {
+            var token = await StartedAsync();
+            platform.Tenants.Add(new ElysianTenantInfo { Id = "other", Identifier = "harbor-pine", Name = "Somebody else" });
+            await platform.SaveChangesAsync();
+            gateway.Pay();
+
+            Assert.Equal(SiteOrderStates.Making, (await CheckAsync(token)).State);
+
+            var order = await OrderAsync();
+            Assert.Equal(SiteOrderStatuses.NeedsAttention, order.Status);
+            Assert.Contains("already exists", order.Problem);
+            Assert.Empty(platform.TenantInvites);
+        }
+
+        [Fact]
+        public async Task The_site_is_ready_even_when_its_owner_cannot_be_emailed_and_the_email_is_tried_again()
+        {
+            var token = await StartedAsync();
+            gateway.Pay();
+            mailer.FailFor = "sam@example.com";
+
+            var model = await CheckAsync(token);
+
+            Assert.Equal(SiteOrderStates.Ready, model.State);
+            Assert.NotNull(model.ClaimUrl);
+            var order = await OrderAsync();
+            Assert.Null(order.InviteEmailedAt);
+            Assert.Contains("could not be emailed", order.Problem);
+
+            Assert.True(await SweepAsync());
+            mailer.FailFor = null;
+            await RunJobAsync();
+
+            Assert.NotNull((await OrderAsync()).InviteEmailedAt);
+            var welcome = mailer.Sent.Single(m => m.To == "sam@example.com");
+            // The first code went nowhere, so the second email carries a new one that works
+            var code = Uri.UnescapeDataString(welcome.TextBody.Split("invite?code=")[1].Split('\n')[0].Trim());
+            Assert.Contains(await platform.TenantInvites.ToListAsync(), i => i.CodeHash == InviteCodes.Hash(code));
+            Assert.False(await SweepAsync());
+        }
+
+        // ---- Not paid
+
+        [Fact]
+        public async Task Going_back_without_paying_closes_the_page_and_frees_the_name()
+        {
+            var token = await StartedAsync();
+
+            var model = await CancelAsync(token);
+
+            Assert.Equal(SiteOrderStates.Closed, model.State);
+            Assert.Single(gateway.Expired);
+            Assert.NotNull((await OrderAsync()).ClosedAt);
+            Assert.True((await Orders().CheckAddressAsync("harbor-pine", default)).Available);
+            Assert.Equal(SiteOrderStates.Closed, (await CheckAsync(token)).State);
+            Assert.Empty(platform.Tenants);
+        }
+
+        [Fact]
+        public async Task Someone_who_paid_and_then_pressed_back_still_gets_their_site()
+        {
+            var token = await StartedAsync();
+            gateway.Pay();
+
+            Assert.Equal(SiteOrderStates.Ready, (await CancelAsync(token)).State);
+            Assert.Equal(1, await platform.Tenants.CountAsync());
+        }
+
+        [Fact]
+        public async Task A_page_that_ran_out_is_closed_by_the_sweep_and_a_payment_that_landed_in_that_moment_wins()
+        {
+            await StartedAsync();
+            Assert.False(await SweepAsync());
+
+            clock.Now = clock.Now.AddMinutes(60);
+            Assert.True(await SweepAsync());
+            Assert.Equal(new TenantJobMessage(Seller, TenantJobCatalog.SiteOrderSettle), Assert.Single(queue.Sent));
+
+            await RunJobAsync();
+            Assert.Equal(SiteOrderStatuses.Closed, (await OrderAsync()).Status);
+            Assert.Single(gateway.Expired);
+            Assert.False(await SweepAsync());
+
+            // The same moment, but the payment got there first: closing it answers "paid"
+            var token = await StartedAsync(Form(identifier: "second-site"));
+            clock.Now = clock.Now.AddMinutes(60);
+            gateway.PayOnExpire = true;
+            await RunJobAsync();
+            Assert.Equal(SiteOrderStates.Ready, (await CheckAsync(token)).State);
+        }
+
+        [Fact]
+        public async Task When_Stripe_cannot_be_asked_nothing_changes_the_page_carries_on_and_the_job_fails_so_it_runs_again()
+        {
+            var token = await StartedAsync();
+            gateway.Pay();
+            gateway.FailRead = true;
+
+            Assert.Equal(SiteOrderStates.Paying, (await CheckAsync(token)).State);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => RunJobAsync());
+            Assert.Equal(SiteOrderStatuses.Pending, (await OrderAsync()).Status);
+
+            gateway.FailRead = false;
+            Assert.Equal(new SettledSiteOrders(1, 0), await RunJobAsync());
+            Assert.Equal(SiteOrderStatuses.Provisioned, (await OrderAsync()).Status);
+        }
+
+        [Fact]
+        public async Task A_sandbox_order_never_makes_a_site_once_the_key_is_live()
+        {
+            var token = await StartedAsync();
+            var order = await OrderAsync();
+            order.IsLive = false;
+            await platform.SaveChangesAsync();
+            gateway.Pay();
+            clock.Now = clock.Now.AddMinutes(61);
+
+            Assert.Equal(SiteOrderStates.Paying, (await CheckAsync(token)).State);
+            Assert.Equal(SiteOrderStates.Paying, (await CancelAsync(token)).State);
+            Assert.False(await SweepAsync());
+            await RunJobAsync();
+
+            Assert.Empty(platform.Tenants);
+            Assert.Equal(0, gateway.Reads);
+        }
+
+        [Fact]
+        public async Task A_link_that_is_not_an_orders_is_not_found()
+        {
+            await StartedAsync();
+            await Assert.ThrowsAsync<NotFoundException>(() => CheckAsync(SiteOrderTokens.New()));
+            await Assert.ThrowsAsync<NotFoundException>(() => CheckAsync("not-a-token"));
+            await Assert.ThrowsAsync<NotFoundException>(() => CancelAsync(""));
+        }
+
+        // ---- Stripe's own word
+
+        [Fact]
+        public async Task An_event_is_believed_only_when_signed_and_then_only_queues_the_job()
+        {
+            Task<WebhookResult> Handle(string payload) =>
+                new HandleBillingEventCommandHandler(queue, Options.Create(billing), NullLogger<HandleBillingEventCommandHandler>.Instance, gateway)
+                    .Handle(new HandleBillingEventCommand(payload, "signature"), default);
+
+            Assert.Equal(WebhookResult.Rejected, await Handle("unsigned"));
+
+            gateway.Event = new BillingEvent("evt_1", "checkout.session.completed", IsLive: true, OwnAccount: true);
+            Assert.Equal(WebhookResult.Accepted, await Handle("signed"));
+            Assert.Equal(new TenantJobMessage(Seller, TenantJobCatalog.SiteOrderSettle), Assert.Single(queue.Sent));
+
+            // A sandbox event, one about a connected account, and one of a kind nothing follows: received, nothing done
+            foreach (var ignored in new[]
+            {
+                gateway.Event with { IsLive = false },
+                gateway.Event with { OwnAccount = false },
+                gateway.Event with { Type = "invoice.paid" },
+            })
+            {
+                gateway.Event = ignored;
+                Assert.Equal(WebhookResult.Accepted, await Handle("signed"));
+            }
+            Assert.Single(queue.Sent);
+        }
+
+        [Fact]
+        public void The_job_is_one_only_ever_queued_on_request_and_needs_no_module()
+        {
+            var job = TenantJobCatalog.Find(TenantJobCatalog.SiteOrderSettle)!;
+            Assert.Null(job.Module);
+            Assert.True(job.OnRequest);
+            Assert.IsType<SettleSiteOrdersCommand>(job.CreateRequest());
+        }
+
+        // ---- What may be sent, and by whom
+
+        [Fact]
+        public void Only_a_complete_form_is_accepted()
+        {
+            var validator = new StartSiteOrderCommandValidator();
+            Assert.True(validator.Validate(Form()).IsValid);
+            // A bot is answered quietly by the handler, so nothing about its form is checked
+            Assert.True(validator.Validate(new StartSiteOrderCommand(null, null, null, null, null, null, null, false, null, "spam")).IsValid);
+
+            foreach (var bad in new[]
+            {
+                Form() with { Plan = "enterprise" },
+                Form() with { Interval = "weekly" },
+                Form() with { SiteName = " " },
+                Form() with { SiteName = new string('x', 101) },
+                Form() with { Identifier = "Har bor" },
+                Form() with { Identifier = TenantIdentifiers.Reserved.First() },
+                Form() with { Name = "" },
+                Form() with { Email = "not-an-email" },
+                Form() with { DomainNote = new string('x', 501) },
+                Form() with { AcceptTerms = false },
+                Form() with { TurnstileToken = "" },
+            })
+            {
+                Assert.False(validator.Validate(bad).IsValid);
+            }
+        }
+
+        [Fact]
+        public void The_owners_settings_are_for_platform_admins_and_the_sign_up_is_for_anyone()
+        {
+            Assert.NotEmpty(typeof(GetSignupSettingsQuery).GetCustomAttributes(typeof(RequiresPlatformAdminAttribute), false));
+            Assert.NotEmpty(typeof(CreateSignupPreviewLinkCommand).GetCustomAttributes(typeof(RequiresPlatformAdminAttribute), false));
+            foreach (var open in new[] { typeof(GetSignupStateQuery), typeof(CheckSiteAddressQuery), typeof(StartSiteOrderCommand), typeof(CheckSiteOrderCommand), typeof(CancelSiteOrderCommand) })
+            {
+                Assert.Empty(open.GetCustomAttributes(typeof(RequiresPlatformAdminAttribute), false));
+            }
+        }
+
+        [Fact]
+        public void What_a_plan_adds_to_a_site_can_never_be_sent_in_a_request()
+        {
+            const string body = """{"identifier":"friend","name":"Friend","platform":"photography","runtime":"cloud","paid":{"inviteCodeHash":"AB","modules":["booking"],"billingReference":null,"storageQuotaGb":999,"inviteLifetimeDays":9999,"actor":"me"}}""";
+            var options = new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+
+            Assert.Null(System.Text.Json.JsonSerializer.Deserialize<CreateTenantCommand>(body, options)!.Paid);
+            Assert.Null(Newtonsoft.Json.JsonConvert.DeserializeObject<CreateTenantCommand>(body)!.Paid);
+        }
+
+        [Fact]
+        public void Nothing_private_is_written_to_the_log()
+        {
+            var form = Form(previewKey: "the-preview-key").ToString();
+            Assert.DoesNotContain("sam@example.com", form);
+            Assert.DoesNotContain("turnstile-token", form);
+            Assert.DoesNotContain("the-preview-key", form);
+            Assert.DoesNotContain("secret", new CheckSiteOrderCommand("secret-token").ToString());
+            Assert.DoesNotContain("secret", new StartedSiteOrder("https://checkout.example/secret").ToString());
+            Assert.DoesNotContain("code=", new SiteOrderModel(SiteOrderStates.Ready, "x", null, "https://m/invite?code=ABCD", "e").ToString());
+        }
+
+        // ---- Tokens and what Stripe is sent
+
+        [Fact]
+        public void An_orders_invite_code_is_the_usual_shape_and_always_the_same_for_its_token()
+        {
+            var token = SiteOrderTokens.New();
+            var code = SiteOrderTokens.InviteCode(token);
+
+            Assert.Matches("^[A-HJ-NP-Z2-9]{4}(-[A-HJ-NP-Z2-9]{4}){3}$", code);
+            Assert.Equal(code, SiteOrderTokens.InviteCode(token));
+            Assert.NotEqual(code, SiteOrderTokens.InviteCode(SiteOrderTokens.New()));
+            Assert.True(SiteOrderTokens.IsWellFormed(token));
+        }
+
+        [Fact]
+        public void The_payment_page_is_a_subscription_with_the_setup_fee_on_its_first_bill()
+        {
+            var order = Guid.NewGuid();
+            var expires = new DateTimeOffset(2026, 11, 29, 13, 0, 0, TimeSpan.Zero);
+            var options = StripeBillingGateway.CheckoutOptions(new NewSiteCheckout(order, "pro", "harbor-pine", "price_month", "price_setup",
+                "sam@example.com", "https://s/done", "https://s/back", expires));
+
+            Assert.Equal("subscription", options.Mode);
+            Assert.Equal([("price_month", 1L), ("price_setup", 1L)], options.LineItems.Select(i => (i.Price, i.Quantity!.Value)));
+            Assert.Equal(("sam@example.com", order.ToString(), "https://s/done", "https://s/back"), (options.CustomerEmail, options.ClientReferenceId, options.SuccessUrl, options.CancelUrl));
+            Assert.Equal(expires.UtcDateTime, options.ExpiresAt);
+            Assert.Equal("required", options.BillingAddressCollection);
+            // Never Stripe's merchant-of-record option, whatever the account's own default is
+            Assert.False(options.ManagedPayments.Enabled);
+            Assert.Equal(("harbor-pine", "pro", order.ToString()), (options.SubscriptionData.Metadata["site"], options.SubscriptionData.Metadata["plan"], options.Metadata["order"]));
+
+            var none = StripeBillingGateway.CheckoutOptions(new NewSiteCheckout(order, "basic", "x", "price_month", null, "e", "s", "c", expires));
+            Assert.Single(none.LineItems);
+        }
+
+        [Theory]
+        [InlineData("complete", "paid", SiteCheckoutStatus.Paid)]
+        [InlineData("complete", "no_payment_required", SiteCheckoutStatus.Paid)]
+        [InlineData("complete", "unpaid", SiteCheckoutStatus.Open)]
+        [InlineData("open", "unpaid", SiteCheckoutStatus.Open)]
+        [InlineData("expired", "unpaid", SiteCheckoutStatus.Closed)]
+        [InlineData(null, null, SiteCheckoutStatus.Open)]
+        public void A_checkout_is_paid_only_when_Stripe_says_it_is_complete_and_the_money_is_in(string? status, string? payment, SiteCheckoutStatus expected)
+        {
+            var state = StripeBillingGateway.State(status, payment, "cus_1", "sub_1");
+            Assert.Equal(expected, state.Status);
+            Assert.Equal(expected == SiteCheckoutStatus.Paid ? "sub_1" : null, state.SubscriptionId);
+        }
+
+        [Theory]
+        [InlineData("open", true, "open")]
+        [InlineData("OPEN", false, "preview")]
+        [InlineData("preview", true, "preview")]
+        [InlineData("closed", true, "closed")]
+        [InlineData("", true, "closed")]
+        public void Who_may_buy_follows_the_setting_and_a_sandbox_is_never_open_to_all(string setting, bool live, string expected)
+        {
+            var settings = new BillingSettings { Signup = setting, SignupTenant = Seller, SiteUrl = "https://s.example" };
+            Assert.Equal(expected, settings.Mode(live));
+            Assert.Equal(BillingSettings.Closed, new BillingSettings { Signup = "open", SiteUrl = "https://s.example" }.Mode(true));
+            Assert.Equal(BillingSettings.Closed, new BillingSettings { Signup = "open", SignupTenant = Seller, SiteUrl = "http://not-secure.example" }.Mode(true));
+        }
+
+        // ---- Stand-ins
+
+        private sealed class Clock : TimeProvider
+        {
+            public DateTimeOffset Now { get; set; } = new(2026, 11, 29, 12, 0, 0, TimeSpan.Zero);
+            public override DateTimeOffset GetUtcNow() => Now;
+        }
+
+        private sealed class Gateway : IBillingGateway
+        {
+            public bool IsConfigured => true;
+            public bool IsLive { get; set; }
+            public bool FailCreate { get; set; }
+            public bool FailRead { get; set; }
+            public bool PayOnExpire { get; set; }
+            public int Reads { get; private set; }
+            public BillingEvent? Event { get; set; }
+            public List<NewSiteCheckout> Checkouts { get; } = [];
+            public List<string> Expired { get; } = [];
+            private readonly Dictionary<string, SiteCheckoutStatus> states = [];
+
+            public string Url(NewSiteCheckout checkout) => $"https://checkout.stripe.example/{checkout.OrderId:N}";
+
+            /// <summary>The buyer pays on the newest page</summary>
+            public void Pay() => states[$"cs_{Checkouts.Last().OrderId:N}"] = SiteCheckoutStatus.Paid;
+
+            public Task<CheckoutPage> CreateSiteCheckoutAsync(NewSiteCheckout checkout, CancellationToken cancellationToken = default)
+            {
+                if (FailCreate) throw new PaymentGatewayException("Stripe couldn't start a checkout.");
+                Checkouts.Add(checkout);
+                var id = $"cs_{checkout.OrderId:N}";
+                states[id] = SiteCheckoutStatus.Open;
+                return Task.FromResult(new CheckoutPage(id, Url(checkout)));
+            }
+
+            private SiteCheckoutState State(string id) => states[id] == SiteCheckoutStatus.Paid
+                ? new SiteCheckoutState(SiteCheckoutStatus.Paid, "cus_1", "sub_1")
+                : new SiteCheckoutState(states[id]);
+
+            public Task<SiteCheckoutState> GetSiteCheckoutAsync(string checkoutId, CancellationToken cancellationToken = default)
+            {
+                if (FailRead) throw new PaymentGatewayException("Stripe couldn't read a checkout.");
+                Reads++;
+                return Task.FromResult(State(checkoutId));
+            }
+
+            public Task<SiteCheckoutState> ExpireSiteCheckoutAsync(string checkoutId, CancellationToken cancellationToken = default)
+            {
+                if (FailRead) throw new PaymentGatewayException("Stripe couldn't close a checkout.");
+                Reads++;
+                if (PayOnExpire) states[checkoutId] = SiteCheckoutStatus.Paid;
+                if (states[checkoutId] == SiteCheckoutStatus.Open)
+                {
+                    states[checkoutId] = SiteCheckoutStatus.Closed;
+                    Expired.Add(checkoutId);
+                }
+                return Task.FromResult(State(checkoutId));
+            }
+
+            public BillingEvent? ReadEvent(string payload, string? signature) => payload == "signed" ? Event : null;
+
+            public Task<string> CreatePriceAsync(NewBillingPrice price, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+            public Task SetPriceActiveAsync(string priceId, bool active, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        }
+
+        private sealed class Mailer : IEmailService
+        {
+            public string? FailFor { get; set; }
+            public List<OutgoingEmail> Sent { get; } = [];
+
+            public Task SendAsync(OutgoingEmail email, CancellationToken cancellationToken = default)
+            {
+                if (email.To == FailFor) throw new InvalidOperationException("The email provider is down.");
+                Sent.Add(email);
+                return Task.CompletedTask;
+            }
+        }
+
+        private sealed class Queue : ITenantJobQueue
+        {
+            public List<TenantJobMessage> Sent { get; } = [];
+
+            public Task EnqueueAsync(TenantJobMessage message, CancellationToken cancellationToken = default)
+            {
+                Sent.Add(message);
+                return Task.CompletedTask;
+            }
+        }
+
+        private sealed class Human : IHumanVerificationService
+        {
+            public bool Passes { get; set; } = true;
+            public string? LastIp { get; private set; }
+
+            public Task<bool> VerifyAsync(string token, string? remoteIp, CancellationToken cancellationToken = default)
+            {
+                LastIp = remoteIp;
+                return Task.FromResult(Passes);
+            }
+        }
+    }
+}

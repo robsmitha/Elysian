@@ -55,6 +55,7 @@ namespace Elysian.Tests.Platforms
             services.AddUserManagementFeatures(configuration);
             services.AddInstagramFeatures(configuration);
             services.AddBookingFeatures(configuration);
+            services.AddBillingFeatures(configuration);
             services.AddSiteContentFeatures(configuration);
             services.AddApplication();
 

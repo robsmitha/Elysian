@@ -467,6 +467,11 @@ namespace Elysian.Infrastructure
             services.TryAddSingleton(TimeProvider.System);
             services.TryAddSingleton<IBillingGateway, StripeBillingGateway>();
 
+            // Buying a site. Closed unless the Billing settings open it.
+            services.Configure<BillingSettings>(configuration.GetSection(BillingSettings.SectionName));
+            services.Configure<PlatformDomainSettings>(configuration.GetSection(PlatformDomainSettings.SectionName));
+            services.TryAddScoped<Application.Features.Billing.SiteOrders>();
+
             return services;
         }
 

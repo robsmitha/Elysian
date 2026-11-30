@@ -53,6 +53,15 @@ namespace Elysian.Infrastructure.Settings
         [PlatformOnly]
         public string WebhookSecret { get; set; } = string.Empty;
 
+        /// <summary>
+        /// The signing secret of the second endpoint Stripe posts to, for events about the platform's own
+        /// account: a site being bought and paid for. Secret: never log it. Stripe keeps one endpoint for
+        /// connected accounts and another for the platform's own, each with its own secret. Empty means those
+        /// events are refused, and an order is settled by its buyer's own page and the sweep alone.
+        /// </summary>
+        [PlatformOnly]
+        public string BillingWebhookSecret { get; set; } = string.Empty;
+
         public bool IsTestMode => SecretKey.Contains("_test_", StringComparison.Ordinal);
 
         public bool IsConfigured => !string.IsNullOrWhiteSpace(SecretKey) && Uri.TryCreate(AdminAppUrl, UriKind.Absolute, out var url)

@@ -41,7 +41,24 @@ namespace Elysian.Application.Features.Platform.Commands
     /// <param name="Template">Key of the template for a cloud site. Left out, the platform's default.</param>
     [RequiresPlatformAdmin]
     public record CreateTenantCommand(string? Identifier, string? Name, string? Platform, string? Runtime, string? OwnerEmail = null,
-        string? Template = null) : IRequest<CreatedTenant>;
+        string? Template = null) : IRequest<CreatedTenant>
+    {
+        /// <summary>
+        /// Set only by the code that makes a site somebody paid for, and never read from a request's body:
+        /// what the plan they bought adds to the site.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonIgnore, Newtonsoft.Json.JsonIgnore]
+        public PaidSite? Paid { get; init; }
+    }
+
+    /// <summary>What a bought plan adds to a new site, saved in the same step as the site itself</summary>
+    /// <param name="InviteCodeHash">The hash of an invite code the buyer already holds; the site gets an owner's invite with it</param>
+    /// <param name="Modules">Every module the plan includes. Only the ones the site's platform offers are switched on.</param>
+    /// <param name="BillingReference">The subscription that pays for the site, recorded on each module</param>
+    /// <param name="InviteLifetimeDays">How long the buyer has to claim the site</param>
+    /// <param name="Actor">Recorded as who made the site: nobody is signed in when a payment makes one</param>
+    public record PaidSite(string InviteCodeHash, IReadOnlyList<string> Modules, string? BillingReference, int? StorageQuotaGb,
+        int InviteLifetimeDays, string Actor);
 
     public class CreateTenantCommandValidator : AbstractValidator<CreateTenantCommand>
     {
@@ -90,7 +107,7 @@ namespace Elysian.Application.Features.Platform.Commands
             var definition = PlatformCatalog.Find(request.Platform)!;
             var runtime = CreateTenantCommandValidator.Runtime(request.Runtime)!;
             var name = request.Name!.Trim();
-            var actor = claimsPrincipalAccessor.UserId ?? "system";
+            var actor = request.Paid?.Actor ?? claimsPrincipalAccessor.UserId ?? "system";
             var now = timeProvider.GetUtcNow();
 
             if (await platform.Tenants.AnyAsync(t => t.Identifier == identifier, cancellationToken)
@@ -131,6 +148,7 @@ namespace Elysian.Application.Features.Platform.Commands
                 Status = TenantStatusNames.Active,
                 TemplateKey = template?.Key,
                 TemplateVersion = template?.Version,
+                StorageQuotaGb = request.Paid?.StorageQuotaGb,
             };
             platform.Tenants.Add(tenant);
 
@@ -143,13 +161,19 @@ namespace Elysian.Application.Features.Platform.Commands
                 MerchantTypeId = merchantType.MerchantTypeId,
             }, actor, now));
 
-            foreach (var module in definition.IncludedModules)
+            // What the platform includes, and what a bought plan adds of the things the platform offers
+            var modules = definition.IncludedModules
+                .Concat(request.Paid?.Modules.Where(definition.Offers) ?? [])
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            foreach (var module in modules)
             {
                 platform.TenantModules.Add(PlatformContext.Stamp(new TenantModule
                 {
                     TenantId = tenant.Id,
                     ModuleKey = module,
                     Status = TenantModuleStatus.Active,
+                    BillingReference = request.Paid?.BillingReference,
                 }, actor, now));
             }
 
@@ -160,9 +184,22 @@ namespace Elysian.Application.Features.Platform.Commands
                 CodeHash = InviteCodes.Hash(code),
                 Role = RoleNames.Owner,
                 Email = string.IsNullOrWhiteSpace(request.OwnerEmail) ? null : UserManagementService.NormalizeEmail(request.OwnerEmail),
-                ExpiresAt = now.AddDays(Math.Max(1, options.Value.InviteLifetimeDays)),
+                ExpiresAt = now.AddDays(Math.Max(1, request.Paid?.InviteLifetimeDays ?? options.Value.InviteLifetimeDays)),
             }, actor, now);
             platform.TenantInvites.Add(invite);
+
+            if (request.Paid != null)
+            {
+                // The buyer's own link already leads to this code. It is also how a site is known to be the
+                // one an order made, if making it is ever tried twice.
+                platform.TenantInvites.Add(PlatformContext.Stamp(new TenantInvite
+                {
+                    TenantId = tenant.Id,
+                    CodeHash = request.Paid.InviteCodeHash,
+                    Role = RoleNames.Owner,
+                    ExpiresAt = invite.ExpiresAt,
+                }, actor, now));
+            }
 
             // Its own name under the platform's domain. The name is the site's alone, so the address is free
             // unless somebody gave it to another site by hand; then this site is made without one.
@@ -217,7 +254,7 @@ namespace Elysian.Application.Features.Platform.Commands
                 }
             }
 
-            return new CreatedTenant(identifier, definition.Key, runtime, definition.IncludedModules, code, invite.ExpiresAt,
+            return new CreatedTenant(identifier, definition.Key, runtime, modules, code, invite.ExpiresAt,
                 template?.Key, template?.Version, address);
         }
     }
