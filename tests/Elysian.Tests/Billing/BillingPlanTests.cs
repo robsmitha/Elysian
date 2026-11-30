@@ -238,6 +238,8 @@ namespace Elysian.Tests.Billing
             Assert.True(model.ShownOnSite);
             var written = JObject.Parse(edge.Written[BillingPlanEdge.Key]);
             Assert.Equal(Now.ToUnixTimeSeconds(), (long)written["version"]!);
+            // Nothing says anyone may buy, so the page's buttons stay on the contact form
+            Assert.False((bool)written["signup"]!);
             Assert.Equal(400_00, (int)written["plans"]!["pro"]!["setup"]!);
             Assert.Equal(20_00, (int)written["plans"]!["pro"]!["monthly"]!);
             Assert.Equal(220_00, (int)written["plans"]!["pro"]!["yearly"]!);
@@ -245,6 +247,26 @@ namespace Elysian.Tests.Billing
             // A plan nobody has saved is there too, at what the catalogue says
             Assert.Equal(200_00, (int)written["plans"]!["basic"]!["setup"]!);
             Assert.True((bool)written["plans"]!["basic"]!["offered"]!);
+        }
+
+        [Theory]
+        [InlineData("open", true, true)]
+        [InlineData("open", false, false)]
+        [InlineData("preview", true, false)]
+        [InlineData("closed", true, false)]
+        public async Task The_page_is_told_its_buttons_may_lead_to_sign_up_only_when_anyone_may_buy(string setting, bool live, bool expected)
+        {
+            gateway.IsLive = live;
+            var settings = Microsoft.Extensions.Options.Options.Create(new Elysian.Infrastructure.Settings.BillingSettings
+            {
+                Signup = setting, SignupTenant = "smithadigital", SiteUrl = "https://smithadigital.example",
+            });
+            var user = new Mock<IClaimsPrincipalAccessor>();
+            var handler = new SaveBillingPlanCommandHandler(platform, user.Object, new Clock(), NullLogger<SaveBillingPlanCommandHandler>.Instance, gateway, edge, settings);
+
+            await handler.Handle(Pro(), default);
+
+            Assert.Equal(expected, (bool)JObject.Parse(edge.Written[BillingPlanEdge.Key])["signup"]!);
         }
 
         [Fact]

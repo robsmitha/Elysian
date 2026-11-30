@@ -709,10 +709,11 @@ namespace Elysian.Application.Features.Billing
         DateTimeOffset? LastSyncedAt, string? ProviderSubscriptionId = null);
 
     /// <param name="Claimed">Its buyer has signed in and taken the site</param>
+    /// <param name="DomainConnected">The site answers on a domain of its own, not only on its address under the platform's</param>
     /// <param name="Published">The site has been published at least once</param>
     public record SiteOrderModelRow(Guid Id, DateTimeOffset CreatedAt, string SiteName, string Identifier, string OwnerName, string OwnerEmail,
         string PlanKey, string Interval, int SetupCents, int RecurringCents, string Status, string? Problem, int Attempts, string? DomainNote,
-        bool Claimed, bool Published, string Kind = SiteOrderKinds.Signup)
+        bool Claimed, bool Published, string Kind = SiteOrderKinds.Signup, bool DomainConnected = false)
     {
         // A buyer's name and address
         public override string ToString() => $"{nameof(SiteOrderModelRow)} {{ Id = {Id}, Status = {Status} }}";
@@ -793,13 +794,17 @@ namespace Elysian.Application.Features.Billing
             var madeIds = tenants.Where(t => made.Contains(t.Identifier ?? string.Empty)).Select(t => t.Id!).ToList();
             var claimed = await platform.TenantMemberships.AsNoTracking()
                 .Where(m => madeIds.Contains(m.TenantId) && m.Subject != null).Select(m => m.TenantId).Distinct().ToListAsync(cancellationToken);
+            var ownDomain = await platform.TenantDomains.AsNoTracking()
+                .Where(d => madeIds.Contains(d.TenantId) && d.Kind == TenantDomainKinds.Custom && d.Status == TenantDomainStatuses.Active)
+                .Select(d => d.TenantId).Distinct().ToListAsync(cancellationToken);
 
             var orderRows = orders.Select(o =>
             {
                 var tenant = o.TenantIdentifier == null ? null : tenants.FirstOrDefault(t => t.Identifier == o.TenantIdentifier);
                 return new SiteOrderModelRow(o.SiteOrderId, o.CreatedAt, o.SiteName, o.Identifier, o.OwnerName, o.OwnerEmail, o.PlanKey, o.Interval,
                     o.SetupCents, o.RecurringCents, o.Status, o.Problem, o.Attempts, o.DomainNote,
-                    tenant != null && claimed.Contains(tenant.Id!), tenant?.ContentVersion != null, o.Kind);
+                    tenant != null && claimed.Contains(tenant.Id!), tenant?.ContentVersion != null, o.Kind,
+                    tenant != null && ownDomain.Contains(tenant.Id!));
             }).ToList();
 
             return new BillingOverviewModel(billing.ProviderReady, billing.ProviderReady && !live,

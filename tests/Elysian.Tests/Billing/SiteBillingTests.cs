@@ -664,6 +664,11 @@ namespace Elysian.Tests.Billing
             platform.Tenants.Add(new ElysianTenantInfo { Id = "t-waiting", Identifier = "waiting", Name = "Waiting", Status = TenantStatusNames.Active });
             platform.TenantMemberships.Add(PlatformContext.Stamp(new TenantMembership { TenantId = "t-claimed", Subject = "oid-1", Role = RoleNames.Owner }, "seed", Start));
             platform.TenantMemberships.Add(PlatformContext.Stamp(new TenantMembership { TenantId = "t-waiting", Email = "x@example.com", Role = RoleNames.Owner }, "seed", Start));
+            platform.TenantDomains.AddRange(
+                PlatformContext.Stamp(new TenantDomain { TenantId = "t-claimed", Host = "claimed.framenice.example", Kind = TenantDomainKinds.Subdomain, Status = TenantDomainStatuses.Active, IsPrimary = false }, "seed", Start),
+                PlatformContext.Stamp(new TenantDomain { TenantId = "t-claimed", Host = "www.it.com", Kind = TenantDomainKinds.Custom, Status = TenantDomainStatuses.Active, IsPrimary = true }, "seed", Start),
+                // Asked for, and not answering yet
+                PlatformContext.Stamp(new TenantDomain { TenantId = "t-waiting", Host = "www.waiting.com", Kind = TenantDomainKinds.Custom, Status = TenantDomainStatuses.Pending }, "seed", Start));
             SiteOrder Order(string identifier, string status, DateTimeOffset created, bool live = true) => new()
             {
                 SiteOrderId = Guid.NewGuid(), PlanKey = "pro", Interval = "monthly", SiteName = identifier, Identifier = identifier,
@@ -682,8 +687,8 @@ namespace Elysian.Tests.Billing
 
             // Newest first, and only this mode's
             Assert.Equal(["abandoned", "waiting", "claimed"], orders.Select(o => o.Identifier));
-            Assert.Equal((true, true), (orders[2].Claimed, orders[2].Published));
-            Assert.Equal((false, false), (orders[1].Claimed, orders[1].Published));
+            Assert.Equal((true, true, true), (orders[2].Claimed, orders[2].Published, orders[2].DomainConnected));
+            Assert.Equal((false, false, false), (orders[1].Claimed, orders[1].Published, orders[1].DomainConnected));
             Assert.Equal((SiteOrderStatuses.Closed, false, "I own it.com", 400_00, 20_00), (orders[0].Status, orders[0].Claimed, orders[0].DomainNote, orders[0].SetupCents, orders[0].RecurringCents));
             Assert.DoesNotContain("sam@example.com", orders[0].ToString());
         }
