@@ -289,6 +289,217 @@ namespace Elysian.Infrastructure.Services
             }
         }
 
+        public async Task<CheckoutPage> CreateBillCheckoutAsync(NewBillCheckout checkout, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                // The products a bill's amounts belong to, made the first time each is needed
+                foreach (var kind in checkout.SetupCents > 0 ? new[] { BillingPriceKinds.Monthly, BillingPriceKinds.Setup } : [BillingPriceKinds.Monthly])
+                {
+                    try
+                    {
+                        await Client.V1.Products.CreateAsync(ProductOptions(new NewBillingPrice(checkout.Product, checkout.ProductName, kind, 0)), cancellationToken: cancellationToken);
+                    }
+                    catch (Stripe.StripeException ex) when (ex.StripeError?.Code == AlreadyExists)
+                    {
+                    }
+                }
+
+                var session = await Client.V1.Checkout.Sessions.CreateAsync(BillOptions(checkout), new Stripe.RequestOptions
+                {
+                    IdempotencyKey = $"site-bill:{checkout.OrderId:N}:{checkout.Attempt}",
+                }, cancellationToken);
+                return new CheckoutPage(session.Id, session.Url);
+            }
+            catch (Stripe.StripeException ex)
+            {
+                throw Failed("start a checkout", ex);
+            }
+        }
+
+        /// <summary>Kept separate so tests can check it without calling Stripe</summary>
+        public static Stripe.Checkout.SessionCreateOptions BillOptions(NewBillCheckout checkout)
+        {
+            var metadata = new Dictionary<string, string>
+            {
+                ["order"] = checkout.OrderId.ToString(),
+                ["plan"] = checkout.Product,
+                ["site"] = checkout.Identifier,
+            };
+
+            var items = new List<Stripe.Checkout.SessionLineItemOptions>
+            {
+                new()
+                {
+                    Quantity = 1,
+                    PriceData = new Stripe.Checkout.SessionLineItemPriceDataOptions
+                    {
+                        Currency = StripePaymentGateway.Currency,
+                        UnitAmount = checkout.RecurringCents,
+                        Product = ProductId(checkout.Product, BillingPriceKinds.Monthly),
+                        Recurring = new Stripe.Checkout.SessionLineItemPriceDataRecurringOptions { Interval = checkout.Interval == BillingIntervals.Yearly ? "year" : "month" },
+                    },
+                },
+            };
+            if (checkout.SetupCents > 0)
+            {
+                items.Add(new()
+                {
+                    Quantity = 1,
+                    PriceData = new Stripe.Checkout.SessionLineItemPriceDataOptions
+                    {
+                        Currency = StripePaymentGateway.Currency,
+                        UnitAmount = checkout.SetupCents,
+                        Product = ProductId(checkout.Product, BillingPriceKinds.Setup),
+                    },
+                });
+            }
+
+            return new Stripe.Checkout.SessionCreateOptions
+            {
+                Mode = "subscription",
+                LineItems = items,
+                CustomerEmail = checkout.Email,
+                ClientReferenceId = checkout.OrderId.ToString(),
+                SuccessUrl = checkout.SuccessUrl,
+                CancelUrl = checkout.CancelUrl,
+                ExpiresAt = checkout.ExpiresAt.UtcDateTime,
+                BillingAddressCollection = "required",
+                ManagedPayments = new Stripe.Checkout.SessionManagedPaymentsOptions { Enabled = false },
+                Metadata = metadata,
+                SubscriptionData = new Stripe.Checkout.SessionSubscriptionDataOptions { Metadata = metadata },
+            };
+        }
+
+        public async Task<int> RefundInvoiceAsync(string invoiceId, int? amountCents, string reference, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                var invoice = await Client.V1.Invoices.GetAsync(invoiceId, new Stripe.InvoiceGetOptions { Expand = ["payments"] }, cancellationToken: cancellationToken);
+                var paymentIntentId = (invoice.Payments?.Data ?? []).Select(p => p.Payment?.PaymentIntentId).FirstOrDefault(id => !string.IsNullOrEmpty(id))
+                    ?? throw new PaymentGatewayException("That invoice has no payment to give back.");
+
+                var refund = await Client.V1.Refunds.CreateAsync(new Stripe.RefundCreateOptions
+                {
+                    PaymentIntent = paymentIntentId,
+                    Amount = amountCents,
+                    Reason = "requested_by_customer",
+                    Metadata = new Dictionary<string, string> { ["reference"] = reference },
+                }, cancellationToken: cancellationToken);
+                return Cents(refund.Amount);
+            }
+            catch (Stripe.StripeException ex)
+            {
+                throw Failed("give a payment back", ex);
+            }
+        }
+
+        public async Task CancelSubscriptionAsync(string subscriptionId, bool atPeriodEnd, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                if (atPeriodEnd)
+                {
+                    await Client.V1.Subscriptions.UpdateAsync(subscriptionId, new Stripe.SubscriptionUpdateOptions { CancelAtPeriodEnd = true }, cancellationToken: cancellationToken);
+                }
+                else
+                {
+                    await Client.V1.Subscriptions.CancelAsync(subscriptionId, cancellationToken: cancellationToken);
+                }
+            }
+            catch (Stripe.StripeException ex)
+            {
+                throw Failed("cancel a subscription", ex);
+            }
+        }
+
+        public async Task ResumeSubscriptionAsync(string subscriptionId, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                await Client.V1.Subscriptions.UpdateAsync(subscriptionId, new Stripe.SubscriptionUpdateOptions { CancelAtPeriodEnd = false }, cancellationToken: cancellationToken);
+            }
+            catch (Stripe.StripeException ex)
+            {
+                throw Failed("take back a cancellation", ex);
+            }
+        }
+
+        public async Task ChangeSubscriptionAsync(SubscriptionChange change, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                var subscription = await Client.V1.Subscriptions.GetAsync(change.SubscriptionId, cancellationToken: cancellationToken);
+                var item = subscription.Items?.Data?.FirstOrDefault()
+                    ?? throw new PaymentGatewayException("That subscription has nothing on it to change.");
+
+                if (change.OnceCents > 0)
+                {
+                    // Waits on the customer for the next invoice, which the change below raises at once
+                    await Client.V1.InvoiceItems.CreateAsync(new Stripe.InvoiceItemCreateOptions
+                    {
+                        Customer = subscription.CustomerId,
+                        Subscription = subscription.Id,
+                        Amount = change.OnceCents,
+                        Currency = StripePaymentGateway.Currency,
+                        Description = change.OnceLabel,
+                    }, cancellationToken: cancellationToken);
+                }
+
+                var metadata = new Dictionary<string, string>(subscription.Metadata ?? []);
+                if (!string.IsNullOrEmpty(change.Plan))
+                {
+                    metadata["plan"] = change.Plan;
+                }
+
+                await Client.V1.Subscriptions.UpdateAsync(subscription.Id, new Stripe.SubscriptionUpdateOptions
+                {
+                    Items = [new Stripe.SubscriptionItemOptions { Id = item.Id, Price = change.PriceId }],
+                    // The difference for what is left of the period, and anything charged once, billed now
+                    ProrationBehavior = "always_invoice",
+                    Metadata = metadata,
+                }, cancellationToken: cancellationToken);
+            }
+            catch (Stripe.StripeException ex)
+            {
+                throw Failed("change a subscription", ex);
+            }
+        }
+
+        public async Task ExtendSubscriptionAsync(string subscriptionId, DateTimeOffset until, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                // A free period to that date: nothing is charged before it, and the usual price after
+                await Client.V1.Subscriptions.UpdateAsync(subscriptionId, new Stripe.SubscriptionUpdateOptions
+                {
+                    TrialEnd = until.UtcDateTime,
+                    ProrationBehavior = "none",
+                }, cancellationToken: cancellationToken);
+            }
+            catch (Stripe.StripeException ex)
+            {
+                throw Failed("push a charge back", ex);
+            }
+        }
+
+        public async Task<string> CreatePortalLinkAsync(string customerId, string returnUrl, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                var session = await Client.V1.BillingPortal.Sessions.CreateAsync(new Stripe.BillingPortal.SessionCreateOptions
+                {
+                    Customer = customerId,
+                    ReturnUrl = returnUrl,
+                }, cancellationToken: cancellationToken);
+                return session.Url;
+            }
+            catch (Stripe.StripeException ex)
+            {
+                throw Failed("open the billing page", ex);
+            }
+        }
+
         private static DateTimeOffset? When(DateTime? value) =>
             value is { } time && time > DateTime.UnixEpoch ? new DateTimeOffset(DateTime.SpecifyKind(time, DateTimeKind.Utc)) : null;
 

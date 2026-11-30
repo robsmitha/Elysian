@@ -651,6 +651,9 @@ namespace Elysian.Tests.Billing
 
             await MarkAsync("robsmitha", false);
             Assert.Contains((await OverviewAsync()).Attention, a => a.Site == "robsmitha");
+            // Each change is on the record once; marking it a second time changed nothing and recorded nothing
+            Assert.Equal(["Marked as free: never billed, never suspended for not paying", "No longer marked as free"],
+                await platform.BillingActions.Where(a => a.TenantIdentifier == "robsmitha").OrderBy(a => a.BillingActionId).Select(a => a.Detail).ToListAsync());
             await Assert.ThrowsAsync<NotFoundException>(() => MarkAsync("no-such-site", true));
         }
 
@@ -888,6 +891,13 @@ namespace Elysian.Tests.Billing
         public virtual Task<SiteCheckoutState> GetSiteCheckoutAsync(string checkoutId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public virtual Task<SiteCheckoutState> ExpireSiteCheckoutAsync(string checkoutId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public virtual BillingEvent? ReadEvent(string payload, string? signature) => null;
+        public virtual Task<CheckoutPage> CreateBillCheckoutAsync(NewBillCheckout checkout, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public virtual Task<int> RefundInvoiceAsync(string invoiceId, int? amountCents, string reference, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public virtual Task CancelSubscriptionAsync(string subscriptionId, bool atPeriodEnd, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public virtual Task ResumeSubscriptionAsync(string subscriptionId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public virtual Task ChangeSubscriptionAsync(SubscriptionChange change, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public virtual Task ExtendSubscriptionAsync(string subscriptionId, DateTimeOffset until, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public virtual Task<string> CreatePortalLinkAsync(string customerId, string returnUrl, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public virtual Task<SubscriptionState?> GetSubscriptionAsync(string subscriptionId, CancellationToken cancellationToken = default) => Task.FromResult<SubscriptionState?>(null);
         public virtual Task<IReadOnlyList<InvoiceState>> ListInvoicesAsync(string subscriptionId, DateTimeOffset chargesSince, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<InvoiceState>>([]);

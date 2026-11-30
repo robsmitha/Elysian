@@ -582,6 +582,144 @@ namespace Elysian.Tests.Billing
             Assert.False(await SweepAsync());
         }
 
+        // ---- A bill for a site that already exists
+
+        /// <summary>A site that was there before billing, marked as free, and a bill sent for it</summary>
+        private async Task<string> BilledAsync(string plan = "pro", int recurring = 20_00, int setup = 0)
+        {
+            platform.Tenants.Add(new ElysianTenantInfo { Id = "t-old", Identifier = "old-site", Name = "Old Site", Platform = PlatformNames.Photography, Runtime = RuntimeNames.Cloud, Status = TenantStatusNames.Active });
+            platform.TenantModules.Add(PlatformContext.Stamp(new TenantModule { TenantId = "t-old", ModuleKey = ModuleNames.Photos, Status = TenantModuleStatus.Active }, "seed", clock.Now));
+            platform.SiteSubscriptions.Add(PlatformContext.Stamp(new SiteSubscription { TenantIdentifier = "old-site", Kind = SiteBillingKinds.Complimentary, Status = SiteBillingKinds.Complimentary, IsLive = true }, "seed", clock.Now));
+            await platform.SaveChangesAsync();
+
+            var admin = new Mock<IClaimsPrincipalAccessor>();
+            var actions = new SiteBillingActions(platform, Options.Create(billing), clock, admin.Object, queue, NullLogger<SiteBillingActions>.Instance, gateway);
+            var sent = await new SendSiteBillCommandHandler(actions, platform, Options.Create(billing), clock, NullLogger<SendSiteBillCommandHandler>.Instance, mailer)
+                .Handle(new SendSiteBillCommand("old-site", plan, "monthly", recurring, setup, "payer@example.com"), default);
+            mailer.Sent.Clear();
+            queue.Sent.Clear();
+            return sent.Url.Split("bill=")[1];
+        }
+
+        private Task<SiteBillModel> BillAsync(string token) => new GetSiteBillQueryHandler(Orders(), clock).Handle(new GetSiteBillQuery(token), default);
+
+        private Task<StartedSiteOrder> PayBillAsync(string token) =>
+            new StartSiteBillCommandHandler(Orders(), NullLogger<StartSiteBillCommandHandler>.Instance).Handle(new StartSiteBillCommand(token), default);
+
+        [Fact]
+        public async Task A_bills_link_shows_what_is_owed_and_makes_a_payment_page_each_time_it_is_used()
+        {
+            var token = await BilledAsync("custom", 600_00, 150_00);
+
+            Assert.Equal(new SiteBillModel(SiteBillStates.Open, "Old Site", "monthly", 600_00, 150_00, false), await BillAsync(token));
+
+            var first = await PayBillAsync(token);
+            var bill = Assert.Single(gateway.Bills);
+            Assert.Equal(("custom", "Custom", "old-site", "monthly", 600_00, 150_00, "payer@example.com", 1),
+                (bill.Product, bill.ProductName, bill.Identifier, bill.Interval, bill.RecurringCents, bill.SetupCents, bill.Email, bill.Attempt));
+            Assert.Equal($"https://smithadigital.example/start/done/?order={token}", bill.SuccessUrl);
+            Assert.Equal($"https://smithadigital.example/start/pay/?bill={token}", bill.CancelUrl);
+            Assert.Equal(clock.Now.AddMinutes(60), bill.ExpiresAt);
+            Assert.Equal(SiteOrderStatuses.Pending, (await OrderAsync()).Status);
+
+            // Used again while the first page is still open: that page is closed, so the bill can only be paid once
+            var second = await PayBillAsync(token);
+            Assert.NotEqual(first.CheckoutUrl, second.CheckoutUrl);
+            Assert.Equal(2, gateway.Bills.Last().Attempt);
+            Assert.Single(gateway.Expired);
+            Assert.Equal(SiteBillStates.Open, (await BillAsync(token)).State);
+        }
+
+        [Fact]
+        public async Task A_paid_bill_gives_the_site_its_plan_and_its_record_and_makes_no_new_site()
+        {
+            var token = await BilledAsync("pro");
+            await PayBillAsync(token);
+            gateway.PayBill();
+
+            var model = await CheckAsync(token);
+
+            Assert.Equal((SiteOrderStates.Ready, SiteOrderKinds.Bill, (string?)null), (model.State, model.Kind, model.ClaimUrl));
+            Assert.Equal(1, await platform.Tenants.CountAsync());
+            Assert.Empty(platform.TenantInvites);
+
+            // The plan it was for, paid for by the new subscription, and no longer marked as free
+            Assert.Equal([ModuleNames.Booking, ModuleNames.Instagram, ModuleNames.Photos],
+                (await platform.TenantModules.Where(m => m.Status == TenantModuleStatus.Active).Select(m => m.ModuleKey).ToListAsync()).Order());
+            var row = await platform.SiteSubscriptions.SingleAsync();
+            Assert.Equal((SiteBillingKinds.Subscription, "old-site", "pro", "monthly", 20_00, "sub_1"),
+                (row.Kind, row.TenantIdentifier, row.PlanKey, row.Interval, row.AmountCents, row.ProviderSubscriptionId));
+            Assert.NotNull(row.SyncRequestedAt);
+
+            // Its owner is there already: only the platform's owner is written to
+            var told = Assert.Single(mailer.Sent);
+            Assert.Equal((Inbox, "Bill paid: Old Site"), (told.To, told.Subject));
+            Assert.Equal(SiteBillStates.Paid, (await BillAsync(token)).State);
+            Assert.Contains("already been paid", (await Assert.ThrowsAsync<CustomValidationException>(() => PayBillAsync(token))).Errors.Values.SelectMany(v => v).Single());
+        }
+
+        [Fact]
+        public async Task A_custom_bill_leaves_the_site_as_it_is_and_a_site_billing_took_off_comes_back()
+        {
+            var token = await BilledAsync("custom", 600_00);
+            var site = await platform.Tenants.SingleAsync();
+            site.Status = TenantStatusNames.Suspended;
+            platform.SiteSubscriptions.Add(PlatformContext.Stamp(new SiteSubscription
+            {
+                TenantIdentifier = "old-site", Kind = SiteBillingKinds.Subscription, Status = SubscriptionStatuses.Canceled, IsLive = true,
+                ProviderSubscriptionId = "sub_ended", SuspendedAt = clock.Now, SuspendedByBilling = true,
+            }, "seed", clock.Now));
+            await platform.SaveChangesAsync();
+
+            await PayBillAsync(token);
+            gateway.PayBill();
+            await CheckAsync(token);
+
+            platform.ChangeTracker.Clear();
+            Assert.Equal(TenantStatusNames.Active, (await platform.Tenants.SingleAsync()).Status);
+            Assert.Equal([ModuleNames.Photos], await platform.TenantModules.Select(m => m.ModuleKey).ToListAsync());
+            Assert.Equal("custom", (await platform.SiteSubscriptions.SingleAsync(s => s.ProviderSubscriptionId == "sub_1")).PlanKey);
+        }
+
+        [Fact]
+        public async Task A_bill_left_unpaid_waits_for_its_link_to_be_used_again_until_the_links_own_life_runs_out()
+        {
+            var token = await BilledAsync();
+            await PayBillAsync(token);
+
+            // The payment page runs out: the bill is not over
+            clock.Now = clock.Now.AddMinutes(61);
+            Assert.True(await SweepAsync());
+            await RunJobAsync();
+            Assert.Equal(SiteOrderStatuses.Offered, (await OrderAsync()).Status);
+            Assert.False(await SweepAsync());
+            await PayBillAsync(token);
+            await CancelAsync(token);
+            Assert.Equal(SiteOrderStatuses.Offered, (await OrderAsync()).Status);
+
+            // Thirty days on, it is
+            clock.Now = clock.Now.AddDays(31);
+            Assert.True(await SweepAsync());
+            await RunJobAsync();
+            Assert.Equal(SiteOrderStatuses.Closed, (await OrderAsync()).Status);
+            Assert.Equal(SiteBillStates.Closed, (await BillAsync(token)).State);
+            Assert.Contains("run out", (await Assert.ThrowsAsync<CustomValidationException>(() => PayBillAsync(token))).Errors.Values.SelectMany(v => v).Single());
+            Assert.Empty(platform.SiteSubscriptions.Where(s => s.Kind == SiteBillingKinds.Subscription));
+        }
+
+        [Fact]
+        public async Task A_sign_ups_link_is_not_a_bills_and_a_bill_is_only_reached_through_the_site_that_sells_sites()
+        {
+            var signup = await StartedAsync();
+            await Assert.ThrowsAsync<NotFoundException>(() => BillAsync(signup));
+            await Assert.ThrowsAsync<NotFoundException>(() => PayBillAsync(signup));
+            await Assert.ThrowsAsync<NotFoundException>(() => BillAsync(SiteOrderTokens.New()));
+
+            tenant = "aspensmitha";
+            await Assert.ThrowsAsync<NotFoundException>(() => BillAsync(signup));
+            await Assert.ThrowsAsync<NotFoundException>(() => PayBillAsync(signup));
+        }
+
         // ---- Not paid
 
         [Fact]
@@ -899,6 +1037,27 @@ namespace Elysian.Tests.Billing
             }
 
             public BillingEvent? ReadEvent(string payload, string? signature) => payload == "signed" ? Event : null;
+
+            public List<NewBillCheckout> Bills { get; } = [];
+
+            public Task<CheckoutPage> CreateBillCheckoutAsync(NewBillCheckout checkout, CancellationToken cancellationToken = default)
+            {
+                if (FailCreate) throw new PaymentGatewayException("Stripe couldn't start a checkout.");
+                Bills.Add(checkout);
+                var id = $"cs_bill_{checkout.OrderId:N}_{checkout.Attempt}";
+                states[id] = SiteCheckoutStatus.Open;
+                return Task.FromResult(new CheckoutPage(id, $"https://checkout.stripe.example/{id}"));
+            }
+
+            /// <summary>The payer pays on the newest page made for a bill</summary>
+            public void PayBill() => states[$"cs_bill_{Bills.Last().OrderId:N}_{Bills.Last().Attempt}"] = SiteCheckoutStatus.Paid;
+
+            public Task<int> RefundInvoiceAsync(string invoiceId, int? amountCents, string reference, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+            public Task CancelSubscriptionAsync(string subscriptionId, bool atPeriodEnd, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+            public Task ResumeSubscriptionAsync(string subscriptionId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+            public Task ChangeSubscriptionAsync(SubscriptionChange change, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+            public Task ExtendSubscriptionAsync(string subscriptionId, DateTimeOffset until, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+            public Task<string> CreatePortalLinkAsync(string customerId, string returnUrl, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
             public Task<SubscriptionState?> GetSubscriptionAsync(string subscriptionId, CancellationToken cancellationToken = default) => Task.FromResult<SubscriptionState?>(null);
             public Task<IReadOnlyList<InvoiceState>> ListInvoicesAsync(string subscriptionId, DateTimeOffset chargesSince, CancellationToken cancellationToken = default) =>

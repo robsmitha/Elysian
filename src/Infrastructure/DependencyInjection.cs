@@ -472,6 +472,8 @@ namespace Elysian.Infrastructure
             services.Configure<PlatformDomainSettings>(configuration.GetSection(PlatformDomainSettings.SectionName));
             services.TryAddScoped<Application.Features.Billing.SiteOrders>();
             services.TryAddScoped<Application.Features.Billing.SiteBilling>();
+            services.TryAddScoped<Application.Features.Billing.SiteBillingActions>();
+            services.TryAddScoped<Application.Features.Billing.SitePlanReader>();
 
             return services;
         }

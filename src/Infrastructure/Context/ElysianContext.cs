@@ -44,6 +44,7 @@ namespace Elysian.Infrastructure.Context
         public DbSet<SignupPreviewKey> SignupPreviewKeys { get; set; }
         public DbSet<SiteSubscription> SiteSubscriptions { get; set; }
         public DbSet<SitePayment> SitePayments { get; set; }
+        public DbSet<BillingAction> BillingActions { get; set; }
         public DbSet<DebtPlan> DebtPlans { get; set; }
         public DbSet<SavingsGoal> SavingsGoals { get; set; }
         public DbSet<SessionBooking> SessionBookings { get; set; }

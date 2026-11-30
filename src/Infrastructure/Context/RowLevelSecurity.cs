@@ -54,7 +54,7 @@ namespace Elysian.Infrastructure.Context
         /// </summary>
         public static readonly IReadOnlyList<string> UnprotectedTables =
         [
-            "BillingPlan", "BillingPrice", "EdgeClient", "Merchant", "MerchantType", "PriceType", "ProductType", "SignupPreviewKey",
+            "BillingAction", "BillingPlan", "BillingPrice", "EdgeClient", "Merchant", "MerchantType", "PriceType", "ProductType", "SignupPreviewKey",
             "SiteOrder", "SitePayment", "SiteSubscription", "UnitType",
         ];
 
