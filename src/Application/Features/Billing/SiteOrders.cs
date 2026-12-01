@@ -847,7 +847,7 @@ namespace Elysian.Application.Features.Billing
 
         public static OutgoingEmail Welcome(SiteOrder order, string claimUrl, int days, string? replyTo)
         {
-            var site = order.Address == null ? null : $"https://{order.Address}";
+            var site = order.Address == null ? null : TenantHosts.Url(order.Address);
             var text = $"""
                 Hi {order.OwnerName},
 
@@ -921,7 +921,7 @@ namespace Elysian.Application.Features.Billing
                 $"Bought by {order.OwnerName}, {order.OwnerEmail}.",
                 $"Paid: {paid}.",
             };
-            if (order.Address != null) lines.Add($"Address: https://{order.Address}");
+            if (order.Address != null) lines.Add($"Address: {TenantHosts.Url(order.Address)}");
             if (!string.IsNullOrWhiteSpace(order.DomainNote)) lines.Add($"About a domain, they wrote: {order.DomainNote}");
             if (!made)
             {

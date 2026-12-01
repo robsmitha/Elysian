@@ -118,7 +118,7 @@ namespace Elysian.Application.Features.Sites
             }
 
             // A site with no address yet still has photos to manage. ".invalid" never resolves, by design.
-            var publicUrl = primaryHost != null ? $"https://{primaryHost}" : $"https://{tenant.Identifier}.invalid";
+            var publicUrl = primaryHost != null ? Elysian.Domain.Platforms.TenantHosts.Url(primaryHost) : $"https://{tenant.Identifier}.invalid";
             var siteName = string.IsNullOrWhiteSpace(tenant.Name) ? tenant.Identifier! : tenant.Name;
 
             var json = template.ManifestFor(siteName, publicUrl, names)!;

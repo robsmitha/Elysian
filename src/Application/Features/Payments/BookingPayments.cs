@@ -87,7 +87,7 @@ namespace Elysian.Application.Features.Payments
                 return null;
             }
 
-            return $"https://{host}{path.Replace("{slug}", Uri.EscapeDataString(slug), StringComparison.Ordinal)}";
+            return $"{Elysian.Domain.Platforms.TenantHosts.Url(host)}{path.Replace("{slug}", Uri.EscapeDataString(slug), StringComparison.Ordinal)}";
         }
 
         [GeneratedRegex(@"^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")]
