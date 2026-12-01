@@ -215,5 +215,20 @@ namespace Elysian.Tests.Platforms
 
         private Task<List<TenantDomainModel>> ListAsync(string identifier) =>
             new GetTenantDomainsQueryHandler(platform).Handle(new GetTenantDomainsQuery(identifier), CancellationToken.None);
+
+        // ---- A site's address as a link
+
+        [Theory]
+        [InlineData("friend.framenice.com", "https://friend.framenice.com")]
+        [InlineData("www.own-domain.com", "https://www.own-domain.com")]
+        [InlineData("lumen.sites.localhost", "http://lumen.sites.localhost:8789")]
+        [InlineData("LUMEN.SITES.LOCALHOST", "http://LUMEN.SITES.LOCALHOST:8789")]
+        // A name that only contains "localhost" is a real site, and gets https
+        [InlineData("localhost.example.com", "https://localhost.example.com")]
+        [InlineData("mylocalhost", "https://mylocalhost")]
+        public void A_site_is_linked_over_https_unless_it_is_on_this_machine(string host, string expected)
+        {
+            Assert.Equal(expected, TenantHosts.Url(host));
+        }
     }
 }

@@ -79,6 +79,27 @@ namespace Elysian.Domain.Platforms
         /// for the tenant "friend". Holding it to that keeps one tenant from taking another's name, or one the
         /// platform uses itself (identifiers can't be "manage", "images" and so on). Expects a normalized host.
         /// </summary>
+        /// <summary>
+        /// Where sites are served on a developer's own machine (the sites Worker under `wrangler dev`).
+        /// A host may set another port when it starts.
+        /// </summary>
+        public static int LocalPort { get; set; } = 8789;
+
+        /// <summary>
+        /// True for a host that only a developer's machine has. ".localhost" is reserved and always means this
+        /// machine, so no real site can ever have such an address.
+        /// </summary>
+        public static bool IsLocal(string? host) =>
+            host != null && host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// A site's address as a link: https, always, except a site on a developer's own machine, which is
+        /// served over plain http on <see cref="LocalPort"/>. Written here once so that an email, the admin app
+        /// and a payment page all lead to the same place.
+        /// </summary>
+        public static string Url(string host) =>
+            IsLocal(host) ? $"http://{host}:{LocalPort}" : $"https://{host}";
+
         public static bool IsSubdomainOf(string host, string tenantIdentifier)
         {
             var labels = host.Split('.');
