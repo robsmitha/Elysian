@@ -287,7 +287,25 @@ namespace Elysian.Infrastructure.Assistant
                 JsonSerializer.Deserialize<List<AssistantUnderstood>>(draft.UnderstoodJson, ActionJson.Options) ?? [],
                 cards, simulation, draft.CreatedAt, draft.ExpiresAt, canChange, undoable, undoable ? draft.UndoUntil : null,
                 draft.Status is AssistantDraftStatus.Confirmed or AssistantDraftStatus.Undone ? draft.ResultText : null,
-                cards.SelectMany(c => c.Refresh).Distinct().ToList());
+                cards.SelectMany(c => c.Refresh).Distinct().ToList(),
+                TargetsOf(shown.Where(a => a.Status != AssistantActionStatus.Cancelled)));
+        }
+
+        /// <summary>The budget targets a draft sets, by month and category, for a page that lays them over its own copy (Build a plan)</summary>
+        private static List<DraftTargetModel> TargetsOf(IEnumerable<AssistantAction> actions)
+        {
+            var list = new List<DraftTargetModel>();
+            foreach (var a in actions.Where(a => a.Kind is AssistantActionKind.Targets or AssistantActionKind.Target))
+            {
+                var change = ActionJson.Read<ActionChange>(a.ChangeJson);
+                if (change.Year is not int year || change.Month is not int month) continue;
+                if (a.Kind == AssistantActionKind.Target && change.CategoryId is int id && change.Amount is decimal amount)
+                {
+                    list.Add(new DraftTargetModel(year, month, id, change.CategoryName ?? "", amount));
+                }
+                foreach (var t in change.Targets ?? []) list.Add(new DraftTargetModel(year, month, t.CategoryId, t.Name, t.Amount));
+            }
+            return list;
         }
 
         /// <summary>A draft is one confirmed change (C4), however many changes it holds</summary>

@@ -42,7 +42,11 @@ namespace Elysian.Application.Features.Assistant.Models
         DateTimeOffset? UndoUntil,
         string? Result,
         /// <summary>Pages whose data the draft changes: "budget", "debt", "transactions", "cards"…</summary>
-        List<string> Refresh);
+        List<string> Refresh,
+        /// <summary>The budget targets the draft sets, for a page that lays them over its own copy</summary>
+        List<DraftTargetModel>? Targets = null);
+
+    public record DraftTargetModel(int Year, int Month, int CategoryId, string Name, decimal Amount);
 
     /// <summary>Outcome is "done", "stale" (it changed since it was drafted: check and apply again), "cancelled" or "undone"</summary>
     public record AssistantDraftResult(string Outcome, string Message, AssistantDraftModel Draft);

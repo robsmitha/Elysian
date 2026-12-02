@@ -251,7 +251,24 @@ namespace Elysian.Infrastructure.Services
         public const int MaxDatedPayments = 60;
         private const int MaxSimulatedDebts = 30;
 
+        /// <summary>A what-if, worked out: the debts with the overrides applied, the payments, and the plan's settings</summary>
+        public record WhatIf(DateOnly Today, DateOnly Month, List<DebtInput> Inputs, List<DebtPaymentModel> Payments, List<DatedPayment> Dated,
+            decimal Monthly, DebtStrategy Strategy, List<int> Order, List<SolvedPaymentModel> Solved, List<int> Unsolved);
+
         public async Task<SimulateDebtPlanResult> SimulateAsync(string userId, SimulateDebtPlanModel model, DateOnly? today = null, CancellationToken cancellationToken = default)
+        {
+            var w = await WhatIfAsync(userId, model, today, cancellationToken);
+            var run = DebtPayoffCalculator.Simulate(w.Inputs, w.Monthly, w.Strategy, w.Month, w.Order, w.Dated);
+            return new SimulateDebtPlanResult(w.Monthly, w.Strategy,
+                w.Inputs.Select(d => new SimulatedDebtModel(d.Id, d.Name, d.Balance, d.Apr, d.Minimum, d.PromoApr, d.PromoEndsOn, d.StartMonth, d.PayoffBy,
+                    d.PlannedPayment, d.ExpectedCharges > 0 ? d.ExpectedCharges : null, run.PaidOff.GetValueOrDefault(d.Id))).ToList(),
+                w.Payments,
+                run with { Schedule = run.Schedule.Take(ScheduleRowsReturned).ToList() },
+                w.Solved, w.Unsolved);
+        }
+
+        /// <summary>The saved plan with a what-if laid over it: overrides, new debts, replaced payments and solves. Writes nothing.</summary>
+        public async Task<WhatIf> WhatIfAsync(string userId, SimulateDebtPlanModel model, DateOnly? today = null, CancellationToken cancellationToken = default)
         {
             var now = Today(today);
             var month = FirstOf(now);
@@ -320,13 +337,7 @@ namespace Elysian.Infrastructure.Services
                 inputs = inputs.Select(d => d.Id == id ? d with { PlannedPayment = answer.Payment } : d).ToList();
             }
 
-            var run = DebtPayoffCalculator.Simulate(inputs, monthly, strategy, month, order, dated);
-            return new SimulateDebtPlanResult(monthly, strategy,
-                inputs.Select(d => new SimulatedDebtModel(d.Id, d.Name, d.Balance, d.Apr, d.Minimum, d.PromoApr, d.PromoEndsOn, d.StartMonth, d.PayoffBy,
-                    d.PlannedPayment, d.ExpectedCharges > 0 ? d.ExpectedCharges : null, run.PaidOff.GetValueOrDefault(d.Id))).ToList(),
-                payments,
-                run with { Schedule = run.Schedule.Take(ScheduleRowsReturned).ToList() },
-                solved, unsolved);
+            return new WhatIf(now, month, inputs, payments, dated, monthly, strategy, order.ToList(), solved, unsolved);
 
             static DebtInput Apply(DebtInput d, SimulateDebtModel o) => d with
             {
@@ -345,9 +356,48 @@ namespace Elysian.Infrastructure.Services
             };
         }
 
+        /// <summary>
+        /// What the plan takes out of a month (see <see cref="IDebtService.CommittedForMonthAsync"/>), less the charges still
+        /// landing on a card that's being paid off (docs/paycheck-plan.md §3). Those charges count as spending in their own
+        /// categories, so the part of the payment that covers them is already in the budget. Only this month and later:
+        /// a finished month stays as it was.
+        /// </summary>
         public async Task<decimal> CommittedForMonthAsync(string userId, DateOnly month, DateOnly today, CancellationToken cancellationToken = default)
         {
             month = FirstOf(month);
+            var committed = await CommittedBeforeChargesAsync(userId, month, today, cancellationToken);
+            var thisMonth = FirstOf(today);
+            if (month < thisMonth || !await context.Debts.AnyAsync(d => d.UserId == userId && d.IsActive && d.ExpectedMonthlyCharges > 0, cancellationToken))
+            {
+                return committed;
+            }
+            return Math.Max(0, committed - await ChargesCoveredAsync(userId, month, today, cancellationToken));
+        }
+
+        /// <summary>The charges a payment covers in a month: each charging card's expected charges, up to what the plan pays it</summary>
+        private async Task<decimal> ChargesCoveredAsync(string userId, DateOnly month, DateOnly today, CancellationToken cancellationToken)
+        {
+            var all = Inputs(await LoadAsync(userId, cancellationToken));
+            var plan = await context.DebtPlans.AsNoTracking().FirstOrDefaultAsync(p => p.UserId == userId, cancellationToken);
+            var order = plan?.CustomOrderJson is string json ? JsonSerializer.Deserialize<List<int>>(json) ?? [] : [];
+            var payments = await PaymentsAsync(userId, today, all, cancellationToken);
+            var run = DebtPayoffCalculator.Simulate(all, plan?.MonthlyAmount ?? 0, plan?.Strategy ?? DebtStrategy.Avalanche, FirstOf(today), order,
+                Dated(payments, useHighEnd: false));
+            var row = run.Schedule.FirstOrDefault(r => r.Month == month);
+            if (row == null) return 0;
+            var covered = 0m;
+            foreach (var d in all.Where(d => d.ExpectedCharges > 0))
+            {
+                // Charges land until the card is first paid off, including the month it is
+                if (run.PaidOff.GetValueOrDefault(d.Id) is DateOnly paid && paid < month) continue;
+                var line = row.Debts.FirstOrDefault(l => l.DebtId == d.Id);
+                covered += Math.Min(d.ExpectedCharges, line?.Payment ?? 0);
+            }
+            return covered;
+        }
+
+        private async Task<decimal> CommittedBeforeChargesAsync(string userId, DateOnly month, DateOnly today, CancellationToken cancellationToken)
+        {
             var plan = await context.DebtPlans.AsNoTracking().FirstOrDefaultAsync(p => p.UserId == userId, cancellationToken);
             // The plan's monthly amount is committed from the month it started
             var committed = plan != null && plan.StartDate <= month ? plan.MonthlyAmount : 0;
