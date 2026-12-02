@@ -23,6 +23,8 @@ namespace Elysian.Domain.Data
         public string? IsoCurrencyCode { get; set; }
         public DateTimeOffset? BalanceAsOf { get; set; }
         public AccountBudgetRole BudgetRole { get; set; }
+        /// <summary>Credit cards only: pay in full, or paying down. Null until the person picks, and then nothing is flagged.</summary>
+        public CardJob? CardJob { get; set; }
 
         public InstitutionAccessItem InstitutionAccessItem { get; set; }
         public ICollection<BankTransaction> Transactions { get; set; }
@@ -57,6 +59,7 @@ namespace Elysian.Domain.Data
                 builder.Property(a => a.CreditLimit).HasColumnType("decimal(18,2)");
                 builder.Property(a => a.IsoCurrencyCode).HasMaxLength(10);
                 builder.Property(a => a.BudgetRole).HasConversion<string>().HasMaxLength(16).IsRequired();
+                builder.Property(a => a.CardJob).HasConversion<string>().HasMaxLength(16);
 
                 builder.HasOne(a => a.InstitutionAccessItem)
                     .WithMany(i => i.Accounts)

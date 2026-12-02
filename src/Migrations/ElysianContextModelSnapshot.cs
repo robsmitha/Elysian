@@ -53,6 +53,9 @@ namespace Elysian.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<Guid?>("DraftId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<DateTimeOffset>("ExpiresAt")
                         .HasColumnType("datetimeoffset");
 
@@ -74,6 +77,9 @@ namespace Elysian.Migrations
                         .HasMaxLength(300)
                         .HasColumnType("nvarchar(300)");
 
+                    b.Property<int>("Sequence")
+                        .HasColumnType("int");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -81,6 +87,10 @@ namespace Elysian.Migrations
 
                     b.Property<string>("Summary")
                         .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("TargetKey")
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
@@ -102,11 +112,150 @@ namespace Elysian.Migrations
 
                     b.HasKey("AssistantActionId");
 
+                    b.HasIndex("DraftId");
+
                     b.HasIndex("UserId", "ConfirmedAt");
 
                     b.HasIndex("UserId", "CreatedAt");
 
                     b.ToTable("AssistantAction", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.AssistantConversation", b =>
+                {
+                    b.Property<Guid>("AssistantConversationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("LastAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset>("StartedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Surface")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("AssistantConversationId");
+
+                    b.HasIndex("UserId", "LastAt");
+
+                    b.ToTable("AssistantConversation", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.AssistantDraft", b =>
+                {
+                    b.Property<Guid>("AssistantDraftId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset?>("ConfirmedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ResultText")
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("Summary")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("UnderstoodJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTimeOffset?>("UndoUntil")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset?>("UndoneAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("AssistantDraftId");
+
+                    b.HasIndex("UserId", "CreatedAt");
+
+                    b.ToTable("AssistantDraft", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.AssistantMessage", b =>
+                {
+                    b.Property<long>("AssistantMessageId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("AssistantMessageId"));
+
+                    b.Property<Guid>("AssistantConversationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ReplyJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.HasKey("AssistantMessageId");
+
+                    b.HasIndex("AssistantConversationId", "AssistantMessageId");
+
+                    b.ToTable("AssistantMessage", (string)null);
 
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
@@ -173,6 +322,101 @@ namespace Elysian.Migrations
                     b.HasIndex("UserId", "StartedAt");
 
                     b.ToTable("AssistantUsage", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.AssistantUserSetting", b =>
+                {
+                    b.Property<int>("AssistantUserSettingId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("AssistantUserSettingId"));
+
+                    b.Property<int?>("ConfirmsPerDay")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("KeepHistory")
+                        .HasColumnType("bit");
+
+                    b.Property<long?>("MonthlyTokens")
+                        .HasColumnType("bigint");
+
+                    b.Property<int?>("PerDay")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("PerMinute")
+                        .HasColumnType("int");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("AssistantUserSettingId");
+
+                    b.HasIndex("UserId")
+                        .IsUnique();
+
+                    b.ToTable("AssistantUserSetting", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.AssistantWatch", b =>
+                {
+                    b.Property<int>("AssistantWatchId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("AssistantWatchId"));
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<decimal?>("ExpectedChange")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<int?>("FinancialAccountId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<string>("Label")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<DateTimeOffset?>("ResolvedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<decimal?>("StartBalance")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("AssistantWatchId");
+
+                    b.HasIndex("UserId", "ResolvedAt");
+
+                    b.ToTable("AssistantWatch", (string)null);
 
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
@@ -1033,6 +1277,9 @@ namespace Elysian.Migrations
                     b.Property<int?>("DueDay")
                         .HasColumnType("int");
 
+                    b.Property<decimal?>("ExpectedMonthlyCharges")
+                        .HasColumnType("decimal(18,2)");
+
                     b.Property<int?>("FinancialAccountId")
                         .HasColumnType("int");
 
@@ -1060,6 +1307,12 @@ namespace Elysian.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
 
+                    b.Property<DateOnly?>("PayoffBy")
+                        .HasColumnType("date");
+
+                    b.Property<decimal?>("PlannedPayment")
+                        .HasColumnType("decimal(18,2)");
+
                     b.Property<decimal?>("PromoApr")
                         .HasColumnType("decimal(6,3)");
 
@@ -1070,6 +1323,9 @@ namespace Elysian.Migrations
                         .IsRequired()
                         .HasMaxLength(16)
                         .HasColumnType("nvarchar(16)");
+
+                    b.Property<DateOnly?>("StartMonth")
+                        .HasColumnType("date");
 
                     b.Property<string>("TenantId")
                         .IsRequired()
@@ -1155,6 +1411,68 @@ namespace Elysian.Migrations
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.DebtPlanPayment", b =>
+                {
+                    b.Property<int>("DebtPlanPaymentId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("DebtPlanPaymentId"));
+
+                    b.Property<decimal>("Amount")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<decimal?>("AmountHigh")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateOnly>("Date")
+                        .HasColumnType("date");
+
+                    b.Property<int>("DebtId")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset>("ModifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ModifiedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("DebtPlanPaymentId");
+
+                    b.HasIndex("DebtId");
+
+                    b.HasIndex("UserId", "Date");
+
+                    b.ToTable("DebtPlanPayment", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.EdgeClient", b =>
                 {
                     b.Property<int>("EdgeClientId")
@@ -1234,6 +1552,10 @@ namespace Elysian.Migrations
 
                     b.Property<string>("BudgetRole")
                         .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("CardJob")
                         .HasMaxLength(16)
                         .HasColumnType("nvarchar(16)");
 
@@ -2751,6 +3073,48 @@ namespace Elysian.Migrations
                         .HasDatabaseName("AK_ProductType_Name");
 
                     b.ToTable("ProductType", (string)null);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.SavedView", b =>
+                {
+                    b.Property<Guid>("SavedViewId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<bool>("Pinned")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("SpecJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("SavedViewId");
+
+                    b.HasIndex("UserId", "UpdatedAt");
+
+                    b.ToTable("SavedView", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
 
             modelBuilder.Entity("Elysian.Domain.Data.SavingsGoal", b =>
@@ -4350,6 +4714,17 @@ namespace Elysian.Migrations
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.AssistantMessage", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.AssistantConversation", "Conversation")
+                        .WithMany("Messages")
+                        .HasForeignKey("AssistantConversationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Conversation");
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.BankTransaction", b =>
                 {
                     b.HasOne("Elysian.Domain.Data.FinancialCategory", "Category")
@@ -4454,6 +4829,17 @@ namespace Elysian.Migrations
                         .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("FinancialAccount");
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.DebtPlanPayment", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.Debt", "Debt")
+                        .WithMany()
+                        .HasForeignKey("DebtId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Debt");
                 });
 
             modelBuilder.Entity("Elysian.Domain.Data.FinancialAccount", b =>
@@ -4755,6 +5141,11 @@ namespace Elysian.Migrations
 
                     b.Navigation("AccessControl")
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.AssistantConversation", b =>
+                {
+                    b.Navigation("Messages");
                 });
 
             modelBuilder.Entity("Elysian.Domain.Data.BankTransaction", b =>

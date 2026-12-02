@@ -39,12 +39,12 @@ namespace Elysian.Infrastructure.Context
         /// </summary>
         public static readonly IReadOnlyList<string> ProtectedTables =
         [
-            "AssistantAction", "AssistantUsage", "BankTransaction", "BillTracking", "BookingPayment", "Budget", "BudgetAccessItem",
+            "AssistantAction", "AssistantConversation", "AssistantDraft", "AssistantMessage", "AssistantUsage", "AssistantUserSetting", "AssistantWatch", "BankTransaction", "BillTracking", "BookingPayment", "Budget", "BudgetAccessItem",
             "BudgetCategory", "BudgetExcludedTransaction", "BudgetMonth", "BudgetTarget", "CategoryRule", "Debt",
-            "DebtPlan", "FinancialAccount", "FinancialCategory", "GoalContribution", "IncomePayment", "IncomeSource",
+            "DebtPlan", "DebtPlanPayment", "FinancialAccount", "FinancialCategory", "GoalContribution", "IncomePayment", "IncomeSource",
             "IncomeStream", "InstagramPost", "InstitutionAccessItem", "InstitutionAccessItemUser", "ManagedUser",
             "NotificationSettings", "OAuthState", "OAuthToken", "PaymentAccount", "Photo", "Placement", "PlaidWebhookEvent", "Product",
-            "ProductImage", "ProductSession", "SavingsGoal", "SessionBooking", "SiteContentDraft", "SiteContentVersion", "SiteManifest", "Story", "SyncLease", "SyncRun", "TenantContactEmail",
+            "ProductImage", "ProductSession", "SavedView", "SavingsGoal", "SessionBooking", "SiteContentDraft", "SiteContentVersion", "SiteManifest", "Story", "SyncLease", "SyncRun", "TenantContactEmail",
             "TenantDomain", "TenantEmailCount", "TenantInvite", "TenantMembership", "TenantModule", "TenantSetting", "TransactionCategory", "TransactionSplit", "User",
             "UserAuditLog",
         ];

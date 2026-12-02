@@ -4,7 +4,8 @@ namespace Elysian.Application.Features.Assistant.Models
     public record AssistantActionRow(DateOnly Date, string Merchant, decimal Amount, string From, string To);
 
     /// <summary>One value before and after, e.g. Target $300 → $400</summary>
-    public record AssistantActionChange(string Label, string Before, string After);
+    /// <param name="Note">Why, in a few words ("3-month average $612"): shown under the line on a plan page</param>
+    public record AssistantActionChange(string Label, string Before, string After, string? Note = null);
 
     /// <summary>The tick box on a recategorize or treatment card: "Also do this for future Starbucks charges"</summary>
     public record AssistantActionRuleOffer(string Label, bool Ticked);

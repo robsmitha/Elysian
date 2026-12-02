@@ -33,18 +33,23 @@ namespace Elysian.Infrastructure.Assistant
             }
 
             var mine = context.AssistantUsages.Where(u => u.UserId == userId);
+            // A person's own limits where they have them (docs/agent-first-plan.md §11); the settings otherwise
+            var own = await context.AssistantUserSettings.AsNoTracking().FirstOrDefaultAsync(s => s.UserId == userId, cancellationToken);
+            var perMinute = own?.PerMinute ?? Settings.PerMinute;
+            var perDay = own?.PerDay ?? Settings.PerDay;
+            var monthlyTokens = own?.MonthlyTokens ?? Settings.MonthlyTokens;
 
             var minuteAgo = now.AddMinutes(-1);
             var lastMinute = await mine.Where(u => u.StartedAt >= minuteAgo).OrderBy(u => u.StartedAt).Select(u => u.StartedAt).ToListAsync(cancellationToken);
-            if (lastMinute.Count >= Settings.PerMinute)
+            if (lastMinute.Count >= perMinute)
             {
                 throw new TooManyRequestsException("That's a lot of questions at once. Try again in a minute.", lastMinute[0].AddMinutes(1));
             }
 
             var today = await mine.CountAsync(u => u.LocalDate == localDate && Counted.Contains(u.Outcome), cancellationToken);
-            if (today >= Settings.PerDay)
+            if (today >= perDay)
             {
-                throw new TooManyRequestsException($"You've used today's {Settings.PerDay} questions. You can ask again after midnight.", NextUtcDay(now));
+                throw new TooManyRequestsException($"You've used today's {perDay} questions. You can ask again after midnight.", NextUtcDay(now));
             }
 
             var everyone = await context.AssistantUsages.CountAsync(u => u.LocalDate == localDate && Counted.Contains(u.Outcome), cancellationToken);
@@ -55,7 +60,7 @@ namespace Elysian.Infrastructure.Assistant
 
             var monthStart = new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero);
             var tokens = await mine.Where(u => u.StartedAt >= monthStart).SumAsync(u => (long)u.InputTokens + u.OutputTokens, cancellationToken);
-            if (tokens >= Settings.MonthlyTokens)
+            if (tokens >= monthlyTokens)
             {
                 throw new TooManyRequestsException("You've reached this month's assistant limit. It resets on the 1st.", monthStart.AddMonths(1));
             }
@@ -88,7 +93,9 @@ namespace Elysian.Infrastructure.Assistant
         public async Task<AssistantUsageModel> UsageAsync(string userId, DateOnly localDate, CancellationToken cancellationToken)
         {
             var used = await context.AssistantUsages.CountAsync(u => u.UserId == userId && u.LocalDate == localDate && Counted.Contains(u.Outcome), cancellationToken);
-            return new AssistantUsageModel(Settings.Enabled, Settings.PerDay, used, Math.Max(0, Settings.PerDay - used), localDate.AddDays(1));
+            var own = await context.AssistantUserSettings.AsNoTracking().FirstOrDefaultAsync(s => s.UserId == userId, cancellationToken);
+            var perDay = own?.PerDay ?? Settings.PerDay;
+            return new AssistantUsageModel(Settings.Enabled, perDay, used, Math.Max(0, perDay - used), localDate.AddDays(1), own?.KeepHistory ?? false);
         }
 
         private static DateTimeOffset NextUtcDay(DateTimeOffset now) => new DateTimeOffset(now.Year, now.Month, now.Day, 0, 0, 0, TimeSpan.Zero).AddDays(1);

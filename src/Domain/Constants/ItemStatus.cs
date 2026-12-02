@@ -23,6 +23,16 @@ namespace Elysian.Domain.Constants
         Ignore
     }
 
+    /// <summary>
+    /// The one job a credit card has (docs/agent-first-plan.md §3). A pay-in-full card is for everyday charges and is
+    /// cleared every statement; a paying-down card takes no new charges, so every payment reduces what's owed.
+    /// </summary>
+    public enum CardJob
+    {
+        PayInFull,
+        PayingDown
+    }
+
     /// <summary>What started a sync</summary>
     public enum SyncTrigger
     {

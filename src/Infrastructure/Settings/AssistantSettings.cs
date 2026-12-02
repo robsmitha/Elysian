@@ -20,6 +20,26 @@ namespace Elysian.Infrastructure.Settings
         public int TotalSeconds { get; set; } = 35;
         /// <summary>One model call</summary>
         public int CallSeconds { get; set; } = 25;
+        /// <summary>Confirmed changes a day per person (a draft counts as one)</summary>
+        public int ConfirmsPerDay { get; set; } = 20;
+        /// <summary>Months a kept conversation stays before the nightly cleanup removes it</summary>
+        public int HistoryMonths { get; set; } = 12;
+    }
+
+    /// <summary>
+    /// The planner on the plan pages (docs/agent-first-plan.md §4, C11). Its own model and effort, so the drawer's
+    /// settings stay as they are. It shares the drawer's switch (Assistant__Enabled), provider and limits.
+    /// </summary>
+    public class PlannerSettings
+    {
+        public string Model { get; set; } = "claude-opus-5-5";
+        /// <summary>low, medium, high, xhigh or max</summary>
+        public string Effort { get; set; } = "medium";
+        public int MaxRounds { get; set; } = 8;
+        /// <summary>The whole request, every round. Cloudflare gives up on a proxied request at 100 seconds.</summary>
+        public int TotalSeconds { get; set; } = 85;
+        /// <summary>One model call</summary>
+        public int CallSeconds { get; set; } = 60;
     }
 
     public class AnthropicSettings

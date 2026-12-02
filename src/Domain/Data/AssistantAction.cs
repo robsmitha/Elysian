@@ -10,7 +10,20 @@ namespace Elysian.Domain.Data
         SetTreatment,
         Rule,
         Target,
-        Category
+        Category,
+        // The planner's kinds (docs/agent-first-plan.md §3). These only ever belong to a draft.
+        /// <summary>Add a debt, or change its details and payoff settings</summary>
+        Debt,
+        /// <summary>Add, change or remove a dated one-off payment</summary>
+        DebtPayment,
+        /// <summary>The plan's monthly amount, strategy and order</summary>
+        DebtPlan,
+        /// <summary>A card's job: pay in full or paying down</summary>
+        CardJob,
+        /// <summary>Several budget targets for one month</summary>
+        Targets,
+        /// <summary>Something to check after each sync</summary>
+        Watch
     }
 
     public enum AssistantActionStatus
@@ -36,6 +49,12 @@ namespace Elysian.Domain.Data
         public Guid AssistantActionId { get; set; }
         /// <summary>The person's external (sign-in) id</summary>
         public string UserId { get; set; } = "";
+        /// <summary>The draft this change is part of; null for the drawer's single proposals</summary>
+        public Guid? DraftId { get; set; }
+        /// <summary>The order it was proposed in, within its draft</summary>
+        public int Sequence { get; set; }
+        /// <summary>What it changes ("debt:12", "plan"), so proposing the same thing again replaces it in the draft</summary>
+        public string? TargetKey { get; set; }
         public AssistantActionKind Kind { get; set; }
         public AssistantActionStatus Status { get; set; }
         /// <summary>What was asked for (the tool input and the person's date), so a stale proposal can be worked out again</summary>
@@ -74,6 +93,8 @@ namespace Elysian.Domain.Data
                 builder.Property(a => a.Fingerprint).HasMaxLength(64);
                 builder.Property(a => a.Summary).HasMaxLength(200);
                 builder.Property(a => a.ResultText).HasMaxLength(300);
+                builder.Property(a => a.TargetKey).HasMaxLength(200);
+                builder.HasIndex(a => a.DraftId);
                 builder.HasIndex(a => new { a.UserId, a.CreatedAt });
                 builder.HasIndex(a => new { a.UserId, a.ConfirmedAt });
                 builder.ToTable("AssistantAction").IsMultiTenant();

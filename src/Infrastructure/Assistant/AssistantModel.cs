@@ -32,7 +32,9 @@ namespace Elysian.Infrastructure.Assistant
     /// <summary>Every result for one round, in one message</summary>
     public record ToolResults(List<ToolResult> Results) : ModelMessage;
 
-    public record ModelRequest(string System, IReadOnlyList<ToolDefinition> Tools, IReadOnlyList<ModelMessage> Messages, JsonElement AnswerSchema);
+    /// <param name="Model">Null uses the drawer's settings; the planner passes its own model, effort and time for one call</param>
+    public record ModelRequest(string System, IReadOnlyList<ToolDefinition> Tools, IReadOnlyList<ModelMessage> Messages, JsonElement AnswerSchema,
+        string? Model = null, string? Effort = null, int? CallSeconds = null);
 
     /// <summary>Claude, or the offline fake used locally and in tests</summary>
     public interface IAssistantModel

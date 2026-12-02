@@ -8,7 +8,9 @@ namespace Elysian.Application.Features.Assistant.Models
     /// is where the drawer was opened, e.g. "budget" with "2026-11". <paramref name="CanChange"/> is whether they may
     /// confirm changes (budget write); without it, proposal cards are view only.
     /// </summary>
-    public record AskAssistantRequest(string Question, List<AssistantTurn>? History, DateOnly? Today, string? Page, string? PageMonth, bool CanChange = true);
+    public record AskAssistantRequest(string Question, List<AssistantTurn>? History, DateOnly? Today, string? Page, string? PageMonth, bool CanChange = true,
+        /// <summary>A kept conversation this question continues (docs/agent-first-plan.md §12)</summary>
+        Guid? ConversationId = null);
 
     public record AssistantHighlight(string Label, string Value);
 
@@ -31,8 +33,19 @@ namespace Elysian.Application.Features.Assistant.Models
         List<string> FollowUps,
         List<string> Steps,
         AssistantUsageModel Usage,
-        AssistantActionModel? Action = null);
+        AssistantActionModel? Action = null,
+        /// <summary>The kept conversation this exchange was saved to; null when history is off</summary>
+        Guid? ConversationId = null);
 
     /// <summary>Questions left today. ResetsOn is the person's next date.</summary>
-    public record AssistantUsageModel(bool Enabled, int DailyLimit, int UsedToday, int RemainingToday, DateOnly ResetsOn);
+    public record AssistantUsageModel(bool Enabled, int DailyLimit, int UsedToday, int RemainingToday, DateOnly ResetsOn,
+        /// <summary>The person has "Keep my history" switched on</summary>
+        bool KeepsHistory = false);
+
+    public record AssistantConversationSummary(Guid Id, string Surface, string Title, DateTimeOffset StartedAt, DateTimeOffset LastAt, int Exchanges);
+
+    /// <summary>One kept message. Reply is an answer as the page showed it (an AssistantReply or a PlannerReply), for answers only.</summary>
+    public record AssistantMessageModel(string Role, string Text, System.Text.Json.JsonElement? Reply, DateTimeOffset At);
+
+    public record AssistantConversationModel(Guid Id, string Surface, string Title, DateTimeOffset StartedAt, DateTimeOffset LastAt, List<AssistantMessageModel> Messages);
 }

@@ -13,5 +13,16 @@ namespace Elysian.Application.Interfaces
         Task RemoveDebtAsync(string userId, int debtId, CancellationToken cancellationToken = default);
         /// <summary>Saves the monthly amount and order, and freezes a new baseline schedule from today's balances</summary>
         Task SavePlanAsync(string userId, SaveDebtPlanModel model, DateOnly? today = null, CancellationToken cancellationToken = default);
+        /// <summary>Sets a debt's start month, deadline, planned payment and expected charges, and freezes a new baseline when a plan exists</summary>
+        Task<DebtModel> SavePayoffSettingsAsync(string userId, DebtPayoffSettingsModel model, DateOnly? today = null, CancellationToken cancellationToken = default);
+        /// <summary>Adds or changes a dated one-off payment, and freezes a new baseline when a plan exists</summary>
+        Task<DebtPaymentModel> SavePaymentAsync(string userId, DebtPaymentModel model, DateOnly? today = null, CancellationToken cancellationToken = default);
+        Task RemovePaymentAsync(string userId, int debtPlanPaymentId, DateOnly? today = null, CancellationToken cancellationToken = default);
+        /// <summary>Freezes a new baseline from today's balances and settings, when a plan exists</summary>
+        Task RefreshBaselineAsync(string userId, DateOnly? today = null, CancellationToken cancellationToken = default);
+        /// <summary>A what-if on the saved plan. Writes nothing.</summary>
+        Task<SimulateDebtPlanResult> SimulateAsync(string userId, SimulateDebtPlanModel model, DateOnly? today = null, CancellationToken cancellationToken = default);
+        /// <summary>What the plan takes out of a month before budgeting: the monthly amount, planned payments and that month's dated payments</summary>
+        Task<decimal> CommittedForMonthAsync(string userId, DateOnly month, DateOnly today, CancellationToken cancellationToken = default);
     }
 }

@@ -180,7 +180,7 @@ namespace Elysian.Application.Features.Assistant
         [GeneratedRegex(@"(?<![\w.])(?<cur>\$)?(?<num>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?<k>k\b)?(?<pct>\s?%|\s?percent\b)?", RegexOptions.IgnoreCase)]
         private static partial Regex Number();
 
-        [GeneratedRegex(@"^/(transactions|budget|goals|debt|dashboard)(\?[A-Za-z0-9_=&%.\-]*)?$")]
+        [GeneratedRegex(@"^/(transactions|budget|goals|debt|dashboard|cards|plan|plan/debt|plan/budget|views)(\?[A-Za-z0-9_=&%.\-]*)?$")]
         private static partial Regex AppRoute();
 
         [GeneratedRegex(@"\bI(?:['’]ve| have)?\s+(?:now\s+|just\s+|already\s+|gone ahead and\s+)?(?:moved|changed|updated|set|created|made|added|renamed|merged|recategori[sz]ed|hid|hidden|marked|applied|switched|raised|lowered)\b|^\s*(?:done|all set)\b|\b(?:has|have) been (?:moved|changed|updated|set|created|added|renamed|merged|applied|hidden)\b", RegexOptions.IgnoreCase)]

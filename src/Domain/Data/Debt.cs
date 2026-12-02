@@ -34,6 +34,14 @@ namespace Elysian.Domain.Data
         public bool DetailsConfirmed { get; set; }
         /// <summary>Left out of the plan (a linked card that's paid in full every month, say)</summary>
         public bool IsActive { get; set; } = true;
+        /// <summary>Payments beyond the minimum start this month; null means now</summary>
+        public DateOnly? StartMonth { get; set; }
+        /// <summary>The deadline, for example the day a 0% rate ends. The schedule warns when the plan misses it</summary>
+        public DateOnly? PayoffBy { get; set; }
+        /// <summary>A fixed monthly payment from StartMonth, outside the plan's shared amount; null means the debt shares the plan's amount</summary>
+        public decimal? PlannedPayment { get; set; }
+        /// <summary>New spending expected on this card each month until it's first paid off; null means none</summary>
+        public decimal? ExpectedMonthlyCharges { get; set; }
 
         public FinancialAccount? FinancialAccount { get; set; }
 
@@ -50,9 +58,44 @@ namespace Elysian.Domain.Data
                 builder.Property(d => d.Apr).HasColumnType("decimal(6,3)");
                 builder.Property(d => d.PromoApr).HasColumnType("decimal(6,3)");
                 builder.Property(d => d.MinimumPayment).HasColumnType("decimal(18,2)");
+                builder.Property(d => d.PlannedPayment).HasColumnType("decimal(18,2)");
+                builder.Property(d => d.ExpectedMonthlyCharges).HasColumnType("decimal(18,2)");
                 builder.HasOne(d => d.FinancialAccount).WithMany().HasForeignKey(d => d.FinancialAccountId).OnDelete(DeleteBehavior.SetNull);
                 builder.HasIndex(d => new { d.UserId, d.FinancialAccountId });
                 builder.ToTable("Debt").IsMultiTenant();
+            }
+        }
+    }
+
+    /// <summary>
+    /// A one-off payment to a debt on a date ("$1,000 on the 17th"), on top of the plan's monthly amount.
+    /// AmountHigh is set when the person gave a range; the schedule and the budget use Amount, the low end.
+    /// </summary>
+    public class DebtPlanPayment : AuditableEntity
+    {
+        public int DebtPlanPaymentId { get; set; }
+        public string UserId { get; set; }
+        public int DebtId { get; set; }
+        public DateOnly Date { get; set; }
+        public decimal Amount { get; set; }
+        public decimal? AmountHigh { get; set; }
+        public string? Note { get; set; }
+
+        public Debt Debt { get; set; }
+
+        public class Configuration : AuditableEntityConfiguration<DebtPlanPayment>
+        {
+            public override void Configure(EntityTypeBuilder<DebtPlanPayment> builder)
+            {
+                base.Configure(builder);
+                builder.HasKey(p => p.DebtPlanPaymentId);
+                builder.Property(p => p.UserId).IsRequired().HasMaxLength(200);
+                builder.Property(p => p.Amount).HasColumnType("decimal(18,2)");
+                builder.Property(p => p.AmountHigh).HasColumnType("decimal(18,2)");
+                builder.Property(p => p.Note).HasMaxLength(200);
+                builder.HasOne(p => p.Debt).WithMany().HasForeignKey(p => p.DebtId).OnDelete(DeleteBehavior.Cascade);
+                builder.HasIndex(p => new { p.UserId, p.Date });
+                builder.ToTable("DebtPlanPayment").IsMultiTenant();
             }
         }
     }

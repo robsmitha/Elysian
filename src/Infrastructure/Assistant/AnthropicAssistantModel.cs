@@ -29,7 +29,8 @@ namespace Elysian.Infrastructure.Assistant
             {
                 ApiKey = key,
                 MaxRetries = 1,
-                Timeout = TimeSpan.FromSeconds(settings.CallSeconds),
+                // Each call sets its own limit below (the planner's calls run longer than the drawer's)
+                Timeout = TimeSpan.FromSeconds(Math.Max(settings.CallSeconds, 120)),
             };
         }
 
@@ -39,9 +40,11 @@ namespace Elysian.Infrastructure.Assistant
             var parameters = Build(request, settings);
 
             BetaMessage message;
+            using var call = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            call.CancelAfter(TimeSpan.FromSeconds(request.CallSeconds ?? settings.CallSeconds));
             try
             {
-                message = await client.Beta.Messages.Create(parameters, cancellationToken);
+                message = await client.Beta.Messages.Create(parameters, call.Token);
             }
             catch (AnthropicRateLimitException ex)
             {
@@ -51,7 +54,7 @@ namespace Elysian.Infrastructure.Assistant
             {
                 throw new AssistantModelUnavailableException("Claude had a server error.", ex);
             }
-            catch (TaskCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
             {
                 throw new AssistantModelUnavailableException("Claude took too long.", ex);
             }
@@ -79,13 +82,13 @@ namespace Elysian.Infrastructure.Assistant
                 (int)message.Usage.OutputTokens,
                 (int)(message.Usage.CacheReadInputTokens ?? 0),
                 (int)(message.Usage.CacheCreationInputTokens ?? 0));
-            return new ModelResponse(stop, text, calls, usage, message.Model.ToString() ?? settings.Model, message);
+            return new ModelResponse(stop, text, calls, usage, message.Model.ToString() ?? request.Model ?? settings.Model, message);
         }
 
         /// <summary>The request, kept separate so tests can check what's sent without calling the API</summary>
         public static MessageCreateParams Build(ModelRequest request, AssistantSettings settings) => new()
         {
-            Model = settings.Model,
+            Model = request.Model ?? settings.Model,
             MaxTokens = 16000,
             Betas = [FallbackBeta],
             Fallbacks = new Default(),
@@ -97,7 +100,7 @@ namespace Elysian.Infrastructure.Assistant
             Messages = request.Messages.Select(ToParam).ToList(),
             OutputConfig = new BetaOutputConfig
             {
-                Effort = EffortFrom(settings.Effort),
+                Effort = EffortFrom(request.Effort ?? settings.Effort),
                 Format = new BetaJsonOutputFormat { Schema = ToDictionary(request.AnswerSchema) },
             },
         };

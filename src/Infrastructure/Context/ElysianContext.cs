@@ -46,6 +46,13 @@ namespace Elysian.Infrastructure.Context
         public DbSet<SitePayment> SitePayments { get; set; }
         public DbSet<BillingAction> BillingActions { get; set; }
         public DbSet<DebtPlan> DebtPlans { get; set; }
+        public DbSet<DebtPlanPayment> DebtPlanPayments { get; set; }
+        public DbSet<AssistantDraft> AssistantDrafts { get; set; }
+        public DbSet<AssistantUserSetting> AssistantUserSettings { get; set; }
+        public DbSet<AssistantConversation> AssistantConversations { get; set; }
+        public DbSet<AssistantMessage> AssistantMessages { get; set; }
+        public DbSet<AssistantWatch> AssistantWatches { get; set; }
+        public DbSet<SavedView> SavedViews { get; set; }
         public DbSet<SavingsGoal> SavingsGoals { get; set; }
         public DbSet<SessionBooking> SessionBookings { get; set; }
         public DbSet<GoalContribution> GoalContributions { get; set; }
