@@ -35,6 +35,13 @@ namespace Elysian.Infrastructure.Assistant
         public string? Name { get; init; }
         public CategoryGroup? Group { get; init; }
         public int? IntoCategoryId { get; init; }
+        // The planner's kinds (AssistantTools.Planning.cs)
+        public DebtChange? Debt { get; init; }
+        public DebtPaymentChange? Payment { get; init; }
+        public DebtPlanChange? Plan { get; init; }
+        public CardJobChange? Card { get; init; }
+        public List<TargetChange>? Targets { get; init; }
+        public WatchChange? Watch { get; init; }
     }
 
     public record RowBefore(long Id, int? CategoryId, ClassificationSource CategorySource, Treatment Treatment, ClassificationSource TreatmentSource);
@@ -46,14 +53,23 @@ namespace Elysian.Infrastructure.Assistant
         public decimal? TargetAmount { get; init; }
         public bool TargetRollover { get; init; }
         public string? CategoryName { get; init; }
+        /// <summary>The debt as it was; null for one the change adds</summary>
+        public DebtChange? Debt { get; init; }
+        public DebtPaymentChange? Payment { get; init; }
+        /// <summary>The plan as it was; null when there wasn't one</summary>
+        public DebtPlanChange? Plan { get; init; }
+        public CardJob? CardJob { get; init; }
+        public List<TargetBefore>? Targets { get; init; }
     }
 
     /// <summary>What applying created (AssistantAction.AppliedJson)</summary>
-    public record ActionApplied(int? RuleId, int? CategoryId);
+    public record ActionApplied(int? RuleId, int? CategoryId, int? DebtId = null, int? PaymentId = null, int? WatchId = null);
 
     /// <summary>A worked-out proposal, before it's saved</summary>
     public record Proposal(AssistantActionKind Kind, ActionChange Change, ActionBefore Before, string Fingerprint, string Summary,
-        int Affected, bool CanUndo, AssistantActionModel Card, object ForModel);
+        int Affected, bool CanUndo, AssistantActionModel Card, object ForModel,
+        /// <summary>What it changes ("debt:12", "plan"): proposing the same thing again in a draft replaces the earlier one</summary>
+        string? Key = null);
 
     public static class ActionJson
     {
@@ -147,6 +163,12 @@ namespace Elysian.Infrastructure.Assistant
             "propose_rule" => AssistantActionKind.Rule,
             "propose_target" => AssistantActionKind.Target,
             "propose_category" => AssistantActionKind.Category,
+            "propose_debt" => AssistantActionKind.Debt,
+            "propose_debt_payment" => AssistantActionKind.DebtPayment,
+            "propose_debt_plan" => AssistantActionKind.DebtPlan,
+            "propose_card_job" => AssistantActionKind.CardJob,
+            "propose_targets" => AssistantActionKind.Targets,
+            "propose_watch" => AssistantActionKind.Watch,
             _ => throw new ToolInputException($"There's no tool called {tool}.")
         };
 
@@ -154,32 +176,49 @@ namespace Elysian.Infrastructure.Assistant
         private record ActionRequest(string Tool, DateOnly Today, JsonElement Input);
 
         /// <summary>Works out a propose_* call and saves it as a proposal. Returns the model's result and the card.</summary>
-        private async Task<(object, string, AssistantActionModel)> ProposeAsync(string userId, DateOnly today, ModelToolCall call, CancellationToken ct)
+        private async Task<(object, string, AssistantActionModel)> ProposeAsync(string userId, DateOnly today, ModelToolCall call, PlannerScope? scope, CancellationToken ct)
         {
-            var proposal = await BuildAsync(userId, today, call.Name, new ToolInput(call.Input), ct);
+            var proposal = await BuildAsync(userId, today, call.Name, new ToolInput(call.Input), ct, scope?.Context());
             var now = clock.GetUtcNow();
-            var action = new AssistantAction
+            // In a draft, proposing the same thing again (the same debt, the plan) replaces what was proposed before
+            var action = scope != null && proposal.Key != null ? scope.Actions.FirstOrDefault(a => a.TargetKey == proposal.Key) : null;
+            if (action == null)
             {
-                AssistantActionId = Guid.NewGuid(),
-                UserId = userId,
-                Kind = proposal.Kind,
-                Status = AssistantActionStatus.Proposed,
-                RequestJson = ActionJson.Write(new ActionRequest(call.Name, today, call.Input)),
-                CreatedAt = now,
-            };
+                if (scope?.Actions.Count >= MaxDraftActions) throw new ToolInputException($"A draft can hold at most {MaxDraftActions} changes.");
+                action = new AssistantAction
+                {
+                    AssistantActionId = Guid.NewGuid(),
+                    UserId = userId,
+                    Kind = proposal.Kind,
+                    Status = AssistantActionStatus.Proposed,
+                    CreatedAt = now,
+                    DraftId = scope?.DraftId,
+                    Sequence = scope == null ? 0 : scope.Actions.Select(a => a.Sequence).DefaultIfEmpty(0).Max() + 1,
+                    TargetKey = proposal.Key,
+                };
+                context.AssistantActions.Add(action);
+                scope?.Actions.Add(action);
+            }
+            action.RequestJson = ActionJson.Write(new ActionRequest(call.Name, today, call.Input));
             Fill(action, proposal, now);
-            context.AssistantActions.Add(action);
             await context.SaveChangesAsync(ct);
+            if (scope != null) scope.Touched = true;
 
             var card = ActionJson.Read<AssistantActionModel>(action.CardJson);
             var forModel = JsonSerializer.SerializeToElement(proposal.ForModel, Json);
             var result = new Dictionary<string, object> { ["action_id"] = action.AssistantActionId.ToString() };
             foreach (var p in forModel.EnumerateObject()) result[p.Name] = p.Value;
-            result["note"] = NothingChanged;
-            return (result, $"Worked out a change to confirm: {proposal.Summary}", card);
+            if (scope == null)
+            {
+                result["note"] = NothingChanged;
+                return (result, $"Worked out a change to confirm: {proposal.Summary}", card);
+            }
+            if (await DraftPreviewAsync(userId, scope, today, ct) is { } preview) result["draft_so_far"] = preview;
+            result["note"] = "Nothing has changed. This is in the draft, which the person reviews and applies as a whole.";
+            return (result, $"Added to the draft: {proposal.Summary}", card);
         }
 
-        /// <summary>Puts a (fresh) proposal on the saved action, with a new 15 minutes to confirm</summary>
+        /// <summary>Puts a (fresh) proposal on the saved action, with a new 15 minutes to confirm (24 hours in a draft)</summary>
         public static void Fill(AssistantAction action, Proposal proposal, DateTimeOffset now)
         {
             action.ChangeJson = ActionJson.Write(proposal.Change);
@@ -188,24 +227,81 @@ namespace Elysian.Infrastructure.Assistant
             action.Summary = proposal.Summary.Length > 200 ? proposal.Summary[..200] : proposal.Summary;
             action.AffectedCount = proposal.Affected;
             action.CanUndo = proposal.CanUndo;
-            action.ExpiresAt = now + ProposalLifetime;
+            action.ExpiresAt = now + (action.DraftId != null ? DraftLifetime : ProposalLifetime);
             action.CardJson = ActionJson.Write(proposal.Card with { Id = action.AssistantActionId, ExpiresAt = action.ExpiresAt });
         }
 
         /// <summary>The proposal a saved action was built from, worked out again from today's data</summary>
-        public async Task<Proposal> RebuildAsync(string userId, AssistantAction action, CancellationToken ct)
+        public async Task<Proposal> RebuildAsync(string userId, AssistantAction action, CancellationToken ct, DraftContext? draft = null)
         {
             var request = ActionJson.Read<ActionRequest>(action.RequestJson);
-            return await BuildAsync(userId, request.Today, request.Tool, new ToolInput(request.Input), ct);
+            return await BuildAsync(userId, request.Today, request.Tool, new ToolInput(request.Input), ct, draft);
         }
 
-        private Task<Proposal> BuildAsync(string userId, DateOnly today, string tool, ToolInput input, CancellationToken ct) =>
+        /// <summary>
+        /// The proposal with some of its inputs changed by the person on a plan page (a slider, an edited amount): the same
+        /// tool, the saved input with <paramref name="patch"/> laid over it, checked and worked out again.
+        /// </summary>
+        public async Task<Proposal> ReviseAsync(string userId, AssistantAction action, JsonElement patch, CancellationToken ct, DraftContext? draft = null)
+        {
+            var request = ActionJson.Read<ActionRequest>(action.RequestJson);
+            if (!Revisable.TryGetValue(request.Tool, out var allowed)) throw new ToolInputException("This change can't be edited here. Ask for it again instead.");
+            var merged = new Dictionary<string, JsonElement>();
+            if (request.Input.ValueKind == JsonValueKind.Object) foreach (var p in request.Input.EnumerateObject()) merged[p.Name] = p.Value.Clone();
+            if (patch.ValueKind != JsonValueKind.Object) throw new ToolInputException("Nothing to change.");
+            foreach (var p in patch.EnumerateObject())
+            {
+                if (!allowed.Contains(p.Name)) throw new ToolInputException($"{p.Name} can't be edited here.");
+                if (p.Name == "targets") merged[p.Name] = MergeTargets(merged.GetValueOrDefault("targets"), p.Value);
+                else merged[p.Name] = p.Value.Clone();
+            }
+            var input = JsonSerializer.SerializeToElement(merged);
+            var proposal = await BuildAsync(userId, request.Today, request.Tool, new ToolInput(input), ct, draft);
+            action.RequestJson = ActionJson.Write(new ActionRequest(request.Tool, request.Today, input));
+            return proposal;
+        }
+
+        /// <summary>What a person may change on a proposal without asking again, by tool</summary>
+        private static readonly Dictionary<string, HashSet<string>> Revisable = new()
+        {
+            ["propose_debt"] = ["planned_payment", "start_month", "payoff_by", "expected_monthly_charges", "apr", "minimum_payment", "balance"],
+            ["propose_debt_payment"] = ["amount", "amount_high", "date"],
+            ["propose_debt_plan"] = ["monthly_amount", "strategy"],
+            ["propose_targets"] = ["targets"],
+            ["propose_target"] = ["amount"],
+        };
+
+        /// <summary>Edited targets replace the proposal's by category; the rest (and their reasons) stay</summary>
+        private static JsonElement MergeTargets(JsonElement existing, JsonElement edits)
+        {
+            var list = existing.ValueKind == JsonValueKind.Array ? existing.EnumerateArray().Select(e => e.Clone()).ToList() : [];
+            if (edits.ValueKind != JsonValueKind.Array) throw new ToolInputException("targets must be a list.");
+            foreach (var edit in edits.EnumerateArray())
+            {
+                if (!edit.TryGetProperty("category_id", out var id) || !edit.TryGetProperty("amount", out var amount)) throw new ToolInputException("Each target needs category_id and amount.");
+                var at = list.FindIndex(e => e.TryGetProperty("category_id", out var other) && other.ToString() == id.ToString());
+                var item = new Dictionary<string, JsonElement> { ["category_id"] = id.Clone(), ["amount"] = amount.Clone() };
+                if (at >= 0 && list[at].TryGetProperty("reason", out var reason)) item["reason"] = JsonSerializer.SerializeToElement("you changed this");
+                else if (at < 0) item["reason"] = JsonSerializer.SerializeToElement("you added this");
+                var element = JsonSerializer.SerializeToElement(item);
+                if (at >= 0) list[at] = element; else list.Add(element);
+            }
+            return JsonSerializer.SerializeToElement(list);
+        }
+
+        private Task<Proposal> BuildAsync(string userId, DateOnly today, string tool, ToolInput input, CancellationToken ct, DraftContext? draft = null) =>
             KindOf(tool) switch
             {
                 AssistantActionKind.Recategorize => RecategorizeAsync(userId, today, input, ct),
                 AssistantActionKind.SetTreatment => TreatmentAsync(userId, today, input, ct),
                 AssistantActionKind.Rule => RuleAsync(userId, input, ct),
                 AssistantActionKind.Target => TargetAsync(userId, today, input, ct),
+                AssistantActionKind.Debt => DebtProposalAsync(userId, today, input, ct),
+                AssistantActionKind.DebtPayment => DebtPaymentProposalAsync(userId, today, input, draft ?? DraftContext.None, ct),
+                AssistantActionKind.DebtPlan => DebtPlanProposalAsync(userId, today, input, draft ?? DraftContext.None, ct),
+                AssistantActionKind.CardJob => CardJobProposalAsync(userId, input, ct),
+                AssistantActionKind.Targets => TargetsProposalAsync(userId, today, input, ct),
+                AssistantActionKind.Watch => WatchProposalAsync(userId, input, ct),
                 _ => CategoryAsync(userId, input, ct),
             };
 

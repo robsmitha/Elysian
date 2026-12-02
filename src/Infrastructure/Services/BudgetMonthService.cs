@@ -64,9 +64,8 @@ namespace Elysian.Infrastructure.Services
             var upcomingTo = last > now.AddDays(21) ? last : now.AddDays(21);
             var upcoming = RecurringDetector.Upcoming(recurring, now > first ? now : first, upcomingTo);
 
-            // The debt plan's monthly amount is committed from the month it started
-            var debtPlan = await context.DebtPlans.Where(p => p.UserId == userId && p.StartDate <= first)
-                .Select(p => (decimal?)p.MonthlyAmount).FirstOrDefaultAsync(cancellationToken) ?? 0;
+            // The debt plan's monthly amount from the month it started, plus planned and dated payments for this month
+            var debtPlan = await new DebtService(context, clock).CommittedForMonthAsync(userId, first, now, cancellationToken);
 
             return BudgetCalculator.Calculate(new BudgetCalculator.Input(
                 Year: year,

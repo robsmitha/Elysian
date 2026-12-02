@@ -16,7 +16,7 @@ namespace Elysian.Infrastructure.Assistant
     /// One question, start to finish (docs/assistant-plan.md §2): the limit, the context, the tool loop, the answer checks
     /// with one retry, and the usage record. Logs say what ran and how it went, never the question or the answer.
     /// </summary>
-    public class AssistantService(
+    public partial class AssistantService(
         ElysianContext context,
         IOptionsMonitor<AssistantSettings> options,
         AssistantLimiter limiter,
@@ -24,7 +24,10 @@ namespace Elysian.Infrastructure.Assistant
         IAssistantModel model,
         ITransactionClassifier classifier,
         TimeProvider clock,
-        ILogger<AssistantService> logger) : IAssistantService
+        ILogger<AssistantService> logger,
+        IOptionsMonitor<PlannerSettings>? planner = null,
+        AssistantActions? drafts = null,
+        AssistantHistory? history = null) : IAssistantService
     {
         public const string Fallback = "I couldn’t answer that reliably. Try a narrower question, like one month, one category or one merchant.";
         public const string TooSlow = "That took too long to work out. Try a narrower question, like one month or one category.";
@@ -85,8 +88,10 @@ namespace Elysian.Infrastructure.Assistant
                     run.Usage.InputTokens, run.Usage.OutputTokens, run.Usage.CacheReadTokens, run.Usage.CacheWriteTokens);
             }
 
+            var conversationId = history == null ? null
+                : await history.SaveAsync(userId, "drawer", request.ConversationId, request.Question, reply!.Answer, reply, CancellationToken.None);
             var usage = await limiter.UsageAsync(userId, today, CancellationToken.None);
-            return reply! with { Usage = usage };
+            return reply! with { Usage = usage, ConversationId = conversationId };
         }
 
         /// <summary>What one question accumulates across rounds</summary>

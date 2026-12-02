@@ -23,6 +23,9 @@ namespace Elysian.Infrastructure.Assistant
             if (q.Contains("#slow")) await Task.Delay(TimeSpan.FromMinutes(5), cancellationToken);
             if (q.Contains("#refuse")) return new ModelResponse(ModelStop.Refusal, "", [], new ModelUsage(500, 0, 0, 0), Name, null);
 
+            // On a plan page: the scripted plans, when the request is one of them
+            if (IsPlanner(request) && Plan(request, q, question) is { } planned) return planned;
+
             var results = request.Messages.OfType<ToolResults>().LastOrDefault();
             if (results == null)
             {

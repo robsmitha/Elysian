@@ -39,20 +39,22 @@ namespace Elysian.Infrastructure.Services
             var minimums = inputs.Sum(d => d.Minimum);
             var monthly = plan?.MonthlyAmount ?? minimums;
             var strategy = plan?.Strategy ?? DebtStrategy.Avalanche;
+            var payments = await PaymentsAsync(userId, now, inputs, cancellationToken);
+            var dated = Dated(payments, useHighEnd: false);
 
-            var avalanche = DebtPayoffCalculator.Simulate(inputs, monthly, DebtStrategy.Avalanche, month);
-            var snowball = DebtPayoffCalculator.Simulate(inputs, monthly, DebtStrategy.Snowball, month);
+            var avalanche = DebtPayoffCalculator.Simulate(inputs, monthly, DebtStrategy.Avalanche, month, null, dated);
+            var snowball = DebtPayoffCalculator.Simulate(inputs, monthly, DebtStrategy.Snowball, month, null, dated);
             var selected = strategy switch
             {
                 DebtStrategy.Snowball => snowball,
-                DebtStrategy.Custom => DebtPayoffCalculator.Simulate(inputs, monthly, DebtStrategy.Custom, month, customOrder),
+                DebtStrategy.Custom => DebtPayoffCalculator.Simulate(inputs, monthly, DebtStrategy.Custom, month, customOrder, dated),
                 _ => avalanche
             };
             var strategies = new List<PayoffSummaryModel> { avalanche.Summary, snowball.Summary };
             if (strategy == DebtStrategy.Custom) strategies.Add(selected.Summary);
 
             PayoffSummaryModel? whatIf = extra > 0
-                ? DebtPayoffCalculator.Simulate(inputs, monthly + extra, strategy, month, customOrder).Summary
+                ? DebtPayoffCalculator.Simulate(inputs, monthly + extra, strategy, month, customOrder, dated).Summary
                 : null;
 
             var models = debts.Select(d => ToModel(d, selected.PaidOff.GetValueOrDefault(d.Debt.DebtId))).ToList();
@@ -67,8 +69,13 @@ namespace Elysian.Infrastructure.Services
                 Strategies: strategies,
                 Selected: trimmed,
                 WhatIf: whatIf,
-                History: plan == null ? [] : await HistoryAsync(plan, debts, month, cancellationToken));
+                History: plan == null ? [] : await HistoryAsync(plan, debts, month, cancellationToken),
+                Payments: payments,
+                HasPlannerSettings: payments.Count > 0 || inputs.Any(UsesPlanner));
         }
+
+        /// <summary>True when a debt uses a setting only the payoff planner edits</summary>
+        private static bool UsesPlanner(DebtInput d) => d.StartMonth != null || d.PayoffBy != null || d.PlannedPayment != null || d.ExpectedCharges > 0;
 
         public async Task<DebtModel> SaveDebtAsync(string userId, DebtModel model, CancellationToken cancellationToken = default)
         {
@@ -127,25 +134,245 @@ namespace Elysian.Infrastructure.Services
 
         public async Task SavePlanAsync(string userId, SaveDebtPlanModel model, DateOnly? today = null, CancellationToken cancellationToken = default)
         {
-            if (model.MonthlyAmount <= 0 || model.MonthlyAmount > 1_000_000) throw Invalid("MonthlyAmount", "Enter how much goes to debts each month.");
-            var month = FirstOf(Today(today));
+            var now = Today(today);
+            var month = FirstOf(now);
             await AddLinkedDebtsAsync(userId, cancellationToken);
             var debts = await LoadAsync(userId, cancellationToken);
             var inputs = Inputs(debts);
+            var payments = await PaymentsAsync(userId, now, inputs, cancellationToken);
+            // Nothing shared is fine once debts have payments of their own (a planned payment, or dated ones)
+            var ownPayments = payments.Count > 0 || inputs.Any(d => d.PlannedPayment > 0);
+            if (model.MonthlyAmount < 0 || (model.MonthlyAmount == 0 && !ownPayments) || model.MonthlyAmount > 1_000_000)
+            {
+                throw Invalid("MonthlyAmount", "Enter how much goes to debts each month.");
+            }
             var order = model.Strategy == DebtStrategy.Custom ? model.CustomOrder ?? [] : [];
             if (order.Except(debts.Select(d => d.Debt.DebtId)).Any()) throw Invalid("CustomOrder", "That order includes a debt that wasn't found.");
-
-            var run = DebtPayoffCalculator.Simulate(inputs, model.MonthlyAmount, model.Strategy, month, order);
-            var baseline = run.Schedule.Select(r => new BaselineMonth(r.Month, r.Start, r.Debts.ToDictionary(l => l.DebtId, l => l.Start))).ToList();
 
             var plan = await context.DebtPlans.FirstOrDefaultAsync(p => p.UserId == userId, cancellationToken)
                 ?? context.DebtPlans.Add(new DebtPlan { UserId = userId }).Entity;
             plan.MonthlyAmount = Math.Round(model.MonthlyAmount, 2);
             plan.Strategy = model.Strategy;
             plan.CustomOrderJson = model.Strategy == DebtStrategy.Custom ? JsonSerializer.Serialize(order) : null;
-            plan.StartDate = month;
-            plan.BaselineJson = JsonSerializer.Serialize(baseline);
+            Freeze(plan, inputs, payments, month);
             await context.SaveChangesAsync(cancellationToken);
+        }
+
+        /// <summary>The schedule from this month's balances becomes the baseline that progress is measured against</summary>
+        private static void Freeze(DebtPlan plan, List<DebtInput> inputs, List<DebtPaymentModel> payments, DateOnly month)
+        {
+            var order = plan.CustomOrderJson is string json ? JsonSerializer.Deserialize<List<int>>(json) ?? [] : [];
+            var run = DebtPayoffCalculator.Simulate(inputs, plan.MonthlyAmount, plan.Strategy, month, order, Dated(payments, useHighEnd: false));
+            plan.StartDate = month;
+            plan.BaselineJson = JsonSerializer.Serialize(run.Schedule.Select(r => new BaselineMonth(r.Month, r.Start, r.Debts.ToDictionary(l => l.DebtId, l => l.Start))).ToList());
+        }
+
+        /// <summary>After a planner setting changes: a saved plan gets a fresh baseline, as saving the plan does</summary>
+        private async Task RefreezeAsync(string userId, DateOnly now, CancellationToken cancellationToken)
+        {
+            var plan = await context.DebtPlans.FirstOrDefaultAsync(p => p.UserId == userId, cancellationToken);
+            if (plan == null) return;
+            var inputs = Inputs(await LoadAsync(userId, cancellationToken));
+            Freeze(plan, inputs, await PaymentsAsync(userId, now, inputs, cancellationToken), FirstOf(now));
+            await context.SaveChangesAsync(cancellationToken);
+        }
+
+        public Task RefreshBaselineAsync(string userId, DateOnly? today = null, CancellationToken cancellationToken = default) =>
+            RefreezeAsync(userId, Today(today), cancellationToken);
+
+        // ---- planner settings (docs/agent-first-plan.md §3) ----
+
+        public async Task<DebtModel> SavePayoffSettingsAsync(string userId, DebtPayoffSettingsModel model, DateOnly? today = null, CancellationToken cancellationToken = default)
+        {
+            if (model.PlannedPayment is < 0 or > 1_000_000) throw Invalid("PlannedPayment", "Enter a monthly payment of $0 or more.");
+            if (model.ExpectedMonthlyCharges is < 0 or > 1_000_000) throw Invalid("ExpectedMonthlyCharges", "Enter the new charges expected each month, $0 or more.");
+            var now = Today(today);
+            if (model.PayoffBy is DateOnly by && by < now) throw Invalid("PayoffBy", "The pay-off-by date is in the past.");
+            if (model.PayoffBy is DateOnly deadline && model.StartMonth is DateOnly start && FirstOf(start) > FirstOf(deadline))
+            {
+                throw Invalid("StartMonth", "Payments would start after the pay-off-by date.");
+            }
+            var debt = await context.Debts.FirstOrDefaultAsync(d => d.DebtId == model.DebtId && d.UserId == userId, cancellationToken)
+                ?? throw Invalid("DebtId", "That debt wasn't found.");
+
+            debt.StartMonth = model.StartMonth is DateOnly s ? FirstOf(s) : null;
+            debt.PayoffBy = model.PayoffBy;
+            debt.PlannedPayment = model.PlannedPayment is > 0 ? Math.Round(model.PlannedPayment.Value, 2) : null;
+            debt.ExpectedMonthlyCharges = model.ExpectedMonthlyCharges is > 0 ? Math.Round(model.ExpectedMonthlyCharges.Value, 2) : null;
+            await context.SaveChangesAsync(cancellationToken);
+            await RefreezeAsync(userId, now, cancellationToken);
+
+            var loaded = (await LoadAsync(userId, cancellationToken)).First(d => d.Debt.DebtId == debt.DebtId);
+            return ToModel(loaded, null);
+        }
+
+        public async Task<DebtPaymentModel> SavePaymentAsync(string userId, DebtPaymentModel model, DateOnly? today = null, CancellationToken cancellationToken = default)
+        {
+            var now = Today(today);
+            if (model.Amount <= 0 || model.Amount > 10_000_000) throw Invalid("Amount", "Enter the payment amount.");
+            if (model.AmountHigh is decimal high && (high < model.Amount || high > 10_000_000)) throw Invalid("AmountHigh", "The high end of the range must be at least the low end.");
+            if (model.Date < now.AddDays(-1) || model.Date > now.AddYears(10)) throw Invalid("Date", "Pick a date from today on.");
+            if (model.Note?.Length > 200) throw Invalid("Note", "Keep the note to 200 characters.");
+            if (!await context.Debts.AnyAsync(d => d.DebtId == model.DebtId && d.UserId == userId, cancellationToken)) throw Invalid("DebtId", "That debt wasn't found.");
+
+            DebtPlanPayment payment;
+            if (model.DebtPlanPaymentId > 0)
+            {
+                payment = await context.DebtPlanPayments.FirstOrDefaultAsync(p => p.DebtPlanPaymentId == model.DebtPlanPaymentId && p.UserId == userId, cancellationToken)
+                    ?? throw Invalid("DebtPlanPaymentId", "That payment wasn't found.");
+            }
+            else
+            {
+                if (await context.DebtPlanPayments.CountAsync(p => p.UserId == userId && p.Date >= now, cancellationToken) >= MaxDatedPayments)
+                {
+                    throw Invalid("Date", $"A plan can have up to {MaxDatedPayments} dated payments.");
+                }
+                payment = context.DebtPlanPayments.Add(new DebtPlanPayment { UserId = userId }).Entity;
+            }
+            payment.DebtId = model.DebtId;
+            payment.Date = model.Date;
+            payment.Amount = Math.Round(model.Amount, 2);
+            payment.AmountHigh = model.AmountHigh is decimal h && h > model.Amount ? Math.Round(h, 2) : null;
+            payment.Note = string.IsNullOrWhiteSpace(model.Note) ? null : model.Note.Trim();
+            await context.SaveChangesAsync(cancellationToken);
+            await RefreezeAsync(userId, now, cancellationToken);
+            return ToModel(payment);
+        }
+
+        public async Task RemovePaymentAsync(string userId, int debtPlanPaymentId, DateOnly? today = null, CancellationToken cancellationToken = default)
+        {
+            var payment = await context.DebtPlanPayments.FirstOrDefaultAsync(p => p.DebtPlanPaymentId == debtPlanPaymentId && p.UserId == userId, cancellationToken)
+                ?? throw Invalid("DebtPlanPaymentId", "That payment wasn't found.");
+            context.DebtPlanPayments.Remove(payment);
+            await context.SaveChangesAsync(cancellationToken);
+            await RefreezeAsync(userId, Today(today), cancellationToken);
+        }
+
+        public const int MaxDatedPayments = 60;
+        private const int MaxSimulatedDebts = 30;
+
+        public async Task<SimulateDebtPlanResult> SimulateAsync(string userId, SimulateDebtPlanModel model, DateOnly? today = null, CancellationToken cancellationToken = default)
+        {
+            var now = Today(today);
+            var month = FirstOf(now);
+            if (model.Debts.Count > MaxSimulatedDebts) throw Invalid("Debts", $"A what-if can have up to {MaxSimulatedDebts} debts.");
+            if (model.Payments?.Count > MaxDatedPayments) throw Invalid("Payments", $"A what-if can have up to {MaxDatedPayments} dated payments.");
+            if (model.MonthlyAmount is < 0 or > 1_000_000) throw Invalid("MonthlyAmount", "Enter a monthly amount of $0 or more.");
+
+            var saved = Inputs(await LoadAsync(userId, cancellationToken));
+            var plan = await context.DebtPlans.AsNoTracking().FirstOrDefaultAsync(p => p.UserId == userId, cancellationToken);
+            var inputs = new List<DebtInput>();
+            var overrides = model.Debts.Where(d => d.DebtId > 0).GroupBy(d => d.DebtId).ToDictionary(g => g.Key, g => g.Last());
+            if (overrides.Keys.Except(saved.Select(d => d.Id)).Any()) throw Invalid("Debts", "That what-if includes a debt that wasn't found or has no balance.");
+            foreach (var d in saved)
+            {
+                if (!overrides.TryGetValue(d.Id, out var o)) { inputs.Add(d); continue; }
+                if (!o.Exclude) inputs.Add(Apply(d, o));
+            }
+            // Debts that don't exist yet get ids below zero, in the order given
+            var nextNew = -1;
+            var newIds = new Dictionary<int, int>();
+            foreach (var o in model.Debts.Where(d => d.DebtId <= 0 && !d.Exclude))
+            {
+                if (string.IsNullOrWhiteSpace(o.Name) || o.Balance is not > 0) throw Invalid("Debts", "A new debt in a what-if needs a name and a balance.");
+                var id = nextNew--;
+                if (o.DebtId < 0) newIds[o.DebtId] = id;
+                inputs.Add(Apply(new DebtInput(id, o.Name.Trim(), 0, 0, 0), o));
+            }
+            foreach (var d in inputs)
+            {
+                if (d.Balance is < 0 or > 10_000_000 || d.Apr is < 0 or > 100 || d.PromoApr is < 0 or > 100 || d.Minimum is < 0 or > 1_000_000
+                    || d.PlannedPayment is < 0 or > 1_000_000 || d.ExpectedCharges is < 0 or > 1_000_000)
+                {
+                    throw Invalid("Debts", $"{d.Name} has an amount or rate that's out of range.");
+                }
+            }
+
+            var payments = model.Payments == null
+                ? await PaymentsAsync(userId, now, inputs, cancellationToken)
+                : model.Payments.Select(p => new DebtPaymentModel
+                {
+                    DebtPlanPaymentId = p.DebtPlanPaymentId,
+                    DebtId = p.DebtId < 0 && newIds.TryGetValue(p.DebtId, out var mapped) ? mapped : p.DebtId,
+                    Date = p.Date,
+                    Amount = p.Amount,
+                    AmountHigh = p.AmountHigh,
+                    Note = p.Note,
+                }).Where(p => p.Date >= now).OrderBy(p => p.Date).ToList();
+            if (payments.Any(p => p.Amount <= 0 || p.Amount > 10_000_000 || inputs.All(d => d.Id != p.DebtId)))
+            {
+                throw Invalid("Payments", "A dated payment needs an amount and a debt that's in the what-if.");
+            }
+            var dated = Dated(payments, model.UseHighEnd);
+
+            var monthly = model.MonthlyAmount ?? plan?.MonthlyAmount ?? inputs.Where(d => d.PlannedPayment == null).Sum(d => d.Minimum);
+            var strategy = model.Strategy ?? plan?.Strategy ?? DebtStrategy.Avalanche;
+            var order = model.CustomOrder ?? (plan?.CustomOrderJson is string json ? JsonSerializer.Deserialize<List<int>>(json) ?? [] : []);
+
+            var solved = new List<SolvedPaymentModel>();
+            var unsolved = new List<int>();
+            foreach (var request in model.Solve.Take(MaxSimulatedDebts))
+            {
+                var id = request.DebtId < 0 && newIds.TryGetValue(request.DebtId, out var mapped) ? mapped : request.DebtId;
+                var answer = DebtPayoffCalculator.Solve(inputs, id, monthly, strategy, month, order, dated, Math.Clamp(request.BufferMonths, 0, 12));
+                if (answer == null) { unsolved.Add(request.DebtId); continue; }
+                solved.Add(answer);
+                inputs = inputs.Select(d => d.Id == id ? d with { PlannedPayment = answer.Payment } : d).ToList();
+            }
+
+            var run = DebtPayoffCalculator.Simulate(inputs, monthly, strategy, month, order, dated);
+            return new SimulateDebtPlanResult(monthly, strategy,
+                inputs.Select(d => new SimulatedDebtModel(d.Id, d.Name, d.Balance, d.Apr, d.Minimum, d.PromoApr, d.PromoEndsOn, d.StartMonth, d.PayoffBy,
+                    d.PlannedPayment, d.ExpectedCharges > 0 ? d.ExpectedCharges : null, run.PaidOff.GetValueOrDefault(d.Id))).ToList(),
+                payments,
+                run with { Schedule = run.Schedule.Take(ScheduleRowsReturned).ToList() },
+                solved, unsolved);
+
+            static DebtInput Apply(DebtInput d, SimulateDebtModel o) => d with
+            {
+                Name = string.IsNullOrWhiteSpace(o.Name) ? d.Name : o.Name.Trim(),
+                Balance = o.Balance ?? d.Balance,
+                Apr = o.Apr ?? d.Apr,
+                Minimum = o.MinimumPayment ?? d.Minimum,
+                PromoApr = o.PromoApr ?? d.PromoApr,
+                PromoEndsOn = o.PromoEndsOn ?? d.PromoEndsOn,
+                DeferredInterest = o.IsDeferredInterest ?? d.DeferredInterest,
+                StartMonth = o.StartMonth ?? d.StartMonth,
+                PayoffBy = o.PayoffBy ?? d.PayoffBy,
+                // Zero clears a saved planned payment in the what-if
+                PlannedPayment = o.PlannedPayment is decimal planned ? (planned > 0 ? planned : null) : d.PlannedPayment,
+                ExpectedCharges = o.ExpectedMonthlyCharges ?? d.ExpectedCharges,
+            };
+        }
+
+        public async Task<decimal> CommittedForMonthAsync(string userId, DateOnly month, DateOnly today, CancellationToken cancellationToken = default)
+        {
+            month = FirstOf(month);
+            var plan = await context.DebtPlans.AsNoTracking().FirstOrDefaultAsync(p => p.UserId == userId, cancellationToken);
+            // The plan's monthly amount is committed from the month it started
+            var committed = plan != null && plan.StartDate <= month ? plan.MonthlyAmount : 0;
+
+            // A dated payment counts in its own month, at the low end of a range (C6)
+            var next = month.AddMonths(1);
+            committed += await context.DebtPlanPayments
+                .Where(p => p.UserId == userId && p.Date >= month && p.Date < next && p.Debt.IsActive)
+                .SumAsync(p => (decimal?)p.Amount, cancellationToken) ?? 0;
+
+            if (!await context.Debts.AnyAsync(d => d.UserId == userId && d.IsActive && d.PlannedPayment != null, cancellationToken)) return committed;
+
+            var planned = Inputs(await LoadAsync(userId, cancellationToken)).Where(d => d.PlannedPayment != null).ToList();
+            var thisMonth = FirstOf(today);
+            if (month < thisMonth)
+            {
+                // A finished month: the planned amount, once the plan and the debt's payments had both started
+                return committed + planned
+                    .Where(d => (plan != null && plan.StartDate <= month && d.StartMonth == null) || (d.StartMonth is DateOnly s && FirstOf(s) <= month))
+                    .Sum(d => d.PlannedPayment!.Value);
+            }
+            // This month or later: what the schedule pays, which stops when the debt is gone
+            var run = DebtPayoffCalculator.Simulate(planned, 0, DebtStrategy.Avalanche, thisMonth);
+            var row = run.Schedule.FirstOrDefault(r => r.Month == month);
+            return committed + (row?.Debts.Sum(l => l.Payment) ?? 0);
         }
 
         // ---- loading ----
@@ -213,8 +440,33 @@ namespace Elysian.Infrastructure.Services
 
         private static List<DebtInput> Inputs(List<Loaded> debts) => debts
             .Where(d => d.Debt.IsActive && d.Balance > 0)
-            .Select(d => new DebtInput(d.Debt.DebtId, d.Debt.Name, d.Balance, d.Debt.Apr, d.Debt.MinimumPayment, d.Debt.PromoApr, d.Debt.PromoEndsOn, d.Debt.IsDeferredInterest))
+            .Select(d => new DebtInput(d.Debt.DebtId, d.Debt.Name, d.Balance, d.Debt.Apr, d.Debt.MinimumPayment, d.Debt.PromoApr, d.Debt.PromoEndsOn, d.Debt.IsDeferredInterest,
+                d.Debt.StartMonth, d.Debt.PayoffBy, d.Debt.PlannedPayment, d.Debt.ExpectedMonthlyCharges ?? 0))
             .ToList();
+
+        /// <summary>Dated payments from today on, for debts in the schedule. Earlier ones already show in the balances.</summary>
+        private async Task<List<DebtPaymentModel>> PaymentsAsync(string userId, DateOnly today, List<DebtInput> inputs, CancellationToken cancellationToken)
+        {
+            var ids = inputs.Select(d => d.Id).ToList();
+            var rows = await context.DebtPlanPayments.AsNoTracking()
+                .Where(p => p.UserId == userId && p.Date >= today && ids.Contains(p.DebtId))
+                .OrderBy(p => p.Date).ThenBy(p => p.DebtPlanPaymentId)
+                .ToListAsync(cancellationToken);
+            return rows.Select(ToModel).ToList();
+        }
+
+        private static List<DatedPayment> Dated(List<DebtPaymentModel> payments, bool useHighEnd) =>
+            payments.Select(p => new DatedPayment(p.DebtId, p.Date, useHighEnd ? p.AmountHigh ?? p.Amount : p.Amount)).ToList();
+
+        private static DebtPaymentModel ToModel(DebtPlanPayment p) => new()
+        {
+            DebtPlanPaymentId = p.DebtPlanPaymentId,
+            DebtId = p.DebtId,
+            Date = p.Date,
+            Amount = p.Amount,
+            AmountHigh = p.AmountHigh,
+            Note = p.Note,
+        };
 
         private static DebtModel ToModel(Loaded d, DateOnly? paidOff) => new()
         {
@@ -235,6 +487,10 @@ namespace Elysian.Infrastructure.Services
             DetailsConfirmed = d.Debt.DetailsConfirmed,
             IsActive = d.Debt.IsActive,
             PaidOffMonth = paidOff,
+            StartMonth = d.Debt.StartMonth,
+            PayoffBy = d.Debt.PayoffBy,
+            PlannedPayment = d.Debt.PlannedPayment,
+            ExpectedMonthlyCharges = d.Debt.ExpectedMonthlyCharges,
         };
 
         // ---- plan vs. actual ----
@@ -254,7 +510,7 @@ namespace Elysian.Infrastructure.Services
 
             var transactions = await context.BankTransactions
                 .Where(t => accountIds.Contains(t.FinancialAccountId) && t.RemovedAt == null && !t.Pending && t.Date >= plan.StartDate)
-                .Select(t => new { t.FinancialAccountId, t.Date, t.Amount, t.Treatment })
+                .Select(t => new { t.FinancialAccountId, t.Date, t.Amount, t.Treatment, t.PfcPrimary, t.PfcDetailed, t.Name })
                 .ToListAsync(cancellationToken);
 
             var rows = new List<PlanVsActualModel>();
@@ -268,9 +524,18 @@ namespace Elysian.Infrastructure.Services
                     .Sum(t => t.Amount);
                 decimal? shortfall = month < thisMonth && payments < plan.MonthlyAmount - 0.5m ? plan.MonthlyAmount - payments : null;
 
+                // What came off the debt: payments less the new charges and interest they first had to cover
+                var flow = CardMath.Flow(transactions.Where(t => t.Date >= month && t.Date < month.AddMonths(1))
+                    .Select(t => new CardTransaction(t.Date, t.Amount, t.Treatment, t.PfcPrimary, t.PfcDetailed, t.Name)));
+                var net = CardMath.Split(flow).Paydown;
+                var after = baseline.FirstOrDefault(b => b.Month == month.AddMonths(1));
+                var plannedPaydown = planned == null ? 0 : planned.Total - (after?.Total ?? 0);
+                decimal? netShortfall = month < thisMonth && net < plannedPaydown - 0.5m ? plannedPaydown - net : null;
+
                 if (month == plan.StartDate)
                 {
-                    rows.Add(new PlanVsActualModel(month, plannedTotal, plannedTotal, payments, "Baseline", 0, shortfall));
+                    rows.Add(new PlanVsActualModel(month, plannedTotal, plannedTotal, payments, "Baseline", 0, shortfall,
+                        flow.Charges, flow.Interest, net, plannedPaydown, netShortfall));
                     continue;
                 }
 
@@ -292,7 +557,8 @@ namespace Elysian.Infrastructure.Services
 
                 var difference = plannedTotal - actual;
                 var status = Math.Abs(difference) < 1 ? "OnTrack" : difference > 0 ? "Ahead" : "Behind";
-                rows.Add(new PlanVsActualModel(month, plannedTotal, actual, payments, status, difference, shortfall));
+                rows.Add(new PlanVsActualModel(month, plannedTotal, actual, payments, status, difference, shortfall,
+                    flow.Charges, flow.Interest, net, plannedPaydown, netShortfall));
             }
             return rows;
         }

@@ -8,8 +8,8 @@ namespace Elysian.Application.Features.Assistant.Commands
 {
     /// <summary>One question to the budget assistant. Only people who can read budgets; only their own data.</summary>
     [Authorize(Policy = PolicyNames.BudgetRead)]
-    public record AskAssistantCommand(string Question, List<AssistantTurn>? History, DateOnly? Today, string? Page, string? PageMonth)
-        : IRequest<AssistantReply>;
+    public record AskAssistantCommand(string Question, List<AssistantTurn>? History, DateOnly? Today, string? Page, string? PageMonth,
+        Guid? ConversationId = null) : IRequest<AssistantReply>;
 
     public class AskAssistantCommandValidator : AbstractValidator<AskAssistantCommand>
     {
@@ -41,7 +41,7 @@ namespace Elysian.Application.Features.Assistant.Commands
             var user = await identity.GetOrCreateAsync(principal.Principal!);
             var canChange = await identity.AuthorizeAsync(user, PolicyNames.BudgetWrite);
             return await assistant.AskAsync(principal.UserId!,
-                new AskAssistantRequest(request.Question, request.History, request.Today, request.Page, request.PageMonth, canChange), cancellationToken);
+                new AskAssistantRequest(request.Question, request.History, request.Today, request.Page, request.PageMonth, canChange, request.ConversationId), cancellationToken);
         }
     }
 

@@ -186,6 +186,7 @@ namespace Elysian.Infrastructure
             services.AddTransient<ITransactionService, TransactionService>();
             services.AddTransient<IBudgetMonthService, BudgetMonthService>();
             services.AddTransient<IDebtService, DebtService>();
+            services.AddTransient<ICardService, CardService>();
             services.AddTransient<IGoalService, GoalService>();
             services.AddTransient<PlaidWebhookVerifier>();
             services.AddTransient<IPlaidWebhookService, PlaidWebhookService>();
@@ -206,9 +207,16 @@ namespace Elysian.Infrastructure
                     ? serviceProvider.GetRequiredService<AnthropicAssistantModel>()
                     : serviceProvider.GetRequiredService<FakeAssistantModel>());
             services.AddTransient<AssistantLimiter>();
+            services.AddTransient<IViewService, ViewService>();
+            services.AddTransient<IPlannerNoticeService, PlannerNotices>();
+            services.AddTransient<AssistantHistory>();
+            services.AddTransient<IAssistantHistoryService>(serviceProvider => serviceProvider.GetRequiredService<AssistantHistory>());
             services.AddTransient<AssistantTools>();
             services.AddTransient<IAssistantService, AssistantService>();
-            services.AddTransient<IAssistantActionService, AssistantActions>();
+            services.AddTransient<AssistantActions>();
+            services.AddTransient<IAssistantActionService>(serviceProvider => serviceProvider.GetRequiredService<AssistantActions>());
+            services.AddTransient<IAssistantDraftService>(serviceProvider => serviceProvider.GetRequiredService<AssistantActions>());
+            services.Configure<PlannerSettings>(configuration.GetSection("Planner"));
             return services;
         }
 

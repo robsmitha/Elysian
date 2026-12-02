@@ -36,6 +36,48 @@ namespace Elysian.Application.Features.Financial.Commands
         }
     }
 
+    /// <summary>A debt's start month, deadline, planned payment and expected charges (the payoff planner's settings)</summary>
+    [Authorize(Policy = PolicyNames.BudgetWrite)]
+    public record SaveDebtPayoffSettingsCommand(DebtPayoffSettingsModel Settings, DateOnly? Today = null) : IRequest<DebtModel>;
+
+    public class SaveDebtPayoffSettingsCommandHandler(IDebtService debts, IClaimsPrincipalAccessor principal) : IRequestHandler<SaveDebtPayoffSettingsCommand, DebtModel>
+    {
+        public Task<DebtModel> Handle(SaveDebtPayoffSettingsCommand request, CancellationToken cancellationToken) =>
+            debts.SavePayoffSettingsAsync(principal.UserId!, request.Settings, request.Today, cancellationToken);
+    }
+
+    /// <summary>Adds or changes a dated one-off payment</summary>
+    [Authorize(Policy = PolicyNames.BudgetWrite)]
+    public record SaveDebtPaymentCommand(DebtPaymentModel Payment, DateOnly? Today = null) : IRequest<DebtPaymentModel>;
+
+    public class SaveDebtPaymentCommandHandler(IDebtService debts, IClaimsPrincipalAccessor principal) : IRequestHandler<SaveDebtPaymentCommand, DebtPaymentModel>
+    {
+        public Task<DebtPaymentModel> Handle(SaveDebtPaymentCommand request, CancellationToken cancellationToken) =>
+            debts.SavePaymentAsync(principal.UserId!, request.Payment, request.Today, cancellationToken);
+    }
+
+    [Authorize(Policy = PolicyNames.BudgetWrite)]
+    public record RemoveDebtPaymentCommand(int DebtPlanPaymentId, DateOnly? Today = null) : IRequest<Unit>;
+
+    public class RemoveDebtPaymentCommandHandler(IDebtService debts, IClaimsPrincipalAccessor principal) : IRequestHandler<RemoveDebtPaymentCommand, Unit>
+    {
+        public async Task<Unit> Handle(RemoveDebtPaymentCommand request, CancellationToken cancellationToken)
+        {
+            await debts.RemovePaymentAsync(principal.UserId!, request.DebtPlanPaymentId, request.Today, cancellationToken);
+            return Unit.Value;
+        }
+    }
+
+    /// <summary>A what-if on the payoff plan: other amounts, dates, payments or debts. Pure math; nothing is saved.</summary>
+    [Authorize(Policy = PolicyNames.BudgetRead)]
+    public record SimulateDebtPlanQuery(SimulateDebtPlanModel Plan, DateOnly? Today = null) : IRequest<SimulateDebtPlanResult>;
+
+    public class SimulateDebtPlanQueryHandler(IDebtService debts, IClaimsPrincipalAccessor principal) : IRequestHandler<SimulateDebtPlanQuery, SimulateDebtPlanResult>
+    {
+        public Task<SimulateDebtPlanResult> Handle(SimulateDebtPlanQuery request, CancellationToken cancellationToken) =>
+            debts.SimulateAsync(principal.UserId!, request.Plan, request.Today, cancellationToken);
+    }
+
     /// <summary>Saves the monthly amount and strategy, and freezes a new baseline</summary>
     [Authorize(Policy = PolicyNames.BudgetWrite)]
     public record SaveDebtPlanCommand(SaveDebtPlanModel Plan, DateOnly? Today = null) : IRequest<Unit>;

@@ -24,8 +24,10 @@ namespace Elysian.Infrastructure.Assistant
     /// worked out here (or in <see cref="SpendingMath"/>) so the model never does arithmetic.
     /// </summary>
     public partial class AssistantTools(ElysianContext context, IBudgetMonthService budgets, IGoalService goals, IDebtService debts,
-        ITransactionService transactions, TimeProvider clock)
+        ITransactionService transactions, TimeProvider clock, ICardService? cardService = null)
     {
+        private readonly ICardService cards = cardService ?? new Services.CardService(context, clock);
+
         public const int MaxRows = 25;
         public const int MaxGroups = 15;
         public const int MaxSpanDays = 3 * 366;
@@ -127,19 +129,29 @@ namespace Elysian.Infrastructure.Assistant
 
         // ---- running a call ----
 
-        public async Task<ToolOutcome> RunAsync(string userId, DateOnly today, ModelToolCall call, CancellationToken cancellationToken)
+        /// <param name="scope">The draft a planner request is building; null for the drawer, which has no planner tools</param>
+        public async Task<ToolOutcome> RunAsync(string userId, DateOnly today, ModelToolCall call, CancellationToken cancellationToken, PlannerScope? scope = null)
         {
             try
             {
-                if (ProposeTools.Contains(call.Name))
+                if (scope == null && (PlannerProposeTools.Contains(call.Name) || PlannerReadTools.Contains(call.Name)))
                 {
-                    var (proposal, proposed, card) = await ProposeAsync(userId, today, call, cancellationToken);
+                    throw new ToolInputException($"There's no tool called {call.Name}.");
+                }
+                if (ProposeTools.Contains(call.Name) || PlannerProposeTools.Contains(call.Name))
+                {
+                    var (proposal, proposed, card) = await ProposeAsync(userId, today, call, scope, cancellationToken);
                     return new ToolOutcome(JsonSerializer.Serialize(proposal, Json), false, proposed, null, card);
                 }
 
                 var input = new ToolInput(call.Input);
                 var (result, step, chart) = call.Name switch
                 {
+                    "get_payoff_plan" => await PayoffPlanAsync(userId, today, cancellationToken),
+                    "simulate_debt_plan" => await SimulateAsync(userId, today, input, cancellationToken),
+                    "get_pay_schedule" => await PayScheduleAsync(userId, today, cancellationToken),
+                    "get_card_flow" => await CardFlowAsync(userId, today, input, cancellationToken),
+                    "compose_view" => await ComposeViewAsync(userId, today, input, cancellationToken),
                     "list_accounts_and_categories" => await ListAsync(userId, cancellationToken),
                     "find_transactions" => await FindAsync(userId, today, input, cancellationToken),
                     "summarize_spending" => await SummarizeAsync(userId, today, input, cancellationToken),
@@ -834,6 +846,23 @@ namespace Elysian.Infrastructure.Assistant
             if (string.IsNullOrWhiteSpace(s)) return null;
             return DateOnly.TryParseExact(s.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
                 ? d : throw new ToolInputException($"{name} must be a date like 2026-11-07.");
+        }
+
+        public bool Has(string name) => Get(name) != null;
+
+        /// <summary>A list of objects, each read the same forgiving way; empty when the field is missing</summary>
+        public List<ToolInput> Items(string name)
+        {
+            if (Get(name) is not { } v) return [];
+            if (v.ValueKind != JsonValueKind.Array) throw new ToolInputException($"{name} must be a list.");
+            return v.EnumerateArray().Select(e => e.ValueKind == JsonValueKind.Object ? new ToolInput(e) : throw new ToolInputException($"{name} must be a list of objects.")).ToList();
+        }
+
+        public List<string>? StrList(string name)
+        {
+            if (Get(name) is not { } v) return null;
+            if (v.ValueKind != JsonValueKind.Array) throw new ToolInputException($"{name} must be a list.");
+            return v.EnumerateArray().Select(e => e.ToString()).ToList();
         }
 
         public List<int>? IntList(string name)

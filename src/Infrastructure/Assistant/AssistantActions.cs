@@ -7,6 +7,8 @@ using Elysian.Domain.Data;
 using Elysian.Infrastructure.Context;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Elysian.Infrastructure.Settings;
 
 namespace Elysian.Infrastructure.Assistant
 {
@@ -15,15 +17,21 @@ namespace Elysian.Infrastructure.Assistant
     /// the drawer's buttons, never from Claude. Changes go through the same services the Transactions, Budget and
     /// category pages use, in one database transaction.
     /// </summary>
-    public class AssistantActions(
+    public partial class AssistantActions(
         ElysianContext context,
         AssistantTools tools,
         ITransactionService transactions,
         IBudgetMonthService budgets,
         ICategoryService categories,
         TimeProvider clock,
-        ILogger<AssistantActions> logger) : IAssistantActionService
+        ILogger<AssistantActions> logger,
+        IDebtService? debtService = null,
+        ICardService? cardService = null,
+        IOptionsMonitor<AssistantSettings>? settings = null) : IAssistantActionService
     {
+        private IDebtService Debts => debtService ??= new Services.DebtService(context, clock);
+        private ICardService Cards => cardService ??= new Services.CardService(context, clock);
+
         public const int MaxConfirmsPerDay = 20;
         public static readonly TimeSpan UndoWindow = TimeSpan.FromHours(24);
 
@@ -56,14 +64,8 @@ namespace Elysian.Infrastructure.Assistant
                 throw new ConflictException(Expired);
             }
 
-            var dayAgo = now.AddDays(-1);
-            var confirmed = await context.AssistantActions.CountAsync(a => a.UserId == userId && a.ConfirmedAt >= dayAgo, cancellationToken);
-            if (confirmed >= MaxConfirmsPerDay)
-            {
-                var oldest = await context.AssistantActions.Where(a => a.UserId == userId && a.ConfirmedAt >= dayAgo)
-                    .MinAsync(a => a.ConfirmedAt!.Value, cancellationToken);
-                throw new TooManyRequestsException($"That’s {MaxConfirmsPerDay} changes from the assistant today. You can still make changes on the pages.", oldest.AddDays(1));
-            }
+            if (action.DraftId != null) throw new ConflictException("This change is part of a draft. Apply the draft on its page.");
+            await CheckDailyLimitAsync(userId, now, cancellationToken);
 
             // Nothing moved underneath it? Work it out again from today's data and compare.
             Proposal fresh;
@@ -171,16 +173,26 @@ namespace Elysian.Infrastructure.Assistant
             var cutoff = clock.GetUtcNow().AddDays(-days);
             var old = await context.AssistantActions.Where(a => a.CreatedAt < cutoff).ToListAsync(cancellationToken);
             context.AssistantActions.RemoveRange(old);
+            context.AssistantDrafts.RemoveRange(await context.AssistantDrafts.Where(d => d.CreatedAt < cutoff).ToListAsync(cancellationToken));
             await context.SaveChangesAsync(cancellationToken);
             return old.Count;
         }
 
         // ---- applying ----
 
-        private async Task<(ActionApplied, string)> ApplyAsync(string userId, AssistantActionKind kind, ActionChange c, bool withRule, CancellationToken ct)
+        /// <param name="created">Debts a draft has added so far, by key, so its later changes can point at them</param>
+        private async Task<(ActionApplied, string)> ApplyAsync(string userId, AssistantActionKind kind, ActionChange c, bool withRule, CancellationToken ct,
+            Dictionary<string, int>? created = null)
         {
             switch (kind)
             {
+                case AssistantActionKind.Debt:
+                case AssistantActionKind.DebtPayment:
+                case AssistantActionKind.DebtPlan:
+                case AssistantActionKind.CardJob:
+                case AssistantActionKind.Targets:
+                case AssistantActionKind.Watch:
+                    return await ApplyPlannerAsync(userId, kind, c, created ?? [], ct);
                 case AssistantActionKind.Recategorize:
                 case AssistantActionKind.SetTreatment:
                 {
@@ -224,6 +236,13 @@ namespace Elysian.Infrastructure.Assistant
         {
             switch (kind)
             {
+                case AssistantActionKind.Debt:
+                case AssistantActionKind.DebtPayment:
+                case AssistantActionKind.DebtPlan:
+                case AssistantActionKind.CardJob:
+                case AssistantActionKind.Targets:
+                case AssistantActionKind.Watch:
+                    return await RevertPlannerAsync(userId, kind, c, before, applied, ct);
                 case AssistantActionKind.Recategorize:
                 case AssistantActionKind.SetTreatment:
                 {
