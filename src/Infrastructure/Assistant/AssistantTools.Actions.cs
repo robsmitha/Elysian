@@ -218,6 +218,17 @@ namespace Elysian.Infrastructure.Assistant
             return (result, $"Added to the draft: {proposal.Summary}", card);
         }
 
+        /// <summary>
+        /// A change the person made on Build a plan (docs/paycheck-plan.md §4), added to a draft the page applies straight
+        /// away. The same tools as the planner's, so it's checked, applied and undone the same way.
+        /// </summary>
+        public async Task ProposeForPersonAsync(string userId, DateOnly today, string tool, Dictionary<string, object?> input, PlannerScope scope, CancellationToken ct)
+        {
+            if (!PlannerProposeTools.Contains(tool)) throw new ToolInputException($"There's no tool called {tool}.");
+            var json = JsonSerializer.SerializeToElement(input.Where(p => p.Value != null).ToDictionary(p => p.Key, p => p.Value));
+            await ProposeAsync(userId, today, new ModelToolCall(Guid.NewGuid().ToString("N"), tool, json), scope, ct);
+        }
+
         /// <summary>Puts a (fresh) proposal on the saved action, with a new 15 minutes to confirm (24 hours in a draft)</summary>
         public static void Fill(AssistantAction action, Proposal proposal, DateTimeOffset now)
         {

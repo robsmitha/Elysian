@@ -216,6 +216,7 @@ namespace Elysian.Infrastructure
             services.AddTransient<AssistantActions>();
             services.AddTransient<IAssistantActionService>(serviceProvider => serviceProvider.GetRequiredService<AssistantActions>());
             services.AddTransient<IAssistantDraftService>(serviceProvider => serviceProvider.GetRequiredService<AssistantActions>());
+            services.AddTransient<IPaycheckPlanService, PaycheckPlanner>();
             services.Configure<PlannerSettings>(configuration.GetSection("Planner"));
             return services;
         }
