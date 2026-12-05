@@ -107,7 +107,11 @@ namespace Elysian.Application.Features.Sites
                 throw new InvalidOperationException("The site manifest needs site.name.");
             }
 
-            if (!Uri.TryCreate(Site.PublicUrl, UriKind.Absolute, out var publicUrl) || publicUrl.Scheme != Uri.UriSchemeHttps)
+            // https always, except a site on a developer's own machine (a ".localhost" host, which no real
+            // site can have), where sites are served over plain http
+            if (!Uri.TryCreate(Site.PublicUrl, UriKind.Absolute, out var publicUrl)
+                || (publicUrl.Scheme != Uri.UriSchemeHttps
+                    && !(publicUrl.Scheme == Uri.UriSchemeHttp && Elysian.Domain.Platforms.TenantHosts.IsLocal(publicUrl.Host))))
             {
                 throw new InvalidOperationException("The site manifest needs site.publicUrl as an https address.");
             }

@@ -97,6 +97,27 @@ namespace Elysian.Tests.Sites
         }
 
         [Fact]
+        public void A_site_on_this_machine_may_be_plain_http()
+        {
+            var manifest = SiteManifestDocument.FromJson("""{ "site": { "name": "Local", "publicUrl": "http://lumen.sites.localhost:8789" } }""");
+
+            Assert.Equal("http://lumen.sites.localhost:8789", manifest.Site!.PublicUrl);
+        }
+
+        [Theory]
+        [InlineData("http://www.example.com")]
+        [InlineData("http://localhost.example.com")]
+        [InlineData("http://example.com/.localhost")]
+        [InlineData("ftp://lumen.sites.localhost")]
+        public void Any_other_address_that_is_not_https_is_refused(string publicUrl)
+        {
+            var json = "{ \"site\": { \"name\": \"Plain\", \"publicUrl\": \"" + publicUrl + "\" } }";
+
+            var error = Assert.Throws<InvalidOperationException>(() => SiteManifestDocument.FromJson(json));
+            Assert.Contains("https", error.Message);
+        }
+
+        [Fact]
         public void A_site_with_no_featured_spots_needs_no_placements()
         {
             var manifest = SiteManifestDocument.FromJson("""{ "site": { "name": "Plain", "publicUrl": "https://plain.example.com" } }""");
