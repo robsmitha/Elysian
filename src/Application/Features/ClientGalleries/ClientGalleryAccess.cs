@@ -131,6 +131,20 @@ namespace Elysian.Application.Features.ClientGalleries
         }
 
         /// <summary>
+        /// Who a request is answered as when deciding what it is listed. A contact needs all of: they may
+        /// view the gallery; their token has the <see cref="ClientGalleryGrants.Contact"/> grant, which is
+        /// proof made once, by reading a code emailed to them; and the address on their visitor row is on the
+        /// gallery's contact list now. Anyone else who may view is a guest, and so is someone who only typed
+        /// a contact's address. It comes from the request's own token, never from whose row the visitor is on.
+        /// </summary>
+        /// <param name="decision">What <see cref="Evaluate"/> said of this visitor, already passed through <c>ClientGalleryVisitors.Backed</c></param>
+        /// <param name="isContactNow">Whether the visitor's row is there and its email address is on the gallery's contact list at this moment</param>
+        public static ClientGalleryAudience Audience(ClientGalleryDecision decision, bool isContactNow) =>
+            decision.CanView && decision.Visitor is { } visitor && visitor.Grants.HasFlag(ClientGalleryGrants.Contact) && isContactNow
+                ? ClientGalleryAudience.Contact
+                : ClientGalleryAudience.Guest;
+
+        /// <summary>
         /// Whether a visitor may download something, or the first reason they may not. One answer per
         /// question, always in the same order, so the page can work through what is missing one step at a time:
         /// may not view the gallery, <c>off</c>, <c>set-off</c>, <c>contact</c>, <c>email</c>, <c>pin</c>, <c>limit</c>.

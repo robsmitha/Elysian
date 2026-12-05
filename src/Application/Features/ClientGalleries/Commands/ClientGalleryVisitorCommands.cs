@@ -7,6 +7,7 @@ using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
 using Elysian.Infrastructure.Context;
 using Elysian.Infrastructure.Settings;
+using Finbuckle.MultiTenant.Abstractions;
 using FluentValidation;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
@@ -32,7 +33,13 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
     /// </summary>
     /// <param name="Address">The visitor's network address, from the host. Never stored: only a keyed hash of it.</param>
     /// <param name="UserAgent">The browser's User-Agent header. Hashed with the address.</param>
-    public record VisitClientGalleryCommand(string Slug, string? Token = null, string? Address = null, string? UserAgent = null) : IRequest<ClientGalleryMeResult>
+    /// <param name="Preview">
+    /// The X-Gallery-Preview header, when sent. With a token that stands for this gallery the answer is
+    /// "nothing is on": no downloads, no favorites, no comments, no sign-in, nobody. No visitor is made, no
+    /// view is counted and no token is issued, whatever the gallery's status. One that does not stand is ignored.
+    /// </param>
+    public record VisitClientGalleryCommand(string Slug, string? Token = null, string? Address = null, string? UserAgent = null, string? Preview = null)
+        : IRequest<ClientGalleryMeResult>
     {
         public override string ToString() => nameof(VisitClientGalleryCommand);
     }
@@ -44,14 +51,33 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             ClientGalleryPublic.Slug(RuleFor(v => v.Slug));
             ClientGalleryPublic.Token(RuleFor(v => v.Token));
             ClientGalleryPublic.Caller(RuleFor(v => v.Address));
+            ClientGalleryPublic.Preview(RuleFor(v => v.Preview));
         }
     }
 
-    public class VisitClientGalleryCommandHandler(ElysianContext context, ClientGalleryVisitors visitors)
-        : IRequestHandler<VisitClientGalleryCommand, ClientGalleryMeResult>
+    public class VisitClientGalleryCommandHandler(ElysianContext context, ClientGalleryVisitors visitors, IClientGalleryPreviewTokens previews,
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor) : IRequestHandler<VisitClientGalleryCommand, ClientGalleryMeResult>
     {
+        /// <summary>What a preview is told: a page that can look and do nothing else</summary>
+        public static readonly ClientGalleryMeModel NothingOn = new(
+            new ClientGalleryVisitorModel(null, null, false),
+            new ClientGalleryMyDownloadsModel([], [], [], [], null, null, null),
+            new ClientGalleryMyProofingModel(false, false, []),
+            SignIn: false);
+
         public async Task<ClientGalleryMeResult> Handle(VisitClientGalleryCommand request, CancellationToken cancellationToken)
         {
+            if (!string.IsNullOrEmpty(request.Preview))
+            {
+                var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
+                var previewed = await context.ClientGalleries.AsNoTracking().BySlugAsync(request.Slug, cancellationToken);
+                if (previews.For(tenant, previewed, request.Preview) != null)
+                {
+                    // A preview is not a visit: nothing is written
+                    return new ClientGalleryMeResult(NothingOn, Preview: true);
+                }
+            }
+
             var visit = await visitors.OpenAsync(request.Slug, request.Token, tracked: false, cancellationToken);
             if (!visit.Decision.CanView)
             {
@@ -87,16 +113,20 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             }
             await visitors.CountAsync(gallery.GalleryId, ClientGalleryVisitors.Day(visit.Now), views: 1, visitors: visitor != null && !seenToday ? 1 : 0, cancellationToken);
 
-            var decision = ClientGalleryVisitors.Backed(visit.Decision, visitor);
-            var grants = decision.Visitor?.Grants ?? ClientGalleryGrants.None;
-            var isContact = grants.HasFlag(ClientGalleryGrants.Contact) && await visitors.IsContactAsync(gallery.GalleryId, visitor?.Email, cancellationToken);
+            var (decision, isContact, audience) = await visitors.AudienceAsync(visit, visitor, cancellationToken);
 
+            // Of the sets this caller is listed, and no other: a set's id is never told to someone not listed it
             var downloads = gallery.Downloads;
-            var setsOff = await context.ClientGallerySets.AsNoTracking()
-                .Where(s => s.GalleryId == gallery.GalleryId && s.Visibility == ClientGallerySetVisibility.Public && !s.CanDownload)
+            var setsOff = await context.ListedSets(gallery.GalleryId, audience).AsNoTracking()
+                .Where(s => !s.CanDownload)
                 .OrderBy(s => s.SortOrder).ThenBy(s => s.CreatedAt)
                 .Select(s => s.SetId)
                 .ToListAsync(cancellationToken);
+
+            // "Client sign-in" is offered whenever the gallery has a contact and this caller has not proven
+            // they are one. The same for a gallery with nothing private, so it gives nothing away.
+            var signIn = audience != ClientGalleryAudience.Contact
+                && await context.ClientGalleryContacts.AnyAsync(c => c.GalleryId == gallery.GalleryId, cancellationToken);
 
             // Counted by email address, so there is nothing to count until one is known
             var allowance = downloads.Limit != null && visitor?.Email != null
@@ -115,7 +145,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                     allowance == null ? null : ClientGalleryAccess.Left(downloads, allowance.Used, allowance.Gifted)),
                 // From the gallery and the token alone: no lists, no ids, no count, and no further query
                 new ClientGalleryMyProofingModel(gallery.Favorites.Enabled, gallery.Favorites.Comments,
-                    ClientGalleryAccess.ProofingNeeds(gallery, decision, isContact)));
+                    ClientGalleryAccess.ProofingNeeds(gallery, decision, isContact)),
+                signIn);
 
             return new ClientGalleryMeResult(me, null, issued?.Token, issued?.ExpiresAt);
         }
@@ -486,21 +517,19 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             }
             var (gallery, now, size) = (visit.Gallery, visit.Now, request.Size!);
 
-            // Exactly what the photo list shows: ready, in a public set, not hidden, not private to the client
-            var photo = await context.ClientGalleryMedia.AsNoTracking().FirstOrDefaultAsync(m => m.MediaId == request.MediaId && m.GalleryId == gallery.GalleryId
-                && m.Status == ClientGalleryMediaStatus.Ready && !m.IsHidden && !m.IsClientPrivate, cancellationToken);
-            var set = photo == null ? null : await context.ClientGallerySets.AsNoTracking().FirstOrDefaultAsync(s => s.SetId == photo.SetId
-                && s.GalleryId == gallery.GalleryId && s.Visibility == ClientGallerySetVisibility.Public, cancellationToken);
+            var visitor = await visitors.FindAsync(visit, cancellationToken);
+            var (decision, isContact, audience) = await visitors.AudienceAsync(visit, visitor, cancellationToken);
+            var grants = decision.Visitor?.Grants ?? ClientGalleryGrants.None;
+            var email = grants.HasFlag(ClientGalleryGrants.Email) ? visitor?.Email : null;
+
+            // Exactly what the photo list shows this caller. Any other photo is the same "not found" as an id that never existed.
+            var photo = await context.ListedMedia(gallery.GalleryId, audience).AsNoTracking().FirstOrDefaultAsync(m => m.MediaId == request.MediaId, cancellationToken);
+            var set = photo == null ? null : await context.ListedSets(gallery.GalleryId, audience).AsNoTracking()
+                .FirstOrDefaultAsync(s => s.SetId == photo.SetId, cancellationToken);
             if (photo == null || set == null)
             {
                 throw new NotFoundException(NoPhoto);
             }
-
-            var visitor = await visitors.FindAsync(visit, cancellationToken);
-            var decision = ClientGalleryVisitors.Backed(visit.Decision, visitor);
-            var grants = decision.Visitor?.Grants ?? ClientGalleryGrants.None;
-            var email = grants.HasFlag(ClientGalleryGrants.Email) ? visitor?.Email : null;
-            var isContact = grants.HasFlag(ClientGalleryGrants.Contact) && await visitors.IsContactAsync(gallery.GalleryId, email, cancellationToken);
 
             var limited = gallery.Downloads.Limit != null;
             var allowance = limited ? await visitors.AllowanceAsync(gallery.GalleryId, email, cancellationToken) : new ClientGalleryAllowance(0, 0);

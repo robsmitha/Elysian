@@ -50,6 +50,8 @@ namespace Elysian.Tests.ClientGalleries
                 "AddClientGalleryCommentCommand", "ChangeClientGalleryFavoritesCommand", "CreateClientGalleryFavoriteListCommand", "EditClientGalleryCommentCommand",
                 "EnterClientGalleryCommand", "EnterClientGalleryPinCommand", "GetClientGalleryArchiveQuery", "GetClientGalleryCommentsQuery",
                 "GetClientGalleryFavoritesQuery", "GetClientGalleryHeadQuery", "GetClientGalleryMediaQuery",
+                // Sent by the Worker alone, with the token from a preview's address; not in PUBLIC_API, so a browser gets 404
+                "GetClientGalleryPreviewQuery",
                 // Sent by the host's queue and timer, never from a route
                 "ProcessClientGalleryMediaCommand",
                 "RegisterClientGalleryVisitorCommand", "RemoveClientGalleryCommentCommand", "RemoveClientGalleryFavoriteListCommand",
@@ -731,7 +733,7 @@ namespace Elysian.Tests.ClientGalleries
             var json = JsonSerializer.Serialize(media, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
             using var document = JsonDocument.Parse(json);
             Assert.Equal(["base", "sign", "widths", "media"], document.RootElement.EnumerateObject().Select(p => p.Name));
-            Assert.Equal(["id", "setId", "fileName", "size", "width", "height", "color", "version", "status", "error", "capturedAt"],
+            Assert.Equal(["id", "setId", "fileName", "size", "width", "height", "color", "version", "status", "error", "capturedAt", "visibility"],
                 document.RootElement.GetProperty("media")[0].EnumerateObject().Select(p => p.Name));
             Assert.Equal((photo.MediaId, 5000L, "ready", 1), (media.Media[0].Id, media.Media[0].Size, media.Media[0].Status, media.Media[0].Version));
         }

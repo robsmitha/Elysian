@@ -85,7 +85,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             }
 
             // Only ever one of the photographer's own: a visitor's ZIP of the same list may hold fewer photos
-            var archive = await ClientGalleryArchiveMaking.FindMadeAsync(context, gallery, ClientGalleryArchiveScopes.List, null, list, size, forOwner: true, now, cancellationToken);
+            var archive = await ClientGalleryArchiveMaking.FindMadeAsync(context, gallery, ClientGalleryArchiveScopes.List, null, list, size, forOwner: true,
+                ClientGalleryAudience.Guest, now, cancellationToken);
             if (archive != null)
             {
                 return new ClientGalleryArchiveResult(ClientGalleryArchiveJobs.ToModel(archive));
@@ -96,7 +97,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             }
 
             archive = await ClientGalleryArchiveMaking.CreateAsync(context, storage, queue, settings.Value, logger, tenant, gallery, ClientGalleryArchiveScopes.List, size,
-                photos, folders: null, set: null, list, forOwner: true, visitorId: null, now, beforeSave: null, cancellationToken);
+                photos, folders: null, set: null, list, forOwner: true, ClientGalleryAudience.Guest, visitorId: null, now, beforeSave: null, cancellationToken);
             return new ClientGalleryArchiveResult(ClientGalleryArchiveJobs.ToModel(archive));
         }
     }

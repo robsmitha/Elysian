@@ -154,19 +154,21 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 return new ClientGalleryFavoriteChangeResult(null, Reason: mayChange.Reason);
             }
 
-            // Which of the ids to add are photos this visitor is listed; the list's rows for every id named;
-            // and how many other photos it holds. Never the list's photos themselves.
+            // Which of the ids to add are photos this visitor is listed; the list's rows for every id named
+            // that this request is listed; and how many other photos it holds. Never the list's photos
+            // themselves. A favorite of a photo this request is not listed can't be taken out either: to a
+            // guest on a contact's row it is not there at all.
             var theList = list.ListId;
             var named = add.Concat(remove).ToList();
             var listed = add.Count == 0
                 ? []
-                : await context.ListedMedia(galleryId).Where(m => add.Contains(m.MediaId)).Select(m => m.MediaId).ToListAsync(cancellationToken);
+                : await proofing.Listed(visit).Where(m => add.Contains(m.MediaId)).Select(m => m.MediaId).ToListAsync(cancellationToken);
             var rows = made
                 ? []
-                : await context.ClientGalleryFavorites.Where(f => f.ListId == theList && f.GalleryId == galleryId && named.Contains(f.MediaId)).ToListAsync(cancellationToken);
+                : await proofing.ListedFavorites(visit).Where(f => f.ListId == theList && named.Contains(f.MediaId)).ToListAsync(cancellationToken);
             var others = made
                 ? 0
-                : await proofing.ListedFavorites(galleryId).CountAsync(f => f.ListId == theList && !named.Contains(f.MediaId), cancellationToken);
+                : await proofing.ListedFavorites(visit).CountAsync(f => f.ListId == theList && !named.Contains(f.MediaId), cancellationToken);
 
             var held = rows.Select(r => r.MediaId).ToHashSet();
             var isListed = listed.ToHashSet();
@@ -260,7 +262,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             }
 
             // A favorite whose photo the visitor is no longer listed is not there to write on
-            var favorite = await proofing.ListedFavorites(visit.GalleryId)
+            var favorite = await proofing.ListedFavorites(visit)
                 .FirstOrDefaultAsync(f => f.ListId == list.ListId && f.MediaId == request.MediaId, cancellationToken)
                 ?? throw new NotFoundException(ClientGalleryProofing.NoPhoto);
 
@@ -364,7 +366,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 list.Name = request.Name!.Trim();
                 await context.SaveChangesAsync(cancellationToken);
                 return new ClientGalleryFavoriteListResult(
-                    ClientGalleryProofing.ToModel(visit.Gallery, list, await proofing.CountAsync(visit.GalleryId, list.ListId, cancellationToken)));
+                    ClientGalleryProofing.ToModel(visit.Gallery, list, await proofing.CountAsync(visit, list.ListId, cancellationToken)));
             });
     }
 
@@ -449,7 +451,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 var gallery = visit.Gallery;
 
                 var list = await proofing.RequireListAsync(visit, request.ListId, cancellationToken);
-                var photos = await proofing.CountAsync(gallery.GalleryId, list.ListId, cancellationToken);
+                var photos = await proofing.CountAsync(visit, list.ListId, cancellationToken);
                 var may = proofing.May(visit, ClientGalleryProofingActions.Submit, list, photosAfter: photos);
                 if (!may.Allowed)
                 {
@@ -511,7 +513,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             var (galleryId, visitorId, now) = (visit.GalleryId, visit.VisitorId, visit.Now);
 
             // Only a photo this visitor is listed can be written about
-            var photo = await context.ListedMedia(galleryId).Where(m => m.MediaId == request.MediaId)
+            var photo = await proofing.Listed(visit).Where(m => m.MediaId == request.MediaId)
                 .Select(m => new { m.MediaId, m.OriginalFileName })
                 .FirstOrDefaultAsync(cancellationToken)
                 ?? throw new NotFoundException(ClientGalleryProofing.NoPhoto);
@@ -659,16 +661,18 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
     internal static class ClientGalleryProofingRows
     {
         /// <summary>
-        /// A comment this visitor wrote themselves, in this gallery. Another visitor's comment, the
-        /// photographer's reply and an id from anywhere else are all simply not found.
+        /// A comment this visitor wrote themselves, in this gallery, on a photo this request is listed.
+        /// Another visitor's comment, the photographer's reply, a comment on a photo only a contact is listed
+        /// (to a guest on that contact's row) and an id from anywhere else are all simply not found.
         /// </summary>
         /// <exception cref="NotFoundException">Not this visitor's own comment</exception>
         public static async Task<ClientGalleryComment> RequireOwnCommentAsync(this ElysianContext context, ClientGalleryProofingVisit visit, Guid commentId,
             CancellationToken cancellationToken)
         {
             var (galleryId, visitorId) = (visit.GalleryId, visit.VisitorId);
+            var listed = context.ListedMedia(galleryId, visit.Audience);
             return await context.ClientGalleryComments.FirstOrDefaultAsync(c => c.CommentId == commentId && c.GalleryId == galleryId
-                && c.ThreadVisitorId == visitorId && !c.ByOwner, cancellationToken)
+                && c.ThreadVisitorId == visitorId && !c.ByOwner && listed.Any(m => m.MediaId == c.MediaId), cancellationToken)
                 ?? throw new NotFoundException(ClientGalleryProofing.NoComment);
         }
 

@@ -38,12 +38,19 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
         internal static Task<ClientGalleryArchive?> FindArchiveAsync(this ElysianContext context, Guid galleryId, Guid archiveId, CancellationToken cancellationToken) =>
             context.ClientGalleryArchives.AsNoTracking().FirstOrDefaultAsync(a => a.ArchiveId == archiveId && a.GalleryId == galleryId, cancellationToken);
 
-        /// <summary>The sets a visitor is listed, in their order</summary>
-        internal static Task<List<ClientGallerySet>> PublicSetsAsync(this ElysianContext context, Guid galleryId, CancellationToken cancellationToken) =>
-            context.ClientGallerySets.AsNoTracking()
-                .Where(s => s.GalleryId == galleryId && s.Visibility == ClientGallerySetVisibility.Public)
+        /// <summary>The sets an audience is listed, in their order</summary>
+        internal static Task<List<ClientGallerySet>> ListedSetsAsync(this ElysianContext context, Guid galleryId, ClientGalleryAudience audience,
+            CancellationToken cancellationToken) =>
+            context.ListedSets(galleryId, audience).AsNoTracking()
                 .OrderBy(s => s.SortOrder).ThenBy(s => s.CreatedAt)
                 .ToListAsync(cancellationToken);
+
+        /// <summary>
+        /// Whether a ZIP was made for this audience. Every ZIP made before audiences existed was made from
+        /// what a guest is listed, and reads as a guest's.
+        /// </summary>
+        internal static bool IsFor(this ClientGalleryArchive archive, ClientGalleryAudience audience) =>
+            ClientGalleryAudiences.Parse(archive.Audience) == audience;
 
         /// <summary>
         /// A list of favorites of this gallery that belongs to this visitor, or null. Another visitor's list,
@@ -78,16 +85,18 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
         /// <summary>
         /// The ZIP of the same photos, in the same order, under the same names, that is already made or being
         /// made; or null. One that has been "being made" for hours is not going to finish, and is passed over.
-        /// For a list the photos are the same only while the list's own version has not moved.
+        /// For a list the photos are the same only while the list's own version has not moved. A guest's ZIP
+        /// and a contact's hold different photos, so neither is ever found for the other.
         /// </summary>
         public static async Task<ClientGalleryArchive?> FindMadeAsync(ElysianContext context, ClientGallery gallery, string scope, Guid? setId,
-            ClientGalleryFavoriteList? list, string size, bool forOwner, DateTimeOffset now, CancellationToken cancellationToken)
+            ClientGalleryFavoriteList? list, string size, bool forOwner, ClientGalleryAudience audience, DateTimeOffset now, CancellationToken cancellationToken)
         {
             var (galleryId, contentVersion) = (gallery.GalleryId, gallery.ContentVersion);
             var (listId, listVersion) = (list?.ListId, list?.Version);
+            var audienceName = audience.Name();
             var made = await context.ClientGalleryArchives
                 .Where(a => a.GalleryId == galleryId && a.Scope == scope && a.SetId == setId && a.ListId == listId && a.ListVersion == listVersion
-                    && a.Size == size && a.ForOwner == forOwner && a.ContentVersion == contentVersion && a.ExpiresAt > now
+                    && a.Size == size && a.ForOwner == forOwner && a.Audience == audienceName && a.ContentVersion == contentVersion && a.ExpiresAt > now
                     && (a.Status == ClientGalleryArchiveStatuses.Ready || a.Status == ClientGalleryArchiveStatuses.Building))
                 .OrderByDescending(a => a.CreatedAt)
                 .ToListAsync(cancellationToken);
@@ -112,12 +121,14 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
         /// <param name="folders">The name of each set, when the ZIP has a folder per set; null for none</param>
         /// <param name="set">The set, for the ZIP of one</param>
         /// <param name="list">The list, for the ZIP of one</param>
+        /// <param name="audience">Who the photos were chosen as listed to; the photographer's are written as a guest's, and are never a visitor's anyway</param>
         /// <param name="visitorId">Who asked; null for the photographer</param>
         /// <param name="beforeSave">Tracks whatever must be saved together with the record</param>
         public static async Task<ClientGalleryArchive> CreateAsync(ElysianContext context, IClientGalleryStorage storage, IClientGalleryQueue queue,
             ClientGallerySettings settings, ILogger logger, string tenant, ClientGallery gallery, string scope, string size,
             IReadOnlyList<ClientGalleryArchivePhoto> photos, IReadOnlyDictionary<Guid, string>? folders, ClientGallerySet? set, ClientGalleryFavoriteList? list,
-            bool forOwner, Guid? visitorId, DateTimeOffset now, Func<ClientGalleryArchive, Task>? beforeSave, CancellationToken cancellationToken)
+            bool forOwner, ClientGalleryAudience audience, Guid? visitorId, DateTimeOffset now, Func<ClientGalleryArchive, Task>? beforeSave,
+            CancellationToken cancellationToken)
         {
             var isWeb = size == ClientGalleryDownloadSizes.Web;
 
@@ -138,6 +149,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 ListId = list?.ListId,
                 ListVersion = list?.Version,
                 ForOwner = forOwner,
+                Audience = audience.Name(),
                 Size = size,
                 ContentVersion = gallery.ContentVersion,
                 Status = ClientGalleryArchiveStatuses.Building,
@@ -272,21 +284,21 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             var (scope, size) = (request.Scope!, request.Size!);
             var galleryId = gallery.GalleryId;
 
-            // Exactly what the photo list shows: public sets, and in them photos that are ready, not hidden,
-            // not private to the client. A whole-gallery ZIP leaves out the sets that can't be downloaded,
-            // and so does the ZIP of a list.
-            var sets = await context.PublicSetsAsync(galleryId, cancellationToken);
+            // Who is asking decides what the ZIP may hold: this request's own token, never whose row it is on
+            var visitor = await visitors.FindAsync(visit, cancellationToken);
+            var (decision, isContact, audience) = await visitors.AudienceAsync(visit, visitor, cancellationToken);
+            var grants = decision.Visitor?.Grants ?? ClientGalleryGrants.None;
+            var email = grants.HasFlag(ClientGalleryGrants.Email) ? visitor?.Email : null;
+
+            // Exactly what the photo list shows this caller. A whole-gallery ZIP leaves out the sets that
+            // can't be downloaded, and so does the ZIP of a list. A set this caller is not listed is the
+            // same "not found" as one that never existed.
+            var sets = await context.ListedSetsAsync(galleryId, audience, cancellationToken);
             ClientGallerySet? set = null;
             if (scope == ClientGalleryArchiveScopes.Set)
             {
                 set = sets.FirstOrDefault(s => s.SetId == request.SetId) ?? throw new NotFoundException(ClientGalleryLookups.NoSet);
             }
-
-            var visitor = await visitors.FindAsync(visit, cancellationToken);
-            var decision = ClientGalleryVisitors.Backed(visit.Decision, visitor);
-            var grants = decision.Visitor?.Grants ?? ClientGalleryGrants.None;
-            var email = grants.HasFlag(ClientGalleryGrants.Email) ? visitor?.Email : null;
-            var isContact = grants.HasFlag(ClientGalleryGrants.Contact) && await visitors.IsContactAsync(galleryId, email, cancellationToken);
 
             // A list is the visitor's own, read as favorites are read: the switch, the contact list and an
             // email address first, then the list together with the gallery and the visitor it belongs to
@@ -306,9 +318,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             var chosenIds = chosen.Select(s => s.SetId).ToList();
             var order = sets.Select((s, i) => (s.SetId, i)).ToDictionary(x => x.SetId, x => x.i);
 
-            var media = context.ClientGalleryMedia.AsNoTracking()
-                .Where(m => m.GalleryId == galleryId && chosenIds.Contains(m.SetId)
-                    && m.Status == ClientGalleryMediaStatus.Ready && !m.IsHidden && !m.IsClientPrivate);
+            var media = context.ListedMedia(galleryId, audience).AsNoTracking().Where(m => chosenIds.Contains(m.SetId));
             if (list != null)
             {
                 var listId = list.ListId;
@@ -331,8 +341,10 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             }
 
             // The same photos, in the same order, under the same names: the ZIP that is there is the answer.
-            // Never one made for the photographer, which holds photos a visitor may not be given.
-            var archive = await ClientGalleryArchiveMaking.FindMadeAsync(context, gallery, scope, set?.SetId, list, size, forOwner: false, now, cancellationToken);
+            // Never one made for the photographer, which holds photos a visitor may not be given, and never
+            // one made for the other audience.
+            var archive = await ClientGalleryArchiveMaking.FindMadeAsync(context, gallery, scope, set?.SetId, list, size, forOwner: false, audience, now,
+                cancellationToken);
 
             var wording = await mailer.WordingAsync(ClientGalleryEmailKinds.DownloadReady, cancellationToken);
             if (archive != null)
@@ -354,7 +366,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 ? chosen.ToDictionary(s => s.SetId, s => s.Name)
                 : null;
             archive = await ClientGalleryArchiveMaking.CreateAsync(context, storage, queue, settings.Value, logger, tenant, gallery, scope, size, photos, folders,
-                set, list, forOwner: false, visitor.VisitorId, now, made => WaitsAsync(made, visitor, email, wording, now, cancellationToken), cancellationToken);
+                set, list, forOwner: false, audience, visitor.VisitorId, now, made => WaitsAsync(made, visitor, email, wording, now, cancellationToken), cancellationToken);
 
             return new ClientGalleryArchiveResult(ClientGalleryArchiveJobs.ToModel(archive, email));
         }
@@ -421,10 +433,13 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 return new ClientGalleryArchiveResult(null, Requires: visit.Requires);
             }
 
-            // One made for the photographer is never a visitor's to see, whatever its id
+            // One made for the photographer is never a visitor's to see, whatever its id; nor is one made for
+            // an audience this caller is not now. A guest asking after a contact's is told what any unknown
+            // id is told; so is a contact who has since been taken off the list.
             var gallery = visit.Gallery;
             var archive = await context.FindArchiveAsync(gallery.GalleryId, request.ArchiveId, cancellationToken);
-            if (archive == null || archive.ForOwner || archive.ExpiresAt <= visit.Now)
+            if (archive == null || archive.ForOwner || archive.ExpiresAt <= visit.Now
+                || !archive.IsFor(await visitors.AudienceAsync(visit, cancellationToken)))
             {
                 throw new NotFoundException(ClientGalleryArchiveRules.NoArchive);
             }
@@ -541,6 +556,21 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             var email = grants.HasFlag(ClientGalleryGrants.Email) ? visitor?.Email : null;
             var isContact = grants.HasFlag(ClientGalleryGrants.Contact) && await visitors.IsContactAsync(gallery.GalleryId, email, cancellationToken);
 
+            // A ZIP made for a contact holds what only contacts are listed. By the cookie it is found only by
+            // someone who is a contact now; anyone else is told what an unknown id is told. By the emailed
+            // link, which was made for a proven contact, the address must still be on the contact list. A
+            // guest's ZIP holds nothing a contact is not also listed, so its emailed link works for either.
+            var audience = ClientGalleryAccess.Audience(decision, isContact);
+            var made = ClientGalleryAudiences.Parse(archive.Audience);
+            if (byLink && made == ClientGalleryAudience.Contact && audience != ClientGalleryAudience.Contact)
+            {
+                return new ClientGalleryArchiveLinksResult(null, ClientGalleryDownloadReasons.Contact);
+            }
+            if (!byLink && made != audience)
+            {
+                throw new NotFoundException(ClientGalleryArchiveRules.NoArchive);
+            }
+
             if (list != null)
             {
                 // Favorites switched off since, or the visitor no longer on the contact list they must be on
@@ -551,7 +581,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 }
             }
 
-            var sets = await context.PublicSetsAsync(gallery.GalleryId, cancellationToken);
+            // The sets the ZIP was made from, as they are listed to its audience now
+            var sets = await context.ListedSetsAsync(gallery.GalleryId, made, cancellationToken);
             IReadOnlyCollection<ClientGallerySet> asked = archive.Scope == ClientGalleryArchiveScopes.Set ? [.. sets.Where(s => s.SetId == archive.SetId)] : sets;
             var kind = archive.Scope switch
             {

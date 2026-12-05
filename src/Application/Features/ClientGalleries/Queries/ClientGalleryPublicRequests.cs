@@ -31,6 +31,25 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
         public static void Token<T>(IRuleBuilder<T, string?> rule) => rule
             .MaximumLength(512).WithMessage("That is not a visitor's token.");
 
+        /// <summary>Length only: whether it is a preview token at all is the handler's to find out, with the key</summary>
+        public static void Preview<T>(IRuleBuilder<T, string?> rule) => rule
+            .MaximumLength(512).WithMessage("That is not a preview link.");
+
+        /// <summary>
+        /// The gallery a preview token is for, when the token stands for it: signed for this tenant, not run
+        /// out, and naming the very gallery this slug leads to. Anything else is no preview at all, and the
+        /// request is answered as if the header had not been sent.
+        /// </summary>
+        public static ClientGalleryPreviewClaims? For(this IClientGalleryPreviewTokens previews, string tenant, ClientGallery? gallery, string? token)
+        {
+            if (gallery == null || gallery.IsDeleted || string.IsNullOrEmpty(token))
+            {
+                return null;
+            }
+            var claims = previews.Read(tenant, token);
+            return claims != null && claims.GalleryId == gallery.GalleryId ? claims : null;
+        }
+
         /// <summary>
         /// The address and browser the host passes in. Generous on purpose: a browser with a long name must
         /// never be turned away for it. Only a hash of the two is ever kept, and the browser's name is cut
@@ -176,15 +195,29 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
     }
 
     /// <summary>
-    /// A gallery's photos for a visitor: ready photos in public sets, in display order, with the address
-    /// and signature to load them by given once. A gallery with no gate answers without a token, so an open
-    /// gallery is one call. Hidden and client-only photos are never listed, and an id that was never
-    /// listed can't be guessed.
+    /// A gallery's photos for a visitor: the ready photos the caller is listed, in display order, with the
+    /// address and signature to load them by given once. A gallery with no gate answers without a token, so
+    /// an open gallery is one call.
+    ///
+    /// Who the caller is decides the list. A guest is listed public photos in public sets, and the answer is
+    /// what it has always been. Someone who has proven an address on the gallery's contact list is also
+    /// listed what is for contacts only, marked as such. Hidden photos and sets are listed to nobody, and an
+    /// id that was never listed to someone can't be guessed by them.
+    ///
+    /// The two lists have different ETags, and If-None-Match is compared only with the caller's own, so a
+    /// "not modified" can never confirm the other audience's list.
     /// </summary>
+    /// <param name="Token">The visitor's token from the gallery's cookie. Read whenever it is sent, also for a gallery with no gate.</param>
     /// <param name="IfNoneMatch">The ETag of the list the visitor already has, if any</param>
-    public record GetClientGalleryMediaQuery(string Slug, string? Token = null, string? IfNoneMatch = null) : IRequest<ClientGalleryMediaResult>
+    /// <param name="Preview">
+    /// The X-Gallery-Preview header, when sent. A token that stands for this gallery answers the list for
+    /// the audience it names, whatever the gallery's status and gates, and the visitor's token is not looked
+    /// at. One that does not is ignored.
+    /// </param>
+    public record GetClientGalleryMediaQuery(string Slug, string? Token = null, string? IfNoneMatch = null, string? Preview = null)
+        : IRequest<ClientGalleryMediaResult>
     {
-        // Keeps the visitor's token out of request logging
+        // Keeps the visitor's token and the preview token out of request logging
         public override string ToString() => nameof(GetClientGalleryMediaQuery);
     }
 
@@ -194,60 +227,118 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
         {
             ClientGalleryPublic.Slug(RuleFor(v => v.Slug));
             ClientGalleryPublic.Token(RuleFor(v => v.Token));
+            ClientGalleryPublic.Preview(RuleFor(v => v.Preview));
         }
     }
 
-    public class GetClientGalleryMediaQueryHandler(ElysianContext context, IClientGalleryVisitorTokens tokens, IClientGalleryMediaUrls urls,
-        IOptions<ClientGallerySettings> settings, IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, TimeProvider timeProvider)
-        : IRequestHandler<GetClientGalleryMediaQuery, ClientGalleryMediaResult>
+    public class GetClientGalleryMediaQueryHandler(ElysianContext context, ClientGalleryVisitors visitors, IClientGalleryPreviewTokens previews,
+        IClientGalleryMediaUrls urls, IOptions<ClientGallerySettings> settings, IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor,
+        TimeProvider timeProvider) : IRequestHandler<GetClientGalleryMediaQuery, ClientGalleryMediaResult>
     {
+        /// <summary>What ends the ETag of a contact's list. A guest's has no ending: it is the tag it always was.</summary>
+        public const string ContactTag = "-c";
+
         public async Task<ClientGalleryMediaResult> Handle(GetClientGalleryMediaQuery request, CancellationToken cancellationToken)
         {
-            var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
-            var now = timeProvider.GetUtcNow();
-
-            var gallery = await context.ClientGalleries.AsNoTracking().BySlugAsync(request.Slug, cancellationToken);
-
-            // A token is only read when there is a gate for it to open
-            var claims = gallery != null && ClientGalleryAccess.HasGate(gallery) && !string.IsNullOrEmpty(request.Token)
-                ? tokens.Read(tenant, request.Token)
-                : null;
-            var decision = ClientGalleryAccess.Evaluate(gallery, tenant, claims, now).Open();
-            if (!decision.CanView)
+            if (!string.IsNullOrEmpty(request.Preview))
             {
-                return new ClientGalleryMediaResult(null, null, decision.Requires);
+                var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
+                var previewed = await context.ClientGalleries.AsNoTracking().BySlugAsync(request.Slug, cancellationToken);
+                if (previews.For(tenant, previewed, request.Preview) is { } preview)
+                {
+                    // Whatever the status and the gates: never kept by anything, so no ETag and nothing to match
+                    var shown = await ListAsync(tenant, previewed!, preview.Audience, timeProvider.GetUtcNow(), cancellationToken);
+                    return new ClientGalleryMediaResult(shown, null, null, Preview: true);
+                }
             }
 
-            // The list changes when the gallery's content does, and once a day when the signature in it does
-            var etag = $"\"{gallery!.GalleryId:N}-{gallery.ContentVersion}-{ClientGalleryPaths.SignatureExpiry(now)}\"";
+            var visit = await visitors.OpenAsync(request.Slug, request.Token, tracked: false, cancellationToken, forList: true);
+            if (!visit.Decision.CanView)
+            {
+                return new ClientGalleryMediaResult(null, null, visit.Decision.Requires);
+            }
+            var (gallery, now) = (visit.Gallery, visit.Now);
+
+            // Worked out on every request, from this request's own token: no query at all for a guest
+            var audience = await visitors.AudienceAsync(visit, cancellationToken);
+
+            // The list changes when the gallery's content does, and once a day when the signature in it does.
+            // Each audience has its own tag, and only the caller's own can say "you already have it".
+            var etag = $"\"{gallery.GalleryId:N}-{gallery.ContentVersion}-{ClientGalleryPaths.SignatureExpiry(now)}"
+                + $"{(audience == ClientGalleryAudience.Contact ? ContactTag : string.Empty)}\"";
             if (request.IfNoneMatch != null && request.IfNoneMatch.Split(',').Any(tag => tag.Trim() == etag))
             {
-                return new ClientGalleryMediaResult(null, etag, null, NotModified: true);
+                return new ClientGalleryMediaResult(null, etag, null, NotModified: true, VaryByCookie: true);
             }
 
-            var sets = await context.ClientGallerySets.AsNoTracking()
-                .Where(s => s.GalleryId == gallery.GalleryId && s.Visibility == ClientGallerySetVisibility.Public)
+            var list = await ListAsync(visit.Tenant, gallery, audience, now, cancellationToken);
+            return new ClientGalleryMediaResult(list, etag, null, VaryByCookie: true);
+        }
+
+        private async Task<ClientGalleryMediaListModel> ListAsync(string tenant, ClientGallery gallery, ClientGalleryAudience audience, DateTimeOffset now,
+            CancellationToken cancellationToken)
+        {
+            var sets = await context.ListedSets(gallery.GalleryId, audience).AsNoTracking()
                 .OrderBy(s => s.SortOrder).ThenBy(s => s.CreatedAt)
                 .ToListAsync(cancellationToken);
             var index = sets.Select((set, i) => (set.SetId, i)).ToDictionary(x => x.SetId, x => x.i);
-            var setIds = index.Keys.ToList();
 
-            var media = await context.ClientGalleryMedia.AsNoTracking()
-                .Where(m => m.GalleryId == gallery.GalleryId && setIds.Contains(m.SetId)
-                    && m.Status == ClientGalleryMediaStatus.Ready && !m.IsHidden && !m.IsClientPrivate)
-                .Select(m => new { m.MediaId, m.SetId, m.SortOrder, m.Width, m.Height, m.Color, m.Version, m.OriginalFileName, m.CreatedAt })
-                .ToListAsync(cancellationToken);
+            var media = await context.ListedMedia(gallery.GalleryId, audience).AsNoTracking().ForList().ToListAsync(cancellationToken);
 
-            var list = new ClientGalleryMediaListModel(
+            // "Only you can see this": said to a contact alone. A guest is listed nothing it could be said of.
+            var marks = audience == ClientGalleryAudience.Contact;
+            var contactsOnly = sets.Where(s => marks && s.IsContactsOnly()).Select(s => s.SetId).ToHashSet();
+
+            return new ClientGalleryMediaListModel(
                 gallery.ContentVersion,
                 urls.Base(tenant, gallery.GalleryId),
                 urls.Sign(tenant, gallery.GalleryId, now),
                 [.. settings.Value.VariantWidths.Order()],
-                [.. sets.Select(s => new ClientGalleryPublicSetModel(s.SetId, s.Name, s.Description))],
-                [.. media.OrderBy(m => index[m.SetId]).ThenBy(m => m.SortOrder).ThenBy(m => m.CreatedAt)
-                    .Select(m => new ClientGalleryMediaEntry(m.MediaId, index[m.SetId], m.Width ?? 0, m.Height ?? 0, m.Color, m.Version, m.OriginalFileName))]);
+                [.. sets.Select(s => new ClientGalleryPublicSetModel(s.SetId, s.Name, s.Description, contactsOnly.Contains(s.SetId)))],
+                [.. media.Where(m => index.ContainsKey(m.SetId))
+                    .OrderBy(m => index[m.SetId]).ThenBy(m => m.SortOrder).ThenBy(m => m.CreatedAt)
+                    .Select(m => new ClientGalleryMediaEntry(m.MediaId, index[m.SetId], m.Width ?? 0, m.Height ?? 0, m.Color, m.Version, m.OriginalFileName,
+                        marks && (m.ContactsOnly || contactsOnly.Contains(m.SetId))))]);
+        }
+    }
 
-            return new ClientGalleryMediaResult(list, etag, null);
+    /// <summary>
+    /// The head of a gallery for a preview inside the admin app: as it would be published, whatever its
+    /// status. The Worker posts the token from the preview's address; a browser can't reach this at all.
+    /// A token that is malformed, altered, run out, another site's or another gallery's, and a gallery that
+    /// has been deleted, are all the same "not found".
+    /// </summary>
+    /// <param name="Token">From the body, so it is in no address anything logs</param>
+    public record GetClientGalleryPreviewQuery(string? Token) : IRequest<ClientGalleryPreviewModel>
+    {
+        // Keeps the preview token out of request logging
+        public override string ToString() => nameof(GetClientGalleryPreviewQuery);
+    }
+
+    public class GetClientGalleryPreviewQueryValidator : AbstractValidator<GetClientGalleryPreviewQuery>
+    {
+        public GetClientGalleryPreviewQueryValidator() => ClientGalleryPublic.Preview(RuleFor(v => v.Token));
+    }
+
+    public class GetClientGalleryPreviewQueryHandler(ElysianContext context, IClientGalleryPreviewTokens previews, ClientGalleryHeads heads,
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor) : IRequestHandler<GetClientGalleryPreviewQuery, ClientGalleryPreviewModel>
+    {
+        public const string NotValid = "This preview link is not valid or has expired.";
+
+        public async Task<ClientGalleryPreviewModel> Handle(GetClientGalleryPreviewQuery request, CancellationToken cancellationToken)
+        {
+            var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
+
+            // The signature is checked for this tenant before the database is asked anything
+            var claims = string.IsNullOrEmpty(request.Token) ? null : previews.Read(tenant, request.Token);
+            var gallery = claims == null
+                ? null
+                : await context.ClientGalleries.AsNoTracking().FirstOrDefaultAsync(g => g.GalleryId == claims.GalleryId, cancellationToken);
+            if (gallery == null || gallery.IsDeleted)
+            {
+                throw new NotFoundException(NotValid);
+            }
+            return new ClientGalleryPreviewModel(await heads.BuildAsync(gallery, cancellationToken));
         }
     }
 }

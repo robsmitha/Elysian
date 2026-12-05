@@ -53,13 +53,15 @@ namespace Elysian.Application.Features.ClientGalleries
         /// Finds the gallery and reads the visitor's token.
         /// </summary>
         /// <param name="tracked">True when the handler will change the gallery (its wrong-try counters)</param>
-        /// <param name="tokenOnlyForGates">
-        /// True for the photo list alone: a token is read only when there is a gate for it to open, so a
-        /// gallery with none answers without the visitor-token key
+        /// <param name="forList">
+        /// True for the photo list alone. A token is read whenever one is sent, also for a gallery with no
+        /// gate, because it may be a contact's. But a gallery with no gate must go on showing its photos when
+        /// the visitor-token key was never set: there, a token that can't be read is no token, and the
+        /// caller is a guest.
         /// </param>
         /// <exception cref="NotFoundException">Unknown, or still a draft</exception>
         /// <exception cref="GoneException">Expired or archived</exception>
-        public async Task<ClientGalleryVisit> OpenAsync(string slug, string? token, bool tracked, CancellationToken cancellationToken, bool tokenOnlyForGates = false)
+        public async Task<ClientGalleryVisit> OpenAsync(string slug, string? token, bool tracked, CancellationToken cancellationToken, bool forList = false)
         {
             var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
             var now = timeProvider.GetUtcNow();
@@ -67,11 +69,52 @@ namespace Elysian.Application.Features.ClientGalleries
             var galleries = tracked ? context.ClientGalleries : context.ClientGalleries.AsNoTracking();
             var gallery = await galleries.BySlugAsync(slug, cancellationToken);
 
-            var read = gallery != null && !string.IsNullOrEmpty(token) && (!tokenOnlyForGates || ClientGalleryAccess.HasGate(gallery));
-            var claims = read ? tokens.Read(tenant, token) : null;
+            ClientGalleryVisitorClaims? claims = null;
+            if (gallery != null && !string.IsNullOrEmpty(token))
+            {
+                try
+                {
+                    claims = tokens.Read(tenant, token);
+                }
+                catch (InvalidOperationException) when (forList && !ClientGalleryAccess.HasGate(gallery))
+                {
+                    // No key to check a token with. Nothing here is behind one, so the list a guest gets is still right.
+                }
+            }
             var decision = ClientGalleryAccess.Evaluate(gallery, tenant, claims, now).Open();
 
             return new ClientGalleryVisit(tenant, gallery!, decision, now);
+        }
+
+        /// <summary>
+        /// Who this request is answered as, for a handler that needs nothing else of the visitor. A guest
+        /// costs no query: the contact list is looked at only when the token has the contact grant, and then
+        /// once, for the visitor row and the list together.
+        /// </summary>
+        public async Task<ClientGalleryAudience> AudienceAsync(ClientGalleryVisit visit, CancellationToken cancellationToken)
+        {
+            if (!visit.Decision.CanView || visit.Decision.Visitor is not { } claims || !claims.Grants.HasFlag(ClientGalleryGrants.Contact))
+            {
+                return ClientGalleryAudience.Guest;
+            }
+
+            var galleryId = visit.Gallery.GalleryId;
+            var rows = context.ClientGalleryVisitors.Where(v => v.VisitorId == claims.VisitorId && v.GalleryId == galleryId && v.Email != null);
+            var isContactNow = await context.ClientGalleryContacts.AnyAsync(c => c.GalleryId == galleryId && rows.Any(v => v.Email == c.Email), cancellationToken);
+            return ClientGalleryAccess.Audience(visit.Decision, isContactNow);
+        }
+
+        /// <summary>
+        /// Who this request is answered as, for a handler that has already found the visitor's row.
+        /// </summary>
+        /// <returns>The token as far as the row backs it, whether its address is a contact now, and the audience</returns>
+        public async Task<(ClientGalleryDecision Decision, bool IsContact, ClientGalleryAudience Audience)> AudienceAsync(ClientGalleryVisit visit,
+            ClientGalleryVisitor? visitor, CancellationToken cancellationToken)
+        {
+            var decision = Backed(visit.Decision, visitor);
+            var grants = decision.Visitor?.Grants ?? ClientGalleryGrants.None;
+            var isContact = grants.HasFlag(ClientGalleryGrants.Contact) && await IsContactAsync(visit.Gallery.GalleryId, visitor?.Email, cancellationToken);
+            return (decision, isContact, ClientGalleryAccess.Audience(decision, isContact));
         }
 
         public (string Token, DateTimeOffset ExpiresAt) Issue(ClientGalleryVisit visit, Guid visitorId, ClientGalleryGrants grants) =>
