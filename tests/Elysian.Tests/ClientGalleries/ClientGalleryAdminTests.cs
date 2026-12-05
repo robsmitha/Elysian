@@ -186,7 +186,8 @@ namespace Elysian.Tests.ClientGalleries
             var root = head.RootElement;
 
             Assert.Equal(
-                ["tenant", "slug", "galleryId", "version", "status", "title", "eventDate", "expiresAt", "language", "requiresCode", "cover", "design", "requiresEmail"],
+                // "sharing" is there because a gallery made now has the Share button; one made before has no such key
+                ["tenant", "slug", "galleryId", "version", "status", "title", "eventDate", "expiresAt", "language", "requiresCode", "cover", "design", "requiresEmail", "sharing"],
                 root.EnumerateObject().Select(p => p.Name));
             Assert.Equal("test", root.GetProperty("tenant").GetString());
             Assert.Equal(created.Id.ToString("D"), root.GetProperty("galleryId").GetString());
@@ -363,12 +364,14 @@ namespace Elysian.Tests.ClientGalleries
         }
 
         [Fact]
-        public void A_looks_values_are_short_keys_and_nothing_else()
+        public void A_looks_values_are_keys_from_the_fixed_lists_and_nothing_else()
         {
             var command = new UpdateClientGalleryCommand(Guid.NewGuid(), "Smith", "smith", null, null, null, Design: new ClientGalleryDesign(Cover: "<script>"));
 
-            Assert.Equal("Choose a cover layout.", Assert.Single(new UpdateClientGalleryCommandValidator().Validate(command).Errors).ErrorMessage);
-            Assert.True(new UpdateClientGalleryCommandValidator().Validate(command with { Design = new ClientGalleryDesign("none", "dark", "serif", "grid") }).IsValid);
+            Assert.Equal("Choose a cover layout from the list.", Assert.Single(new UpdateClientGalleryCommandValidator().Validate(command).Errors).ErrorMessage);
+            // A well-formed key that is not on a list is refused too: it used to be saved and drawn as the default
+            Assert.False(new UpdateClientGalleryCommandValidator().Validate(command with { Design = new ClientGalleryDesign("none", "dark", "serif", "grid") }).IsValid);
+            Assert.True(new UpdateClientGalleryCommandValidator().Validate(command with { Design = new ClientGalleryDesign("split", "dark", "jost", "rows") }).IsValid);
         }
 
         // ---- The cover

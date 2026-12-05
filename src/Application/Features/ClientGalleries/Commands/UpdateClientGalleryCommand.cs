@@ -31,9 +31,9 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
     /// <param name="AccessCode">What visitors must type, or null (or empty) for a gallery the link alone opens</param>
     /// <param name="ExpiresAt">When the gallery closes, or null for never</param>
     /// <param name="CoverMediaId">A ready photo of this gallery, or null for no cover</param>
-    /// <param name="Design">The page's look, or null to leave it as it is</param>
+    /// <param name="Design">The page's look, each value from <see cref="ClientGalleryDesigns"/>, or null to leave it as it is</param>
     /// <param name="Downloads">What may be downloaded, with the PIN and the sets that are switched off, or null to leave all of it as it is</param>
-    /// <param name="Privacy">Whether visitors are asked for an email address, or null to leave it as it is</param>
+    /// <param name="Privacy">Whether visitors are asked for an email address and offered a Share button, or null to leave both as they are</param>
     /// <param name="Favorites">Favorites and comments, or null to leave them as they are: an admin app from before they existed changes nothing</param>
     [Authorize(Policy = PolicyNames.DeliveryWrite)]
     public record UpdateClientGalleryCommand(Guid GalleryId, string Title, string Slug, DateOnly? EventDate, DateTimeOffset? ExpiresAt,
@@ -96,8 +96,6 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
 
     public class UpdateClientGalleryCommandValidator : AbstractValidator<UpdateClientGalleryCommand>
     {
-        private const string Key = "^[a-z0-9-]{1,32}$";
-
         public UpdateClientGalleryCommandValidator()
         {
             RuleFor(v => v.Title)
@@ -113,19 +111,23 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 .When(v => !string.IsNullOrWhiteSpace(v.AccessCode))
                 .WithMessage($"That can't be used as the access code. {ClientGalleryCodes.Rule}");
 
-            RuleFor(v => v.Language)
-                .NotEmpty().Matches("^[a-z]{2}(-[A-Z]{2})?$")
-                .WithMessage("Choose a language for the gallery, e.g. en.");
+            // The eight the gallery page has a table for; the page itself draws an untranslated one in English
+            RuleFor(v => v.Language).Must(ClientGalleryLanguages.IsKnown).WithMessage(ClientGalleryLanguages.Unknown);
 
             RuleFor(v => v.CoverFocusX).InclusiveBetween(0, 1).WithMessage("The cover's focal point must be inside the photo.");
             RuleFor(v => v.CoverFocusY).InclusiveBetween(0, 1).WithMessage("The cover's focal point must be inside the photo.");
 
+            // Each value is one of a fixed list, or the save is refused: the page never draws a key it does not know.
+            // A key left out of what was sent has already taken its default.
             When(v => v.Design != null, () =>
             {
-                RuleFor(v => v.Design!.Cover).NotNull().Matches(Key).WithMessage("Choose a cover layout.");
-                RuleFor(v => v.Design!.Palette).NotNull().Matches(Key).WithMessage("Choose a color palette.");
-                RuleFor(v => v.Design!.Font).NotNull().Matches(Key).WithMessage("Choose a font.");
-                RuleFor(v => v.Design!.Grid).NotNull().Matches(Key).WithMessage("Choose a grid layout.");
+                RuleFor(v => v.Design!.Cover).Must(value => In(ClientGalleryDesigns.Covers, value)).WithMessage(ClientGalleryDesigns.UnknownCover);
+                RuleFor(v => v.Design!.Palette).Must(value => In(ClientGalleryDesigns.Palettes, value)).WithMessage(ClientGalleryDesigns.UnknownPalette);
+                RuleFor(v => v.Design!.Font).Must(value => In(ClientGalleryDesigns.Fonts, value)).WithMessage(ClientGalleryDesigns.UnknownFont);
+                RuleFor(v => v.Design!.Grid).Must(value => In(ClientGalleryDesigns.Grids, value)).WithMessage(ClientGalleryDesigns.UnknownGrid);
+                RuleFor(v => v.Design!.Size).Must(value => In(ClientGalleryDesigns.Sizes, value)).WithMessage(ClientGalleryDesigns.UnknownSize);
+                RuleFor(v => v.Design!.Spacing).Must(value => In(ClientGalleryDesigns.Spacings, value)).WithMessage(ClientGalleryDesigns.UnknownSpacing);
+                RuleFor(v => v.Design!.Nav).Must(value => In(ClientGalleryDesigns.Navs, value)).WithMessage(ClientGalleryDesigns.UnknownNav);
             });
 
             RuleFor(v => v.Downloads!)
@@ -138,6 +140,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 .When(v => v.Favorites != null)
                 .WithMessage(v => ClientGalleryFavoriteRules.Check(v.Favorites!));
         }
+
+        private static bool In(IReadOnlyList<string> allowed, string? value) => value != null && allowed.Contains(value, StringComparer.Ordinal);
     }
 
     public class UpdateClientGalleryCommandHandler(ElysianContext context, IClientGalleryStorage storage, IOptions<ClientGallerySettings> settings,
@@ -232,8 +236,10 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             if (request.Privacy is { } privacy)
             {
                 // Checked on every call, so nobody needs signing out; the edge draws the form, so it is told
-                headChanged |= privacy.RequireEmail != gallery.Privacy.RequireEmail;
-                gallery.Privacy = privacy;
+                // Sharing left out of what was sent is left as it is: an admin app from before it existed changes nothing
+                var kept = privacy with { Sharing = privacy.Sharing ?? gallery.Privacy.Sharing };
+                headChanged |= kept.RequireEmail != gallery.Privacy.RequireEmail || kept.Shares != gallery.Privacy.Shares;
+                gallery.Privacy = kept;
             }
             if (request.Favorites is { } favorites)
             {

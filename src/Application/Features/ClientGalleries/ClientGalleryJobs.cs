@@ -316,7 +316,8 @@ namespace Elysian.Application.Features.ClientGalleries
             var covers = await CoversAsync([gallery], cancellationToken);
             return new ClientGalleryHeadModel(Tenant, gallery.Slug, gallery.GalleryId, gallery.HeadVersion, StatusName(gallery.Status), gallery.Title,
                 gallery.EventDate, gallery.ExpiresAt?.UtcDateTime, gallery.Language, ClientGalleryAccess.RequiresCode(gallery),
-                covers.GetValueOrDefault(gallery.GalleryId), gallery.Design, ClientGalleryAccess.RequiresEmail(gallery));
+                covers.GetValueOrDefault(gallery.GalleryId), ClientGalleryHeadDesignModel.From(gallery.Design), ClientGalleryAccess.RequiresEmail(gallery),
+                gallery.Privacy.Shares);
         }
 
         /// <summary>

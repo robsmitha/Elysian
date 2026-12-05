@@ -18,9 +18,31 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// <param name="Version">Goes up whenever anything here changes</param>
     /// <param name="Status">"published" or "archived"; a draft has no head</param>
     /// <param name="ExpiresAt">UTC, or null for never. The edge decides "expired" from this.</param>
+    /// <param name="Sharing">The page offers "Share gallery". Written only when true: a head without it means no button.</param>
     public sealed record ClientGalleryHeadModel(string Tenant, string Slug, Guid GalleryId, int Version, string Status, string Title,
-        DateOnly? EventDate, DateTime? ExpiresAt, string Language, bool RequiresCode, ClientGalleryCoverModel? Cover, ClientGalleryDesign Design,
-        bool RequiresEmail = false);
+        DateOnly? EventDate, DateTime? ExpiresAt, string Language, bool RequiresCode, ClientGalleryCoverModel? Cover, ClientGalleryHeadDesignModel Design,
+        bool RequiresEmail = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Sharing = false);
+
+    /// <summary>
+    /// A gallery's look as its head carries it. The first four keys are always written. The three added
+    /// later are written only when they are not the default, so the head of a gallery nobody has restyled
+    /// is the same bytes it was before they existed; a head without one means "regular", "regular", "bar".
+    /// </summary>
+    public sealed record ClientGalleryHeadDesignModel(string Cover, string Palette, string Font, string Grid,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Size = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Spacing = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Nav = null)
+    {
+        public static ClientGalleryHeadDesignModel From(ClientGalleryDesign design) => new(design.Cover, design.Palette, design.Font, design.Grid,
+            design.Size is null or Domain.Constants.ClientGalleryDesigns.Size ? null : design.Size,
+            design.Spacing is null or Domain.Constants.ClientGalleryDesigns.Spacing ? null : design.Spacing,
+            design.Nav is null or Domain.Constants.ClientGalleryDesigns.Nav ? null : design.Nav);
+
+        /// <summary>The look with every key filled in</summary>
+        public ClientGalleryDesign ToDesign() => new(Cover, Palette, Font, Grid, Size ?? Domain.Constants.ClientGalleryDesigns.Size,
+            Spacing ?? Domain.Constants.ClientGalleryDesigns.Spacing, Nav ?? Domain.Constants.ClientGalleryDesigns.Nav);
+    }
 
     public sealed record ClientGalleryListItemModel(Guid Id, string Title, string Slug, string Status, DateOnly? EventDate, DateTimeOffset? ExpiresAt,
         ClientGalleryCoverModel? Cover, int Photos, long StoredBytes, DateTimeOffset CreatedAt);

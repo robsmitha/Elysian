@@ -82,13 +82,28 @@ namespace Elysian.Domain.Data
     }
 
     /// <summary>
-    /// What a visitor is asked for before they see a client gallery, beyond its access code
+    /// What a visitor is asked for before they see a client gallery, beyond its access code, and whether
+    /// they are offered a button to pass the gallery's link on. "{}" is what every gallery made before
+    /// sharing existed holds, and reads as no button.
     /// </summary>
-    public sealed record ClientGalleryPrivacy(bool RequireEmail = false)
+    /// <param name="Sharing">
+    /// Visitors are offered "Share gallery": the gallery's address and title, never its access code. Null
+    /// is "not said": stored, it means off; sent by the admin app, it leaves the gallery's choice as it is,
+    /// so a save from an admin app that has never heard of sharing can't switch it off.
+    /// </param>
+    public sealed record ClientGalleryPrivacy(bool RequireEmail = false,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? Sharing = null)
     {
         private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
         public static readonly ClientGalleryPrivacy Default = new();
+
+        /// <summary>What a gallery made now starts with: no email asked for, and the Share button on</summary>
+        public static readonly ClientGalleryPrivacy ForNewGallery = new(Sharing: true);
+
+        /// <summary>Whether the page draws the Share button</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool Shares => Sharing == true;
 
         public string ToJson() => JsonSerializer.Serialize(this, JsonOptions);
 
