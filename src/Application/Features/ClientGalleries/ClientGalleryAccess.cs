@@ -136,8 +136,8 @@ namespace Elysian.Application.Features.ClientGalleries
         /// may not view the gallery, <c>off</c>, <c>set-off</c>, <c>contact</c>, <c>email</c>, <c>pin</c>, <c>limit</c>.
         /// </summary>
         /// <param name="sets">
-        /// The photo's set, the set asked for, or for a gallery ZIP every set a visitor is listed. A gallery
-        /// ZIP leaves out the sets that can't be downloaded, so it is refused only when none can.
+        /// The photo's set, the set asked for, or for a gallery or list ZIP every set a visitor is listed. Those
+        /// two leave out the sets that can't be downloaded, so they are refused only when none can.
         /// </param>
         /// <param name="decision">What <see cref="Evaluate"/> said of this visitor</param>
         /// <param name="isContactNow">Whether the visitor's email address is on the gallery's contact list at this moment</param>
@@ -160,16 +160,19 @@ namespace Elysian.Application.Features.ClientGalleries
             var isZip = ClientGalleryDownloadKinds.IsZip(kind);
             var left = Left(downloads, used, granted);
 
-            // 2. Off: the master switch, the kind, the size; a ZIP while a limit is set; a gallery ZIP of nothing
+            // A list's ZIP is put together like the gallery's: it leaves out the sets that can't be downloaded
+            var acrossSets = kind is ClientGalleryDownloadKinds.Gallery or ClientGalleryDownloadKinds.List;
+
+            // 2. Off: the master switch, the kind, the size; a ZIP while a limit is set; a gallery or list ZIP of nothing
             if (!downloads.Enabled || !ClientGalleryDownloadKinds.All.Contains(kind) || !downloads.For(kind).Offers(size)
                 || (isZip && downloads.Limit != null)
-                || (kind == ClientGalleryDownloadKinds.Gallery && (photos <= 0 || !sets.Any(s => s.CanDownload))))
+                || (acrossSets && (photos <= 0 || !sets.Any(s => s.CanDownload))))
             {
                 return Refused(ClientGalleryDownloadReasons.Off);
             }
 
             // 3. The photo's set, or the set asked for
-            if (kind != ClientGalleryDownloadKinds.Gallery && sets.Any(s => !s.CanDownload))
+            if (!acrossSets && sets.Any(s => !s.CanDownload))
             {
                 return Refused(ClientGalleryDownloadReasons.SetOff);
             }

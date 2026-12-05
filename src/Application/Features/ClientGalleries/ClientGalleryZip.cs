@@ -192,14 +192,16 @@ namespace Elysian.Application.Features.ClientGalleries
 
         /// <summary>
         /// A ZIP's own name, without ".zip" and without a part number: the gallery's title made safe, then
-        /// " - {set}" for a set, then " (web size)" for the web size
+        /// " - {set}" for a set (" - {list}" for a list of favorites), then " (web size)" for the web size
         /// </summary>
-        public static string ArchiveName(string galleryTitle, string? setName, string size)
+        /// <param name="setName">The set's name, or the list's for the ZIP of a list of favorites</param>
+        /// <param name="unnamed">What stands in for a set's or a list's name that has nothing a file name can hold</param>
+        public static string ArchiveName(string galleryTitle, string? setName, string size, string unnamed = "Set")
         {
             var name = Stem(galleryTitle, "Photos");
             if (setName != null)
             {
-                name = $"{name} - {Stem(setName, "Set")}";
+                name = $"{name} - {Stem(setName, unnamed)}";
             }
             if (name.Length > MaxArchiveName)
             {

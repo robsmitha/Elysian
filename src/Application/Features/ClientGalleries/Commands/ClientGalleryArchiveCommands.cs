@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Elysian.Application.Exceptions;
 using Elysian.Application.Features.ClientGalleries.Models;
 using Elysian.Application.Features.ClientGalleries.Queries;
@@ -43,155 +44,120 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 .Where(s => s.GalleryId == galleryId && s.Visibility == ClientGallerySetVisibility.Public)
                 .OrderBy(s => s.SortOrder).ThenBy(s => s.CreatedAt)
                 .ToListAsync(cancellationToken);
+
+        /// <summary>
+        /// A list of favorites of this gallery that belongs to this visitor, or null. Another visitor's list,
+        /// another gallery's and one that does not exist are the same answer.
+        /// </summary>
+        internal static async Task<ClientGalleryFavoriteList?> FindVisitorListAsync(this ElysianContext context, Guid galleryId, Guid? listId, Guid? visitorId,
+            CancellationToken cancellationToken) =>
+            listId is Guid list && visitorId is Guid visitor
+                ? await context.ClientGalleryFavoriteLists.AsNoTracking()
+                    .FirstOrDefaultAsync(l => l.ListId == list && l.GalleryId == galleryId && l.VisitorId == visitor, cancellationToken)
+                : null;
     }
+
+    /// <summary>A photo as a ZIP's plan needs it</summary>
+    public sealed record ClientGalleryArchivePhoto(Guid MediaId, Guid SetId, int SortOrder, DateTimeOffset CreatedAt, string OriginalFileName, string OriginalBlobName,
+        long OriginalSize, long? OriginalCrc32, int Version, DateTimeOffset? CapturedAt);
 
     /// <summary>
-    /// A visitor asks for the ZIP of a set or of the whole gallery, as uploaded or at web size. A ZIP is made
-    /// in the background, in parts, and the visitor is emailed a link when it is ready; the page shows how
-    /// far it has got meanwhile. A ZIP of the same photos that is already made, or being made, is the answer
-    /// rather than a second one.
+    /// What asking for a ZIP is made of, whoever asks: the visitor on the gallery page, or the photographer in
+    /// the admin app for a list of favorites. Finding one that is already there, the limit on how many are
+    /// made at once, the plan and the record and the queued work, and the links to a finished one.
+    ///
+    /// A ZIP made for the photographer (<see cref="ClientGalleryArchive.ForOwner"/>) holds every photo of a
+    /// list whatever the download settings say, so it and a visitor's are never found for each other.
     /// </summary>
-    /// <param name="Scope">"gallery" or "set"</param>
-    /// <param name="SetId">The set, when the scope is "set"</param>
-    /// <param name="Size">"original" or "web"</param>
-    public record RequestClientGalleryArchiveCommand(string Slug, string? Scope, Guid? SetId, string? Size, string? Token = null) : IRequest<ClientGalleryArchiveResult>
+    public static class ClientGalleryArchiveMaking
     {
-        public override string ToString() => nameof(RequestClientGalleryArchiveCommand);
-    }
+        public static IQueryable<ClientGalleryArchivePhoto> ForArchive(this IQueryable<ClientGalleryMedia> media) =>
+            media.Select(m => new ClientGalleryArchivePhoto(m.MediaId, m.SetId, m.SortOrder, m.CreatedAt, m.OriginalFileName, m.OriginalBlobName, m.OriginalSize,
+                m.OriginalCrc32, m.Version, m.CapturedAt));
 
-    public class RequestClientGalleryArchiveCommandValidator : AbstractValidator<RequestClientGalleryArchiveCommand>
-    {
-        public RequestClientGalleryArchiveCommandValidator()
+        /// <summary>
+        /// The ZIP of the same photos, in the same order, under the same names, that is already made or being
+        /// made; or null. One that has been "being made" for hours is not going to finish, and is passed over.
+        /// For a list the photos are the same only while the list's own version has not moved.
+        /// </summary>
+        public static async Task<ClientGalleryArchive?> FindMadeAsync(ElysianContext context, ClientGallery gallery, string scope, Guid? setId,
+            ClientGalleryFavoriteList? list, string size, bool forOwner, DateTimeOffset now, CancellationToken cancellationToken)
         {
-            ClientGalleryPublic.Slug(RuleFor(v => v.Slug));
-            ClientGalleryPublic.Token(RuleFor(v => v.Token));
-            ClientGalleryArchiveRules.Size(RuleFor(v => v.Size));
-            RuleFor(v => v.Scope)
-                .Must(scope => scope is ClientGalleryArchiveScopes.Gallery or ClientGalleryArchiveScopes.Set)
-                .WithMessage("Choose the whole gallery or one set.");
-            RuleFor(v => v.SetId)
-                .Must((v, setId) => v.Scope != ClientGalleryArchiveScopes.Set || (setId != null && setId != Guid.Empty))
-                .WithMessage("Choose a set to download.");
-        }
-    }
-
-    public class RequestClientGalleryArchiveCommandHandler(ElysianContext context, ClientGalleryVisitors visitors, ClientGalleryMailer mailer,
-        IClientGalleryStorage storage, IClientGalleryQueue queue, IOptions<ClientGallerySettings> settings, ILogger<RequestClientGalleryArchiveCommandHandler> logger)
-        : IRequestHandler<RequestClientGalleryArchiveCommand, ClientGalleryArchiveResult>
-    {
-        /// <summary>How long a page that was told "busy" should wait before asking again</summary>
-        public static readonly TimeSpan BusyFor = TimeSpan.FromMinutes(2);
-
-        public async Task<ClientGalleryArchiveResult> Handle(RequestClientGalleryArchiveCommand request, CancellationToken cancellationToken)
-        {
-            var visit = await visitors.OpenAsync(request.Slug, request.Token, tracked: false, cancellationToken);
-            if (!visit.Decision.CanView)
-            {
-                return new ClientGalleryArchiveResult(null, Requires: visit.Requires);
-            }
-            var (gallery, now, tenant) = (visit.Gallery, visit.Now, visit.Tenant);
-            var (scope, size) = (request.Scope!, request.Size!);
-            var isWeb = size == ClientGalleryDownloadSizes.Web;
-
-            // Exactly what the photo list shows: public sets, and in them photos that are ready, not hidden,
-            // not private to the client. A whole-gallery ZIP leaves out the sets that can't be downloaded.
-            var sets = await context.PublicSetsAsync(gallery.GalleryId, cancellationToken);
-            ClientGallerySet? set = null;
-            if (scope == ClientGalleryArchiveScopes.Set)
-            {
-                set = sets.FirstOrDefault(s => s.SetId == request.SetId) ?? throw new NotFoundException(ClientGalleryLookups.NoSet);
-            }
-            var chosen = set != null ? [set] : sets.Where(s => s.CanDownload).ToList();
-            var chosenIds = chosen.Select(s => s.SetId).ToList();
-            var order = sets.Select((s, i) => (s.SetId, i)).ToDictionary(x => x.SetId, x => x.i);
-
-            var photos = (await context.ClientGalleryMedia.AsNoTracking()
-                    .Where(m => m.GalleryId == gallery.GalleryId && chosenIds.Contains(m.SetId)
-                        && m.Status == ClientGalleryMediaStatus.Ready && !m.IsHidden && !m.IsClientPrivate)
-                    .Select(m => new { m.MediaId, m.SetId, m.SortOrder, m.CreatedAt, m.OriginalFileName, m.OriginalBlobName, m.OriginalSize, m.OriginalCrc32, m.Version, m.CapturedAt })
-                    .ToListAsync(cancellationToken))
-                .OrderBy(m => order[m.SetId]).ThenBy(m => m.SortOrder).ThenBy(m => m.CreatedAt)
-                .ToList();
-
-            var visitor = await visitors.FindAsync(visit, cancellationToken);
-            var decision = ClientGalleryVisitors.Backed(visit.Decision, visitor);
-            var grants = decision.Visitor?.Grants ?? ClientGalleryGrants.None;
-            var email = grants.HasFlag(ClientGalleryGrants.Email) ? visitor?.Email : null;
-            var isContact = grants.HasFlag(ClientGalleryGrants.Contact) && await visitors.IsContactAsync(gallery.GalleryId, email, cancellationToken);
-
-            var allowed = ClientGalleryAccess.Download(gallery, set != null ? [set] : sets, decision, isContact, scope, size, used: 0, granted: 0, photos: photos.Count);
-            if (!allowed.Allowed)
-            {
-                return new ClientGalleryArchiveResult(null, allowed.Reason);
-            }
-            if (photos.Count == 0 || visitor == null || email == null)
-            {
-                // A set with nothing in it to give
-                return new ClientGalleryArchiveResult(null, ClientGalleryDownloadReasons.Off);
-            }
-
-            // The same photos, in the same order, under the same names: the ZIP that is there is the answer.
-            // One that has been "being made" for hours is not going to finish, and is passed over.
-            var setId = set?.SetId;
-            var stuckBefore = now - ClientGalleryArchiveJobs.StuckAfter;
+            var (galleryId, contentVersion) = (gallery.GalleryId, gallery.ContentVersion);
+            var (listId, listVersion) = (list?.ListId, list?.Version);
             var made = await context.ClientGalleryArchives
-                .Where(a => a.GalleryId == gallery.GalleryId && a.Scope == scope && a.SetId == setId && a.Size == size
-                    && a.ContentVersion == gallery.ContentVersion && a.ExpiresAt > now
+                .Where(a => a.GalleryId == galleryId && a.Scope == scope && a.SetId == setId && a.ListId == listId && a.ListVersion == listVersion
+                    && a.Size == size && a.ForOwner == forOwner && a.ContentVersion == contentVersion && a.ExpiresAt > now
                     && (a.Status == ClientGalleryArchiveStatuses.Ready || a.Status == ClientGalleryArchiveStatuses.Building))
                 .OrderByDescending(a => a.CreatedAt)
                 .ToListAsync(cancellationToken);
-            var archive = made.FirstOrDefault(a => a.Status == ClientGalleryArchiveStatuses.Ready) ?? made.FirstOrDefault(a => a.CreatedAt > stuckBefore);
+            var stuckBefore = now - ClientGalleryArchiveJobs.StuckAfter;
+            return made.FirstOrDefault(a => a.Status == ClientGalleryArchiveStatuses.Ready) ?? made.FirstOrDefault(a => a.CreatedAt > stuckBefore);
+        }
 
-            var wording = await mailer.WordingAsync(ClientGalleryEmailKinds.DownloadReady, cancellationToken);
-            if (archive != null)
-            {
-                if (archive.Status != ClientGalleryArchiveStatuses.Ready && await WaitsAsync(archive, visitor, email, wording, now, cancellationToken))
-                {
-                    await context.SaveChangesAsync(cancellationToken);
-                }
-                return new ClientGalleryArchiveResult(ClientGalleryArchiveJobs.ToModel(archive, email));
-            }
-
-            var building = await context.ClientGalleryArchives.CountAsync(a => a.GalleryId == gallery.GalleryId
+        /// <summary>Whether the gallery has as many ZIPs being made as it may, the photographer's counted with the visitors'</summary>
+        public static async Task<bool> IsBusyAsync(ElysianContext context, Guid galleryId, ClientGallerySettings settings, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var stuckBefore = now - ClientGalleryArchiveJobs.StuckAfter;
+            var building = await context.ClientGalleryArchives.CountAsync(a => a.GalleryId == galleryId
                 && a.Status == ClientGalleryArchiveStatuses.Building && a.CreatedAt > stuckBefore, cancellationToken);
-            if (building >= Math.Max(1, settings.Value.MaxArchivesBuilding))
-            {
-                return new ClientGalleryArchiveResult(null, ClientGalleryArchiveRules.Busy, RetryAt: now + BusyFor);
-            }
+            return building >= Math.Max(1, settings.MaxArchivesBuilding);
+        }
 
-            // The plan: every photo with its name in the ZIP, cut into parts. Each part is later written from
-            // this alone, so a part written again is the same part whatever has changed since.
-            var folders = set == null && photos.Select(p => p.SetId).Distinct().Count() > 1;
-            var names = chosen.ToDictionary(s => s.SetId, s => s.Name);
-            var files = ClientGalleryZip.Name([.. photos.Select(p => new ClientGalleryZipSource(p.MediaId, folders ? names[p.SetId] : null, p.SetId, p.OriginalFileName,
+        /// <summary>
+        /// Plans a ZIP of these photos in this order, writes its record and queues its parts. The plan, then
+        /// the record, then the work: whatever stops, nothing is queued for a ZIP that has no record, and no
+        /// record is left "being made" with nobody making it.
+        /// </summary>
+        /// <param name="folders">The name of each set, when the ZIP has a folder per set; null for none</param>
+        /// <param name="set">The set, for the ZIP of one</param>
+        /// <param name="list">The list, for the ZIP of one</param>
+        /// <param name="visitorId">Who asked; null for the photographer</param>
+        /// <param name="beforeSave">Tracks whatever must be saved together with the record</param>
+        public static async Task<ClientGalleryArchive> CreateAsync(ElysianContext context, IClientGalleryStorage storage, IClientGalleryQueue queue,
+            ClientGallerySettings settings, ILogger logger, string tenant, ClientGallery gallery, string scope, string size,
+            IReadOnlyList<ClientGalleryArchivePhoto> photos, IReadOnlyDictionary<Guid, string>? folders, ClientGallerySet? set, ClientGalleryFavoriteList? list,
+            bool forOwner, Guid? visitorId, DateTimeOffset now, Func<ClientGalleryArchive, Task>? beforeSave, CancellationToken cancellationToken)
+        {
+            var isWeb = size == ClientGalleryDownloadSizes.Web;
+
+            // Every photo with its name in the ZIP, cut into parts. Each part is later written from this
+            // alone, so a part written again is the same part whatever has changed since.
+            var files = ClientGalleryZip.Name([.. photos.Select(p => new ClientGalleryZipSource(p.MediaId, folders?.GetValueOrDefault(p.SetId), p.SetId, p.OriginalFileName,
                 isWeb ? ClientGalleryZip.Media : ClientGalleryZip.Originals,
                 isWeb ? ClientGalleryPaths.WebJpeg(tenant, gallery.GalleryId, p.MediaId, p.Version) : p.OriginalBlobName,
                 isWeb ? 0 : p.OriginalSize, isWeb ? null : p.OriginalCrc32, p.CapturedAt ?? p.CreatedAt))], isWeb ? ".jpg" : null);
-            var parts = ClientGalleryZip.Plan(files, settings.Value.ArchivePartMaxBytes, settings.Value.ArchivePartMaxFiles);
+            var parts = ClientGalleryZip.Plan(files, settings.ArchivePartMaxBytes, settings.ArchivePartMaxFiles);
 
-            archive = new ClientGalleryArchive
+            var archive = new ClientGalleryArchive
             {
                 ArchiveId = Guid.NewGuid(),
                 GalleryId = gallery.GalleryId,
                 Scope = scope,
-                SetId = setId,
+                SetId = set?.SetId,
+                ListId = list?.ListId,
+                ListVersion = list?.Version,
+                ForOwner = forOwner,
                 Size = size,
                 ContentVersion = gallery.ContentVersion,
                 Status = ClientGalleryArchiveStatuses.Building,
                 Parts = parts.Count,
                 Photos = files.Count,
-                FileName = ClientGalleryZip.ArchiveName(gallery.Title, set?.Name, size),
-                RequestedByVisitorId = visitor.VisitorId,
-                ExpiresAt = now.AddDays(Math.Max(1, settings.Value.ArchiveDays)),
+                FileName = list != null
+                    ? ClientGalleryZip.ArchiveName(gallery.Title, list.Name, size, unnamed: "List")
+                    : ClientGalleryZip.ArchiveName(gallery.Title, set?.Name, size),
+                RequestedByVisitorId = visitorId,
+                ExpiresAt = now.AddDays(Math.Max(1, settings.ArchiveDays)),
             };
 
-            // The plan, then the record, then the work: whatever stops, nothing is queued for a ZIP that
-            // has no record, and no record is left "being made" with nobody making it
             await storage.WriteArchiveFileAsync(ClientGalleryPaths.ArchiveManifest(tenant, gallery.GalleryId, archive.ArchiveId),
                 new ClientGalleryZipManifest(archive.ArchiveId, size, parts).ToBytes(), "application/json", cancellationToken);
 
             context.ClientGalleryArchives.Add(archive);
-            await WaitsAsync(archive, visitor, email, wording, now, cancellationToken);
+            if (beforeSave != null)
+            {
+                await beforeSave(archive);
+            }
             await context.SaveChangesAsync(cancellationToken);
 
             try
@@ -215,6 +181,180 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 await context.SaveChangesAsync(CancellationToken.None);
                 throw;
             }
+
+            return archive;
+        }
+
+        /// <summary>
+        /// The links to a finished ZIP: one per part, each reading that one file for a day and answering as an
+        /// attachment. Links are only ever made at the moment they are asked for.
+        /// </summary>
+        /// <exception cref="GoneException">The record says ready and storage disagrees: the files were cleared away</exception>
+        public static async Task<ClientGalleryArchiveLinksModel> LinksAsync(IClientGalleryStorage storage, ClientGallerySettings settings, string tenant,
+            ClientGalleryArchive archive, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var files = (await storage.ListArchiveAsync(ClientGalleryPaths.ArchiveFolder(tenant, archive.GalleryId, archive.ArchiveId), cancellationToken))
+                .Select(b => (Blob: b, N: ClientGalleryPaths.ArchivePartNumber(b.Name)))
+                .Where(b => b.N is int n && n <= archive.Parts)
+                .OrderBy(b => b.N)
+                .ToList();
+            if (files.Count != archive.Parts)
+            {
+                throw new GoneException(ClientGalleryArchiveRules.Expired);
+            }
+
+            var lifetime = TimeSpan.FromHours(Math.Max(1, settings.ArchiveLinkLifetimeHours));
+            var parts = new List<ClientGalleryArchivePartModel>();
+            foreach (var (blob, n) in files)
+            {
+                var fileName = ClientGalleryZip.PartFileName(archive.FileName, n!.Value, archive.Parts);
+                var url = await storage.CreateArchiveDownloadUriAsync(blob.Name, lifetime, fileName, cancellationToken);
+                parts.Add(new ClientGalleryArchivePartModel(n.Value, url.ToString(), fileName, blob.Size));
+            }
+            return new ClientGalleryArchiveLinksModel(parts, now + lifetime);
+        }
+    }
+
+    /// <summary>
+    /// A visitor asks for the ZIP of a set, of the whole gallery or of one of their own lists of favorites, as
+    /// uploaded or at web size. A ZIP is made in the background, in parts, and the visitor is emailed a link
+    /// when it is ready; the page shows how far it has got meanwhile. A ZIP of the same photos that is already
+    /// made, or being made, is the answer rather than a second one.
+    ///
+    /// The ZIP of a list holds the list's photos that this visitor is listed now, in the gallery's order, with
+    /// no folders. It follows the gallery's download settings as a set's does, and like the gallery's it
+    /// leaves out photos in sets that can't be downloaded. A list that is not this visitor's is not found.
+    /// </summary>
+    /// <param name="Scope">"gallery", "set" or "list"</param>
+    /// <param name="SetId">The set, when the scope is "set"</param>
+    /// <param name="Size">"original" or "web"</param>
+    /// <param name="ListId">The visitor's own list, when the scope is "list"</param>
+    public record RequestClientGalleryArchiveCommand(string Slug, string? Scope, Guid? SetId, string? Size, string? Token = null, Guid? ListId = null)
+        : IRequest<ClientGalleryArchiveResult>
+    {
+        public override string ToString() => nameof(RequestClientGalleryArchiveCommand);
+    }
+
+    public class RequestClientGalleryArchiveCommandValidator : AbstractValidator<RequestClientGalleryArchiveCommand>
+    {
+        public RequestClientGalleryArchiveCommandValidator()
+        {
+            ClientGalleryPublic.Slug(RuleFor(v => v.Slug));
+            ClientGalleryPublic.Token(RuleFor(v => v.Token));
+            ClientGalleryArchiveRules.Size(RuleFor(v => v.Size));
+            RuleFor(v => v.Scope)
+                .Must(scope => scope is ClientGalleryArchiveScopes.Gallery or ClientGalleryArchiveScopes.Set or ClientGalleryArchiveScopes.List)
+                .WithMessage("Choose the whole gallery, one set or one of your lists.");
+            RuleFor(v => v.SetId)
+                .Must((v, setId) => v.Scope != ClientGalleryArchiveScopes.Set || (setId != null && setId != Guid.Empty))
+                .WithMessage("Choose a set to download.");
+            RuleFor(v => v.ListId)
+                .Must((v, listId) => v.Scope != ClientGalleryArchiveScopes.List || (listId != null && listId != Guid.Empty))
+                .WithMessage("Choose a list to download.");
+        }
+    }
+
+    public class RequestClientGalleryArchiveCommandHandler(ElysianContext context, ClientGalleryVisitors visitors, ClientGalleryMailer mailer,
+        IClientGalleryStorage storage, IClientGalleryQueue queue, IOptions<ClientGallerySettings> settings, ILogger<RequestClientGalleryArchiveCommandHandler> logger)
+        : IRequestHandler<RequestClientGalleryArchiveCommand, ClientGalleryArchiveResult>
+    {
+        /// <summary>How long a page that was told "busy" should wait before asking again</summary>
+        public static readonly TimeSpan BusyFor = TimeSpan.FromMinutes(2);
+
+        public async Task<ClientGalleryArchiveResult> Handle(RequestClientGalleryArchiveCommand request, CancellationToken cancellationToken)
+        {
+            var visit = await visitors.OpenAsync(request.Slug, request.Token, tracked: false, cancellationToken);
+            if (!visit.Decision.CanView)
+            {
+                return new ClientGalleryArchiveResult(null, Requires: visit.Requires);
+            }
+            var (gallery, now, tenant) = (visit.Gallery, visit.Now, visit.Tenant);
+            var (scope, size) = (request.Scope!, request.Size!);
+            var galleryId = gallery.GalleryId;
+
+            // Exactly what the photo list shows: public sets, and in them photos that are ready, not hidden,
+            // not private to the client. A whole-gallery ZIP leaves out the sets that can't be downloaded,
+            // and so does the ZIP of a list.
+            var sets = await context.PublicSetsAsync(galleryId, cancellationToken);
+            ClientGallerySet? set = null;
+            if (scope == ClientGalleryArchiveScopes.Set)
+            {
+                set = sets.FirstOrDefault(s => s.SetId == request.SetId) ?? throw new NotFoundException(ClientGalleryLookups.NoSet);
+            }
+
+            var visitor = await visitors.FindAsync(visit, cancellationToken);
+            var decision = ClientGalleryVisitors.Backed(visit.Decision, visitor);
+            var grants = decision.Visitor?.Grants ?? ClientGalleryGrants.None;
+            var email = grants.HasFlag(ClientGalleryGrants.Email) ? visitor?.Email : null;
+            var isContact = grants.HasFlag(ClientGalleryGrants.Contact) && await visitors.IsContactAsync(galleryId, email, cancellationToken);
+
+            // A list is the visitor's own, read as favorites are read: the switch, the contact list and an
+            // email address first, then the list together with the gallery and the visitor it belongs to
+            ClientGalleryFavoriteList? list = null;
+            if (scope == ClientGalleryArchiveScopes.List)
+            {
+                var read = ClientGalleryAccess.ProofingGate(gallery, decision, isContact, ClientGalleryProofingActions.Read);
+                if (!read.Allowed)
+                {
+                    return new ClientGalleryArchiveResult(null, read.Reason);
+                }
+                list = await context.FindVisitorListAsync(galleryId, request.ListId, visitor?.VisitorId, cancellationToken)
+                    ?? throw new NotFoundException(ClientGalleryProofing.NoList);
+            }
+
+            var chosen = set != null ? [set] : sets.Where(s => s.CanDownload).ToList();
+            var chosenIds = chosen.Select(s => s.SetId).ToList();
+            var order = sets.Select((s, i) => (s.SetId, i)).ToDictionary(x => x.SetId, x => x.i);
+
+            var media = context.ClientGalleryMedia.AsNoTracking()
+                .Where(m => m.GalleryId == galleryId && chosenIds.Contains(m.SetId)
+                    && m.Status == ClientGalleryMediaStatus.Ready && !m.IsHidden && !m.IsClientPrivate);
+            if (list != null)
+            {
+                var listId = list.ListId;
+                var favorites = context.ClientGalleryFavorites.Where(f => f.ListId == listId && f.GalleryId == galleryId);
+                media = media.Where(m => favorites.Any(f => f.MediaId == m.MediaId));
+            }
+            var photos = (await media.ForArchive().ToListAsync(cancellationToken))
+                .OrderBy(m => order[m.SetId]).ThenBy(m => m.SortOrder).ThenBy(m => m.CreatedAt)
+                .ToList();
+
+            var allowed = ClientGalleryAccess.Download(gallery, set != null ? [set] : sets, decision, isContact, scope, size, used: 0, granted: 0, photos: photos.Count);
+            if (!allowed.Allowed)
+            {
+                return new ClientGalleryArchiveResult(null, allowed.Reason);
+            }
+            if (photos.Count == 0 || visitor == null || email == null)
+            {
+                // A set with nothing in it to give
+                return new ClientGalleryArchiveResult(null, ClientGalleryDownloadReasons.Off);
+            }
+
+            // The same photos, in the same order, under the same names: the ZIP that is there is the answer.
+            // Never one made for the photographer, which holds photos a visitor may not be given.
+            var archive = await ClientGalleryArchiveMaking.FindMadeAsync(context, gallery, scope, set?.SetId, list, size, forOwner: false, now, cancellationToken);
+
+            var wording = await mailer.WordingAsync(ClientGalleryEmailKinds.DownloadReady, cancellationToken);
+            if (archive != null)
+            {
+                if (archive.Status != ClientGalleryArchiveStatuses.Ready && await WaitsAsync(archive, visitor, email, wording, now, cancellationToken))
+                {
+                    await context.SaveChangesAsync(cancellationToken);
+                }
+                return new ClientGalleryArchiveResult(ClientGalleryArchiveJobs.ToModel(archive, email));
+            }
+
+            if (await ClientGalleryArchiveMaking.IsBusyAsync(context, galleryId, settings.Value, now, cancellationToken))
+            {
+                return new ClientGalleryArchiveResult(null, ClientGalleryArchiveRules.Busy, RetryAt: now + BusyFor);
+            }
+
+            // A folder per set for a gallery of several; a set's ZIP and a list's have none
+            var folders = set == null && list == null && photos.Select(p => p.SetId).Distinct().Count() > 1
+                ? chosen.ToDictionary(s => s.SetId, s => s.Name)
+                : null;
+            archive = await ClientGalleryArchiveMaking.CreateAsync(context, storage, queue, settings.Value, logger, tenant, gallery, scope, size, photos, folders,
+                set, list, forOwner: false, visitor.VisitorId, now, made => WaitsAsync(made, visitor, email, wording, now, cancellationToken), cancellationToken);
 
             return new ClientGalleryArchiveResult(ClientGalleryArchiveJobs.ToModel(archive, email));
         }
@@ -281,10 +421,23 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 return new ClientGalleryArchiveResult(null, Requires: visit.Requires);
             }
 
-            var archive = await context.FindArchiveAsync(visit.Gallery.GalleryId, request.ArchiveId, cancellationToken);
-            if (archive == null || archive.ExpiresAt <= visit.Now)
+            // One made for the photographer is never a visitor's to see, whatever its id
+            var gallery = visit.Gallery;
+            var archive = await context.FindArchiveAsync(gallery.GalleryId, request.ArchiveId, cancellationToken);
+            if (archive == null || archive.ForOwner || archive.ExpiresAt <= visit.Now)
             {
                 throw new NotFoundException(ClientGalleryArchiveRules.NoArchive);
+            }
+
+            if (archive.Scope == ClientGalleryArchiveScopes.List)
+            {
+                // The ZIP of a list is its visitor's alone: anyone else's is the same answer as none
+                var list = await context.FindVisitorListAsync(gallery.GalleryId, archive.ListId, visit.Decision.Visitor?.VisitorId, cancellationToken)
+                    ?? throw new NotFoundException(ClientGalleryArchiveRules.NoArchive);
+                if (list.Version != archive.ListVersion || archive.ContentVersion != gallery.ContentVersion)
+                {
+                    throw new GoneException(ClientGalleryArchiveRules.Expired);
+                }
             }
             return new ClientGalleryArchiveResult(ClientGalleryArchiveJobs.ToModel(archive));
         }
@@ -322,6 +475,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
         IClientGalleryHashes hashes, IOptions<ClientGallerySettings> settings)
         : IRequestHandler<RequestClientGalleryArchiveLinksCommand, ClientGalleryArchiveLinksResult>
     {
+        private static readonly JsonSerializerOptions DetailJson = new(JsonSerializerDefaults.Web);
+
         public async Task<ClientGalleryArchiveLinksResult> Handle(RequestClientGalleryArchiveLinksCommand request, CancellationToken cancellationToken)
         {
             // Not found or closed is thrown here, whichever way the visitor came
@@ -363,6 +518,20 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
 
             var archive = await context.FindArchiveAsync(gallery.GalleryId, request.ArchiveId, cancellationToken)
                 ?? throw new NotFoundException(ClientGalleryArchiveRules.NoArchive);
+            if (archive.ForOwner)
+            {
+                // Made for the photographer, with photos a visitor may not be given: never a visitor's, whatever its id
+                throw new NotFoundException(ClientGalleryArchiveRules.NoArchive);
+            }
+
+            // The ZIP of a list is its visitor's alone, by the cookie or by the emailed link made for them:
+            // anyone else's is the same answer as none
+            ClientGalleryFavoriteList? list = null;
+            if (archive.Scope == ClientGalleryArchiveScopes.List)
+            {
+                list = await context.FindVisitorListAsync(gallery.GalleryId, archive.ListId, visitorId, cancellationToken)
+                    ?? throw new NotFoundException(ClientGalleryArchiveRules.NoArchive);
+            }
 
             var visitor = visitorId is Guid id
                 ? await context.ClientGalleryVisitors.AsNoTracking().FirstOrDefaultAsync(v => v.VisitorId == id && v.GalleryId == gallery.GalleryId, cancellationToken)
@@ -372,18 +541,34 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             var email = grants.HasFlag(ClientGalleryGrants.Email) ? visitor?.Email : null;
             var isContact = grants.HasFlag(ClientGalleryGrants.Contact) && await visitors.IsContactAsync(gallery.GalleryId, email, cancellationToken);
 
+            if (list != null)
+            {
+                // Favorites switched off since, or the visitor no longer on the contact list they must be on
+                var read = ClientGalleryAccess.ProofingGate(gallery, decision, isContact, ClientGalleryProofingActions.Read);
+                if (!read.Allowed)
+                {
+                    return new ClientGalleryArchiveLinksResult(null, read.Reason);
+                }
+            }
+
             var sets = await context.PublicSetsAsync(gallery.GalleryId, cancellationToken);
             IReadOnlyCollection<ClientGallerySet> asked = archive.Scope == ClientGalleryArchiveScopes.Set ? [.. sets.Where(s => s.SetId == archive.SetId)] : sets;
-            var kind = archive.Scope == ClientGalleryArchiveScopes.Set ? ClientGalleryDownloadKinds.Set : ClientGalleryDownloadKinds.Gallery;
+            var kind = archive.Scope switch
+            {
+                ClientGalleryArchiveScopes.Set => ClientGalleryDownloadKinds.Set,
+                ClientGalleryArchiveScopes.List => ClientGalleryDownloadKinds.List,
+                _ => ClientGalleryDownloadKinds.Gallery,
+            };
             var allowed = ClientGalleryAccess.Download(gallery, asked, decision, isContact, kind, archive.Size, used: 0, granted: 0, photos: archive.Photos);
             if (!allowed.Allowed)
             {
                 return new ClientGalleryArchiveLinksResult(null, allowed.Reason);
             }
 
-            // Past its time, or made before the gallery's photos, order, names or download settings changed:
-            // it must not be handed out again. Asking afresh makes a new one.
-            if (archive.ExpiresAt <= now || archive.ContentVersion != gallery.ContentVersion || asked.Count == 0)
+            // Past its time, or made before the gallery's photos, order, names or download settings changed,
+            // or before the list's own photos did: it must not be handed out again. Asking afresh makes a new one.
+            if (archive.ExpiresAt <= now || archive.ContentVersion != gallery.ContentVersion || asked.Count == 0
+                || (list != null && list.Version != archive.ListVersion))
             {
                 throw new GoneException(ClientGalleryArchiveRules.Expired);
             }
@@ -392,25 +577,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 return new ClientGalleryArchiveLinksResult(null, Status: archive.Status);
             }
 
-            var files = (await storage.ListArchiveAsync(ClientGalleryPaths.ArchiveFolder(tenant, gallery.GalleryId, archive.ArchiveId), cancellationToken))
-                .Select(b => (Blob: b, N: ClientGalleryPaths.ArchivePartNumber(b.Name)))
-                .Where(b => b.N is int n && n <= archive.Parts)
-                .OrderBy(b => b.N)
-                .ToList();
-            if (files.Count != archive.Parts)
-            {
-                // The record says ready and storage disagrees: the files were cleared away
-                throw new GoneException(ClientGalleryArchiveRules.Expired);
-            }
-
-            var lifetime = TimeSpan.FromHours(Math.Max(1, settings.Value.ArchiveLinkLifetimeHours));
-            var parts = new List<ClientGalleryArchivePartModel>();
-            foreach (var (blob, n) in files)
-            {
-                var fileName = ClientGalleryZip.PartFileName(archive.FileName, n!.Value, archive.Parts);
-                var url = await storage.CreateArchiveDownloadUriAsync(blob.Name, lifetime, fileName, cancellationToken);
-                parts.Add(new ClientGalleryArchivePartModel(n.Value, url.ToString(), fileName, blob.Size));
-            }
+            var links = await ClientGalleryArchiveMaking.LinksAsync(storage, settings.Value, tenant, archive, now, cancellationToken);
 
             // Written when links are issued, which is the last thing this backend sees of a download; once
             // per visitor and ZIP, however many times the links are asked for
@@ -431,12 +598,22 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                     Bytes = archive.Bytes,
                     At = now,
                 });
-                visitors.AddActivity(gallery.GalleryId, ClientGalleryActivityKinds.Downloaded, visitorId, email,
-                    new { kind, size = archive.Size, photos = archive.Photos }, now);
+                // A set's ZIP says which set, for the day's summary to the photographer; cut short, since a
+                // name in another alphabet takes six characters a letter once it is written as JSON
+                var setName = kind == ClientGalleryDownloadKinds.Set ? asked.FirstOrDefault()?.Name : null;
+                object Detail(string? set) => set == null
+                    ? new { kind, size = archive.Size, photos = archive.Photos }
+                    : new { kind, size = archive.Size, photos = archive.Photos, set };
+                while (setName is { Length: > 0 } && JsonSerializer.Serialize(Detail(setName), DetailJson).Length > ClientGalleryProofing.MaxDetailLength)
+                {
+                    var cut = Math.Max(0, setName.Length - 8);
+                    setName = setName[..(cut > 0 && char.IsHighSurrogate(setName[cut - 1]) ? cut - 1 : cut)];
+                }
+                visitors.AddActivity(gallery.GalleryId, ClientGalleryActivityKinds.Downloaded, visitorId, email, Detail(setName), now);
                 await context.SaveChangesAsync(cancellationToken);
             }
 
-            return new ClientGalleryArchiveLinksResult(new ClientGalleryArchiveLinksModel(parts, now + lifetime));
+            return new ClientGalleryArchiveLinksResult(links);
         }
     }
 

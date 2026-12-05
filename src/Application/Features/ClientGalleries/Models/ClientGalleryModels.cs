@@ -474,6 +474,24 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// <param name="Next">The cursor for the next page (pass it as "before"), or null when this is the last</param>
     public sealed record ClientGalleryCommentThreadsModel(IReadOnlyList<ClientGalleryCommentThreadModel> Threads, string? Next);
 
+    /// <summary>
+    /// The answer to making a set from a list of favorites
+    /// </summary>
+    /// <param name="Set">The new set, last in the gallery</param>
+    /// <param name="Moved">How many photos moved into it, out of the sets they were in</param>
+    public sealed record ClientGallerySetFromListModel(ClientGallerySetModel Set, int Moved);
+
+    // ---- The day's summary to the photographer
+
+    /// <summary>
+    /// The site's switch for the daily summary of client-gallery activity, and what became of the last one
+    /// </summary>
+    /// <param name="Enabled">The site's own choice; on until it is switched off</param>
+    /// <param name="To">Where it goes, or null when the site has no address to send it to: then none is sent</param>
+    /// <param name="LastSentAt">When one was last sent</param>
+    /// <param name="LastStatus">"sent", "refused" (the day's email limit was reached) or "failed", of the newest; null when none was ever tried</param>
+    public sealed record ClientGalleryDigestSettingsModel(bool Enabled, string? To, DateTimeOffset? LastSentAt, string? LastStatus);
+
     public sealed class ClientGalleryProofingMediaEntryConverter : JsonConverter<ClientGalleryProofingMediaEntry>
     {
         public override ClientGalleryProofingMediaEntry Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
