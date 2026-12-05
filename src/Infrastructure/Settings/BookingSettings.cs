@@ -82,6 +82,13 @@ namespace Elysian.Infrastructure.Settings
         public int HorizonMonths { get; set; } = 3;
 
         /// <summary>
+        /// Sessions with booking hours of their own, by the session's product id. A session not listed here
+        /// is offered at the site's hours above. The day's limit, the time kept clear, what other events do
+        /// and the time zone are the site's for every session.
+        /// </summary>
+        public Dictionary<string, OwnHours> SessionHours { get; set; } = [];
+
+        /// <summary>
         /// Inbox told about new bookings. Falls back to Resend:ToEmailAddress.
         /// </summary>
         public string? NotificationEmailAddress { get; set; }
@@ -133,6 +140,24 @@ namespace Elysian.Infrastructure.Settings
             CloseDay,
             BlockTime,
         }
+
+        /// <summary>
+        /// One session's hours. A value left out is the site's.
+        /// </summary>
+        public class OwnHours
+        {
+            public List<string>? Days { get; set; }
+            public List<StartWindow>? StartWindows { get; set; }
+            public string? LatestEnd { get; set; }
+            public int? SlotIncrementMinutes { get; set; }
+            public int? MinimumNoticeDays { get; set; }
+            public int? HorizonMonths { get; set; }
+        }
+
+        /// <summary>The key of a session in <see cref="SessionHours"/></summary>
+        public static string SessionKey(int sessionProductId) => sessionProductId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        public bool HasOwnHours(int sessionProductId) => SessionHours != null && SessionHours.ContainsKey(SessionKey(sessionProductId));
 
         public class StartWindow
         {

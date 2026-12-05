@@ -19,12 +19,32 @@ namespace Elysian.Application.Features.Booking
     public sealed record BookingStartRange(string? Start, string? End);
 
     /// <summary>
+    /// One session's own days, hours and notice. Everything else about when it can be booked is the site's.
+    /// </summary>
+    public sealed record BookingSessionHours(
+        int ProductId,
+        IReadOnlyList<string?>? Days,
+        IReadOnlyList<BookingStartRange?>? StartRanges,
+        string? LatestEnd,
+        int SlotIncrementMinutes,
+        int MinimumNoticeDays,
+        int HorizonMonths);
+
+    /// <summary>
+    /// A session as the availability page lists it
+    /// </summary>
+    /// <param name="Hours">Its own hours; null when it is offered at the site's</param>
+    public sealed record BookingSessionAvailabilityModel(int ProductId, string Slug, string Name, int DurationMinutes, bool IsBookable,
+        BookingSessionHours? Hours);
+
+    /// <summary>
     /// When a site can be booked, as its owner sets it. Times are wall-clock times in <paramref name="TimeZone"/>.
     /// </summary>
     /// <param name="Days">The days of the week sessions are offered on, by English name</param>
     /// <param name="MaxSessionsPerDay">0 for no limit</param>
     /// <param name="OtherEvents">"CloseDay" or "BlockTime": what anything else on the calendar does</param>
     /// <param name="TimeZones">The zones an owner can choose from</param>
+    /// <param name="Sessions">Every session, in display order, with the hours of those that have their own</param>
     public sealed record BookingAvailabilitySettingsModel(
         IReadOnlyList<string> Days,
         IReadOnlyList<BookingStartRange> StartRanges,
@@ -36,9 +56,10 @@ namespace Elysian.Application.Features.Booking
         int MinimumNoticeDays,
         int HorizonMonths,
         string TimeZone,
-        IReadOnlyList<BookingTimeZoneOption> TimeZones)
+        IReadOnlyList<BookingTimeZoneOption> TimeZones,
+        IReadOnlyList<BookingSessionAvailabilityModel> Sessions)
     {
-        public static BookingAvailabilitySettingsModel From(BookingSettings settings)
+        public static BookingAvailabilitySettingsModel From(BookingSettings settings, IEnumerable<BookingSessions.SessionRow> sessions)
         {
             var rules = BookingRules.FromSettings(settings);
             return new BookingAvailabilitySettingsModel(
@@ -52,8 +73,25 @@ namespace Elysian.Application.Features.Booking
                 rules.MinimumNoticeDays,
                 rules.HorizonMonths,
                 settings.TimeZone,
-                BookingTimeZones.All);
+                BookingTimeZones.All,
+                [.. sessions.Select(row => new BookingSessionAvailabilityModel(row.Product.ProductId, row.Product.SerialNumber, row.Product.Name,
+                    row.Session.DurationMinutes, row.Session.IsBookable,
+                    settings.HasOwnHours(row.Product.ProductId) ? HoursOf(BookingRules.FromSettings(settings, row.Product.ProductId), row.Product.ProductId) : null))]);
         }
+
+        private static BookingSessionHours HoursOf(BookingRules rules, int productId) => new(
+            productId,
+            [.. DaysOf(rules)],
+            [.. RangesOf(rules)],
+            BookingDays.Write(rules.LatestEnd),
+            (int)rules.SlotIncrement.TotalMinutes,
+            rules.MinimumNoticeDays,
+            rules.HorizonMonths);
+
+        private static IEnumerable<string> DaysOf(BookingRules rules) => Enum.GetValues<DayOfWeek>().Where(rules.Days.Contains).Select(d => d.ToString());
+
+        private static IEnumerable<BookingStartRange> RangesOf(BookingRules rules) =>
+            rules.StartWindows.Select(w => new BookingStartRange(BookingDays.Write(w.Start), BookingDays.Write(w.End)));
     }
 
     /// <summary>
@@ -75,17 +113,21 @@ namespace Elysian.Application.Features.Booking
     [Authorize(Policy = PolicyNames.ProductRead)]
     public record GetBookingAvailabilitySettingsQuery : IRequest<BookingAvailabilitySettingsModel>;
 
-    public class GetBookingAvailabilitySettingsQueryHandler(ITenantSettings<BookingSettings> settings)
+    public class GetBookingAvailabilitySettingsQueryHandler(ITenantSettings<BookingSettings> settings, ElysianContext context)
         : IRequestHandler<GetBookingAvailabilitySettingsQuery, BookingAvailabilitySettingsModel>
     {
-        public Task<BookingAvailabilitySettingsModel> Handle(GetBookingAvailabilitySettingsQuery request, CancellationToken cancellationToken) =>
-            Task.FromResult(BookingAvailabilitySettingsModel.From(settings.Value));
+        public async Task<BookingAvailabilitySettingsModel> Handle(GetBookingAvailabilitySettingsQuery request, CancellationToken cancellationToken) =>
+            BookingAvailabilitySettingsModel.From(settings.Value, await context.QuerySessions().ToListAsync(cancellationToken));
     }
 
     /// <summary>
     /// Changes when the site can be booked. Only these values of the site's booking settings are touched; its
     /// email addresses and anything else it has set stay as they are. Bookings already made keep their times.
     /// </summary>
+    /// <param name="SessionHours">
+    /// The sessions that have hours of their own, and those hours. Every session left out goes back to the
+    /// site's. Null leaves every session as it is.
+    /// </param>
     [Authorize(Policy = PolicyNames.ProductWrite)]
     public record SaveBookingAvailabilitySettingsCommand(
         IReadOnlyList<string?>? Days,
@@ -97,7 +139,8 @@ namespace Elysian.Application.Features.Booking
         string? OtherEvents,
         int MinimumNoticeDays,
         int HorizonMonths,
-        string? TimeZone) : IRequest<BookingAvailabilitySettingsModel>;
+        string? TimeZone,
+        IReadOnlyList<BookingSessionHours?>? SessionHours = null) : IRequest<BookingAvailabilitySettingsModel>;
 
     public class SaveBookingAvailabilitySettingsCommandHandler(ElysianContext context, IMemoryCache cache,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, ITenantSettings<BookingSettings> settings)
@@ -105,91 +148,56 @@ namespace Elysian.Application.Features.Booking
     {
         public async Task<BookingAvailabilitySettingsModel> Handle(SaveBookingAvailabilitySettingsCommand request, CancellationToken cancellationToken)
         {
-            var values = Check(request);
+            // A session deleted since the page was opened is left out, and its hours go with it
+            var sessions = await context.QuerySessions().ToListAsync(cancellationToken);
+            var values = Check(request, sessions.ToDictionary(s => s.Product.ProductId, s => s.Product.Name));
 
             await BookingSettingsWriter.WriteAsync(context, cache, multiTenantContextAccessor, values,
                 "This site's booking settings can't be read, so nothing was changed.", cancellationToken);
 
             // What the site reads from now on: its other settings, with these laid over them
             var saved = TenantSettingsSection.Overlay(settings.Value, new JObject(values.Select(v => new JProperty(v.Key, v.Value))).ToString(), BookingSettings.SectionName);
-            return BookingAvailabilitySettingsModel.From(saved);
+            return BookingAvailabilitySettingsModel.From(saved, sessions);
         }
 
         /// <summary>
         /// The values to store, by setting name, or a validation error naming every field that is wrong
         /// </summary>
-        public static Dictionary<string, JToken> Check(SaveBookingAvailabilitySettingsCommand request)
+        /// <param name="sessions">
+        /// The site's sessions, by product id, with their names. Hours for a session that isn't one of them
+        /// are left out. Null takes every session given.
+        /// </param>
+        public static Dictionary<string, JToken> Check(SaveBookingAvailabilitySettingsCommand request, IReadOnlyDictionary<int, string>? sessions = null)
         {
             var failures = new List<ValidationFailure>();
             void Fail(string field, string message) => failures.Add(new ValidationFailure(field, message));
 
-            // ---- Days
-            var days = new SortedSet<DayOfWeek>();
-            foreach (var name in request.Days ?? [])
-            {
-                if (BookingDays.Find(name) is DayOfWeek day)
-                {
-                    days.Add(day);
-                }
-                else
-                {
-                    Fail(nameof(request.Days), "One of the days isn't a day of the week.");
-                    break;
-                }
-            }
-            if (days.Count == 0 && failures.Count == 0)
-            {
-                Fail(nameof(request.Days), "Choose at least one day, or nobody can book.");
-            }
+            // ---- Days, hours, and how far ahead
+            var hours = CheckHours(request.Days, request.StartRanges, request.LatestEnd, request.SlotIncrementMinutes,
+                request.MinimumNoticeDays, request.HorizonMonths, Fail);
 
-            // ---- Hours
-            var ranges = new List<(TimeOnly Start, TimeOnly End)>();
-            var given = request.StartRanges ?? [];
-            if (given.Count == 0)
+            // ---- Sessions with hours of their own: the same checks, said with the session's name
+            JObject? sessionHours = null;
+            if (request.SessionHours != null)
             {
-                Fail(nameof(request.StartRanges), "Add at least one range of hours a session can start in.");
-            }
-            else if (given.Count > BookingAvailabilityLimits.MaxStartRanges)
-            {
-                Fail(nameof(request.StartRanges), $"There can be up to {BookingAvailabilityLimits.MaxStartRanges} ranges of hours.");
-            }
-            else
-            {
-                foreach (var range in given)
+                sessionHours = [];
+                foreach (var session in request.SessionHours)
                 {
-                    if (QuarterHour(range?.Start) is not TimeOnly start || QuarterHour(range?.End) is not TimeOnly end)
+                    if (session == null || sessionHours.ContainsKey(BookingSettings.SessionKey(session.ProductId)))
                     {
-                        Fail(nameof(request.StartRanges), "Each range needs a start and an end on the quarter hour.");
+                        Fail(nameof(request.SessionHours), "A session's hours couldn't be read. Refresh the page and try again.");
                         break;
                     }
-                    if (end < start)
+                    var name = $"Session {session.ProductId}";
+                    if (sessions != null && !sessions.TryGetValue(session.ProductId, out name!))
                     {
-                        Fail(nameof(request.StartRanges), "A range can't end before it starts.");
-                        break;
+                        continue;
                     }
-                    ranges.Add((start, end));
+
+                    var own = CheckHours(session.Days, session.StartRanges, session.LatestEnd, session.SlotIncrementMinutes,
+                        session.MinimumNoticeDays, session.HorizonMonths, (_, message) => Fail(nameof(request.SessionHours), $"{name}: {message}"));
+                    sessionHours[BookingSettings.SessionKey(session.ProductId)] = own;
                 }
-
-                ranges.Sort();
-                if (ranges.Count == given.Count && ranges.Zip(ranges.Skip(1)).Any(pair => pair.Second.Start <= pair.First.End))
-                {
-                    Fail(nameof(request.StartRanges), "Two of the ranges overlap. Join them into one, or move them apart.");
-                }
-            }
-
-            var latestEnd = QuarterHour(request.LatestEnd);
-            if (latestEnd == null)
-            {
-                Fail(nameof(request.LatestEnd), "Choose the time every session finishes by.");
-            }
-            else if (ranges.Count > 0 && latestEnd <= ranges[0].Start)
-            {
-                Fail(nameof(request.LatestEnd), "Sessions have to finish after the first one can start.");
-            }
-
-            if (!BookingAvailabilityLimits.SlotIncrements.Contains(request.SlotIncrementMinutes))
-            {
-                Fail(nameof(request.SlotIncrementMinutes), "Start times can be offered every 15, 30 or 60 minutes.");
             }
 
             // ---- How many
@@ -207,20 +215,6 @@ namespace Elysian.Application.Features.Booking
                 Fail(nameof(request.OtherEvents), "Choose what other things on your calendar do.");
             }
 
-            // ---- How far ahead
-            if (request.MinimumNoticeDays is < 0 or > BookingAvailabilityLimits.MaxNoticeDays)
-            {
-                Fail(nameof(request.MinimumNoticeDays), $"The earliest booking can be up to {BookingAvailabilityLimits.MaxNoticeDays} days ahead.");
-            }
-            if (request.HorizonMonths is < 1 or > BookingAvailabilityLimits.MaxHorizonMonths)
-            {
-                Fail(nameof(request.HorizonMonths), $"The latest booking can be 1 to {BookingAvailabilityLimits.MaxHorizonMonths} months ahead.");
-            }
-            else if (request.MinimumNoticeDays > 27 * request.HorizonMonths)
-            {
-                Fail(nameof(request.MinimumNoticeDays), "The earliest booking has to come before the latest one.");
-            }
-
             // The list is what the screen offers; the second check is that this machine knows the zone too
             var zone = BookingTimeZones.Find(request.TimeZone);
             if (zone == null || !TimeZoneInfo.TryFindSystemTimeZoneById(zone.Id, out _))
@@ -233,7 +227,119 @@ namespace Elysian.Application.Features.Booking
                 throw new CustomValidationException(failures);
             }
 
-            return new Dictionary<string, JToken>
+            var values = new Dictionary<string, JToken>
+            {
+                [nameof(BookingSettings.MaxSessionsPerDay)] = request.MaxSessionsPerDay,
+                [nameof(BookingSettings.BufferMinutes)] = request.BufferMinutes,
+                [nameof(BookingSettings.OtherEvents)] = otherEvents!.Value.ToString(),
+                [nameof(BookingSettings.TimeZone)] = zone!.Id,
+            };
+            foreach (var value in hours.Properties())
+            {
+                values[value.Name] = value.Value;
+            }
+            if (sessionHours != null)
+            {
+                values[nameof(BookingSettings.SessionHours)] = sessionHours;
+            }
+            return values;
+        }
+
+        /// <summary>
+        /// Checks the days, hours and notice of the site or of one session, and gives them back as they are
+        /// stored. What it gives back is only complete when <paramref name="fail"/> was never called.
+        /// </summary>
+        /// <param name="fail">Takes the name of the field that is wrong and what to tell the owner</param>
+        private static JObject CheckHours(IReadOnlyList<string?>? givenDays, IReadOnlyList<BookingStartRange?>? givenRanges, string? givenLatestEnd,
+            int slotIncrementMinutes, int minimumNoticeDays, int horizonMonths, Action<string, string> fail)
+        {
+            // ---- Days
+            var days = new SortedSet<DayOfWeek>();
+            var daysRead = true;
+            foreach (var name in givenDays ?? [])
+            {
+                if (BookingDays.Find(name) is DayOfWeek day)
+                {
+                    days.Add(day);
+                }
+                else
+                {
+                    fail(nameof(SaveBookingAvailabilitySettingsCommand.Days), "One of the days isn't a day of the week.");
+                    daysRead = false;
+                    break;
+                }
+            }
+            if (days.Count == 0 && daysRead)
+            {
+                fail(nameof(SaveBookingAvailabilitySettingsCommand.Days), "Choose at least one day, or nobody can book.");
+            }
+
+            // ---- Hours
+            const string rangesField = nameof(SaveBookingAvailabilitySettingsCommand.StartRanges);
+            var ranges = new List<(TimeOnly Start, TimeOnly End)>();
+            var given = givenRanges ?? [];
+            if (given.Count == 0)
+            {
+                fail(rangesField, "Add at least one range of hours a session can start in.");
+            }
+            else if (given.Count > BookingAvailabilityLimits.MaxStartRanges)
+            {
+                fail(rangesField, $"There can be up to {BookingAvailabilityLimits.MaxStartRanges} ranges of hours.");
+            }
+            else
+            {
+                foreach (var range in given)
+                {
+                    if (QuarterHour(range?.Start) is not TimeOnly start || QuarterHour(range?.End) is not TimeOnly end)
+                    {
+                        fail(rangesField, "Each range needs a start and an end on the quarter hour.");
+                        break;
+                    }
+                    if (end < start)
+                    {
+                        fail(rangesField, "A range can't end before it starts.");
+                        break;
+                    }
+                    ranges.Add((start, end));
+                }
+
+                ranges.Sort();
+                if (ranges.Count == given.Count && ranges.Zip(ranges.Skip(1)).Any(pair => pair.Second.Start <= pair.First.End))
+                {
+                    fail(rangesField, "Two of the ranges overlap. Join them into one, or move them apart.");
+                }
+            }
+
+            var latestEnd = QuarterHour(givenLatestEnd);
+            if (latestEnd == null)
+            {
+                fail(nameof(SaveBookingAvailabilitySettingsCommand.LatestEnd), "Choose the time every session finishes by.");
+            }
+            else if (ranges.Count > 0 && latestEnd <= ranges[0].Start)
+            {
+                fail(nameof(SaveBookingAvailabilitySettingsCommand.LatestEnd), "Sessions have to finish after the first one can start.");
+            }
+
+            if (!BookingAvailabilityLimits.SlotIncrements.Contains(slotIncrementMinutes))
+            {
+                fail(nameof(SaveBookingAvailabilitySettingsCommand.SlotIncrementMinutes), "Start times can be offered every 15, 30 or 60 minutes.");
+            }
+
+            // ---- How far ahead
+            if (minimumNoticeDays is < 0 or > BookingAvailabilityLimits.MaxNoticeDays)
+            {
+                fail(nameof(SaveBookingAvailabilitySettingsCommand.MinimumNoticeDays), $"The earliest booking can be up to {BookingAvailabilityLimits.MaxNoticeDays} days ahead.");
+            }
+            if (horizonMonths is < 1 or > BookingAvailabilityLimits.MaxHorizonMonths)
+            {
+                fail(nameof(SaveBookingAvailabilitySettingsCommand.HorizonMonths), $"The latest booking can be 1 to {BookingAvailabilityLimits.MaxHorizonMonths} months ahead.");
+            }
+            else if (minimumNoticeDays > 27 * horizonMonths)
+            {
+                fail(nameof(SaveBookingAvailabilitySettingsCommand.MinimumNoticeDays), "The earliest booking has to come before the latest one.");
+            }
+
+            return new JObject
             {
                 [nameof(BookingSettings.Days)] = new JArray(days.Select(d => d.ToString())),
                 [nameof(BookingSettings.StartWindows)] = new JArray(ranges.Select(r => new JObject
@@ -241,14 +347,10 @@ namespace Elysian.Application.Features.Booking
                     [nameof(BookingSettings.StartWindow.Start)] = BookingDays.Write(r.Start),
                     [nameof(BookingSettings.StartWindow.End)] = BookingDays.Write(r.End),
                 })),
-                [nameof(BookingSettings.LatestEnd)] = BookingDays.Write(latestEnd!.Value),
-                [nameof(BookingSettings.SlotIncrementMinutes)] = request.SlotIncrementMinutes,
-                [nameof(BookingSettings.MaxSessionsPerDay)] = request.MaxSessionsPerDay,
-                [nameof(BookingSettings.BufferMinutes)] = request.BufferMinutes,
-                [nameof(BookingSettings.OtherEvents)] = otherEvents!.Value.ToString(),
-                [nameof(BookingSettings.MinimumNoticeDays)] = request.MinimumNoticeDays,
-                [nameof(BookingSettings.HorizonMonths)] = request.HorizonMonths,
-                [nameof(BookingSettings.TimeZone)] = zone!.Id,
+                [nameof(BookingSettings.LatestEnd)] = latestEnd is TimeOnly finish ? BookingDays.Write(finish) : null,
+                [nameof(BookingSettings.SlotIncrementMinutes)] = slotIncrementMinutes,
+                [nameof(BookingSettings.MinimumNoticeDays)] = minimumNoticeDays,
+                [nameof(BookingSettings.HorizonMonths)] = horizonMonths,
             };
         }
 

@@ -235,7 +235,7 @@ namespace Elysian.Application.Features.Booking.Commands
             try
             {
                 // Re-check right before booking: the time must still be one the rules offer, with nothing on the calendar since
-                var slots = await availabilityService.GetSlotsAsync(asked.Duration, date, date, cancellationToken);
+                var slots = await availabilityService.GetSlotsAsync(availabilityService.RulesFor(row.Product.ProductId), asked.Duration, date, date, cancellationToken);
                 if (!slots.TryGetValue(date, out var times) || !times.Contains(start))
                 {
                     logger.LogInformation("Booking conflict: {Slug} at {Start:O} is no longer offered", row.Product.SerialNumber, start);

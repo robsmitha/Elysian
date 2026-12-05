@@ -17,14 +17,20 @@ namespace Elysian.Application.Features.Booking
         public BookingRules Rules => parsedRules ??= BookingRules.FromSettings(settings.Value);
 
         /// <summary>
+        /// The rules one session is booked by: its own hours when it has them, the site's when it doesn't
+        /// </summary>
+        public BookingRules RulesFor(int sessionProductId) =>
+            settings.Value.HasOwnHours(sessionProductId) ? BookingRules.FromSettings(settings.Value, sessionProductId) : Rules;
+
+        /// <summary>
         /// Start times per photographer date between <paramref name="from"/> and <paramref name="to"/> (inclusive).
         /// Skips the calendar entirely when the range is outside the bookable window.
+        /// <paramref name="rules"/> are the session's, from <see cref="RulesFor"/>.
         /// </summary>
-        public async Task<SortedDictionary<DateOnly, List<DateTimeOffset>>> GetSlotsAsync(int durationMinutes, DateOnly from, DateOnly to,
-            CancellationToken cancellationToken)
+        public async Task<SortedDictionary<DateOnly, List<DateTimeOffset>>> GetSlotsAsync(BookingRules rules, int durationMinutes,
+            DateOnly from, DateOnly to, CancellationToken cancellationToken)
         {
             var now = timeProvider.GetUtcNow();
-            var rules = Rules;
             var first = from > rules.FirstBookableDate(now) ? from : rules.FirstBookableDate(now);
             var last = to < rules.LastBookableDate(now) ? to : rules.LastBookableDate(now);
             if (first > last)
