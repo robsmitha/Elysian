@@ -354,8 +354,9 @@ namespace Elysian.Tests.ClientGalleries
         [Fact]
         public void The_answers_the_host_turns_into_statuses_serialise_as_agreed()
         {
-            Assert.Equal("""{"granted":true,"token":"t","expiresAt":"2027-01-01T00:00:00+00:00"}""",
-                JsonSerializer.Serialize(new ClientGalleryEntryResult(true, "t", new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero)), HostJson));
+            Assert.Equal("""{"granted":true,"token":"t","expiresAt":"2027-01-01T00:00:00+00:00","requires":["email"]}""",
+                JsonSerializer.Serialize(new ClientGalleryEntryResult(true, "t", new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero), ["email"]), HostJson));
+            Assert.Equal("email", ClientGalleryAccess.EmailGate);
             Assert.Equal("""["code"]""", JsonSerializer.Serialize(new ClientGalleryMediaResult(null, null, ["code"]).Requires, HostJson));
             Assert.Equal("code", ClientGalleryAccess.CodeGate);
         }

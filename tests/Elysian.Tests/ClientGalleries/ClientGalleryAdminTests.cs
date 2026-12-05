@@ -47,9 +47,12 @@ namespace Elysian.Tests.ClientGalleries
             var open = requests.Where(r => r.Value == null).Select(r => r.Key).Order().ToList();
             Assert.Equal(
             [
-                "EnterClientGalleryCommand", "GetClientGalleryHeadQuery", "GetClientGalleryMediaQuery",
+                "EnterClientGalleryCommand", "EnterClientGalleryPinCommand", "GetClientGalleryHeadQuery", "GetClientGalleryMediaQuery",
                 // Sent by the host's queue and timer, never from a route
-                "ProcessClientGalleryMediaCommand", "RunClientGalleryJobCommand", "SweepClientGalleryUploadsCommand",
+                "ProcessClientGalleryMediaCommand",
+                "RegisterClientGalleryVisitorCommand", "RequestClientGalleryContactCodeCommand", "RequestClientGalleryDownloadCommand",
+                "RunClientGalleryJobCommand", "SweepClientGalleryUploadsCommand",
+                "VerifyClientGalleryContactCommand", "VisitClientGalleryCommand",
             ], open);
 
             Assert.All(requests.Where(r => r.Key.StartsWith("Get") && r.Value != null), r => Assert.Equal(PolicyNames.DeliveryRead, r.Value));
@@ -177,7 +180,7 @@ namespace Elysian.Tests.ClientGalleries
             var root = head.RootElement;
 
             Assert.Equal(
-                ["tenant", "slug", "galleryId", "version", "status", "title", "eventDate", "expiresAt", "language", "requiresCode", "cover", "design"],
+                ["tenant", "slug", "galleryId", "version", "status", "title", "eventDate", "expiresAt", "language", "requiresCode", "cover", "design", "requiresEmail"],
                 root.EnumerateObject().Select(p => p.Name));
             Assert.Equal("test", root.GetProperty("tenant").GetString());
             Assert.Equal(created.Id.ToString("D"), root.GetProperty("galleryId").GetString());
