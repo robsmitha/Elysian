@@ -46,7 +46,16 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
             {
                 return null;
             }
-            var claims = previews.Read(tenant, token);
+            ClientGalleryPreviewClaims? claims;
+            try
+            {
+                claims = previews.Read(tenant, token);
+            }
+            catch (InvalidOperationException)
+            {
+                // Without the key no preview token can have been made: a stray header is no preview, not an error
+                return null;
+            }
             return claims != null && claims.GalleryId == gallery.GalleryId ? claims : null;
         }
 

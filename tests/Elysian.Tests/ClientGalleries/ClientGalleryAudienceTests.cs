@@ -804,6 +804,19 @@ namespace Elysian.Tests.ClientGalleries
         }
 
         [Fact]
+        public async Task Without_the_key_an_open_gallery_ignores_a_preview_header_rather_than_failing()
+        {
+            var g = await Arrange();
+            var token = world.Previews.Issue("test", g.Id, ClientGalleryAudience.Contact).Token;
+            world.Settings.VisitorTokenKey = null;
+
+            var media = await kit.Media(g.Slug, preview: token);
+
+            Assert.False(media.Preview);
+            Assert.Equal([g.Everyone], media.List!.Media.Select(m => m.Id));
+        }
+
+        [Fact]
         public void Only_the_photo_list_and_me_take_a_preview_token_and_the_preview_request_checks_length_alone()
         {
             var takers = ClientGalleryDeliveryAccessTests.PublicRequests
