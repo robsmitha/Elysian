@@ -1,4 +1,5 @@
 using System.Text;
+using Elysian.Application.Features.Contact;
 
 namespace Elysian.Application.Features.Booking
 {
@@ -47,7 +48,7 @@ namespace Elysian.Application.Features.Booking
         /// <param name="status">Where the booking stands, e.g. <see cref="RequestedStatus"/></param>
         /// <param name="clientLocalTime">The start in the client's own time zone, when it differs from the photographer's</param>
         public static string Description(string sessionName, int durationMinutes, decimal? price, bool isPriceFrom, string status,
-            string name, string email, string? phone, string? referral, string? message, string? clientLocalTime)
+            string name, string email, string? phone, string? referral, string? message, string? clientLocalTime, string? socialHandle = null)
         {
             var builder = new StringBuilder()
                 .AppendLine($"Session: {sessionName} ({BookingEmails.FormatDuration(durationMinutes)})")
@@ -58,6 +59,11 @@ namespace Elysian.Application.Features.Booking
                 .AppendLine($"Email: {email}")
                 .AppendLine($"Phone: {phone ?? "Not provided"}")
                 .AppendLine($"Heard about us: {referral ?? "Not provided"}");
+
+            if (socialHandle != null)
+            {
+                builder.AppendLine($"{SocialHandles.Label}: {socialHandle}");
+            }
 
             if (clientLocalTime != null)
             {

@@ -409,7 +409,7 @@ namespace Elysian.Application.Features.Payments
                         : BookingEvents.PendingTitle(booking.SessionName, booking.ClientName),
                     BookingEvents.Description(booking.SessionName, booking.DurationMinutes, Dollars(booking.PriceCents), booking.IsPriceFrom,
                         status, booking.ClientName, booking.ClientEmail, booking.ClientPhone, booking.ReferralSource, booking.Message,
-                        BookingEvents.ClientLocalTime(booking.Start, ClientZone(booking), zone)),
+                        BookingEvents.ClientLocalTime(booking.Start, ClientZone(booking), zone), booking.SocialHandle),
                     Tentative: !confirmed), cancellationToken);
                 if (!found)
                 {
@@ -446,7 +446,7 @@ namespace Elysian.Application.Features.Payments
 
             return new BookingEmails.Details(booking.SessionName, booking.DurationMinutes, Dollars(booking.PriceCents), booking.IsPriceFrom,
                 location, booking.Start, booking.ClientName, booking.ClientEmail, booking.ClientPhone, booking.Message, booking.ReferralSource,
-                BookingReferences.For(booking.SessionBookingId));
+                BookingReferences.For(booking.SessionBookingId), booking.SocialHandle);
         }
 
         /// <summary>The client's own time zone when it is known, else the photographer's</summary>

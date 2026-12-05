@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Serialization;
 using Elysian.Application.Exceptions;
+using Elysian.Application.Features.Contact;
 using System.Text.RegularExpressions;
 using Elysian.Application.Features.Booking.Models;
 using Elysian.Application.Features.Payments;
@@ -36,6 +37,7 @@ namespace Elysian.Application.Features.Booking.Commands
     /// </summary>
     /// <param name="TimeZone">Client's IANA time zone, used only to show times in their emails</param>
     /// <param name="ReferralSource">How the client heard about the business, e.g. "Instagram" or "Other: a wedding fair". Optional.</param>
+    /// <param name="SocialHandle">The client's Instagram or Facebook, e.g. "@janedoe", so the photographer can see a real person booked. Optional.</param>
     public record CreateBookingCommand(
         DateTimeOffset? Start,
         string? Name,
@@ -46,7 +48,8 @@ namespace Elysian.Application.Features.Booking.Commands
         string? TimeZone,
         string? TurnstileToken,
         string? Website,
-        string? ReferralSource = null) : IRequest<CreateBookingResult>
+        string? ReferralSource = null,
+        string? SocialHandle = null) : IRequest<CreateBookingResult>
     {
         /// <summary>
         /// Session slug from the route. Set by the host.
@@ -113,6 +116,9 @@ namespace Elysian.Application.Features.Booking.Commands
                 RuleFor(v => v.ReferralSource)
                     .MaximumLength(200).WithMessage("How you heard about us must be 200 characters or fewer.");
 
+                RuleFor(v => v.SocialHandle)
+                    .MaximumLength(SocialHandles.MaxLength).WithMessage(SocialHandles.TooLongMessage);
+
                 RuleFor(v => v.PoliciesAccepted)
                     .Equal(true).WithMessage("Please confirm you've read and agree to the Payment and Gallery Policies.");
 
@@ -153,7 +159,7 @@ namespace Elysian.Application.Features.Booking.Commands
         /// What is being booked, once the request has been checked
         /// </summary>
         private sealed record Asked(BookingSessions.SessionRow Row, DateTimeOffset Start, string Name, string Email, string? Phone,
-            string? Message, string? Referral, TimeZoneInfo? ClientTimeZone)
+            string? Message, string? Referral, TimeZoneInfo? ClientTimeZone, string? Social)
         {
             public int Duration => Row.Session.DurationMinutes;
         }
@@ -189,7 +195,8 @@ namespace Elysian.Application.Features.Booking.Commands
                 string.IsNullOrWhiteSpace(request.Message) ? null : request.Message.Trim(),
                 string.IsNullOrWhiteSpace(request.ReferralSource) ? null : request.ReferralSource.Trim(),
                 !string.IsNullOrWhiteSpace(request.TimeZone)
-                    && TimeZoneInfo.TryFindSystemTimeZoneById(request.TimeZone.Trim(), out var zone) ? zone : null);
+                    && TimeZoneInfo.TryFindSystemTimeZoneById(request.TimeZone.Trim(), out var zone) ? zone : null,
+                SocialHandles.Clean(request.SocialHandle));
             var start = asked.Start;
             var date = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(start, rules.TimeZone).DateTime);
 
@@ -260,7 +267,7 @@ namespace Elysian.Application.Features.Booking.Commands
                     BookingEvents.PendingTitle(row.Product.Name, asked.Name),
                     BookingEvents.Description(row.Product.Name, asked.Duration, row.Product.Price, row.Product.IsPriceFrom(), status,
                         asked.Name, asked.Email, asked.Phone, asked.Referral, asked.Message,
-                        BookingEvents.ClientLocalTime(start, asked.ClientTimeZone, rules.TimeZone)),
+                        BookingEvents.ClientLocalTime(start, asked.ClientTimeZone, rules.TimeZone), asked.Social),
                     start,
                     start.AddMinutes(asked.Duration),
                     rules.TimeZone.Id,
@@ -285,7 +292,7 @@ namespace Elysian.Application.Features.Booking.Commands
                 token = BookingLinkTokens.New();
                 record = await RecordAsync(new NewSessionBooking(eventId, row.Product.ProductId, row.Product.SerialNumber, row.Product.Name,
                     asked.Duration, row.Product.Price, row.Product.IsPriceFrom(), start, asked.Name, asked.Email, asked.Phone, asked.Message,
-                    asked.Referral, asked.ClientTimeZone?.Id, BookingLinkTokens.Hash(token), preview), cancellationToken);
+                    asked.Referral, asked.ClientTimeZone?.Id, BookingLinkTokens.Hash(token), preview, asked.Social), cancellationToken);
                 // The key to the booking's page goes only to whoever's submission made its record. A repeat
                 // of a booking already answered gets none: the first answer's key must keep working.
                 token = await KeyAsync(record, token, cancellationToken);
@@ -430,7 +437,7 @@ namespace Elysian.Application.Features.Booking.Commands
 
                 hold = BookingRecords.NewRecord(new NewSessionBooking(HoldEventId(product.ProductId, asked.Start, asked.Email, earlier),
                     product.ProductId, product.SerialNumber, product.Name, asked.Duration, product.Price, product.IsPriceFrom(), asked.Start,
-                    asked.Name, asked.Email, asked.Phone, asked.Message, asked.Referral, asked.ClientTimeZone?.Id));
+                    asked.Name, asked.Email, asked.Phone, asked.Message, asked.Referral, asked.ClientTimeZone?.Id, SocialHandle: asked.Social));
                 hold.Status = SessionBookingStatuses.PendingPayment;
                 hold.DepositCents = plan.AmountCents;
                 hold.HoldEndsAt = timeProvider.GetUtcNow().AddMinutes(BookingPayments.HoldMinutes);
@@ -729,7 +736,7 @@ namespace Elysian.Application.Features.Booking.Commands
             var ownerTimeZone = availabilityService.Rules.TimeZone;
             var details = new BookingEmails.Details(row.Product.Name, row.Session.DurationMinutes, row.Product.Price, row.Product.IsPriceFrom(),
                 row.Session.Location, asked.Start, asked.Name, asked.Email, asked.Phone, asked.Message, asked.Referral,
-                record == null ? null : BookingReferences.For(record.SessionBookingId));
+                record == null ? null : BookingReferences.For(record.SessionBookingId), asked.Social);
 
             return mailer.SendAsync(row.Product.SerialNumber, asked.Start,
                 () => BookingEmails.ToClient(details, asked.ClientTimeZone ?? ownerTimeZone, booking, approvalCents),

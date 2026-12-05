@@ -32,6 +32,7 @@ namespace Elysian.Tests.Booking
                 ClientPhone = "850 555 0100",
                 Message = "Our first family photos",
                 ReferralSource = "Instagram",
+                SocialHandle = "@dana.castillo",
                 ClientTimeZone = "America/Chicago",
             });
 
@@ -53,6 +54,7 @@ namespace Elysian.Tests.Booking
             Assert.Equal("850 555 0100", saved.ClientPhone);
             Assert.Equal("Our first family photos", saved.Message);
             Assert.Equal("Instagram", saved.ReferralSource);
+            Assert.Equal("@dana.castillo", saved.SocialHandle);
             Assert.Equal("America/Chicago", saved.ClientTimeZone);
             Assert.Equal(SessionBookingStatuses.Requested, saved.Status);
             Assert.Equal("event-1", saved.CalendarEventId);
@@ -100,7 +102,7 @@ namespace Elysian.Tests.Booking
         public async Task The_list_gives_each_booking_its_client_and_its_state_from_the_calendar()
         {
             var pending = await host.Context.RecordSessionBookingAsync(Booking("event-a", Now.AddDays(2)));
-            var confirmed = await host.Context.RecordSessionBookingAsync(Booking("event-b", Now.AddDays(9)) with { ClientName = "Sam Reyes" });
+            var confirmed = await host.Context.RecordSessionBookingAsync(Booking("event-b", Now.AddDays(9)) with { ClientName = "Sam Reyes", SocialHandle = "@samreyes" });
             Returns(
                 Event("event-b", "Family Session – Sam Reyes", Now.AddDays(9), tentative: false),
                 Event("event-a", $"{CreateBookingCommandHandler.PendingPrefix}Family Session – Dana Castillo", Now.AddDays(2), tentative: true));
@@ -113,6 +115,8 @@ namespace Elysian.Tests.Booking
             Assert.Equal("Family Session – Dana Castillo", result.Bookings[0].Title);
             Assert.Equal("dana@example.com", result.Bookings[0].Details!.ClientEmail);
             Assert.Equal("Sam Reyes", result.Bookings[1].Details!.ClientName);
+            Assert.Equal("@samreyes", result.Bookings[1].Details!.SocialHandle);
+            Assert.Null(result.Bookings[0].Details!.SocialHandle);
         }
 
         [Fact]

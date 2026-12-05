@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using Elysian.Application.Features.Contact;
 using Elysian.Application.Interfaces;
 using Elysian.Infrastructure.Settings;
 
@@ -15,7 +16,7 @@ namespace Elysian.Application.Features.Booking
         /// <param name="Reference">The booking's short name, e.g. "4F7K-2M9Q"; null when it has no record</param>
         public record Details(string Title, int DurationMinutes, decimal? Price, bool IsPriceFrom, string? Location,
             DateTimeOffset Start, string Name, string Email, string? Phone, string? Message, string? ReferralSource = null,
-            string? Reference = null);
+            string? Reference = null, string? SocialHandle = null);
 
         /// <summary>
         /// Inbox told about bookings and calendar problems: Booking:NotificationEmailAddress, else Resend:ToEmailAddress
@@ -92,7 +93,7 @@ namespace Elysian.Application.Features.Booking
                 Email: {details.Email}
                 Phone: {phone}
                 Client's time zone: {clientTimeZone ?? "Unknown"}
-                Heard about us: {referral}
+                Heard about us: {referral}{SocialHandles.TextLine(details.SocialHandle)}
 
                 {message}
                 """;
@@ -107,7 +108,7 @@ namespace Elysian.Application.Features.Booking
                     <tr><td><strong>Email</strong></td><td>{Encode(details.Email)}</td></tr>
                     <tr><td><strong>Phone</strong></td><td>{Encode(phone)}</td></tr>
                     <tr><td><strong>Client's time zone</strong></td><td>{Encode(clientTimeZone ?? "Unknown")}</td></tr>
-                    <tr><td><strong>Heard about us</strong></td><td>{Encode(referral)}</td></tr>
+                    <tr><td><strong>Heard about us</strong></td><td>{Encode(referral)}</td></tr>{SocialHandles.HtmlRow(details.SocialHandle)}
                 </table>
                 <p style="font-family: Arial, sans-serif; font-size: 14px; white-space: pre-wrap;">{Encode(message)}</p>
                 """;
@@ -189,7 +190,7 @@ namespace Elysian.Application.Features.Booking
                 Email: {details.Email}
                 Phone: {phone}
                 Client's time zone: {clientTimeZone ?? "Unknown"}
-                Heard about us: {referral}
+                Heard about us: {referral}{SocialHandles.TextLine(details.SocialHandle)}
 
                 {message}
                 """;
@@ -204,7 +205,7 @@ namespace Elysian.Application.Features.Booking
                     <tr><td><strong>Email</strong></td><td>{Encode(details.Email)}</td></tr>
                     <tr><td><strong>Phone</strong></td><td>{Encode(phone)}</td></tr>
                     <tr><td><strong>Client's time zone</strong></td><td>{Encode(clientTimeZone ?? "Unknown")}</td></tr>
-                    <tr><td><strong>Heard about us</strong></td><td>{Encode(referral)}</td></tr>
+                    <tr><td><strong>Heard about us</strong></td><td>{Encode(referral)}</td></tr>{SocialHandles.HtmlRow(details.SocialHandle)}
                 </table>
                 <p style="font-family: Arial, sans-serif; font-size: 14px; white-space: pre-wrap;">{Encode(message)}</p>
                 """;

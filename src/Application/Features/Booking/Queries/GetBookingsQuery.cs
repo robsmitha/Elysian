@@ -166,7 +166,8 @@ namespace Elysian.Application.Features.Booking.Queries
                     refunds.TryGetValue(record.SessionBookingId, out var refunded) && refunded > 0 ? refunded : null,
                     approved ? record.ApprovedAt : null,
                     BookingReferences.For(record.SessionBookingId),
-                    record.IsPreview),
+                    record.IsPreview,
+                    record.SocialHandle),
                 CanApprove: offered.Approve && (open || approved),
                 CanDecline: approved || (offered.End && open),
                 CanMarkPaid: approved || (offered.End && open));
