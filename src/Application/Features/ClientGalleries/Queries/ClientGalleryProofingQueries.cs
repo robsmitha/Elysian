@@ -101,7 +101,8 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
             var listed = context.ListedMedia(galleryId);
             var comments = await context.ClientGalleryComments.AsNoTracking()
                 .Where(c => c.GalleryId == galleryId && c.ThreadVisitorId == visitorId && listed.Any(m => m.MediaId == c.MediaId))
-                .OrderBy(c => c.CreatedAt)
+                // Oldest first; written in the same instant, a first comment comes before its answer
+                .OrderBy(c => c.CreatedAt).ThenBy(c => c.ParentId != null).ThenBy(c => c.CommentId)
                 .ToListAsync(cancellationToken);
 
             // A reply whose first comment has gone is left out with it
@@ -234,7 +235,7 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
 
             var replies = (await context.ClientGalleryComments.AsNoTracking()
                     .Where(c => c.GalleryId == galleryId && c.ParentId != null && threadIds.Contains(c.ParentId.Value))
-                    .OrderBy(c => c.CreatedAt)
+                    .OrderBy(c => c.CreatedAt).ThenBy(c => c.CommentId)
                     .ToListAsync(cancellationToken))
                 .ToLookup(c => c.ParentId!.Value);
             var files = await context.ClientGalleryMedia.AsNoTracking()

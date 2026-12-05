@@ -173,6 +173,12 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             var adding = add.Where(id => isListed.Contains(id) && !held.Contains(id)).ToList();
             var removing = rows.Where(r => remove.Contains(r.MediaId)).ToList();
             var after = others + listed.Count;
+            var skipped = add.Where(id => !isListed.Contains(id)).ToList();
+            if (made && adding.Count == 0)
+            {
+                // Nothing that could be added: no list is made out of nothing
+                return new ClientGalleryFavoriteChangeResult(null, skipped);
+            }
 
             // All or nothing: removes are already counted, and what is already there is not added again
             if (adding.Count > 0)
@@ -204,12 +210,12 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 }
                 list.Version++;
             }
-            if (made || adding.Count > 0 || removing.Count > 0)
+            if (adding.Count > 0 || removing.Count > 0)
             {
                 await context.SaveChangesAsync(cancellationToken);
             }
 
-            return new ClientGalleryFavoriteChangeResult(ClientGalleryProofing.ToModel(gallery, list, after), [.. add.Where(id => !isListed.Contains(id))]);
+            return new ClientGalleryFavoriteChangeResult(ClientGalleryProofing.ToModel(gallery, list, after), skipped);
         }
     }
 

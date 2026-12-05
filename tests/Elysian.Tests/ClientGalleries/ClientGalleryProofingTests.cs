@@ -905,8 +905,13 @@ namespace Elysian.Tests.ClientGalleries
             Assert.Equal(2, (await kit.Favorite(gallery.Slug, phone, add: [photos[1]])).List!.Count);
             Assert.Single((await kit.Comments(gallery.Slug, phone)).Comments!);
 
-            var sam = await Visitor(gallery.Slug, "sam@example.com", "Sam");
+            // A second address given from the same browser is another visitor: that address's lists, not the first's
+            var sam = (await kit.Register(gallery.Slug, "sam@example.com", "Sam", token: laptop)).Token;
             Assert.Empty((await kit.Favorites(gallery.Slug, sam)).Favorites!.Lists);
+            var sams = (await kit.Favorite(gallery.Slug, sam, add: [photos[2]])).List!;
+            Assert.NotEqual(list.Id, sams.Id);
+            Assert.Equal([photos[2]], (await kit.Favorites(gallery.Slug, sam)).Favorites!.Lists.Single().Photos);
+            Assert.Equal(2, (await kit.Favorites(gallery.Slug, phone)).Favorites!.Lists.Single().Count);
         }
 
         [Fact]

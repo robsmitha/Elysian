@@ -50,6 +50,9 @@ namespace Elysian.Application.Features.ClientGalleries
         /// <summary>The longest a line for the photographer's feed may be; the column holds 400</summary>
         public const int MaxDetailLength = 400;
 
+        /// <summary>How often a change is tried before the database's refusal is passed on</summary>
+        public const int MaxAttempts = 8;
+
         private static readonly JsonSerializerOptions DetailJson = new(JsonSerializerDefaults.Web);
 
         public ClientGallerySettings Settings => settings.Value;
@@ -154,10 +157,12 @@ namespace Elysian.Application.Features.ClientGalleries
                 {
                     return await change();
                 }
-                catch (DbUpdateException) when (attempt < 4)
+                catch (DbUpdateException) when (attempt < MaxAttempts)
                 {
-                    // Nothing of the refused save is kept; what is in the database is read again
+                    // Nothing of the refused save is kept; what is in the database is read again, a moment
+                    // later so that requests that collided don't all come back together
                     context.ChangeTracker.Clear();
+                    await Task.Delay(Random.Shared.Next(5, 20 * attempt));
                 }
             }
         }
