@@ -149,7 +149,7 @@ namespace Elysian.Tests.Contact
             var email = new Mock<IEmailService>();
             email.Setup(s => s.SendAsync(It.IsAny<OutgoingEmail>(), It.IsAny<CancellationToken>()))
                 .Callback<OutgoingEmail, CancellationToken>((outgoing, _) => sent = outgoing)
-                .Returns(Task.CompletedTask);
+                .ReturnsAsync((string?)null);
 
             await new SendContactMessageCommandHandler(human.Object, email.Object, new FixedSettings(new ResendSettings { ToEmailAddress = "owner@example.com" }),
                     NullLogger<SendContactMessageCommandHandler>.Instance)

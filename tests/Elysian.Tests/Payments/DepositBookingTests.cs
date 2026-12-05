@@ -52,7 +52,7 @@ namespace Elysian.Tests.Payments
 
             email.Setup(e => e.SendAsync(It.IsAny<OutgoingEmail>(), It.IsAny<CancellationToken>()))
                 .Callback<OutgoingEmail, CancellationToken>((message, _) => sent.Add(message))
-                .Returns(Task.CompletedTask);
+                .ReturnsAsync((string?)null);
             human.Setup(h => h.VerifyAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
 
             host.Context.Products.Add(new Product
