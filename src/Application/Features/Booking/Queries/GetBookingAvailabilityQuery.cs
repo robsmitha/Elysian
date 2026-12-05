@@ -40,9 +40,12 @@ namespace Elysian.Application.Features.Booking.Queries
             var to = monthStart.AddMonths(1);
 
             SortedDictionary<DateOnly, List<DateTimeOffset>> slots;
+            BookingRules rules;
             try
             {
-                slots = await availabilityService.GetSlotsAsync(row.Session.DurationMinutes, from, to, cancellationToken);
+                // The session's own hours when it has them
+                rules = availabilityService.RulesFor(row.Product.ProductId);
+                slots = await availabilityService.GetSlotsAsync(rules, row.Session.DurationMinutes, from, to, cancellationToken);
             }
             catch (CalendarAuthorizationException ex)
             {
@@ -55,7 +58,6 @@ namespace Elysian.Application.Features.Booking.Queries
                 return new BookingAvailabilityResult(BookingAvailabilityStatus.Unavailable);
             }
 
-            var rules = availabilityService.Rules;
             var now = timeProvider.GetUtcNow();
             return new BookingAvailabilityResult(BookingAvailabilityStatus.Available, new BookingAvailabilityModel(
                 row.Product.SerialNumber,

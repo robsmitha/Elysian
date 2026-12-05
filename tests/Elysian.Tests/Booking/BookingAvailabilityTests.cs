@@ -1,6 +1,7 @@
 using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Booking;
 using Elysian.Application.Interfaces;
+using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
 using Elysian.Infrastructure.Services;
 using Elysian.Infrastructure.Settings;
@@ -109,6 +110,60 @@ namespace Elysian.Tests.Booking
             Assert.Empty(Times(settings, Saturday, 60, dentist, Booking(Saturday, 16)));
         }
 
+        [Fact]
+        public void A_session_with_hours_of_its_own_is_offered_at_them_and_every_other_session_at_the_sites()
+        {
+            var settings = new BookingSettings
+            {
+                SessionHours =
+                {
+                    ["7"] = new()
+                    {
+                        Days = ["Saturday"], StartWindows = [new() { Start = "10:00", End = "12:00" }], LatestEnd = "14:00",
+                        SlotIncrementMinutes = 60, MinimumNoticeDays = 1, HorizonMonths = 1,
+                    },
+                },
+            };
+            var own = BookingRules.FromSettings(settings, 7);
+
+            Assert.Equal(["10:00", "11:00", "12:00"], TimesFor(own, Saturday));
+            // Two hours have to finish by 2:00
+            Assert.Equal(["10:00", "11:00", "12:00"], TimesFor(own, Saturday, 120));
+            Assert.Equal(["10:00", "11:00"], TimesFor(own, Saturday, 180));
+            Assert.Empty(TimesFor(own, Saturday.AddDays(1)));
+            // Booked from tomorrow, for a month
+            Assert.Equal((new DateOnly(2026, 11, 28), new DateOnly(2026, 12, 27)), (own.FirstBookableDate(Now), own.LastBookableDate(Now)));
+
+            // Another session, and the site, are as they were
+            Assert.Equal(BookingRules.FromSettings(settings).StartWindows, BookingRules.FromSettings(settings, 8).StartWindows);
+            Assert.Equal(7 + 5, Times(settings, Saturday.AddDays(1)).Count);
+            Assert.Equal(new DateOnly(2026, 12, 4), BookingRules.FromSettings(settings, 8).FirstBookableDate(Now));
+        }
+
+        [Fact]
+        public void A_session_with_hours_of_its_own_still_shares_the_day_with_the_others()
+        {
+            var settings = new BookingSettings
+            {
+                MaxSessionsPerDay = 2, BufferMinutes = 30, OtherEvents = "BlockTime", TimeZone = "America/New_York",
+                SessionHours = { ["7"] = new() { StartWindows = [new() { Start = "10:00", End = "13:00" }], SlotIncrementMinutes = 60 } },
+            };
+            var own = BookingRules.FromSettings(settings, 7);
+
+            // What it leaves out is the site's: every day, finishing by 8:00, a week ahead
+            Assert.Equal((7, 20, 7), (own.Days.Count, own.LatestEnd.Hour, own.MinimumNoticeDays));
+            // Another session booked at 11:00 takes its time and half an hour either side
+            Assert.Equal(["13:00"], TimesFor(own, Saturday, 60, Booking(Saturday, 11)));
+            // And two of them fill the day for this one as well
+            Assert.Empty(TimesFor(own, Saturday, 60, Booking(Saturday, 8), Booking(Saturday, 16)));
+        }
+
+        private static List<string> TimesFor(BookingRules rules, DateOnly date, int minutes = 60, params CalendarEvent[] events)
+        {
+            var slots = SlotCalculator.GetSlots(rules, TimeSpan.FromMinutes(minutes), date, date, events, Now);
+            return slots.TryGetValue(date, out var times) ? [.. times.Select(t => t.ToOffset(Eastern).ToString("H:mm"))] : [];
+        }
+
         [Theory]
         [InlineData("Someday", "CloseDay")]
         [InlineData("6", "CloseDay")]
@@ -131,7 +186,7 @@ namespace Elysian.Tests.Booking
         [Fact]
         public async Task A_site_that_has_set_nothing_reads_the_defaults()
         {
-            var model = await new GetBookingAvailabilitySettingsQueryHandler(Settings()).Handle(new(), CancellationToken.None);
+            var model = await ReadAsync();
 
             Assert.Equal(["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"], model.Days);
             Assert.Equal([new("07:30", "10:30"), new("16:00", "18:00")], model.StartRanges);
@@ -161,10 +216,10 @@ namespace Elysian.Tests.Booking
             Assert.Equal(2, settings.MinimumNoticeDays);
             Assert.Equal(2, settings.StartWindows.Count);
             // Reading it back gives what saving answered with
-            var read = await new GetBookingAvailabilitySettingsQueryHandler(Settings()).Handle(new(), CancellationToken.None);
+            var read = await ReadAsync();
             Assert.Equal(model.Days, read.Days);
             Assert.Equal(model.StartRanges, read.StartRanges);
-            Assert.Equal(model with { Days = read.Days, StartRanges = read.StartRanges }, read);
+            Assert.Equal(model with { Days = read.Days, StartRanges = read.StartRanges, Sessions = read.Sessions }, read);
 
             var row = Assert.Single(await host.Context.TenantSettings.ToListAsync());
             // One value per setting, however it was spelled before
@@ -223,6 +278,93 @@ namespace Elysian.Tests.Booking
             // 8:00 to 9:00 and 4:00 to 6:30, every quarter of an hour
             Assert.Equal(5 + 11, slots[saturday].Count);
         }
+
+        private static BookingSessionHours Own(int productId) => new(productId, ["monday", "Tuesday"], [new("10:00", "13:00")], "16:00", 60, 14, 2);
+
+        private async Task AddSessionsAsync()
+        {
+            foreach (var (id, name) in new[] { (7, "Family"), (8, "Newborns") })
+            {
+                host.Context.Products.Add(new Product
+                {
+                    ProductId = id, SerialNumber = name.ToLowerInvariant(), Name = name, Description = "", Grade = "", Code = "", Sku = "",
+                    LookupCode = "", Price = 450m, ProductTypeId = (int)ProductTypes.Session, PriceTypeId = (int)PriceTypes.Fixed,
+                });
+                host.Context.ProductSessions.Add(new ProductSession { ProductId = id, DurationMinutes = 60 * (id - 6), Collection = "Portraits", Location = "", SortOrder = id });
+            }
+            await host.Context.SaveChangesAsync();
+        }
+
+        [Fact]
+        public async Task A_session_can_be_given_hours_of_its_own_and_sent_back_to_the_sites()
+        {
+            await AddSessionsAsync();
+            // Read once, so there is a copy in memory to go stale
+            Assert.Empty(Settings().Value.SessionHours);
+
+            // Session 99 was deleted while the page was open
+            var model = await SaveAsync(Valid() with { SessionHours = [Own(8), Own(99)] });
+
+            Assert.Equal([("Family", 60, false), ("Newborns", 120, true)], model.Sessions.Select(s => (s.Name, s.DurationMinutes, s.Hours != null)));
+            var hours = model.Sessions[1].Hours!;
+            Assert.Equal(["Monday", "Tuesday"], hours.Days);
+            Assert.Equal([new("10:00", "13:00")], hours.StartRanges);
+            Assert.Equal((8, "16:00", 60, 14, 2), (hours.ProductId, hours.LatestEnd, hours.SlotIncrementMinutes, hours.MinimumNoticeDays, hours.HorizonMonths));
+
+            // What the booking page goes by, read back from what was stored
+            var settings = Settings().Value;
+            Assert.Equal(["8"], settings.SessionHours.Keys);
+            Assert.Equal(14, BookingRules.FromSettings(settings, 8).MinimumNoticeDays);
+            Assert.Equal(2, BookingRules.FromSettings(settings, 7).MinimumNoticeDays);
+            Assert.Equal(model.Sessions[1].Hours! with { Days = hours.Days, StartRanges = hours.StartRanges },
+                (await ReadAsync()).Sessions[1].Hours! with { Days = hours.Days, StartRanges = hours.StartRanges });
+
+            // A save from a page that knows nothing of sessions leaves them alone
+            Assert.NotNull((await SaveAsync(Valid())).Sessions[1].Hours);
+            Assert.True(Settings().Value.HasOwnHours(8));
+
+            // Left out of the list: back to the site's hours
+            Assert.All((await SaveAsync(Valid() with { SessionHours = [] })).Sessions, s => Assert.Null(s.Hours));
+            Assert.Empty(Settings().Value.SessionHours);
+        }
+
+        public static TheoryData<Func<BookingSessionHours, BookingSessionHours?>> RefusedForASession => new()
+        {
+            { h => h with { Days = [] } },
+            { h => h with { StartRanges = [new("9:00", "8:00")] } },
+            { h => h with { LatestEnd = "09:00" } },
+            { h => h with { SlotIncrementMinutes = 20 } },
+            { h => h with { MinimumNoticeDays = 61 } },
+            { h => h with { HorizonMonths = 0 } },
+            { h => null },
+        };
+
+        [Theory]
+        [MemberData(nameof(RefusedForASession))]
+        public async Task A_sessions_hours_are_checked_like_the_sites_and_nothing_is_saved(Func<BookingSessionHours, BookingSessionHours?> change)
+        {
+            await AddSessionsAsync();
+
+            var error = await Assert.ThrowsAsync<CustomValidationException>(() => SaveAsync(Valid() with { SessionHours = [Own(7), change(Own(8))] }));
+
+            var messages = error.Errors["SessionHours"];
+            // Said with the session's name, so the owner knows which one to open
+            Assert.All(messages, m => Assert.True(m.StartsWith("Newborns: ") || m.StartsWith("A session's hours")));
+            Assert.Empty(await host.Context.TenantSettings.ToListAsync());
+        }
+
+        [Fact]
+        public async Task The_same_session_twice_is_refused()
+        {
+            await AddSessionsAsync();
+
+            var error = await Assert.ThrowsAsync<CustomValidationException>(() => SaveAsync(Valid() with { SessionHours = [Own(7), Own(7)] }));
+
+            Assert.Contains("SessionHours", error.Errors.Keys);
+        }
+
+        private Task<BookingAvailabilitySettingsModel> ReadAsync() =>
+            new GetBookingAvailabilitySettingsQueryHandler(Settings(), host.Context).Handle(new(), CancellationToken.None);
 
         private Task<BookingAvailabilitySettingsModel> SaveAsync(SaveBookingAvailabilitySettingsCommand command) =>
             new SaveBookingAvailabilitySettingsCommandHandler(host.Context, cache, host.TenantAccessor, Settings()).Handle(command, CancellationToken.None);

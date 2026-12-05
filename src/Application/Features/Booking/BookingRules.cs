@@ -37,11 +37,25 @@ namespace Elysian.Application.Features.Booking
         int MinimumNoticeDays,
         int HorizonMonths)
     {
-        public static BookingRules FromSettings(BookingSettings settings)
+        /// <param name="sessionProductId">
+        /// The session being booked. One with hours of its own gets those days, hours and notice; everything
+        /// else, and every other session, gets the site's.
+        /// </param>
+        public static BookingRules FromSettings(BookingSettings settings, int? sessionProductId = null)
         {
             var timeZone = TimeZoneInfo.FindSystemTimeZoneById(settings.TimeZone);
 
-            var windows = settings.StartWindows
+            BookingSettings.OwnHours? own = null;
+            if (sessionProductId is int id)
+            {
+                settings.SessionHours?.TryGetValue(BookingSettings.SessionKey(id), out own);
+            }
+            var startWindows = own?.StartWindows is { Count: > 0 } ownWindows ? ownWindows : settings.StartWindows;
+            var dayNames = own?.Days ?? settings.Days;
+            var latestEnd = string.IsNullOrWhiteSpace(own?.LatestEnd) ? settings.LatestEnd : own.LatestEnd;
+            var slotIncrementMinutes = own?.SlotIncrementMinutes ?? settings.SlotIncrementMinutes;
+
+            var windows = startWindows
                 .Select(w => (Start: ParseTime(w.Start, "StartWindows:Start"), End: ParseTime(w.End, "StartWindows:End")))
                 .OrderBy(w => w.Start)
                 .ToList();
@@ -50,13 +64,13 @@ namespace Elysian.Application.Features.Booking
                 throw new InvalidOperationException($"{BookingSettings.SectionName}:StartWindows must list at least one range with Start at or before End.");
             }
 
-            if (settings.SlotIncrementMinutes <= 0)
+            if (slotIncrementMinutes <= 0)
             {
                 throw new InvalidOperationException($"{BookingSettings.SectionName}:SlotIncrementMinutes must be positive.");
             }
 
             var days = new HashSet<DayOfWeek>();
-            foreach (var name in settings.Days ?? [])
+            foreach (var name in dayNames ?? [])
             {
                 days.Add(BookingDays.Find(name) ?? throw new InvalidOperationException(
                     $"{BookingSettings.SectionName}:Days must be names of days like \"Saturday\", not \"{name}\"."));
@@ -72,14 +86,14 @@ namespace Elysian.Application.Features.Booking
             return new BookingRules(
                 timeZone,
                 windows,
-                ParseTime(settings.LatestEnd, nameof(BookingSettings.LatestEnd)),
-                TimeSpan.FromMinutes(settings.SlotIncrementMinutes),
+                ParseTime(latestEnd, nameof(BookingSettings.LatestEnd)),
+                TimeSpan.FromMinutes(slotIncrementMinutes),
                 TimeSpan.FromMinutes(Math.Max(0, settings.BufferMinutes)),
                 days,
                 Math.Max(0, settings.MaxSessionsPerDay),
                 otherEvents,
-                Math.Max(0, settings.MinimumNoticeDays),
-                Math.Max(0, settings.HorizonMonths));
+                Math.Max(0, own?.MinimumNoticeDays ?? settings.MinimumNoticeDays),
+                Math.Max(0, own?.HorizonMonths ?? settings.HorizonMonths));
         }
 
         /// <summary>
