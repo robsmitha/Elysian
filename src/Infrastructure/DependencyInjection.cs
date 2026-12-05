@@ -284,6 +284,44 @@ namespace Elysian.Infrastructure
         }
 
         /// <summary>
+        /// Client galleries (the "delivery" module): private galleries delivered to clients by link. Reads the
+        /// "ClientGalleries" section, and the AzureWebJobsStorage connection for the gallery-media queue.
+        ///
+        /// Requires <see cref="AddAzureStorageFeatures"/> (the storage account and its key, for upload links).
+        /// Optional, and picked up when the host has them: the edge store from <see cref="AddSiteContentFeatures"/>
+        /// (without it no head is published, and the Worker asks this backend for each one) and the CDN purger
+        /// from <see cref="AddPlacementFeatures"/> (without it deleted images age out of the edge by themselves).
+        /// The image pipeline is the one photos use, registered here if <see cref="AddPhotoFeatures"/> hasn't been called.
+        ///
+        /// Nothing is checked when the host starts. A request that needs ClientGalleries:MediaBaseUrl,
+        /// MediaUrlSigningKey or VisitorTokenKey fails, naming the setting, when one is missing.
+        ///
+        /// The host: drains <see cref="Application.Features.ClientGalleries.ClientGalleryJobMessage.QueueName"/> with a queue
+        /// trigger that sets the tenant from the message and sends RunClientGalleryJobCommand, queues the
+        /// "delivery-sweep" tenant job every quarter of an hour, and keeps the visitor's token in a cookie.
+        /// </summary>
+        public static IServiceCollection AddClientGalleryFeatures(this IServiceCollection services, IConfiguration configuration)
+        {
+            services.Configure<ClientGallerySettings>(configuration.GetSection(ClientGallerySettings.SectionName));
+            services.Configure<PlatformStorageSettings>(configuration.GetSection(PlatformStorageSettings.SectionName));
+            services.Configure<PhotoStorageSettings>(configuration.GetSection(nameof(PhotoStorageSettings)));
+            services.TryAddSingleton(TimeProvider.System);
+
+            services.TryAddScoped<Elysian.Application.Features.Photos.StorageQuota>();
+            services.TryAddScoped<IClientGalleryStorage, AzureClientGalleryStorage>();
+            services.TryAddSingleton<IClientGalleryQueue>(new AzureClientGalleryQueue(configuration));
+            services.TryAddSingleton<IClientGalleryVisitorTokens, HmacClientGalleryVisitorTokens>();
+            services.TryAddSingleton<IClientGalleryMediaUrls, HmacClientGalleryMediaUrls>();
+            services.TryAddSingleton<IPhotoRenditionProcessor, ImageSharpPhotoProcessor>();
+
+            services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryHeadBuilder>();
+            services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryHeads>();
+            services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryCdn>();
+            services.TryAddScoped<IClientGalleryHeadPublisher, EdgeClientGalleryHeads>();
+            return services;
+        }
+
+        /// <summary>
         /// Reserved placement images: each slot gets fixed CDN URLs that are re-rendered, overwritten and purged when
         /// what it shows changes. A tenant's slots come from its site manifest. <paramref name="catalog"/> is for
         /// tenants without one: a host serving one site passes that site's catalog; a host serving many passes

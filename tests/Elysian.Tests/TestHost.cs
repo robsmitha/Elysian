@@ -17,6 +17,7 @@ namespace Elysian.Tests
         public static readonly ElysianTenantInfo Tenant = new() { Id = "tenant-1", Identifier = "test", Name = "Test App" };
 
         private readonly ServiceProvider serviceProvider;
+        private readonly List<ElysianContext> otherTenants = [];
 
         /// <param name="interceptor">An extra interceptor, e.g. to make a save fail the way the database would</param>
         public TestHost(ClaimsPrincipal? principal = null, Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? interceptor = null)
@@ -55,6 +56,33 @@ namespace Elysian.Tests
         /// </summary>
         public ElysianContext OtherContext() => new(serviceProvider.GetRequiredService<IMultiTenantContextAccessor>(),
             new DbContextOptionsBuilder<ElysianContext>().UseInMemoryDatabase(DatabaseName).Options);
+
+        /// <summary>
+        /// The same database as another tenant sees it: a context and tenant accessor fixed to
+        /// <paramref name="tenant"/>, for proving one tenant can't reach another's rows
+        /// </summary>
+        public (ElysianContext Context, IMultiTenantContextAccessor<ElysianTenantInfo> TenantAccessor) AsTenant(ElysianTenantInfo tenant)
+        {
+            // Not Finbuckle's own accessor: that one keeps the tenant in an AsyncLocal shared by every
+            // provider, so setting a second tenant there would quietly change the first one's too
+            var accessor = new FixedTenantAccessor(tenant);
+
+            var options = new DbContextOptionsBuilder<ElysianContext>()
+                .UseInMemoryDatabase(DatabaseName)
+                .AddInterceptors(new AuditableEntityInterceptor(ClaimsPrincipalAccessor, TimeProvider.System))
+                .Options;
+            var context = new ElysianContext(accessor, options);
+            otherTenants.Add(context);
+            return (context, accessor);
+        }
+
+        private sealed class FixedTenantAccessor(ElysianTenantInfo tenant) : IMultiTenantContextAccessor<ElysianTenantInfo>, IMultiTenantContextAccessor
+        {
+            public IMultiTenantContext<ElysianTenantInfo> MultiTenantContext { get; } = new MultiTenantContext<ElysianTenantInfo> { TenantInfo = tenant };
+
+            IMultiTenantContext IMultiTenantContextAccessor.MultiTenantContext => (IMultiTenantContext)MultiTenantContext;
+        }
+
         public ClaimsPrincipalAccessor ClaimsPrincipalAccessor { get; }
         public IMultiTenantContextAccessor<ElysianTenantInfo> TenantAccessor { get; }
 
@@ -81,6 +109,7 @@ namespace Elysian.Tests
         {
             Context.Dispose();
             serviceProvider.Dispose();
+            otherTenants.ForEach(context => context.Dispose());
         }
     }
 }

@@ -62,6 +62,58 @@ namespace Elysian.Application.Features.Photos
             }
         }
 
+        /// <summary>
+        /// The most the site's client galleries may hold, or null when there is no limit. A separate
+        /// allowance from the site's own photos: neither counts against the other.
+        /// </summary>
+        public long? DeliveryLimitBytes()
+        {
+            var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!;
+            if (tenant.Runtime != RuntimeNames.Cloud)
+            {
+                return null;
+            }
+            var gigabytes = tenant.DeliveryQuotaGb ?? (settings?.Value ?? new PlatformStorageSettings()).DefaultDeliveryQuotaGb;
+            return gigabytes > 0 ? gigabytes * Gigabyte : null;
+        }
+
+        /// <summary>
+        /// What the site's client galleries hold. Unlike the photos on the site this is measured: each
+        /// gallery's originals and display sizes as they are in storage. A file still on its way counts at
+        /// the size the browser gave for it, so a large upload can't be started many times over before the
+        /// first file has landed.
+        /// </summary>
+        public async Task<ClientGalleries.Models.ClientGalleryStorageModel> DeliveryUsageAsync(CancellationToken cancellationToken)
+        {
+            var used = await DeliveryUsedAsync(cancellationToken);
+            var galleries = await context.ClientGalleries.CountAsync(cancellationToken);
+            return new ClientGalleries.Models.ClientGalleryStorageModel(used, DeliveryLimitBytes(), galleries);
+        }
+
+        /// <exception cref="ConflictException">These bytes would take the site's client galleries over their allowance</exception>
+        public async Task EnsureDeliveryRoomAsync(long bytes, CancellationToken cancellationToken)
+        {
+            if (DeliveryLimitBytes() is not { } limit)
+            {
+                return;
+            }
+            var used = await DeliveryUsedAsync(cancellationToken);
+            if (used + bytes > limit)
+            {
+                throw new ConflictException(
+                    $"Your client galleries have used {Shown(used)} of their {Shown(limit)}, so this upload doesn't fit. Delete galleries you no longer need, or ask for more space.");
+            }
+        }
+
+        private async Task<long> DeliveryUsedAsync(CancellationToken cancellationToken)
+        {
+            var stored = await context.ClientGalleries.SumAsync(g => (long?)g.StoredBytes, cancellationToken) ?? 0;
+            var arriving = await context.ClientGalleryMedia
+                .Where(m => m.Status == Domain.Constants.ClientGalleryMediaStatus.Uploading || m.Status == Domain.Constants.ClientGalleryMediaStatus.Processing)
+                .SumAsync(m => (long?)m.DeclaredSize, cancellationToken) ?? 0;
+            return stored + arriving;
+        }
+
         /// <summary>"24.6 GB", "310 MB"</summary>
         public static string Shown(long bytes) => bytes >= Gigabyte
             ? $"{Math.Round(bytes / (double)Gigabyte, 1):0.#} GB"

@@ -1,0 +1,175 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using Elysian.Application.Features.Photos;
+
+namespace Elysian.Application.Features.ClientGalleries
+{
+    /// <summary>
+    /// Blob naming for client galleries. The tenant is the first segment of every name, the gallery the
+    /// second, and ids are lower-case GUIDs with hyphens. The images Worker serves exactly these names, so
+    /// a change here is a change there.
+    /// </summary>
+    public static class ClientGalleryPaths
+    {
+        /// <summary>
+        /// What can be uploaded. A GIF is shown as a still.
+        /// </summary>
+        public static readonly string[] AllowedExtensions = [.. PhotoPaths.AllowedExtensions, ".gif"];
+
+        public const string WebJpegName = "web.jpg";
+
+        public static string GalleryFolder(string tenantIdentifier, Guid galleryId) => $"{tenantIdentifier}/{Id(galleryId)}/";
+
+        public static string MediaFolder(string tenantIdentifier, Guid galleryId, Guid mediaId) =>
+            $"{GalleryFolder(tenantIdentifier, galleryId)}{Id(mediaId)}/";
+
+        /// <summary>In the originals container: "{tenant}/{galleryId}/{mediaId}/original{.ext}"</summary>
+        public static string Original(string tenantIdentifier, Guid galleryId, Guid mediaId, string fileName) =>
+            $"{MediaFolder(tenantIdentifier, galleryId, mediaId)}original{Path.GetExtension(fileName).ToLowerInvariant()}";
+
+        /// <summary>In the media container: "{tenant}/{galleryId}/{mediaId}/v{n}/{width}.webp"</summary>
+        public static string Variant(string tenantIdentifier, Guid galleryId, Guid mediaId, int version, int width) =>
+            $"{MediaFolder(tenantIdentifier, galleryId, mediaId)}v{version}/{width}.webp";
+
+        /// <summary>In the media container: "{tenant}/{galleryId}/{mediaId}/v{n}/web.jpg"</summary>
+        public static string WebJpeg(string tenantIdentifier, Guid galleryId, Guid mediaId, int version) =>
+            $"{MediaFolder(tenantIdentifier, galleryId, mediaId)}v{version}/{WebJpegName}";
+
+        /// <summary>In the media container: "{tenant}/{galleryId}/cover-v{n}-{width}.webp"</summary>
+        public static string Cover(string tenantIdentifier, Guid galleryId, int coverVersion, int width) =>
+            $"{GalleryFolder(tenantIdentifier, galleryId)}cover-v{coverVersion}-{width}.webp";
+
+        /// <summary>What every cover of a gallery starts with, whatever its version</summary>
+        public static string CoverPrefix(string tenantIdentifier, Guid galleryId) => $"{GalleryFolder(tenantIdentifier, galleryId)}cover-v";
+
+        /// <summary>
+        /// The widths that exist for an image: each configured width, or the image's own when it is narrower,
+        /// without repeats. A 1,500-wide photo at 400/800/1280/2048 has 400, 800, 1280 and 1500. Nothing is upscaled.
+        /// </summary>
+        public static IReadOnlyList<int> WidthsFor(IEnumerable<int> configured, int imageWidth) =>
+            [.. configured.Where(w => w > 0).Select(w => Math.Min(w, imageWidth)).Distinct().Order()];
+
+        /// <summary>
+        /// When an image signature made at <paramref name="now"/> stops working, in Unix seconds: the end of
+        /// the next UTC day. The same for everyone all day, so what it signs can be cached.
+        /// </summary>
+        public static long SignatureExpiry(DateTimeOffset now) => now.ToUnixTimeSeconds() / 86400 * 86400 + 172800;
+
+        private static string Id(Guid id) => id.ToString("D");
+    }
+
+    /// <summary>
+    /// The end of a gallery's public address, /g/{slug}
+    /// </summary>
+    public static partial class ClientGallerySlugs
+    {
+        public const int GeneratedLength = 10;
+        public const int MaxLength = 64;
+
+        /// <summary>
+        /// Lower-case letters and digits, without the ones that look alike (0 o, 1 l i), so an address read
+        /// aloud or copied by hand arrives whole
+        /// </summary>
+        public const string Alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
+
+        public const string Rule = "Use 3 to 64 lower-case letters, digits and dashes, starting and ending with a letter or digit.";
+
+        [GeneratedRegex("^[a-z0-9](?:[a-z0-9-]{1,62})[a-z0-9]$")]
+        private static partial Regex Pattern();
+
+        /// <summary>
+        /// Ten random characters: about 8 x 10^14 addresses, so one can't be found by guessing
+        /// </summary>
+        public static string Generate() => RandomNumberGenerator.GetString(Alphabet, GeneratedLength);
+
+        public static string Normalize(string? slug) => (slug ?? string.Empty).Trim().ToLowerInvariant();
+
+        /// <summary>Expects a normalized slug</summary>
+        public static bool IsValid(string? slug) => slug != null && Pattern().IsMatch(slug);
+    }
+
+    /// <summary>
+    /// A gallery's access code: what a visitor types to get in
+    /// </summary>
+    public static partial class ClientGalleryCodes
+    {
+        public const int GeneratedLength = 6;
+        public const int MinLength = 4;
+        public const int MaxLength = 32;
+
+        /// <summary>
+        /// Capitals and digits without the ones that look alike (0 O, 1 I L), easy to read out over the phone
+        /// </summary>
+        public const string Alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+        public const string Rule = "Use 4 to 32 letters and digits. Dashes are allowed between them.";
+
+        [GeneratedRegex("^[A-Z0-9](?:[A-Z0-9-]{2,30})[A-Z0-9]$")]
+        private static partial Regex Pattern();
+
+        public static string Generate() => RandomNumberGenerator.GetString(Alphabet, GeneratedLength);
+
+        /// <summary>
+        /// How a code is stored and compared: without the spaces around it and in capitals, so "abc234 " opens
+        /// a gallery whose code is "ABC234"
+        /// </summary>
+        public static string Normalize(string? code) => (code ?? string.Empty).Trim().ToUpperInvariant();
+
+        /// <summary>Expects a normalized code</summary>
+        public static bool IsValid(string? code) => code != null && Pattern().IsMatch(code);
+
+        /// <summary>
+        /// Whether what was typed is the gallery's code. Both are hashed first and the hashes compared in
+        /// constant time, so neither the code's length nor how much of a guess was right shows in the time taken.
+        /// </summary>
+        public static bool Matches(string? expected, string? typed)
+        {
+            var given = SHA256.HashData(Encoding.UTF8.GetBytes(Normalize(typed)));
+            var wanted = SHA256.HashData(Encoding.UTF8.GetBytes(Normalize(expected)));
+            var same = CryptographicOperations.FixedTimeEquals(given, wanted);
+
+            // A gallery with no code has nothing that matches, not even nothing
+            return same & !string.IsNullOrWhiteSpace(expected) & !string.IsNullOrWhiteSpace(typed);
+        }
+    }
+
+    /// <summary>
+    /// CRC-32 as ZIP files use it (IEEE 802.3, reflected, polynomial 0xEDB88320). Small enough to keep here
+    /// rather than take a package for.
+    /// </summary>
+    public static class Crc32
+    {
+        private static readonly uint[] Table = BuildTable();
+
+        public static uint Compute(ReadOnlySpan<byte> bytes) => Append(0, bytes);
+
+        /// <summary>
+        /// Carries a checksum on over more bytes, for a file read in pieces. Start from 0.
+        /// </summary>
+        public static uint Append(uint crc, ReadOnlySpan<byte> bytes)
+        {
+            crc = ~crc;
+            foreach (var value in bytes)
+            {
+                crc = Table[(crc ^ value) & 0xFF] ^ (crc >> 8);
+            }
+            return ~crc;
+        }
+
+        private static uint[] BuildTable()
+        {
+            var table = new uint[256];
+            for (uint i = 0; i < 256; i++)
+            {
+                var entry = i;
+                for (var bit = 0; bit < 8; bit++)
+                {
+                    entry = (entry & 1) != 0 ? 0xEDB88320u ^ (entry >> 1) : entry >> 1;
+                }
+                table[i] = entry;
+            }
+            return table;
+        }
+    }
+}

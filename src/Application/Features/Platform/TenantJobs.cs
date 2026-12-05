@@ -59,6 +59,9 @@ namespace Elysian.Application.Features.Platform
         /// <summary>The weekly email to the platform's owner: money in, and what is outstanding</summary>
         public const string SiteBillingSummary = "site-billing-summary";
 
+        /// <summary>Client galleries: finishes or clears uploads whose browser went away. Every quarter of an hour.</summary>
+        public const string DeliverySweep = "delivery-sweep";
+
         public static readonly IReadOnlyList<TenantJobDefinition> All =
         [
             new(InstagramSync, ModuleNames.Instagram, () => new SyncInstagramPostsCommand()),
@@ -74,6 +77,7 @@ namespace Elysian.Application.Features.Platform
             new(SiteOrderSettle, null, () => new Billing.SettleSiteOrdersCommand(), OnRequest: true),
             new(SiteBillingSync, null, () => new Billing.SyncSiteBillingCommand(), OnRequest: true),
             new(SiteBillingSummary, null, () => new Billing.SendBillingSummaryCommand(), OnRequest: true),
+            new(DeliverySweep, ModuleNames.Delivery, () => new ClientGalleries.Commands.SweepClientGalleryUploadsCommand()),
         ];
 
         public static TenantJobDefinition? Find(string? key) =>
