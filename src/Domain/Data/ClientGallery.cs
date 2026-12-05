@@ -3,6 +3,7 @@ using Elysian.Domain.Constants;
 using Elysian.Domain.Seedwork;
 using Finbuckle.MultiTenant;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace Elysian.Domain.Data
@@ -91,8 +92,8 @@ namespace Elysian.Domain.Data
         public int ContentVersion { get; set; }
 
         /// <summary>
-        /// Goes up when the access code changes. A visitor's token names the version it was issued for, so
-        /// changing the code signs everyone out.
+        /// Goes up when the access code or the download PIN changes. A visitor's token names the version it was issued for, so
+        /// changing either signs everyone out (and what they had proven of the PIN goes with it).
         /// </summary>
         public int AccessVersion { get; set; }
 
@@ -114,6 +115,24 @@ namespace Elysian.Domain.Data
         /// </summary>
         public int WrongCodeCount { get; set; }
         public DateTimeOffset? WrongCodeWindowStart { get; set; }
+
+        /// <summary>
+        /// What a visitor types before their first download when <see cref="ClientGalleryDownloads.RequirePin"/>
+        /// is on: 4 to 8 digits. Kept readable for the same reason as <see cref="AccessCode"/>; never logged,
+        /// never sent to the edge.
+        /// </summary>
+        public string? DownloadPin { get; set; }
+
+        public ClientGalleryDownloads Downloads { get; set; } = ClientGalleryDownloads.Off;
+
+        public ClientGalleryPrivacy Privacy { get; set; } = ClientGalleryPrivacy.Default;
+
+        /// <summary>
+        /// Wrong PINs tried since <see cref="WrongPinWindowStart"/>, counted in the database like wrong codes.
+        /// A 4-digit PIN is only safe with this ceiling.
+        /// </summary>
+        public int WrongPinCount { get; set; }
+        public DateTimeOffset? WrongPinWindowStart { get; set; }
 
         public List<ClientGallerySet> Sets { get; set; } = [];
 
@@ -143,6 +162,23 @@ namespace Elysian.Domain.Data
                     .HasConversion(design => design.ToJson(), json => ClientGalleryDesign.FromJson(json))
                     .IsRequired()
                     .HasMaxLength(2000);
+
+                builder.Property(e => e.DownloadPin).HasMaxLength(8);
+
+                // Compared and copied as their JSON: a list inside has no value equality of its own.
+                // The column default is what a gallery made before these settings existed reads: everything off.
+                builder.Property(e => e.Downloads)
+                    .HasConversion(downloads => downloads.ToJson(), json => ClientGalleryDownloads.FromJson(json),
+                        new ValueComparer<ClientGalleryDownloads>((a, b) => a!.ToJson() == b!.ToJson(), v => v.ToJson().GetHashCode(), v => v))
+                    .IsRequired()
+                    .HasMaxLength(2000)
+                    .HasDefaultValueSql("N'{}'");
+                builder.Property(e => e.Privacy)
+                    .HasConversion(privacy => privacy.ToJson(), json => ClientGalleryPrivacy.FromJson(json))
+                    .IsRequired()
+                    .HasMaxLength(2000)
+                    .HasDefaultValueSql("N'{}'");
+                builder.Property(e => e.WrongPinCount).HasDefaultValue(0);
 
                 builder.ToTable("ClientGallery");
             }

@@ -6,7 +6,8 @@ namespace Elysian.Application.Interfaces
         /// Sends from <see cref="OutgoingEmail.From"/>, or the configured sender address when that's empty. Callers are responsible for HTML-encoding
         /// any untrusted values placed in <see cref="OutgoingEmail.HtmlBody"/>.
         /// </summary>
-        Task SendAsync(OutgoingEmail email, CancellationToken cancellationToken = default);
+        /// <returns>The provider's id for the email, to find it by later; null when it went to the local mailbox</returns>
+        Task<string?> SendAsync(OutgoingEmail email, CancellationToken cancellationToken = default);
     }
 
     /// <param name="From">Overrides the configured sender; must be on a domain verified with the email provider</param>

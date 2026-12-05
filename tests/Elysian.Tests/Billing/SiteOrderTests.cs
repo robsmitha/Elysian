@@ -1073,11 +1073,11 @@ namespace Elysian.Tests.Billing
             public string? FailFor { get; set; }
             public List<OutgoingEmail> Sent { get; } = [];
 
-            public Task SendAsync(OutgoingEmail email, CancellationToken cancellationToken = default)
+            public Task<string?> SendAsync(OutgoingEmail email, CancellationToken cancellationToken = default)
             {
                 if (email.To == FailFor) throw new InvalidOperationException("The email provider is down.");
                 Sent.Add(email);
-                return Task.CompletedTask;
+                return Task.FromResult<string?>(null);
             }
         }
 

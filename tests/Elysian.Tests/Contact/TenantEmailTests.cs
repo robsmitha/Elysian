@@ -269,7 +269,7 @@ namespace Elysian.Tests.Contact
             var service = new Mock<IEmailService>();
             service.Setup(s => s.SendAsync(It.IsAny<OutgoingEmail>(), It.IsAny<CancellationToken>()))
                 .Callback<OutgoingEmail, CancellationToken>((email, _) => outgoing.Add(email))
-                .Returns(Task.CompletedTask);
+                .ReturnsAsync((string?)null);
             return service.Object;
         }
 

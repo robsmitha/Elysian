@@ -40,10 +40,23 @@ namespace Elysian.Tests.ClientGalleries
         public FakeQueue Queue { get; } = new();
         public FakeEdge Edge { get; } = new();
         public FakePurger Purger { get; } = new();
+        public FakeEmail Email { get; } = new();
+
+        /// <summary>Every pause the mailer took between sends; nothing really waits</summary>
+        public List<TimeSpan> Waits { get; } = [];
+        public Task Wait(TimeSpan time, CancellationToken cancellationToken)
+        {
+            lock (Waits)
+            {
+                Waits.Add(time);
+            }
+            return Task.CompletedTask;
+        }
 
         public IOptions<ClientGallerySettings> Options => Microsoft.Extensions.Options.Options.Create(Settings);
         public HmacClientGalleryMediaUrls Urls => new(Options);
         public HmacClientGalleryVisitorTokens Tokens => new(Options, Clock);
+        public HmacClientGalleryHashes Hashes => new(Options);
     }
 
     internal sealed class Clock : TimeProvider
@@ -71,8 +84,19 @@ namespace Elysian.Tests.ClientGalleries
         public Task<Stream> OpenOriginalAsync(string blobName, CancellationToken cancellationToken = default) =>
             Broken ? throw new IOException("Storage is unreachable.") : Task.FromResult<Stream>(new MemoryStream(Originals[blobName]));
 
-        public Task<Uri> CreateOriginalDownloadUriAsync(string blobName, TimeSpan lifetime, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new Uri($"https://storage.example.com/gallery-originals/{blobName}?sig=read"));
+        public List<(string Container, string BlobName, TimeSpan Lifetime, string FileName, string ContentType)> DownloadLinks { get; } = [];
+
+        public Task<Uri> CreateOriginalDownloadUriAsync(string blobName, TimeSpan lifetime, string fileName, string contentType, CancellationToken cancellationToken = default)
+        {
+            DownloadLinks.Add(("gallery-originals", blobName, lifetime, fileName, contentType));
+            return Task.FromResult(new Uri($"https://storage.example.com/gallery-originals/{blobName}?sig=read"));
+        }
+
+        public Task<Uri> CreateMediaDownloadUriAsync(string blobName, TimeSpan lifetime, string fileName, string contentType, CancellationToken cancellationToken = default)
+        {
+            DownloadLinks.Add(("gallery-media", blobName, lifetime, fileName, contentType));
+            return Task.FromResult(new Uri($"https://storage.example.com/gallery-media/{blobName}?sig=read"));
+        }
 
         public Task DeleteOriginalAsync(string blobName, CancellationToken cancellationToken = default)
         {
@@ -114,8 +138,121 @@ namespace Elysian.Tests.ClientGalleries
             var originals = Originals.Keys.Where(k => k.StartsWith(folder, StringComparison.Ordinal)).ToList();
             media.ForEach(k => Media.Remove(k));
             originals.ForEach(k => Originals.Remove(k));
-            return Task.FromResult(new ClientGalleryDeletedFiles(originals.Count, media));
+            var archives = Archives.Keys.Where(k => k.StartsWith(folder, StringComparison.Ordinal)).ToList();
+            archives.ForEach(k => Archives.Remove(k));
+            return Task.FromResult(new ClientGalleryDeletedFiles(originals.Count, media, archives.Count));
         }
+
+        // ---- ZIPs
+
+        public Dictionary<string, (byte[] Content, string ContentType)> Archives { get; } = [];
+        public List<(string BlobName, TimeSpan Lifetime, string FileName)> ArchiveLinks { get; } = [];
+
+        /// <summary>Uploads begun, whether or not they were committed</summary>
+        public int ArchiveUploads { get; set; }
+
+        /// <summary>Makes the next uploads fail as they are committed, as a host that stops would</summary>
+        public bool ArchiveCommitBroken { get; set; }
+
+        public Task<Stream?> OpenForArchiveAsync(string container, string blobName, CancellationToken cancellationToken = default)
+        {
+            if (Broken)
+            {
+                throw new IOException("Storage is unreachable.");
+            }
+            return Task.FromResult<Stream?>(container switch
+            {
+                ClientGalleryZip.Originals => Originals.TryGetValue(blobName, out var original) ? new MemoryStream(original) : null,
+                ClientGalleryZip.Media => Media.TryGetValue(blobName, out var media) ? new MemoryStream(media.Content) : null,
+                _ => throw new ArgumentException("Not a container a ZIP is made from.", nameof(container)),
+            });
+        }
+
+        public Task WriteArchiveFileAsync(string blobName, byte[] content, string contentType, CancellationToken cancellationToken = default)
+        {
+            Archives[blobName] = (content, contentType);
+            return Task.CompletedTask;
+        }
+
+        public Task<byte[]?> ReadArchiveFileAsync(string blobName, CancellationToken cancellationToken = default) =>
+            Task.FromResult(Archives.TryGetValue(blobName, out var file) ? file.Content : null);
+
+        public Task<ClientGalleryArchiveUpload> BeginArchiveUploadAsync(string blobName, CancellationToken cancellationToken = default)
+        {
+            ArchiveUploads++;
+            return Task.FromResult<ClientGalleryArchiveUpload>(new FakeArchiveUpload(this, blobName));
+        }
+
+        public Task<IReadOnlyList<ClientGalleryArchiveBlob>> ListArchiveAsync(string folder, CancellationToken cancellationToken = default)
+        {
+            AzureClientGalleryStorage.RequireInsideGallery(folder);
+            return Task.FromResult<IReadOnlyList<ClientGalleryArchiveBlob>>([.. Archives.Where(a => a.Key.StartsWith(folder, StringComparison.Ordinal))
+                .OrderBy(a => a.Key, StringComparer.Ordinal).Select(a => new ClientGalleryArchiveBlob(a.Key, a.Value.Content.LongLength))]);
+        }
+
+        public Task<Uri> CreateArchiveDownloadUriAsync(string blobName, TimeSpan lifetime, string fileName, CancellationToken cancellationToken = default)
+        {
+            ArchiveLinks.Add((blobName, lifetime, fileName));
+            return Task.FromResult(new Uri($"https://storage.example.com/gallery-archives/{blobName}?sig=read"));
+        }
+
+        public Task<int> DeleteArchiveFolderAsync(string folder, CancellationToken cancellationToken = default)
+        {
+            AzureClientGalleryStorage.RequireInsideGallery(folder);
+            var names = Archives.Keys.Where(k => k.StartsWith(folder, StringComparison.Ordinal)).ToList();
+            names.ForEach(k => Archives.Remove(k));
+            return Task.FromResult(names.Count);
+        }
+
+        /// <summary>Not seekable, and nothing is in storage until it is committed: as the real one</summary>
+        private sealed class FakeArchiveUpload(FakeStorage storage, string blobName) : ClientGalleryArchiveUpload
+        {
+            private readonly MemoryStream _written = new();
+
+            public override bool CanRead => false;
+            public override bool CanSeek => false;
+            public override bool CanWrite => true;
+            public override long Length => throw new NotSupportedException();
+            public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+            public override void Flush() { }
+            public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+            public override void Write(byte[] buffer, int offset, int count) => _written.Write(buffer, offset, count);
+
+            public override Task CommitAsync(CancellationToken cancellationToken = default)
+            {
+                if (storage.ArchiveCommitBroken)
+                {
+                    throw new IOException("Storage is unreachable.");
+                }
+                storage.Archives[blobName] = (_written.ToArray(), "application/zip");
+                return Task.CompletedTask;
+            }
+        }
+    }
+
+    /// <summary>The site's email service: keeps what was sent, and can be made to refuse or to break</summary>
+    internal sealed class FakeEmail : IEmailService
+    {
+        public List<OutgoingEmail> Sent { get; } = [];
+        public Exception? Fails { get; set; }
+
+        public Task<string?> SendAsync(OutgoingEmail email, CancellationToken cancellationToken = default)
+        {
+            if (Fails != null)
+            {
+                throw Fails;
+            }
+            lock (Sent)
+            {
+                Sent.Add(email);
+                return Task.FromResult<string?>($"provider-{Sent.Count}");
+            }
+        }
+
+        /// <summary>The six digits of the newest code email</summary>
+        public string LastCode => System.Text.RegularExpressions.Regex.Match(Sent[^1].Subject, "^[0-9]{6}").Value;
     }
 
     internal sealed class FakeQueue : IClientGalleryQueue
@@ -135,6 +272,9 @@ namespace Elysian.Tests.ClientGalleries
             }
             return Task.CompletedTask;
         }
+
+        /// <summary>Which of <see cref="Sent"/> a test has already run</summary>
+        public HashSet<int> Ran { get; } = [];
 
         public List<ClientGalleryJobMessage> Of(string job) => [.. Sent.Where(s => s.Message.Job == job).Select(s => s.Message)];
     }
@@ -219,6 +359,10 @@ namespace Elysian.Tests.ClientGalleries
         public EdgeClientGalleryHeads Publisher => new(context, HeadBuilder, accessor, world.Edge);
         public ClientGalleryHeads Heads => new(HeadBuilder, accessor, NullLogger<ClientGalleryHeads>.Instance, world.Queue, Publisher);
         public ClientGalleryCdn Cdn => new(world.Urls, NullLogger<ClientGalleryCdn>.Instance, world.Purger);
+        public ClientGalleryVisitors Visitors => new(context, world.Tokens, world.Hashes, world.Options, accessor, world.Clock);
+        public ClientGalleryMailer Mailer => new(context, world.Options, accessor, world.Clock, NullLogger<ClientGalleryMailer>.Instance, world.Email,
+            HeadBuilder, world.Hashes) { Wait = world.Wait };
+        public ClientGalleryArchiveJobs ArchiveJobs => new(context, world.Storage, Mailer, accessor, world.Clock, NullLogger<ClientGalleryArchiveJobs>.Instance, world.Queue);
 
         // ---- Admin
 
@@ -244,7 +388,7 @@ namespace Elysian.Tests.ClientGalleries
         public async Task<UpdateClientGalleryCommand> Current(Guid id)
         {
             var g = await Get(id);
-            return new UpdateClientGalleryCommand(id, g.Title, g.Slug, g.EventDate, g.ExpiresAt, g.AccessCode, g.Language, g.CoverMediaId, g.CoverFocusX, g.CoverFocusY, g.Design);
+            return new UpdateClientGalleryCommand(id, g.Title, g.Slug, g.EventDate, g.ExpiresAt, g.AccessCode, g.Language, g.CoverMediaId, g.CoverFocusX, g.CoverFocusY, g.Design, g.Downloads, g.Privacy);
         }
 
         public Task<ClientGalleryDetailModel> SetStatus(Guid id, string status) =>
@@ -286,7 +430,7 @@ namespace Elysian.Tests.ClientGalleries
             new ProcessClientGalleryMediaCommandHandler(context, world.Storage, processor ?? RealProcessor, world.Options, accessor,
                 NullLogger<ProcessClientGalleryMediaCommandHandler>.Instance, Quota).Handle(new ProcessClientGalleryMediaCommand(id, mediaId), default);
 
-        public Task<string> Run(ClientGalleryJobMessage message)
+        public Task<string> Run(ClientGalleryJobMessage message, int? dequeueCount = null)
         {
             var sender = new Mock<MediatR.ISender>();
             sender.Setup(s => s.Send(It.IsAny<MediatR.IRequest<string>>(), It.IsAny<CancellationToken>()))
@@ -296,7 +440,7 @@ namespace Elysian.Tests.ClientGalleries
                     return Process(process.GalleryId, process.MediaId);
                 });
             return new RunClientGalleryJobCommandHandler(context, sender.Object, world.Storage, accessor, NullLogger<RunClientGalleryJobCommandHandler>.Instance,
-                Cdn, Publisher).Handle(new RunClientGalleryJobCommand(message), default);
+                Cdn, Publisher, ArchiveJobs).Handle(new RunClientGalleryJobCommand(message, dequeueCount), default);
         }
 
         public Task<string> Sweep() =>
@@ -309,9 +453,154 @@ namespace Elysian.Tests.ClientGalleries
         public Task<ClientGalleryHeadModel> Head(string slug) =>
             new GetClientGalleryHeadQueryHandler(context, Heads).Handle(new GetClientGalleryHeadQuery(slug), default);
 
-        public Task<ClientGalleryEntryResult> Enter(string slug, string? code, string? token = null) =>
-            new EnterClientGalleryCommandHandler(context, world.Tokens, world.Options, accessor, world.Clock, NullLogger<EnterClientGalleryCommandHandler>.Instance)
-                .Handle(new EnterClientGalleryCommand(slug, code, token), default);
+        public const string Address = "203.0.113.7";
+        public const string Browser = "Mozilla/5.0 (test)";
+
+        public Task<ClientGalleryEntryResult> Enter(string slug, string? code, string? token = null, string? address = null, string? userAgent = null) =>
+            new EnterClientGalleryCommandHandler(context, Visitors, world.Options, NullLogger<EnterClientGalleryCommandHandler>.Instance)
+                .Handle(new EnterClientGalleryCommand(slug, code, token, address, userAgent), default);
+
+        public Task<ClientGalleryMeResult> Me(string slug, string? token = null, string? address = Address, string? userAgent = Browser) =>
+            new VisitClientGalleryCommandHandler(context, Visitors).Handle(new VisitClientGalleryCommand(slug, token, address, userAgent), default);
+
+        public Task<ClientGalleryRegisterResult> Register(string slug, string? email, string? name = null, string? token = null, string? address = Address) =>
+            new RegisterClientGalleryVisitorCommandHandler(context, Visitors)
+                .Handle(new RegisterClientGalleryVisitorCommand(slug, email, name, token, address, Browser), default);
+
+        public Task<ClientGalleryContactCodeResult> ContactCode(string slug, string? email, string? token = null, string? address = Address) =>
+            new RequestClientGalleryContactCodeCommandHandler(context, Visitors, Mailer, world.Hashes, world.Options)
+                .Handle(new RequestClientGalleryContactCodeCommand(slug, email, token, address, Browser), default);
+
+        public Task<ClientGalleryContactVerifyResult> ContactVerify(string slug, string? email, string? code, string? token = null, string? address = Address) =>
+            new VerifyClientGalleryContactCommandHandler(context, Visitors, world.Hashes)
+                .Handle(new VerifyClientGalleryContactCommand(slug, email, code, token, address, Browser), default);
+
+        public Task<ClientGalleryPinResult> Pin(string slug, string? pin, string? token = null, string? address = Address) =>
+            new EnterClientGalleryPinCommandHandler(context, Visitors, world.Options, NullLogger<EnterClientGalleryPinCommandHandler>.Instance)
+                .Handle(new EnterClientGalleryPinCommand(slug, pin, token, address, Browser), default);
+
+        public Task<ClientGalleryDownloadResult> Download(string slug, Guid mediaId, string size = "original", string? token = null) =>
+            new RequestClientGalleryDownloadCommandHandler(context, Visitors, world.Storage, world.Options)
+                .Handle(new RequestClientGalleryDownloadCommand(slug, mediaId, size, token), default);
+
+        // ---- Admin: people and records
+
+        public Task<ClientGalleryContactsModel> Contacts(Guid id) =>
+            new GetClientGalleryContactsQueryHandler(context).Handle(new GetClientGalleryContactsQuery(id), default);
+
+        public Task<ClientGalleryContactModel> AddContact(Guid id, string name, string email, string? phone = null, string? role = null) =>
+            new CreateClientGalleryContactCommandHandler(context).Handle(new CreateClientGalleryContactCommand(id, name, email, phone, role), default);
+
+        public Task<ClientGalleryContactModel> UpdateContact(Guid id, Guid contactId, string name, string email, string? phone = null, string? role = null) =>
+            new UpdateClientGalleryContactCommandHandler(context).Handle(new UpdateClientGalleryContactCommand(id, contactId, name, email, phone, role), default);
+
+        public Task<bool> DeleteContact(Guid id, Guid contactId) =>
+            new DeleteClientGalleryContactCommandHandler(context).Handle(new DeleteClientGalleryContactCommand(id, contactId), default);
+
+        public Task<ClientGalleryVisitorsModel> VisitorList(Guid id) =>
+            new GetClientGalleryVisitorsQueryHandler(context).Handle(new GetClientGalleryVisitorsQuery(id), default);
+
+        public Task<ClientGalleryFileModel> VisitorExport(Guid id) =>
+            new GetClientGalleryVisitorsExportQueryHandler(context).Handle(new GetClientGalleryVisitorsExportQuery(id), default);
+
+        public Task<ClientGalleryGrantsModel> Grants(Guid id) =>
+            new GetClientGalleryGrantsQueryHandler(context).Handle(new GetClientGalleryGrantsQuery(id), default);
+
+        public Task<ClientGalleryGrantModel> Gift(Guid id, string email, int count, string? note = null) =>
+            new CreateClientGalleryGrantCommandHandler(context, Visitors, world.Clock).Handle(new CreateClientGalleryGrantCommand(id, email, count, note), default);
+
+        public Task<bool> DeleteGrant(Guid id, Guid grantId) =>
+            new DeleteClientGalleryGrantCommandHandler(context).Handle(new DeleteClientGalleryGrantCommand(id, grantId), default);
+
+        public Task<ClientGalleryDownloadsPageModel> DownloadLog(Guid id, string? before = null, int? take = null) =>
+            new GetClientGalleryDownloadsQueryHandler(context).Handle(new GetClientGalleryDownloadsQuery(id, before, take), default);
+
+        public Task<ClientGalleryActivityPageModel> Activity(Guid id, string? before = null, int? take = null) =>
+            new GetClientGalleryActivityQueryHandler(context).Handle(new GetClientGalleryActivityQuery(id, before, take), default);
+
+        public Task<ClientGalleryStatsModel> Stats(Guid id, int? days = null) =>
+            new GetClientGalleryStatsQueryHandler(context, world.Clock).Handle(new GetClientGalleryStatsQuery(id, days), default);
+
+
+        // ---- Admin: email
+
+        public Task<ClientGalleryMailQuota> MailQuota() => new GetClientGalleryMailQuotaQueryHandler(Mailer).Handle(new GetClientGalleryMailQuotaQuery(), default);
+
+        public Task<ClientGalleryMailTemplatesModel> Templates() =>
+            new GetClientGalleryMailTemplatesQueryHandler(context).Handle(new GetClientGalleryMailTemplatesQuery(), default);
+
+        public Task<ClientGalleryMailTemplateModel> SaveTemplate(string kind, string subject, string message) =>
+            new SaveClientGalleryMailTemplateCommandHandler(context).Handle(new SaveClientGalleryMailTemplateCommand(kind, subject, message), default);
+
+        public Task<ClientGalleryMailTemplateModel> ResetTemplate(string kind) =>
+            new ResetClientGalleryMailTemplateCommandHandler(context).Handle(new ResetClientGalleryMailTemplateCommand(kind), default);
+
+        public Task<ClientGalleryMailPreviewModel> Preview(string kind, string? subject = null, string? message = null, Guid? galleryId = null, Guid? contactId = null) =>
+            new GetClientGalleryMailPreviewQueryHandler(context, Mailer, world.Options, world.Clock)
+                .Handle(new GetClientGalleryMailPreviewQuery(kind, subject, message, galleryId, contactId), default);
+
+        public Task<ClientGalleryInvitationsResult> Invite(Guid id, IReadOnlyList<Guid> contactIds, string? subject = null, string? message = null, DateTimeOffset? sendAt = null) =>
+            new SendClientGalleryInvitationsCommandHandler(context, Mailer, Visitors, world.Options, world.Clock)
+                .Handle(new SendClientGalleryInvitationsCommand(id, contactIds, subject, message, sendAt), default);
+
+        public Task<ClientGalleryEmailItemModel> CancelEmail(Guid id, Guid emailId) =>
+            new CancelClientGalleryEmailCommandHandler(context).Handle(new CancelClientGalleryEmailCommand(id, emailId), default);
+
+        public Task<ClientGalleryEmailsPageModel> EmailLog(Guid id, string? before = null, int? take = null) =>
+            new GetClientGalleryEmailsQueryHandler(context).Handle(new GetClientGalleryEmailsQuery(id, before, take), default);
+
+        public Task<string> MailJob() =>
+            new SendDueClientGalleryEmailsCommandHandler(context, Mailer, Visitors, world.Clock, NullLogger<SendDueClientGalleryEmailsCommandHandler>.Instance, ArchiveJobs)
+                .Handle(new SendDueClientGalleryEmailsCommand(), default);
+
+        public Task<string> Nightly() => new RunClientGalleryNightlyCommandHandler(ArchiveJobs).Handle(new RunClientGalleryNightlyCommand(), default);
+
+        // ---- Public: ZIPs
+
+        public Task<ClientGalleryArchiveResult> Archive(string slug, string scope = "gallery", Guid? setId = null, string size = "original", string? token = null) =>
+            new RequestClientGalleryArchiveCommandHandler(context, Visitors, Mailer, world.Storage, world.Queue, world.Options,
+                NullLogger<RequestClientGalleryArchiveCommandHandler>.Instance).Handle(new RequestClientGalleryArchiveCommand(slug, scope, setId, size, token), default);
+
+        public Task<ClientGalleryArchiveResult> ArchiveStatus(string slug, Guid archiveId, string? token = null) =>
+            new GetClientGalleryArchiveQueryHandler(context, Visitors).Handle(new GetClientGalleryArchiveQuery(slug, archiveId, token), default);
+
+        public Task<ClientGalleryArchiveLinksResult> ArchiveLinks(string slug, Guid archiveId, string? linkToken = null, string? token = null) =>
+            new RequestClientGalleryArchiveLinksCommandHandler(context, Visitors, world.Storage, world.Hashes, world.Options)
+                .Handle(new RequestClientGalleryArchiveLinksCommand(slug, archiveId, linkToken, token), default);
+
+        /// <summary>Runs every queued job of this tenant that has not been run yet, in order, until none is left</summary>
+        public async Task<int> Drain(params string[] jobs)
+        {
+            var ran = 0;
+            for (var i = 0; i < world.Queue.Sent.Count; i++)
+            {
+                var message = world.Queue.Sent[i].Message;
+                if (message.Tenant != Tenant || !jobs.Contains(message.Job) || !world.Queue.Ran.Add(i))
+                {
+                    continue;
+                }
+                await Run(message);
+                ran++;
+            }
+            return ran;
+        }
+
+        /// <summary>A published gallery with one ready photo, downloads as the test wants them</summary>
+        public async Task<(ClientGalleryDetailModel Gallery, ClientGalleryMedia Photo)> Published(Func<ClientGalleryDownloadsModel, ClientGalleryDownloadsModel>? downloads = null,
+            string? accessCode = null, bool requireEmail = false, string title = "Smith Wedding")
+        {
+            var gallery = await Create(title);
+            var photo = await AddReadyPhoto(gallery.Id, gallery.Sets[0].Id);
+            var current = await Current(gallery.Id);
+            gallery = await Update(current with
+            {
+                AccessCode = accessCode,
+                Downloads = downloads == null ? current.Downloads : downloads(current.Downloads!),
+                Privacy = new ClientGalleryPrivacy(requireEmail),
+            });
+            gallery = await SetStatus(gallery.Id, "published");
+            return (gallery, photo);
+        }
 
         public Task<ClientGalleryMediaResult> Media(string slug, string? token = null, string? ifNoneMatch = null) =>
             new GetClientGalleryMediaQueryHandler(context, world.Tokens, world.Urls, world.Options, accessor, world.Clock)

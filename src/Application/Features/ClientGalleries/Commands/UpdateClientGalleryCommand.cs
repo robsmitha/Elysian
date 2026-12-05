@@ -10,6 +10,7 @@ using Elysian.Infrastructure.Context;
 using Elysian.Infrastructure.Settings;
 using Finbuckle.MultiTenant.Abstractions;
 using FluentValidation;
+using FluentValidation.Results;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -18,19 +19,78 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
 {
     /// <summary>
     /// Saves a gallery's details. Every value is the value to keep: an empty event date, expiry, access code
-    /// or cover means the gallery has none.
+    /// or cover means the gallery has none. The three settings groups (<paramref name="Design"/>,
+    /// <paramref name="Downloads"/>, <paramref name="Privacy"/>) are different: each is left as it is when it
+    /// is not sent, so a save that only moves the cover changes nothing else, and when sent is sent whole.
     ///
-    /// Changing the access code signs every visitor out. Changing the slug moves the gallery to a new address
-    /// and the old one stops answering. Choosing a cover copies that photo's display sizes to a new cover address.
+    /// Changing the access code or the download PIN signs every visitor out. Changing the slug moves the
+    /// gallery to a new address and the old one stops answering. Choosing a cover copies that photo's display
+    /// sizes to a new cover address. Asking for an email address, or no longer asking, applies to visitors
+    /// who are already in without signing anyone out.
     /// </summary>
     /// <param name="AccessCode">What visitors must type, or null (or empty) for a gallery the link alone opens</param>
     /// <param name="ExpiresAt">When the gallery closes, or null for never</param>
     /// <param name="CoverMediaId">A ready photo of this gallery, or null for no cover</param>
     /// <param name="Design">The page's look, or null to leave it as it is</param>
+    /// <param name="Downloads">What may be downloaded, with the PIN and the sets that are switched off, or null to leave all of it as it is</param>
+    /// <param name="Privacy">Whether visitors are asked for an email address, or null to leave it as it is</param>
     [Authorize(Policy = PolicyNames.DeliveryWrite)]
     public record UpdateClientGalleryCommand(Guid GalleryId, string Title, string Slug, DateOnly? EventDate, DateTimeOffset? ExpiresAt,
         string? AccessCode, string Language = "en", Guid? CoverMediaId = null, double CoverFocusX = 0.5, double CoverFocusY = 0.5,
-        ClientGalleryDesign? Design = null) : IRequest<ClientGalleryDetailModel>;
+        ClientGalleryDesign? Design = null, ClientGalleryDownloadsModel? Downloads = null, ClientGalleryPrivacy? Privacy = null)
+        : IRequest<ClientGalleryDetailModel>
+    {
+        // Keeps the access code and the PIN out of request logging
+        public override string ToString() => $"{nameof(UpdateClientGalleryCommand)} {{ GalleryId = {GalleryId} }}";
+    }
+
+    /// <summary>
+    /// The rules for a gallery's download settings, each with the message the photographer reads. The admin
+    /// app checks the same rules with the same words before it saves.
+    /// </summary>
+    public static class ClientGalleryDownloadRules
+    {
+        public const string Whole = "Send the download settings whole.";
+        public const string PinFormat = "The download PIN must be 4 to 8 digits.";
+        public const string PinRequired = "Choose a download PIN, or switch the PIN off.";
+        public const string PhotoSizes = "Choose at least one size for single photos.";
+        public const string GallerySizes = "Choose at least one size for the whole gallery and sets.";
+        public const string UnknownSize = "A download size is the original file or the web size.";
+        public const string Limit = "The download limit must be between 1 and 10,000, or switched off.";
+        public const string UnknownSet = "One of those sets is not in this gallery.";
+
+        /// <summary>The first thing wrong with what was sent, or null when it can be saved</summary>
+        public static string? Check(ClientGalleryDownloadsModel downloads)
+        {
+            if (downloads.Photo == null || downloads.Gallery == null || downloads.Photo.Sizes == null || downloads.Gallery.Sizes == null)
+            {
+                return Whole;
+            }
+            if (downloads.Photo.Sizes.Concat(downloads.Gallery.Sizes).Any(size => !ClientGalleryDownloadSizes.All.Contains(size)))
+            {
+                return UnknownSize;
+            }
+            if (downloads.Photo.Enabled && downloads.Photo.Sizes.Count == 0)
+            {
+                return PhotoSizes;
+            }
+            if (downloads.Gallery.Enabled && downloads.Gallery.Sizes.Count == 0)
+            {
+                return GallerySizes;
+            }
+
+            var pin = ClientGalleryPins.Normalize(downloads.Pin);
+            if (pin.Length > 0 && !ClientGalleryPins.IsValid(pin))
+            {
+                return PinFormat;
+            }
+            if (downloads.RequirePin && pin.Length == 0)
+            {
+                return PinRequired;
+            }
+            return downloads.Limit is < 1 or > ClientGalleryDownloads.MaxLimit ? Limit : null;
+        }
+    }
 
     public class UpdateClientGalleryCommandValidator : AbstractValidator<UpdateClientGalleryCommand>
     {
@@ -65,6 +125,11 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 RuleFor(v => v.Design!.Font).NotNull().Matches(Key).WithMessage("Choose a font.");
                 RuleFor(v => v.Design!.Grid).NotNull().Matches(Key).WithMessage("Choose a grid layout.");
             });
+
+            RuleFor(v => v.Downloads!)
+                .Must(downloads => ClientGalleryDownloadRules.Check(downloads) == null)
+                .When(v => v.Downloads != null)
+                .WithMessage(v => ClientGalleryDownloadRules.Check(v.Downloads!));
         }
     }
 
@@ -117,6 +182,53 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 || request.CoverFocusX != gallery.CoverFocusX || request.CoverFocusY != gallery.CoverFocusY
                 || (code == null) != (gallery.AccessCode == null);
 
+            // The download settings and the email gate: only when sent
+            var accessChanged = codeChanged;
+            var setsChanged = false;
+            if (request.Downloads is { } sent)
+            {
+                if (sent.SetsOff is { } setsOff)
+                {
+                    var sets = await context.ClientGallerySets.Where(s => s.GalleryId == gallery.GalleryId).ToListAsync(cancellationToken);
+                    if (setsOff.Any(id => sets.All(s => s.SetId != id)))
+                    {
+                        throw new CustomValidationException([new ValidationFailure(nameof(request.Downloads), ClientGalleryDownloadRules.UnknownSet)]);
+                    }
+                    foreach (var set in sets.Where(s => s.CanDownload == setsOff.Contains(s.SetId)))
+                    {
+                        set.CanDownload = !set.CanDownload;
+                        setsChanged = true;
+                    }
+                }
+
+                var pin = ClientGalleryPins.Normalize(sent.Pin) is { Length: > 0 } typed ? typed : null;
+                if (!string.Equals(pin, gallery.DownloadPin, StringComparison.Ordinal))
+                {
+                    // What visitors proved of the old PIN must die with it. A gallery that had no PIN has
+                    // nobody who proved one, so giving it its first signs nobody out.
+                    accessChanged |= gallery.DownloadPin != null;
+                    gallery.DownloadPin = pin;
+                    gallery.WrongPinCount = 0;
+                    gallery.WrongPinWindowStart = null;
+                }
+
+                gallery.Downloads = new ClientGalleryDownloads
+                {
+                    Enabled = sent.Enabled,
+                    Photo = Kind(sent.Photo),
+                    Gallery = Kind(sent.Gallery),
+                    RequirePin = sent.RequirePin,
+                    ContactsOnly = sent.ContactsOnly,
+                    Limit = sent.Limit,
+                };
+            }
+            if (request.Privacy is { } privacy)
+            {
+                // Checked on every call, so nobody needs signing out; the edge draws the form, so it is told
+                headChanged |= privacy.RequireEmail != gallery.Privacy.RequireEmail;
+                gallery.Privacy = privacy;
+            }
+
             gallery.Title = title;
             gallery.Slug = slug;
             gallery.EventDate = request.EventDate;
@@ -128,11 +240,19 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             gallery.CoverFocusY = request.CoverFocusY;
             if (codeChanged)
             {
-                // Tokens name the version they were issued for, so this signs every visitor out
                 gallery.AccessCode = code;
-                gallery.AccessVersion++;
                 gallery.WrongCodeCount = 0;
                 gallery.WrongCodeWindowStart = null;
+            }
+            if (accessChanged)
+            {
+                // Tokens name the version they were issued for, so this signs every visitor out
+                gallery.AccessVersion++;
+            }
+            if (setsChanged)
+            {
+                // A ZIP made before a set was switched off or on must not be handed out again
+                gallery.ContentVersion++;
             }
             if (headChanged)
             {
@@ -158,6 +278,10 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
 
             return await context.ToDetailAsync(gallery, heads, quota, cancellationToken);
         }
+
+        /// <summary>A kind as it is kept: each size once, in the order the page offers them</summary>
+        private static ClientGalleryDownloadKind Kind(ClientGalleryDownloadKind sent) =>
+            new() { Enabled = sent.Enabled, Sizes = [.. ClientGalleryDownloadSizes.All.Where(sent.Sizes.Contains)] };
     }
 
     /// <summary>

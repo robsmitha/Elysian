@@ -15,7 +15,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
 {
     /// <summary>
     /// A new gallery, as a draft nobody else can see yet. It starts safe without the photographer choosing
-    /// anything: an address that can't be guessed, an access code, one set to upload into, and an expiry.
+    /// anything: an address that can't be guessed, an access code, one set to upload into, an expiry, and downloads
+    /// switched on behind a PIN.
     /// </summary>
     [Authorize(Policy = PolicyNames.DeliveryWrite)]
     public record CreateClientGalleryCommand(string Title, DateOnly? EventDate = null) : IRequest<ClientGalleryDetailModel>;
@@ -54,6 +55,9 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 EventDate = request.EventDate,
                 Status = ClientGalleryStatus.Draft,
                 AccessCode = ClientGalleryCodes.Generate(),
+                // Downloads on, behind a PIN of its own: a client can download as soon as they are told it
+                Downloads = ClientGalleryDownloads.ForNewGallery,
+                DownloadPin = ClientGalleryPins.Generate(),
                 ExpiresAt = days > 0 ? timeProvider.GetUtcNow().AddDays(days) : null,
                 HeadVersion = 1,
                 AccessVersion = 1,

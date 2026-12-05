@@ -26,7 +26,7 @@ namespace Elysian.Infrastructure.Services
         IOptions<PlatformEmailSettings> platform, IServiceProvider services, TimeProvider timeProvider, ILogger<ResendEmailService> logger,
         IMultiTenantContextAccessor<ElysianTenantInfo>? multiTenantContextAccessor = null, ILocalMailbox? localMailbox = null) : IEmailService
     {
-        public async Task SendAsync(OutgoingEmail email, CancellationToken cancellationToken = default)
+        public async Task<string?> SendAsync(OutgoingEmail email, CancellationToken cancellationToken = default)
         {
             var tenant = multiTenantContextAccessor?.MultiTenantContext?.TenantInfo;
             var isCloud = tenant?.Runtime == RuntimeNames.Cloud;
@@ -43,7 +43,7 @@ namespace Elysian.Infrastructure.Services
             if (localMailbox != null)
             {
                 await localMailbox.DeliverAsync(from, email, cancellationToken);
-                return;
+                return null;
             }
 
             var message = new EmailMessage
@@ -60,7 +60,8 @@ namespace Elysian.Infrastructure.Services
                 message.ReplyTo = email.ReplyTo;
             }
 
-            await resend.EmailSendAsync(message, cancellationToken);
+            var sent = await resend.EmailSendAsync(message, cancellationToken);
+            return sent is { Success: true } && sent.Content != Guid.Empty ? sent.Content.ToString("D") : null;
         }
 
         private string CloudSender(ElysianTenantInfo tenant)

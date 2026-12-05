@@ -27,8 +27,16 @@ namespace Elysian.Application.Features.Sites
     public sealed record SiteExportClientGallerySet(Guid Id, string Name, string? Description, int SortOrder, string Visibility,
         IReadOnlyList<SiteExportClientGalleryPhoto> Photos);
 
+    public sealed record SiteExportClientGalleryContact(string Name, string Email, string? Phone, string Role);
+
+    public sealed record SiteExportClientGalleryVisitor(string Email, string? Name, DateTimeOffset? RegisteredAt, DateTimeOffset FirstSeenAt,
+        DateTimeOffset LastSeenAt);
+
+    public sealed record SiteExportClientGalleryGift(string Email, int Count, string? Note, DateTimeOffset GivenAt);
+
     public sealed record SiteExportClientGallery(Guid Id, string Title, string Slug, string Status, DateOnly? EventDate, DateTimeOffset? ExpiresAt,
-        IReadOnlyList<SiteExportClientGallerySet> Sets);
+        IReadOnlyList<SiteExportClientGallerySet> Sets, IReadOnlyList<SiteExportClientGalleryContact>? Contacts = null,
+        IReadOnlyList<SiteExportClientGalleryVisitor>? Visitors = null, IReadOnlyList<SiteExportClientGalleryGift>? Gifts = null);
 
     /// <summary>
     /// Everything of a site that its owner made, in one document: its wording as drafted and as published, its
@@ -36,7 +44,8 @@ namespace Elysian.Application.Features.Sites
     /// uploaded. The links are signed and stop working at <paramref name="LinksExpireAt"/>.
     ///
     /// Client galleries come with their sets and every photo's file name and a link to the file as uploaded;
-    /// their access codes and who visited do not.
+    /// with each gallery come its contact list, the visitors who gave an email address, and the extra downloads
+    /// that were given. Access codes, download PINs, and visitors who gave no address do not.
     ///
     /// Left out on purpose: bookings and messages from visitors (they are in the owner's calendar and inbox,
     /// not here), connected accounts' tokens, and who has access.
@@ -111,13 +120,18 @@ namespace Elysian.Application.Features.Sites
             var sets = await context.ClientGallerySets.AsNoTracking().OrderBy(s => s.SortOrder).ToListAsync(cancellationToken);
             var media = await context.ClientGalleryMedia.AsNoTracking().OrderBy(m => m.SortOrder).ToListAsync(cancellationToken);
 
+            var contacts = await context.ClientGalleryContacts.AsNoTracking().OrderBy(c => c.Name).ToListAsync(cancellationToken);
+            var visitors = await context.ClientGalleryVisitors.AsNoTracking().Where(v => v.Email != null).OrderBy(v => v.FirstSeenAt).ToListAsync(cancellationToken);
+            var gifts = await context.ClientGalleryDownloadGrants.AsNoTracking().OrderBy(g => g.CreatedAt).ToListAsync(cancellationToken);
+
             var photos = new Dictionary<Guid, List<SiteExportClientGalleryPhoto>>();
             foreach (var photo in media)
             {
                 // Only a file that has been measured is known to be there to link to
                 var link = galleryStorage == null || photo.OriginalSize == 0
                     ? null
-                    : (await galleryStorage.CreateOriginalDownloadUriAsync(photo.OriginalBlobName, LinkLifetime, cancellationToken)).ToString();
+                    : (await galleryStorage.CreateOriginalDownloadUriAsync(photo.OriginalBlobName, LinkLifetime, photo.OriginalFileName,
+                        photo.MimeType ?? "application/octet-stream", cancellationToken)).ToString();
                 if (!photos.TryGetValue(photo.SetId, out var list))
                 {
                     photos[photo.SetId] = list = [];
@@ -127,7 +141,10 @@ namespace Elysian.Application.Features.Sites
 
             return [.. galleries.Select(g => new SiteExportClientGallery(g.GalleryId, g.Title, g.Slug, g.Status.ToString(), g.EventDate, g.ExpiresAt,
                 [.. sets.Where(s => s.GalleryId == g.GalleryId).Select(s => new SiteExportClientGallerySet(s.SetId, s.Name, s.Description, s.SortOrder,
-                    s.Visibility.ToString(), photos.GetValueOrDefault(s.SetId) ?? [])) ]))];
+                    s.Visibility.ToString(), photos.GetValueOrDefault(s.SetId) ?? [])) ],
+                [.. contacts.Where(c => c.GalleryId == g.GalleryId).Select(c => new SiteExportClientGalleryContact(c.Name, c.Email, c.Phone, c.Role))],
+                [.. visitors.Where(v => v.GalleryId == g.GalleryId).Select(v => new SiteExportClientGalleryVisitor(v.Email!, v.Name, v.RegisteredAt, v.FirstSeenAt, v.LastSeenAt))],
+                [.. gifts.Where(x => x.GalleryId == g.GalleryId).Select(x => new SiteExportClientGalleryGift(x.Email, x.Count, x.Reference, x.CreatedAt))]))];
         }
     }
 }

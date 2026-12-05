@@ -74,5 +74,81 @@ namespace Elysian.Infrastructure.Settings
         /// Wrong access codes one gallery accepts in an hour before it refuses every try, right or wrong
         /// </summary>
         public int WrongCodesPerHour { get; set; } = 30;
+
+        /// <summary>
+        /// Wrong download PINs one gallery accepts in an hour before it refuses every try, right or wrong
+        /// </summary>
+        public int WrongPinsPerHour { get; set; } = 30;
+
+        /// <summary>
+        /// Wrong access codes and PINs in a row one visitor may type before they wait <see cref="VisitorLockMinutes"/>
+        /// </summary>
+        public int WrongTriesPerVisitor { get; set; } = 5;
+
+        public int VisitorLockMinutes { get; set; } = 15;
+
+        /// <summary>
+        /// Visitor rows one gallery may hold. A bound on abuse, not a product limit.
+        /// </summary>
+        public int MaxVisitorsPerGallery { get; set; } = 5000;
+
+        /// <summary>
+        /// How long the link to download one photo works
+        /// </summary>
+        public int DownloadUrlLifetimeMinutes { get; set; } = 5;
+
+        /// <summary>
+        /// How long the six-digit code emailed to a contact works
+        /// </summary>
+        public int ContactCodeMinutes { get; set; } = 15;
+
+        /// <summary>
+        /// Codes one address may be sent for one gallery in a UTC day
+        /// </summary>
+        public int ContactCodesPerEmailPerDay { get; set; } = 5;
+
+        /// <summary>
+        /// Client-gallery emails one site may send in a UTC day, so one photographer's invitations can't use
+        /// up what every site's booking mail shares
+        /// </summary>
+        public int DailyEmailShare { get; set; } = 30;
+
+        /// <summary>
+        /// Of the share, kept back from invitations for codes and "your download is ready"
+        /// </summary>
+        public int DailyEmailReserve { get; set; } = 5;
+
+        /// <summary>
+        /// The most people one send of invitations may go to
+        /// </summary>
+        public int MaxInvitationRecipients { get; set; } = 25;
+
+        /// <summary>
+        /// Private container holding ZIPs while they can be downloaded
+        /// </summary>
+        public string ArchivesContainer { get; set; } = "gallery-archives";
+
+        /// <summary>
+        /// How long the link to one part of a ZIP works
+        /// </summary>
+        public int ArchiveLinkLifetimeHours { get; set; } = 24;
+
+        /// <summary>
+        /// How long a ZIP is kept, and how long its emailed link works
+        /// </summary>
+        public int ArchiveDays { get; set; } = 7;
+
+        /// <summary>
+        /// The most file bytes in one part of a ZIP: 3 GB. Never 4 GB or more, or a part would need ZIP64,
+        /// which not every unzip tool opens.
+        /// </summary>
+        public long ArchivePartMaxBytes { get; set; } = 3L * 1024 * 1024 * 1024;
+
+        public int ArchivePartMaxFiles { get; set; } = 900;
+
+        /// <summary>
+        /// ZIPs one gallery may have being built at once
+        /// </summary>
+        public int MaxArchivesBuilding { get; set; } = 2;
     }
 }

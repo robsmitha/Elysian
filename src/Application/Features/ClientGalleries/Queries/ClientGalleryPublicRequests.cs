@@ -31,6 +31,18 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
         public static void Token<T>(IRuleBuilder<T, string?> rule) => rule
             .MaximumLength(512).WithMessage("That is not a visitor's token.");
 
+        /// <summary>
+        /// The address and browser the host passes in. Generous on purpose: a browser with a long name must
+        /// never be turned away for it. Only a hash of the two is ever kept, and the browser's name is cut
+        /// before it is hashed.
+        /// </summary>
+        public static void Caller<T>(IRuleBuilder<T, string?> address) =>
+            address.MaximumLength(256).WithMessage("That is not a network address.");
+
+        public static void Email<T>(IRuleBuilder<T, string?> rule) => rule
+            .Must(email => ClientGalleryEmailAddresses.IsValid(ClientGalleryEmailAddresses.Normalize(email)))
+            .WithMessage(ClientGalleryEmailAddresses.Invalid);
+
         public static Task<ClientGallery?> BySlugAsync(this IQueryable<ClientGallery> galleries, string slug, CancellationToken cancellationToken)
         {
             var normalized = ClientGallerySlugs.Normalize(slug);
@@ -74,14 +86,22 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
 
     /// <summary>
     /// A visitor asks to be let in. With the right access code (or when the gallery needs none) the answer
-    /// carries a token for the host to set as the gallery's cookie.
+    /// carries a token for the host to set as the gallery's cookie, and says what is still to pass (an email
+    /// address, when the gallery asks for one).
     ///
-    /// Wrong codes are counted per gallery, in the database, so the ceiling holds across every instance:
-    /// once it is reached, every try is refused until the hour is out, right or wrong, or guessing could
-    /// simply carry on.
+    /// Wrong codes are limited twice. Per gallery, counted in the database so the ceiling holds across every
+    /// instance: once it is reached, every try is refused until the hour is out, right or wrong, or guessing
+    /// could simply carry on. And per visitor: a few wrong in a row and that visitor waits, right or wrong.
     /// </summary>
     /// <param name="Token">The visitor's token from an earlier visit, if they have one, so they stay the same visitor</param>
-    public record EnterClientGalleryCommand(string Slug, string? Code, string? Token = null) : IRequest<ClientGalleryEntryResult>;
+    /// <param name="Address">The visitor's network address, from the host. Never stored: only a keyed hash of it, to find their wrong tries by.</param>
+    /// <param name="UserAgent">The browser's User-Agent header, cut to 256 characters by the host. Hashed with the address.</param>
+    public record EnterClientGalleryCommand(string Slug, string? Code, string? Token = null, string? Address = null, string? UserAgent = null)
+        : IRequest<ClientGalleryEntryResult>
+    {
+        // Keeps what was typed, the token and the address out of request logging
+        public override string ToString() => nameof(EnterClientGalleryCommand);
+    }
 
     public class EnterClientGalleryCommandValidator : AbstractValidator<EnterClientGalleryCommand>
     {
@@ -89,29 +109,28 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
         {
             ClientGalleryPublic.Slug(RuleFor(v => v.Slug));
             ClientGalleryPublic.Token(RuleFor(v => v.Token));
+            ClientGalleryPublic.Caller(RuleFor(v => v.Address));
             RuleFor(v => v.Code).MaximumLength(64).WithMessage("That access code is too long.");
         }
     }
 
-    public class EnterClientGalleryCommandHandler(ElysianContext context, IClientGalleryVisitorTokens tokens, IOptions<ClientGallerySettings> settings,
-        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, TimeProvider timeProvider,
+    public class EnterClientGalleryCommandHandler(ElysianContext context, ClientGalleryVisitors visitors, IOptions<ClientGallerySettings> settings,
         ILogger<EnterClientGalleryCommandHandler> logger) : IRequestHandler<EnterClientGalleryCommand, ClientGalleryEntryResult>
     {
         public static readonly TimeSpan Window = TimeSpan.FromHours(1);
 
         public async Task<ClientGalleryEntryResult> Handle(EnterClientGalleryCommand request, CancellationToken cancellationToken)
         {
-            var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
-            var now = timeProvider.GetUtcNow();
+            var visit = await visitors.OpenAsync(request.Slug, request.Token, tracked: true, cancellationToken);
+            var (gallery, now) = (visit.Gallery, visit.Now);
 
-            var gallery = await context.ClientGalleries.BySlugAsync(request.Slug, cancellationToken);
-            var claims = string.IsNullOrEmpty(request.Token) ? null : tokens.Read(tenant, request.Token);
-            var decision = ClientGalleryAccess.Evaluate(gallery, tenant, claims, now).Open();
-
-            var grants = decision.Visitor?.Grants ?? ClientGalleryGrants.None;
-            if (decision.Requires.Contains(ClientGalleryAccess.CodeGate))
+            var grants = visit.Grants;
+            if (visit.Decision.Requires.Contains(ClientGalleryAccess.CodeGate))
             {
-                if (gallery!.WrongCodeWindowStart == null || gallery.WrongCodeWindowStart + Window <= now)
+                var visitor = await visitors.FindForTriesAsync(visit, request.Address, request.UserAgent, cancellationToken);
+                ClientGalleryVisitors.EnsureNotLocked(visitor, now);
+
+                if (gallery.WrongCodeWindowStart == null || gallery.WrongCodeWindowStart + Window <= now)
                 {
                     gallery.WrongCodeWindowStart = null;
                     gallery.WrongCodeCount = 0;
@@ -126,18 +145,33 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
                 {
                     gallery.WrongCodeWindowStart ??= now;
                     gallery.WrongCodeCount++;
+                    visitor ??= await visitors.AddAsync(visit, request.Address, request.UserAgent, cancellationToken);
+                    if (visitor != null)
+                    {
+                        visitors.CountWrongTry(visitor, now);
+                    }
+                    visitors.AddActivity(gallery.GalleryId, ClientGalleryActivityKinds.WrongCode, visitor?.VisitorId, visitor?.Email, null, now);
                     await context.SaveChangesAsync(cancellationToken);
 
                     // Which gallery and how many, never what was typed
-                    logger.LogWarning("Wrong access code for gallery {GalleryId} of {Tenant}: {Count} this hour", gallery.GalleryId, tenant, gallery.WrongCodeCount);
+                    logger.LogWarning("Wrong access code for gallery {GalleryId} of {Tenant}: {Count} this hour", gallery.GalleryId, visit.Tenant, gallery.WrongCodeCount);
                     return new ClientGalleryEntryResult(false);
+                }
+
+                if (visitor is { WrongTries: > 0 })
+                {
+                    visitor.WrongTries = 0;
+                    await context.SaveChangesAsync(cancellationToken);
                 }
                 grants |= ClientGalleryGrants.Code;
             }
 
             // The same visitor as before when their token still stands, a new one otherwise
-            var (token, expiresAt) = tokens.Issue(tenant, gallery!.GalleryId, gallery.AccessVersion, decision.Visitor?.VisitorId ?? Guid.NewGuid(), grants);
-            return new ClientGalleryEntryResult(true, token, expiresAt);
+            var (token, expiresAt) = visitors.Issue(visit, visit.Decision.Visitor?.VisitorId ?? Guid.NewGuid(), grants);
+            IReadOnlyList<string> remaining = ClientGalleryAccess.RequiresEmail(gallery) && !grants.HasFlag(ClientGalleryGrants.Email)
+                ? [ClientGalleryAccess.EmailGate]
+                : [];
+            return new ClientGalleryEntryResult(true, token, expiresAt, remaining);
         }
     }
 
@@ -148,7 +182,11 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
     /// listed can't be guessed.
     /// </summary>
     /// <param name="IfNoneMatch">The ETag of the list the visitor already has, if any</param>
-    public record GetClientGalleryMediaQuery(string Slug, string? Token = null, string? IfNoneMatch = null) : IRequest<ClientGalleryMediaResult>;
+    public record GetClientGalleryMediaQuery(string Slug, string? Token = null, string? IfNoneMatch = null) : IRequest<ClientGalleryMediaResult>
+    {
+        // Keeps the visitor's token out of request logging
+        public override string ToString() => nameof(GetClientGalleryMediaQuery);
+    }
 
     public class GetClientGalleryMediaQueryValidator : AbstractValidator<GetClientGalleryMediaQuery>
     {
@@ -171,7 +209,7 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
             var gallery = await context.ClientGalleries.AsNoTracking().BySlugAsync(request.Slug, cancellationToken);
 
             // A token is only read when there is a gate for it to open
-            var claims = gallery != null && ClientGalleryAccess.RequiresCode(gallery) && !string.IsNullOrEmpty(request.Token)
+            var claims = gallery != null && ClientGalleryAccess.HasGate(gallery) && !string.IsNullOrEmpty(request.Token)
                 ? tokens.Read(tenant, request.Token)
                 : null;
             var decision = ClientGalleryAccess.Evaluate(gallery, tenant, claims, now).Open();

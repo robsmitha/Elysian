@@ -853,10 +853,10 @@ namespace Elysian.Tests.Billing
         {
             public List<OutgoingEmail> Sent { get; } = [];
 
-            public Task SendAsync(OutgoingEmail email, CancellationToken cancellationToken = default)
+            public Task<string?> SendAsync(OutgoingEmail email, CancellationToken cancellationToken = default)
             {
                 Sent.Add(email);
-                return Task.CompletedTask;
+                return Task.FromResult<string?>(null);
             }
         }
 

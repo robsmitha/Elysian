@@ -33,7 +33,13 @@ namespace Elysian.Application.Features.ClientGalleries
         /// <summary>Remove the covers a gallery no longer uses, once the edge has stopped pointing at them</summary>
         public const string DeleteCovers = "delete-covers";
 
-        public static readonly IReadOnlyList<string> All = [Process, DeleteMedia, DeleteGallery, PublishHead, DeleteCovers];
+        /// <summary>Write one part of a ZIP</summary>
+        public const string ZipPart = "zip-part";
+
+        /// <summary>Send the "your download is ready" emails that were waiting on a ZIP</summary>
+        public const string ZipFinish = "zip-finish";
+
+        public static readonly IReadOnlyList<string> All = [Process, DeleteMedia, DeleteGallery, PublishHead, DeleteCovers, ZipPart, ZipFinish];
     }
 
     /// <summary>
@@ -41,11 +47,15 @@ namespace Elysian.Application.Features.ClientGalleries
     /// message's properties as binding data, and hosts resolve the tenant from the one named "tenant".
     /// </summary>
     /// <param name="Job">One of <see cref="ClientGalleryJobNames"/></param>
+    /// <param name="ArchiveId">The ZIP, for "zip-part" and "zip-finish"</param>
+    /// <param name="Part">Which part to write, from 1, for "zip-part"</param>
     public record ClientGalleryJobMessage(
         [property: JsonPropertyName("tenant")] string Tenant,
         [property: JsonPropertyName("job")] string Job,
         [property: JsonPropertyName("galleryId")] Guid GalleryId,
-        [property: JsonPropertyName("mediaId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? MediaId = null)
+        [property: JsonPropertyName("mediaId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? MediaId = null,
+        [property: JsonPropertyName("archiveId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? ArchiveId = null,
+        [property: JsonPropertyName("part"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Part = null)
     {
         public const string QueueName = "gallery-media";
 
@@ -66,12 +76,23 @@ namespace Elysian.Application.Features.ClientGalleries
     /// Every job is safe to run twice, because a queue delivers at least once.
     /// </summary>
     [RequiresModule(null)]
-    public record RunClientGalleryJobCommand(ClientGalleryJobMessage Message) : IRequest<string>;
+    /// <param name="DequeueCount">
+    /// How many times the queue has handed this message out, this time included, when the host knows. A ZIP
+    /// part that fails on its last try (<see cref="RunClientGalleryJobCommandHandler.LastTry"/>) gives the ZIP up
+    /// there and then, so the visitor's page says so; without it the night's tidying does, hours later.
+    /// </param>
+    public record RunClientGalleryJobCommand(ClientGalleryJobMessage Message, int? DequeueCount = null) : IRequest<string>;
 
     public class RunClientGalleryJobCommandHandler(ElysianContext context, ISender sender, IClientGalleryStorage storage,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, ILogger<RunClientGalleryJobCommandHandler> logger,
-        ClientGalleryCdn? cdn = null, IClientGalleryHeadPublisher? heads = null) : IRequestHandler<RunClientGalleryJobCommand, string>
+        ClientGalleryCdn? cdn = null, IClientGalleryHeadPublisher? heads = null, ClientGalleryArchiveJobs? archives = null)
+        : IRequestHandler<RunClientGalleryJobCommand, string>
     {
+        /// <summary>The queue trigger's last delivery of a message before it goes to the poison queue (the Functions default)</summary>
+        public const int LastTry = 5;
+
+        public const string NoArchives = "Skipped: this host makes no ZIPs";
+
         public const string StillInUse = "Skipped: it has not been deleted";
 
         public async Task<string> Handle(RunClientGalleryJobCommand request, CancellationToken cancellationToken)
@@ -106,6 +127,11 @@ namespace Elysian.Application.Features.ClientGalleries
                         logger.LogError("Refused to remove the files of gallery {GalleryId} of {Tenant}: it has not been deleted", message.GalleryId, tenant);
                         return StillInUse;
                     }
+                    // The people and the records go with the gallery: who visited, what they typed and
+                    // downloaded, and every email written for it. Rows first, so a failure here is retried
+                    // before the files (which can be found again from the folder name alone) are touched.
+                    var rows = await RemoveRecordsAsync(message.GalleryId, cancellationToken);
+                    logger.LogInformation("Removed {Count} records of gallery {GalleryId} of {Tenant}", rows, message.GalleryId, tenant);
                     return await RemoveAsync(ClientGalleryPaths.GalleryFolder(tenant, message.GalleryId), cancellationToken);
 
                 case ClientGalleryJobNames.DeleteCovers:
@@ -119,9 +145,30 @@ namespace Elysian.Application.Features.ClientGalleries
                     await heads.PublishAsync(message.GalleryId, cancellationToken);
                     return "Published";
 
+                case ClientGalleryJobNames.ZipPart when message.ArchiveId is Guid archiveId && message.Part is int part:
+                    if (archives == null)
+                    {
+                        return NoArchives;
+                    }
+                    try
+                    {
+                        return await archives.WritePartAsync(message.GalleryId, archiveId, part, cancellationToken);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException && request.DequeueCount >= LastTry)
+                    {
+                        // The last try: the ZIP is given up now, and the message still goes to the poison
+                        // queue, where it will be seen
+                        logger.LogError(ex, "Part {Part} of ZIP {ArchiveId} of {Tenant} failed on its last try", part, archiveId, tenant);
+                        await archives.FailAsync(message.GalleryId, archiveId, CancellationToken.None);
+                        throw;
+                    }
+
+                case ClientGalleryJobNames.ZipFinish when message.ArchiveId is Guid archiveId:
+                    return archives == null ? NoArchives : await archives.FinishAsync(message.GalleryId, archiveId, cancellationToken);
+
                 default:
                     // Retrying won't make it a job; let it fall to the poison queue where it will be seen
-                    throw new InvalidOperationException($"'{message.Job}' is not a client gallery job, or it names no photo.");
+                    throw new InvalidOperationException($"'{message.Job}' is not a client gallery job, or it names no photo or ZIP.");
             }
         }
 
@@ -134,6 +181,50 @@ namespace Elysian.Application.Features.ClientGalleries
             }
             logger.LogInformation("Removed {Count} files under {Folder}", removed.Originals + removed.Media.Count, folder);
             return $"Removed {removed.Originals + removed.Media.Count} files";
+        }
+
+        /// <summary>
+        /// Removes, for good, every row that hangs off a deleted gallery: contacts, visitors, downloads, gifts,
+        /// ZIP records, emails, activity and daily counts. The gallery's own rows (and its sets and photos)
+        /// stay marked deleted as before. The site's email wording is not a gallery's, and stays.
+        ///
+        /// Rows already marked deleted are removed too, which means reading past the filter that also keeps a
+        /// site to its own rows, so every statement names the tenant itself.
+        ///
+        /// Files of ZIPs are not removed here: they go with the gallery's folder, in
+        /// <see cref="IClientGalleryStorage.DeleteFolderAsync"/>.
+        /// </summary>
+        private async Task<int> RemoveRecordsAsync(Guid galleryId, CancellationToken cancellationToken)
+        {
+            var tenantId = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Id!;
+            var removed = 0;
+
+            // Emails first: they point at contacts, visitors and ZIPs by id
+            removed += await RemoveAsync(context.ClientGalleryEmails, e => e.GalleryId == galleryId, tenantId, cancellationToken);
+            removed += await RemoveAsync(context.ClientGalleryArchives, e => e.GalleryId == galleryId, tenantId, cancellationToken);
+            removed += await RemoveAsync(context.ClientGalleryDownloads, e => e.GalleryId == galleryId, tenantId, cancellationToken);
+            removed += await RemoveAsync(context.ClientGalleryDownloadGrants, e => e.GalleryId == galleryId, tenantId, cancellationToken);
+            removed += await RemoveAsync(context.ClientGalleryActivities, e => e.GalleryId == galleryId, tenantId, cancellationToken);
+            removed += await RemoveAsync(context.ClientGalleryDailyStats, e => e.GalleryId == galleryId, tenantId, cancellationToken);
+            removed += await RemoveAsync(context.ClientGalleryContacts, e => e.GalleryId == galleryId, tenantId, cancellationToken);
+            removed += await RemoveAsync(context.ClientGalleryVisitors, e => e.GalleryId == galleryId, tenantId, cancellationToken);
+            return removed;
+        }
+
+        private async Task<int> RemoveAsync<T>(DbSet<T> set, System.Linq.Expressions.Expression<Func<T, bool>> ofGallery, string tenantId,
+            CancellationToken cancellationToken) where T : class
+        {
+            var rows = set.IgnoreQueryFilters().Where(e => EF.Property<string>(e, "TenantId") == tenantId).Where(ofGallery);
+            if (context.Database.IsRelational())
+            {
+                return await rows.ExecuteDeleteAsync(cancellationToken);
+            }
+
+            // The in-memory provider the tests use has no set-based delete
+            var loaded = await rows.ToListAsync(cancellationToken);
+            set.RemoveRange(loaded);
+            await context.SaveChangesAsync(cancellationToken);
+            return loaded.Count;
         }
 
         /// <summary>
@@ -204,7 +295,7 @@ namespace Elysian.Application.Features.ClientGalleries
             var covers = await CoversAsync([gallery], cancellationToken);
             return new ClientGalleryHeadModel(Tenant, gallery.Slug, gallery.GalleryId, gallery.HeadVersion, StatusName(gallery.Status), gallery.Title,
                 gallery.EventDate, gallery.ExpiresAt?.UtcDateTime, gallery.Language, ClientGalleryAccess.RequiresCode(gallery),
-                covers.GetValueOrDefault(gallery.GalleryId), gallery.Design);
+                covers.GetValueOrDefault(gallery.GalleryId), gallery.Design, ClientGalleryAccess.RequiresEmail(gallery));
         }
 
         /// <summary>
