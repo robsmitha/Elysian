@@ -119,7 +119,12 @@ namespace Elysian.Application.Features.ClientGalleries
                         logger.LogError("Refused to remove the files of photo {MediaId} of {Tenant}: it has not been deleted", mediaId, tenant);
                         return StillInUse;
                     }
-                    return await RemoveAsync(ClientGalleryPaths.MediaFolder(tenant, message.GalleryId, mediaId), cancellationToken);
+                    var files = await RemoveAsync(ClientGalleryPaths.MediaFolder(tenant, message.GalleryId, mediaId), cancellationToken);
+
+                    // After the files: the photo's place in visitors' lists and what was written about it.
+                    // Until now they were only left out of every answer and every count.
+                    await RemoveProofingAsync(message.GalleryId, mediaId, cancellationToken);
+                    return files;
 
                 case ClientGalleryJobNames.DeleteGallery:
                     if (await context.ClientGalleries.AnyAsync(g => g.GalleryId == message.GalleryId, cancellationToken))
@@ -185,7 +190,7 @@ namespace Elysian.Application.Features.ClientGalleries
 
         /// <summary>
         /// Removes, for good, every row that hangs off a deleted gallery: contacts, visitors, downloads, gifts,
-        /// ZIP records, emails, activity and daily counts. The gallery's own rows (and its sets and photos)
+        /// ZIP records, emails, activity, daily counts, lists of favorites and comments. The gallery's own rows (and its sets and photos)
         /// stay marked deleted as before. The site's email wording is not a gallery's, and stays.
         ///
         /// Rows already marked deleted are removed too, which means reading past the filter that also keeps a
@@ -207,8 +212,24 @@ namespace Elysian.Application.Features.ClientGalleries
             removed += await RemoveAsync(context.ClientGalleryActivities, e => e.GalleryId == galleryId, tenantId, cancellationToken);
             removed += await RemoveAsync(context.ClientGalleryDailyStats, e => e.GalleryId == galleryId, tenantId, cancellationToken);
             removed += await RemoveAsync(context.ClientGalleryContacts, e => e.GalleryId == galleryId, tenantId, cancellationToken);
+            // What visitors chose and wrote goes before the visitors it belongs to
+            removed += await RemoveAsync(context.ClientGalleryFavorites, e => e.GalleryId == galleryId, tenantId, cancellationToken);
+            removed += await RemoveAsync(context.ClientGalleryFavoriteLists, e => e.GalleryId == galleryId, tenantId, cancellationToken);
+            removed += await RemoveAsync(context.ClientGalleryComments, e => e.GalleryId == galleryId, tenantId, cancellationToken);
             removed += await RemoveAsync(context.ClientGalleryVisitors, e => e.GalleryId == galleryId, tenantId, cancellationToken);
             return removed;
+        }
+
+        /// <summary>
+        /// Removes, for good, the favorites and comments of one deleted photo. Lists keep their other photos;
+        /// a list's version is left alone, because the gallery's own content version already moved when the
+        /// photo was deleted, and no ZIP made before that is handed out again.
+        /// </summary>
+        private async Task<int> RemoveProofingAsync(Guid galleryId, Guid mediaId, CancellationToken cancellationToken)
+        {
+            var tenantId = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Id!;
+            return await RemoveAsync(context.ClientGalleryFavorites, e => e.GalleryId == galleryId && e.MediaId == mediaId, tenantId, cancellationToken)
+                + await RemoveAsync(context.ClientGalleryComments, e => e.GalleryId == galleryId && e.MediaId == mediaId, tenantId, cancellationToken);
         }
 
         private async Task<int> RemoveAsync<T>(DbSet<T> set, System.Linq.Expressions.Expression<Func<T, bool>> ofGallery, string tenantId,
