@@ -470,6 +470,7 @@ namespace Elysian.Tests.ClientGalleries
                 new AddClientGalleryCommentCommand("smith", id, secret, id, secret),
                 new EditClientGalleryCommentCommand("smith", id, secret, secret),
                 new RemoveClientGalleryCommentCommand("smith", id, secret),
+                new RequestClientGalleryArchiveCommand("smith", "list", null, "original", secret, id),
                 new ReplyToClientGalleryCommentCommand(id, id, secret),
             ];
 
@@ -477,7 +478,7 @@ namespace Elysian.Tests.ClientGalleries
             Assert.All(requests, request => Assert.DoesNotContain(secret, request.ToString()));
 
             // Each public one prints as its own name and nothing else: no slug, no id
-            Assert.All(requests.Take(11), request => Assert.Equal(request.GetType().Name, request.ToString()));
+            Assert.All(requests.Take(12), request => Assert.Equal(request.GetType().Name, request.ToString()));
         }
 
         // ---- What the photographer may save

@@ -1031,6 +1031,7 @@ namespace Elysian.Tests.ClientGalleries
                 () => site.Comment(slug, token, photos[0], "From elsewhere", comment.Id),
                 () => site.EditComment(slug, token, comment.Id, "Overwritten"),
                 () => site.RemoveComment(slug, token, comment.Id),
+                () => site.ArchiveList(slug, token, list.Id),
             ];
 
             // The slug does not exist there
@@ -1052,7 +1053,7 @@ namespace Elysian.Tests.ClientGalleries
             // Its own visitor finds none of the first site's list, favorite, note or comment by id
             Assert.Empty((await other.Favorites(gallery.Slug, there)).Favorites!.Lists);
             Assert.Empty((await other.Comments(gallery.Slug, there)).Comments!);
-            foreach (var request in requests(other, gallery.Slug, there).Where((_, i) => i is 1 or 3 or 5 or 6 or 7 or 10 or 11 or 12))
+            foreach (var request in requests(other, gallery.Slug, there).Where((_, i) => i is 1 or 3 or 5 or 6 or 7 or 10 or 11 or 12 or 13))
             {
                 await Assert.ThrowsAsync<NotFoundException>(request);
             }
@@ -1098,6 +1099,8 @@ namespace Elysian.Tests.ClientGalleries
                     () => site.Reply(id, comment.Id, "From elsewhere"),
                     () => site.Resolve(id, comment.Id),
                     () => site.DeleteComment(id, comment.Id),
+                    () => site.ListArchive(id, list.Id),
+                    () => site.SetFromList(id, list.Id, "Taken"),
                 };
                 foreach (var request in requests)
                 {

@@ -42,6 +42,16 @@ namespace Elysian.Tests.ClientGalleries
         public FakePurger Purger { get; } = new();
         public FakeEmail Email { get; } = new();
 
+        /// <summary>The host's settings the photographer's address is read from; a site's confirmed address is a row</summary>
+        public BookingSettings Booking { get; } = new();
+        public ResendSettings Resend { get; } = new();
+
+        /// <summary>Where the admin app is, for the button of the day's summary</summary>
+        public StripeSettings Stripe { get; } = new() { AdminAppUrl = "https://manage.example.com" };
+
+        /// <summary>One for the whole host, as the real one is: a site's own settings are kept by site</summary>
+        public Microsoft.Extensions.Caching.Memory.MemoryCache Cache { get; } = new(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+
         /// <summary>Every pause the mailer took between sends; nothing really waits</summary>
         public List<TimeSpan> Waits { get; } = [];
         public Task Wait(TimeSpan time, CancellationToken cancellationToken)
@@ -557,9 +567,14 @@ namespace Elysian.Tests.ClientGalleries
 
         // ---- Public: ZIPs
 
-        public Task<ClientGalleryArchiveResult> Archive(string slug, string scope = "gallery", Guid? setId = null, string size = "original", string? token = null) =>
+        public Task<ClientGalleryArchiveResult> Archive(string slug, string scope = "gallery", Guid? setId = null, string size = "original", string? token = null,
+            Guid? listId = null) =>
             new RequestClientGalleryArchiveCommandHandler(context, Visitors, Mailer, world.Storage, world.Queue, world.Options,
-                NullLogger<RequestClientGalleryArchiveCommandHandler>.Instance).Handle(new RequestClientGalleryArchiveCommand(slug, scope, setId, size, token), default);
+                NullLogger<RequestClientGalleryArchiveCommandHandler>.Instance).Handle(new RequestClientGalleryArchiveCommand(slug, scope, setId, size, token, listId), default);
+
+        /// <summary>A visitor's ZIP of one of their own lists</summary>
+        public Task<ClientGalleryArchiveResult> ArchiveList(string slug, string? token, Guid listId, string size = "original") =>
+            Archive(slug, "list", size: size, token: token, listId: listId);
 
         public Task<ClientGalleryArchiveResult> ArchiveStatus(string slug, Guid archiveId, string? token = null) =>
             new GetClientGalleryArchiveQueryHandler(context, Visitors).Handle(new GetClientGalleryArchiveQuery(slug, archiveId, token), default);
@@ -670,6 +685,43 @@ namespace Elysian.Tests.ClientGalleries
 
         public Task<bool> DeleteComment(Guid id, Guid commentId) =>
             new DeleteClientGalleryCommentCommandHandler(context).Handle(new DeleteClientGalleryCommentCommand(id, commentId), default);
+
+        // ---- Admin: the ZIP of a list, a set from a list, the day's summary
+
+        public Task<ClientGalleryArchiveResult> ListArchive(Guid id, Guid listId, string? size = "original") =>
+            new RequestClientGalleryListArchiveCommandHandler(context, world.Storage, world.Queue, world.Options, accessor, world.Clock,
+                NullLogger<RequestClientGalleryListArchiveCommandHandler>.Instance).Handle(new RequestClientGalleryListArchiveCommand(id, listId, size), default);
+
+        public Task<ClientGalleryArchiveModel> OwnerArchive(Guid id, Guid archiveId) =>
+            new GetClientGalleryListArchiveQueryHandler(context, world.Clock).Handle(new GetClientGalleryListArchiveQuery(id, archiveId), default);
+
+        public Task<ClientGalleryArchiveLinksResult> OwnerArchiveLinks(Guid id, Guid archiveId) =>
+            new GetClientGalleryListArchiveLinksQueryHandler(context, world.Storage, world.Options, accessor, world.Clock)
+                .Handle(new GetClientGalleryListArchiveLinksQuery(id, archiveId), default);
+
+        public Task<ClientGallerySetFromListModel> SetFromList(Guid id, Guid listId, string name) =>
+            new CreateClientGallerySetFromListCommandHandler(context).Handle(new CreateClientGallerySetFromListCommand(id, listId, name), default);
+
+        /// <summary>A site's own choice, read as the host reads it: the host's default with the site's row over it</summary>
+        public ITenantSettings<ClientGalleryNoticeSettings> Notices => new TenantSettingsReader<ClientGalleryNoticeSettings>(
+            Microsoft.Extensions.Options.Options.Create(new ClientGalleryNoticeSettings()), context, accessor, world.Cache,
+            Microsoft.Extensions.Options.Options.Create(new TenantSettingsOptions()));
+
+        private ITenantSettings<BookingSettings> Booking => new FixedTenantSettings<BookingSettings>(world.Booking);
+        private ITenantSettings<ResendSettings> Resend => new FixedTenantSettings<ResendSettings>(world.Resend);
+
+        public Task<string> Digest() =>
+            new SendClientGalleryDigestCommandHandler(context, Mailer, Notices, Booking, Resend, world.Options, accessor, world.Clock,
+                NullLogger<SendClientGalleryDigestCommandHandler>.Instance, Microsoft.Extensions.Options.Options.Create(world.Stripe))
+                .Handle(new SendClientGalleryDigestCommand(), default);
+
+        public Task<ClientGalleryDigestSettingsModel> DigestSettings() =>
+            new GetClientGalleryDigestSettingsQueryHandler(context, Notices, Booking, Resend, NullLogger<GetClientGalleryDigestSettingsQueryHandler>.Instance)
+                .Handle(new GetClientGalleryDigestSettingsQuery(), default);
+
+        public Task<ClientGalleryDigestSettingsModel> SaveDigestSettings(bool enabled) =>
+            new SaveClientGalleryDigestSettingsCommandHandler(context, world.Cache, accessor, Booking, Resend,
+                NullLogger<SaveClientGalleryDigestSettingsCommandHandler>.Instance).Handle(new SaveClientGalleryDigestSettingsCommand(enabled), default);
 
         /// <summary>Switches a gallery's favorites and comments as the test wants them, from everything on</summary>
         public async Task<ClientGalleryDetailModel> SetFavorites(Guid id, Func<ClientGalleryFavorites, ClientGalleryFavorites>? change = null)

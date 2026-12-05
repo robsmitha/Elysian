@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Data.Common;
 using Elysian.Application.Exceptions;
 using Elysian.Application.Features.ClientGalleries;
+using Elysian.Application.Features.ClientGalleries.Commands;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
 using Elysian.Infrastructure.Context;
@@ -207,6 +208,20 @@ namespace Elysian.Tests.ClientGalleries
                 (await Kit(TenantA).Activity(galleryId)).Items.Where(i => i.Kind != "commented").Select(i => i.Kind));
             Assert.Null((await Kit(TenantA).ReopenList(galleryId, list.Id)).SubmittedAt);
 
+            // ---- The ZIP of a list, the photographer's and the visitor's, and a set made from one
+            var ownersZip = (await Kit(TenantA).ListArchive(galleryId, list.Id)).Archive!;
+            Assert.Equal(("building", 2), (ownersZip.Status, ownersZip.Photos));
+            Assert.Equal(ownersZip.ArchiveId, (await Kit(TenantA).ListArchive(galleryId, list.Id)).Archive!.ArchiveId);
+            Assert.Equal("building", (await Kit(TenantA).OwnerArchive(galleryId, ownersZip.ArchiveId)).Status);
+            Assert.Equal("building", (await Kit(TenantA).OwnerArchiveLinks(galleryId, ownersZip.ArchiveId)).Status);
+            await Assert.ThrowsAsync<NotFoundException>(() => Kit(TenantA).ArchiveStatus(slug, ownersZip.ArchiveId, jo));
+            var asked = await Kit(TenantA).ArchiveList(slug, jo, list.Id);
+            Assert.True(asked.Archive != null || asked.Reason != null);
+            Assert.NotEqual(ownersZip.ArchiveId, asked.Archive?.ArchiveId);
+            var madeSet = await Kit(TenantA).SetFromList(galleryId, list.Id, "Picks");
+            Assert.Equal((2, "Picks"), (madeSet.Moved, madeSet.Set.Name));
+            await Assert.ThrowsAsync<GoneException>(() => Kit(TenantA).OwnerArchiveLinks(galleryId, ownersZip.ArchiveId));
+
             // ---- One row per photo in a list and one first list per visitor, enforced by the database
             var twice = Kit(TenantA).Context;
             twice.ClientGalleryFavorites.Add(new ClientGalleryFavorite { GalleryId = galleryId, ListId = list.Id, MediaId = photos[0] });
@@ -245,11 +260,30 @@ namespace Elysian.Tests.ClientGalleries
                 () => Kit(TenantB).Reply(theirId, comment.Id, "From elsewhere"),
                 () => Kit(TenantB).Resolve(theirId, comment.Id, false),
                 () => Kit(TenantB).DeleteComment(theirId, comment.Id),
+                () => Kit(TenantB).ArchiveList(slug, there, list.Id),
+                () => Kit(TenantB).ListArchive(galleryId, list.Id),
+                () => Kit(TenantB).ListArchive(theirId, list.Id),
+                () => Kit(TenantB).OwnerArchive(theirId, ownersZip.ArchiveId),
+                () => Kit(TenantB).OwnerArchiveLinks(theirId, ownersZip.ArchiveId),
+                () => Kit(TenantB).ArchiveStatus(slug, ownersZip.ArchiveId, there),
+                () => Kit(TenantB).ArchiveLinks(slug, ownersZip.ArchiveId, token: there),
+                () => Kit(TenantB).SetFromList(galleryId, list.Id, "Taken"),
+                () => Kit(TenantB).SetFromList(theirId, list.Id, "Taken"),
             };
             foreach (var request in refused)
             {
                 await Assert.ThrowsAsync<NotFoundException>(request);
             }
+
+            // The day's summary and its switch: each site's own
+            world.Resend.ToEmailAddress = "owner@example.com";
+            Assert.Equal(SendClientGalleryDigestCommandHandler.NothingNew, await Kit(TenantB).Digest());
+            Assert.False((await Kit(TenantB).SaveDigestSettings(false)).Enabled);
+            Assert.True((await Kit(TenantA).DigestSettings()).Enabled);
+            Assert.Equal("Sent: 1 lists, 2 comments, 0 downloads", await Kit(TenantA).Digest());
+            Assert.Equal("sent", (await Kit(TenantA).DigestSettings()).LastStatus);
+            Assert.Null((await Kit(TenantB).DigestSettings()).LastStatus);
+            Assert.Equal(SendClientGalleryDigestCommandHandler.AlreadySent, await Kit(TenantA).Digest());
             Assert.Equal([photos[2]], (await Kit(TenantB).Favorite(slug, there, add: [photos[2]])).Skipped);
 
             var b = Kit(TenantB);
