@@ -1254,12 +1254,13 @@ namespace Elysian.Tests.ClientGalleries
             [
                 "ClientGalleryContact", "ClientGalleryVisitor", "ClientGalleryDownload", "ClientGalleryDownloadGrant", "ClientGalleryArchive",
                 "ClientGalleryEmail", "ClientGalleryEmailTemplate", "ClientGalleryActivity", "ClientGalleryDailyStat",
+                "ClientGalleryFavoriteList", "ClientGalleryFavorite", "ClientGalleryComment",
             ];
             Assert.All(tables, table => Assert.Contains(table, RowLevelSecurity.ProtectedTables));
 
             // And none can be added later without it: every client-gallery table the model has is on the list
             var mapped = host.Context.Model.GetEntityTypes().Select(e => e.GetTableName()).Where(t => t != null && t.StartsWith("ClientGallery")).Distinct().ToList();
-            Assert.Equal(12, mapped.Count);
+            Assert.Equal(15, mapped.Count);
             Assert.All(mapped, table => Assert.Contains(table, RowLevelSecurity.ProtectedTables));
             Assert.All(host.Context.Model.GetEntityTypes().Where(e => e.GetTableName()!.StartsWith("ClientGallery")),
                 entity => Assert.NotNull(entity.FindProperty("TenantId")));

@@ -293,7 +293,7 @@ namespace Elysian.Application.Features.ClientGalleries
         /// "did not finish", so a host that stops halfway leaves the truth behind.
         /// </summary>
         public async Task<ClientGalleryEmail> WriteAsync(Guid? galleryId, string kind, string toEmail, string? toName, string subject, string? message,
-            Guid? contactId = null, Guid? visitorId = null, Guid? archiveId = null, CancellationToken cancellationToken = default)
+            Guid? contactId = null, Guid? visitorId = null, Guid? archiveId = null, CancellationToken cancellationToken = default, long? throughActivityId = null)
         {
             var row = new ClientGalleryEmail
             {
@@ -305,6 +305,7 @@ namespace Elysian.Application.Features.ClientGalleries
                 ContactId = contactId,
                 VisitorId = visitorId,
                 ArchiveId = archiveId,
+                ThroughActivityId = throughActivityId,
                 Subject = subject,
                 Message = message,
                 Status = ClientGalleryEmailStatuses.Failed,

@@ -298,13 +298,27 @@ namespace Elysian.Infrastructure
         ///
         /// The host: drains <see cref="Application.Features.ClientGalleries.ClientGalleryJobMessage.QueueName"/> with a queue
         /// trigger that sets the tenant from the message and sends RunClientGalleryJobCommand, queues the
-        /// "delivery-sweep" and "delivery-mail" tenant jobs every quarter of an hour and "delivery-nightly" once a
-        /// night, and keeps the visitor's token in a cookie. ZIPs are kept in a third, private container
-        /// (ClientGalleries:ArchivesContainer), made on first use.
+        /// "delivery-sweep" and "delivery-mail" tenant jobs every quarter of an hour, "delivery-nightly" once a
+        /// night and "delivery-digest" once a day at 23:20 UTC, and keeps the visitor's token in a cookie. ZIPs
+        /// are kept in a third, private container (ClientGalleries:ArchivesContainer), made on first use.
+        ///
+        /// The day's summary to the photographer goes to the address booking notifications go to
+        /// (Booking:NotificationEmailAddress, else Resend:ToEmailAddress, else the site's confirmed contact
+        /// address), and its button opens the admin app at Stripe:AdminAppUrl when that is set. A site switches
+        /// it off in its own "ClientGalleryNotices" settings; no host setting is needed.
         /// </summary>
         public static IServiceCollection AddClientGalleryFeatures(this IServiceCollection services, IConfiguration configuration)
         {
             services.Configure<ClientGallerySettings>(configuration.GetSection(ClientGallerySettings.SectionName));
+            services.Configure<ClientGalleryNoticeSettings>(configuration.GetSection(ClientGalleryNoticeSettings.SectionName));
+            // Bound here as well as by the features that own them, so the summary finds the photographer's
+            // address and the admin app whichever order a host registers its features in
+            services.Configure<BookingSettings>(configuration.GetSection(BookingSettings.SectionName));
+            services.Configure<ResendSettings>(configuration.GetSection(ResendSettings.SectionName));
+            services.Configure<StripeSettings>(configuration.GetSection(StripeSettings.SectionName));
+            services.AddMemoryCache();
+            // AddElysianFeatures replaces this with the per-tenant reader; without it the host's values are used
+            services.TryAddScoped(typeof(ITenantSettings<>), typeof(HostTenantSettings<>));
             services.Configure<PlatformStorageSettings>(configuration.GetSection(PlatformStorageSettings.SectionName));
             services.Configure<PhotoStorageSettings>(configuration.GetSection(nameof(PhotoStorageSettings)));
             services.TryAddSingleton(TimeProvider.System);
@@ -322,6 +336,7 @@ namespace Elysian.Infrastructure
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryCdn>();
             services.TryAddScoped<IClientGalleryHeadPublisher, EdgeClientGalleryHeads>();
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryVisitors>();
+            services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryProofing>();
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryMailer>();
             services.TryAddScoped<IClientGalleryMailer>(provider => provider.GetRequiredService<Elysian.Application.Features.ClientGalleries.ClientGalleryMailer>());
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryArchiveJobs>();

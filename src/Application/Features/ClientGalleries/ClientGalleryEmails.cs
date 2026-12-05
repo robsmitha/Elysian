@@ -28,8 +28,9 @@ namespace Elysian.Application.Features.ClientGalleries
     /// <param name="Accent">"#rrggbb", for the button</param>
     /// <param name="Heading">The gallery's title</param>
     /// <param name="Text">The message with its tags filled, as plain text; blank lines part its paragraphs</param>
+    /// <param name="Note">A last, smaller line under the button, as plain text; null for none</param>
     public sealed record ClientGalleryEmailParts(string SiteName, string? LogoUrl, int LogoWidth, int LogoHeight, string Accent, ClientGalleryEmailCover? Cover,
-        string Heading, string Subject, string Text, ClientGalleryEmailButton? Button);
+        string Heading, string Subject, string Text, ClientGalleryEmailButton? Button, string? Note = null);
 
     /// <summary>
     /// The wording and the look of client-gallery email. One fixed layout for every kind; per kind a subject
@@ -254,6 +255,10 @@ namespace Elysian.Application.Features.ClientGalleries
             {
                 text.Append("\n\n").Append(button.Label).Append(": ").Append(url);
             }
+            if (!string.IsNullOrWhiteSpace(parts.Note))
+            {
+                text.Append("\n\n").Append(parts.Note.ReplaceLineEndings(" ").Trim());
+            }
             return text.ToString();
         }
 
@@ -317,6 +322,12 @@ namespace Elysian.Application.Features.ClientGalleries
             else
             {
                 html.Append("<tr><td style=\"padding: 0 0 18px; font-size: 0; line-height: 0;\">&nbsp;</td></tr>\n");
+            }
+
+            if (!string.IsNullOrWhiteSpace(parts.Note))
+            {
+                html.Append("<tr><td style=\"padding: 0 32px 28px; ").Append(font).Append(" font-size: 13px; line-height: 1.5; color: #8a8580;\">")
+                    .Append(Encode(parts.Note.ReplaceLineEndings(" ").Trim())).Append("</td></tr>\n");
             }
 
             html.Append("</table>\n")

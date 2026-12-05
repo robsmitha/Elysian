@@ -19,8 +19,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
 {
     /// <summary>
     /// Saves a gallery's details. Every value is the value to keep: an empty event date, expiry, access code
-    /// or cover means the gallery has none. The three settings groups (<paramref name="Design"/>,
-    /// <paramref name="Downloads"/>, <paramref name="Privacy"/>) are different: each is left as it is when it
+    /// or cover means the gallery has none. The four settings groups (<paramref name="Design"/>,
+    /// <paramref name="Downloads"/>, <paramref name="Privacy"/>, <paramref name="Favorites"/>) are different: each is left as it is when it
     /// is not sent, so a save that only moves the cover changes nothing else, and when sent is sent whole.
     ///
     /// Changing the access code or the download PIN signs every visitor out. Changing the slug moves the
@@ -34,10 +34,12 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
     /// <param name="Design">The page's look, or null to leave it as it is</param>
     /// <param name="Downloads">What may be downloaded, with the PIN and the sets that are switched off, or null to leave all of it as it is</param>
     /// <param name="Privacy">Whether visitors are asked for an email address, or null to leave it as it is</param>
+    /// <param name="Favorites">Favorites and comments, or null to leave them as they are: an admin app from before they existed changes nothing</param>
     [Authorize(Policy = PolicyNames.DeliveryWrite)]
     public record UpdateClientGalleryCommand(Guid GalleryId, string Title, string Slug, DateOnly? EventDate, DateTimeOffset? ExpiresAt,
         string? AccessCode, string Language = "en", Guid? CoverMediaId = null, double CoverFocusX = 0.5, double CoverFocusY = 0.5,
-        ClientGalleryDesign? Design = null, ClientGalleryDownloadsModel? Downloads = null, ClientGalleryPrivacy? Privacy = null)
+        ClientGalleryDesign? Design = null, ClientGalleryDownloadsModel? Downloads = null, ClientGalleryPrivacy? Privacy = null,
+        ClientGalleryFavorites? Favorites = null)
         : IRequest<ClientGalleryDetailModel>
     {
         // Keeps the access code and the PIN out of request logging
@@ -130,6 +132,11 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 .Must(downloads => ClientGalleryDownloadRules.Check(downloads) == null)
                 .When(v => v.Downloads != null)
                 .WithMessage(v => ClientGalleryDownloadRules.Check(v.Downloads!));
+
+            RuleFor(v => v.Favorites!)
+                .Must(favorites => ClientGalleryFavoriteRules.Check(favorites) == null)
+                .When(v => v.Favorites != null)
+                .WithMessage(v => ClientGalleryFavoriteRules.Check(v.Favorites!));
         }
     }
 
@@ -227,6 +234,11 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 // Checked on every call, so nobody needs signing out; the edge draws the form, so it is told
                 headChanged |= privacy.RequireEmail != gallery.Privacy.RequireEmail;
                 gallery.Privacy = privacy;
+            }
+            if (request.Favorites is { } favorites)
+            {
+                // Checked on every call, and nothing the edge draws: nobody is signed out, no version moves
+                gallery.Favorites = favorites;
             }
 
             gallery.Title = title;

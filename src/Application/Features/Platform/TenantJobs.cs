@@ -68,6 +68,16 @@ namespace Elysian.Application.Features.Platform
         /// <summary>Client galleries: deletes expired ZIPs, gives up ones that never finished, forgets visitors who left no address. Nightly.</summary>
         public const string DeliveryNightly = "delivery-nightly";
 
+        /// <summary>
+        /// Client galleries: the day's summary to each site's photographer, when there is something to say.
+        /// Once a day at 23:20 UTC (<see cref="DeliveryDigestCron"/>), the end of the UTC day, so it only
+        /// ever uses email the day's codes and invitations did not need.
+        /// </summary>
+        public const string DeliveryDigest = "delivery-digest";
+
+        /// <summary>The host's timer for <see cref="DeliveryDigest"/>, as an NCRONTAB expression in UTC</summary>
+        public const string DeliveryDigestCron = "0 20 23 * * *";
+
         public static readonly IReadOnlyList<TenantJobDefinition> All =
         [
             new(InstagramSync, ModuleNames.Instagram, () => new SyncInstagramPostsCommand()),
@@ -86,6 +96,7 @@ namespace Elysian.Application.Features.Platform
             new(DeliverySweep, ModuleNames.Delivery, () => new ClientGalleries.Commands.SweepClientGalleryUploadsCommand()),
             new(DeliveryMail, ModuleNames.Delivery, () => new ClientGalleries.Commands.SendDueClientGalleryEmailsCommand()),
             new(DeliveryNightly, ModuleNames.Delivery, () => new ClientGalleries.Commands.RunClientGalleryNightlyCommand()),
+            new(DeliveryDigest, ModuleNames.Delivery, () => new ClientGalleries.Commands.SendClientGalleryDigestCommand()),
         ];
 
         public static TenantJobDefinition? Find(string? key) =>

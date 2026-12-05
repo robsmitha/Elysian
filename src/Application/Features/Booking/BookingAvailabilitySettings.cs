@@ -364,14 +364,26 @@ namespace Elysian.Application.Features.Booking
     public static class BookingSettingsWriter
     {
         /// <param name="unreadable">What to say when the stored settings aren't JSON</param>
-        public static async Task WriteAsync(ElysianContext context, IMemoryCache cache,
+        public static Task WriteAsync(ElysianContext context, IMemoryCache cache,
             IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, IReadOnlyDictionary<string, JToken> values,
+            string unreadable, CancellationToken cancellationToken) =>
+            WriteSectionAsync(context, cache, multiTenantContextAccessor, BookingSettings.SectionName, values, unreadable, cancellationToken);
+
+        /// <summary>
+        /// The same for any section a site may set for itself: the site's row for that section, then this
+        /// instance's cached copy removed. The caller names the section; never pass one a visitor or an
+        /// owner chose.
+        /// </summary>
+        /// <param name="section">A settings class's SectionName</param>
+        /// <param name="unreadable">What to say when the stored settings aren't JSON</param>
+        public static async Task WriteSectionAsync(ElysianContext context, IMemoryCache cache,
+            IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, string section, IReadOnlyDictionary<string, JToken> values,
             string unreadable, CancellationToken cancellationToken)
         {
-            var row = await context.TenantSettings.FirstOrDefaultAsync(s => s.Section == BookingSettings.SectionName, cancellationToken);
+            var row = await context.TenantSettings.FirstOrDefaultAsync(s => s.Section == section, cancellationToken);
             if (row == null)
             {
-                row = new TenantSetting { Section = BookingSettings.SectionName, Json = "{}" };
+                row = new TenantSetting { Section = section, Json = "{}" };
                 context.TenantSettings.Add(row);
             }
 
@@ -400,7 +412,7 @@ namespace Elysian.Application.Features.Booking
 
             // This instance reads the new values at once; others pick them up when their copy runs out
             var tenantId = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Id!;
-            cache.Remove(TenantSettingsSection.CacheKey(tenantId, BookingSettings.SectionName));
+            cache.Remove(TenantSettingsSection.CacheKey(tenantId, section));
         }
     }
 }

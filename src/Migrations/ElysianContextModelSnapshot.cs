@@ -1303,6 +1303,13 @@ namespace Elysian.Migrations
                     b.Property<DateTimeOffset?>("ExpiresAt")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<string>("Favorites")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)")
+                        .HasDefaultValueSql("N'{}'");
+
                     b.Property<int>("HeadVersion")
                         .HasColumnType("int");
 
@@ -1475,11 +1482,22 @@ namespace Elysian.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
+                    b.Property<bool>("ForOwner")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
+
                     b.Property<Guid>("GalleryId")
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("bit");
+
+                    b.Property<Guid?>("ListId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int?>("ListVersion")
+                        .HasColumnType("int");
 
                     b.Property<DateTimeOffset>("ModifiedAt")
                         .HasColumnType("datetimeoffset");
@@ -1531,10 +1549,90 @@ namespace Elysian.Migrations
                     b.HasIndex("TenantId", "ExpiresAt")
                         .HasDatabaseName("IX_ClientGalleryArchive_Tenant_ExpiresAt");
 
+                    b.HasIndex("GalleryId", "ListId", "Size", "ListVersion")
+                        .HasDatabaseName("IX_ClientGalleryArchive_Gallery_List");
+
                     b.HasIndex("GalleryId", "Scope", "SetId", "Size", "ContentVersion")
                         .HasDatabaseName("IX_ClientGalleryArchive_Gallery_Scope_Set_Size_Version");
 
                     b.ToTable("ClientGalleryArchive", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ClientGalleryComment", b =>
+                {
+                    b.Property<Guid>("CommentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("AuthorName")
+                        .HasMaxLength(160)
+                        .HasColumnType("nvarchar(160)");
+
+                    b.Property<bool>("ByOwner")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTimeOffset?>("EditedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Email")
+                        .HasMaxLength(320)
+                        .HasColumnType("nvarchar(320)");
+
+                    b.Property<Guid>("GalleryId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<Guid>("MediaId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("ModifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ModifiedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid?>("ParentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset?>("ResolvedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<Guid>("ThreadVisitorId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("CommentId");
+
+                    b.HasIndex("GalleryId", "CreatedAt")
+                        .HasDatabaseName("IX_ClientGalleryComment_Gallery_CreatedAt");
+
+                    b.HasIndex("GalleryId", "MediaId")
+                        .HasDatabaseName("IX_ClientGalleryComment_Gallery_Media");
+
+                    b.HasIndex("GalleryId", "ThreadVisitorId", "CreatedAt")
+                        .HasDatabaseName("IX_ClientGalleryComment_Gallery_Visitor_CreatedAt");
+
+                    b.ToTable("ClientGalleryComment", (string)null);
 
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
@@ -1872,6 +1970,9 @@ namespace Elysian.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("nvarchar(64)");
 
+                    b.Property<long?>("ThroughActivityId")
+                        .HasColumnType("bigint");
+
                     b.Property<string>("ToEmail")
                         .IsRequired()
                         .HasMaxLength(320)
@@ -1952,6 +2053,132 @@ namespace Elysian.Migrations
                         .HasDatabaseName("AK_ClientGalleryEmailTemplate_Tenant_Kind");
 
                     b.ToTable("ClientGalleryEmailTemplate", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ClientGalleryFavorite", b =>
+                {
+                    b.Property<long>("FavoriteId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("FavoriteId"));
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid>("GalleryId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<Guid>("ListId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("MediaId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("ModifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ModifiedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("FavoriteId");
+
+                    b.HasIndex("GalleryId", "MediaId")
+                        .HasDatabaseName("IX_ClientGalleryFavorite_Gallery_Media");
+
+                    b.HasIndex("ListId", "MediaId")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ClientGalleryFavorite_List_Media");
+
+                    b.ToTable("ClientGalleryFavorite", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ClientGalleryFavoriteList", b =>
+                {
+                    b.Property<Guid>("ListId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid>("GalleryId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("IsDefault")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset>("ModifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ModifiedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
+                    b.Property<string>("SubmitMessage")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<DateTimeOffset?>("SubmittedAt")
+                        .IsConcurrencyToken()
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("VisitorId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("ListId");
+
+                    b.HasIndex("GalleryId", "SubmittedAt")
+                        .HasDatabaseName("IX_ClientGalleryFavoriteList_Gallery_SubmittedAt");
+
+                    b.HasIndex(new[] { "GalleryId", "VisitorId" }, "AK_ClientGalleryFavoriteList_Visitor_Default")
+                        .IsUnique()
+                        .HasFilter("[IsDefault] = 1 AND [IsDeleted] = 0");
+
+                    b.HasIndex(new[] { "GalleryId", "VisitorId" }, "IX_ClientGalleryFavoriteList_Gallery_Visitor");
+
+                    b.ToTable("ClientGalleryFavoriteList", (string)null);
 
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
@@ -5820,6 +6047,17 @@ namespace Elysian.Migrations
                     b.Navigation("Gallery");
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.ClientGalleryComment", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.ClientGallery", "Gallery")
+                        .WithMany()
+                        .HasForeignKey("GalleryId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Gallery");
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.ClientGalleryContact", b =>
                 {
                     b.HasOne("Elysian.Domain.Data.ClientGallery", "Gallery")
@@ -5870,6 +6108,28 @@ namespace Elysian.Migrations
                         .WithMany()
                         .HasForeignKey("GalleryId")
                         .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Gallery");
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ClientGalleryFavorite", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.ClientGallery", "Gallery")
+                        .WithMany()
+                        .HasForeignKey("GalleryId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Gallery");
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ClientGalleryFavoriteList", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.ClientGallery", "Gallery")
+                        .WithMany()
+                        .HasForeignKey("GalleryId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
 
                     b.Navigation("Gallery");
                 });

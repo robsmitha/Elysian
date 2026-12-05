@@ -95,4 +95,60 @@ namespace Elysian.Domain.Data
         public static ClientGalleryPrivacy FromJson(string? json) =>
             string.IsNullOrWhiteSpace(json) ? Default : JsonSerializer.Deserialize<ClientGalleryPrivacy>(json, JsonOptions) ?? Default;
     }
+
+    /// <summary>
+    /// Favorites and comments in a client gallery: whether visitors may mark photos and send their list, and
+    /// whether they may write to the photographer about a photo. Kept as one JSON value so a preset can copy
+    /// it whole. A value missing from what was stored takes its default here, so "{}" is a gallery with both
+    /// switched off: that is what every gallery made before favorites existed holds.
+    ///
+    /// There is no "ask for an email address" switch: one is always needed, because a list belongs to it.
+    /// </summary>
+    public sealed record ClientGalleryFavorites
+    {
+        private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+        /// <summary>The most photos a gallery may allow in one list</summary>
+        public const int MaxPerListCeiling = 2000;
+
+        /// <summary>The most lists a gallery may allow one person</summary>
+        public const int MaxListsCeiling = 10;
+
+        /// <summary>Favorites and comments off: what "{}" reads as</summary>
+        public static readonly ClientGalleryFavorites Off = new();
+
+        /// <summary>
+        /// What a gallery made now starts with: favorites on for anyone who can open it, comments off, no
+        /// maximum, up to five lists each, notes on, and a list that has been sent locked
+        /// </summary>
+        public static readonly ClientGalleryFavorites ForNewGallery = new() { Enabled = true };
+
+        /// <summary>Visitors can mark photos as favorites</summary>
+        public bool Enabled { get; init; }
+
+        /// <summary>Visitors can write to the photographer about a photo. Separate from <see cref="Enabled"/>.</summary>
+        public bool Comments { get; init; }
+
+        /// <summary>
+        /// Only people who have proven an address on the gallery's contact list can favorite or comment
+        /// </summary>
+        public bool ContactsOnly { get; init; }
+
+        /// <summary>The most photos one list may hold, 1 to <see cref="MaxPerListCeiling"/>, or null for no maximum of the gallery's own</summary>
+        public int? MaxPerList { get; init; }
+
+        /// <summary>How many lists one person may have, 1 to <see cref="MaxListsCeiling"/></summary>
+        public int MaxLists { get; init; } = 5;
+
+        /// <summary>A visitor can write a note on a favorite</summary>
+        public bool Notes { get; init; } = true;
+
+        /// <summary>A list that has been sent can no longer be changed by the visitor</summary>
+        public bool LockOnSubmit { get; init; } = true;
+
+        public string ToJson() => JsonSerializer.Serialize(this, JsonOptions);
+
+        public static ClientGalleryFavorites FromJson(string? json) =>
+            string.IsNullOrWhiteSpace(json) ? Off : JsonSerializer.Deserialize<ClientGalleryFavorites>(json, JsonOptions) ?? Off;
+    }
 }

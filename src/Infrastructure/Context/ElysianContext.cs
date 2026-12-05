@@ -43,6 +43,9 @@ namespace Elysian.Infrastructure.Context
         public DbSet<ClientGalleryEmailTemplate> ClientGalleryEmailTemplates { get; set; }
         public DbSet<ClientGalleryActivity> ClientGalleryActivities { get; set; }
         public DbSet<ClientGalleryDailyStat> ClientGalleryDailyStats { get; set; }
+        public DbSet<ClientGalleryFavoriteList> ClientGalleryFavoriteLists { get; set; }
+        public DbSet<ClientGalleryFavorite> ClientGalleryFavorites { get; set; }
+        public DbSet<ClientGalleryComment> ClientGalleryComments { get; set; }
         public DbSet<FinancialAccount> FinancialAccounts { get; set; }
         public DbSet<FinancialCategory> FinancialCategories { get; set; }
         public DbSet<IncomeSource> IncomeSources { get; set; }

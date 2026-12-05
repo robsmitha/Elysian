@@ -29,6 +29,7 @@ namespace Elysian.Application.Features.ClientGalleries
 
         public const string Gone = "Skipped: the ZIP is gone";
         public const string GivenUp = "Skipped: the ZIP was given up";
+        public const string ForOwner = "Nobody is emailed about a ZIP made for the photographer";
 
         /// <summary>What a visitor's page is told when a ZIP could not be made. Kept with the ZIP; never a technical reason.</summary>
         public const string CouldNotBeMade = "We could not put this download together. Please ask for it again.";
@@ -188,6 +189,11 @@ namespace Elysian.Application.Features.ClientGalleries
             if (archive?.Status == ClientGalleryArchiveStatuses.Building)
             {
                 return "Skipped: the ZIP is not ready";
+            }
+            if (archive?.ForOwner == true)
+            {
+                // The admin app shows its progress; an emailed link would hand a visitor photos they may not be given
+                return ForOwner;
             }
 
             var waiting = await context.ClientGalleryEmails

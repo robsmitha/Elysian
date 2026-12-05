@@ -42,6 +42,16 @@ namespace Elysian.Tests.ClientGalleries
         public FakePurger Purger { get; } = new();
         public FakeEmail Email { get; } = new();
 
+        /// <summary>The host's settings the photographer's address is read from; a site's confirmed address is a row</summary>
+        public BookingSettings Booking { get; } = new();
+        public ResendSettings Resend { get; } = new();
+
+        /// <summary>Where the admin app is, for the button of the day's summary</summary>
+        public StripeSettings Stripe { get; } = new() { AdminAppUrl = "https://manage.example.com" };
+
+        /// <summary>One for the whole host, as the real one is: a site's own settings are kept by site</summary>
+        public Microsoft.Extensions.Caching.Memory.MemoryCache Cache { get; } = new(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+
         /// <summary>Every pause the mailer took between sends; nothing really waits</summary>
         public List<TimeSpan> Waits { get; } = [];
         public Task Wait(TimeSpan time, CancellationToken cancellationToken)
@@ -388,7 +398,7 @@ namespace Elysian.Tests.ClientGalleries
         public async Task<UpdateClientGalleryCommand> Current(Guid id)
         {
             var g = await Get(id);
-            return new UpdateClientGalleryCommand(id, g.Title, g.Slug, g.EventDate, g.ExpiresAt, g.AccessCode, g.Language, g.CoverMediaId, g.CoverFocusX, g.CoverFocusY, g.Design, g.Downloads, g.Privacy);
+            return new UpdateClientGalleryCommand(id, g.Title, g.Slug, g.EventDate, g.ExpiresAt, g.AccessCode, g.Language, g.CoverMediaId, g.CoverFocusX, g.CoverFocusY, g.Design, g.Downloads, g.Privacy, g.Favorites);
         }
 
         public Task<ClientGalleryDetailModel> SetStatus(Guid id, string status) =>
@@ -557,9 +567,14 @@ namespace Elysian.Tests.ClientGalleries
 
         // ---- Public: ZIPs
 
-        public Task<ClientGalleryArchiveResult> Archive(string slug, string scope = "gallery", Guid? setId = null, string size = "original", string? token = null) =>
+        public Task<ClientGalleryArchiveResult> Archive(string slug, string scope = "gallery", Guid? setId = null, string size = "original", string? token = null,
+            Guid? listId = null) =>
             new RequestClientGalleryArchiveCommandHandler(context, Visitors, Mailer, world.Storage, world.Queue, world.Options,
-                NullLogger<RequestClientGalleryArchiveCommandHandler>.Instance).Handle(new RequestClientGalleryArchiveCommand(slug, scope, setId, size, token), default);
+                NullLogger<RequestClientGalleryArchiveCommandHandler>.Instance).Handle(new RequestClientGalleryArchiveCommand(slug, scope, setId, size, token, listId), default);
+
+        /// <summary>A visitor's ZIP of one of their own lists</summary>
+        public Task<ClientGalleryArchiveResult> ArchiveList(string slug, string? token, Guid listId, string size = "original") =>
+            Archive(slug, "list", size: size, token: token, listId: listId);
 
         public Task<ClientGalleryArchiveResult> ArchiveStatus(string slug, Guid archiveId, string? token = null) =>
             new GetClientGalleryArchiveQueryHandler(context, Visitors).Handle(new GetClientGalleryArchiveQuery(slug, archiveId, token), default);
@@ -600,6 +615,119 @@ namespace Elysian.Tests.ClientGalleries
             });
             gallery = await SetStatus(gallery.Id, "published");
             return (gallery, photo);
+        }
+
+        // ---- Public: favorites and comments
+
+        public ClientGalleryProofing Proofing => new(context, Visitors, world.Options, accessor);
+
+        public Task<ClientGalleryFavoritesResult> Favorites(string slug, string? token = null) =>
+            new GetClientGalleryFavoritesQueryHandler(Proofing).Handle(new GetClientGalleryFavoritesQuery(slug, token), default);
+
+        public Task<ClientGalleryFavoriteChangeResult> Favorite(string slug, string? token, Guid? listId = null, IReadOnlyList<Guid>? add = null, IReadOnlyList<Guid>? remove = null) =>
+            new ChangeClientGalleryFavoritesCommandHandler(context, Proofing).Handle(new ChangeClientGalleryFavoritesCommand(slug, listId, add, remove, token), default);
+
+        public Task<ClientGalleryFavoriteNoteResult> Note(string slug, string? token, Guid listId, Guid mediaId, string? note) =>
+            new SetClientGalleryFavoriteNoteCommandHandler(context, Proofing).Handle(new SetClientGalleryFavoriteNoteCommand(slug, listId, mediaId, note, token), default);
+
+        public Task<ClientGalleryFavoriteListResult> NewList(string slug, string? token, string? name) =>
+            new CreateClientGalleryFavoriteListCommandHandler(context, Proofing).Handle(new CreateClientGalleryFavoriteListCommand(slug, name, token), default);
+
+        public Task<ClientGalleryFavoriteListResult> RenameList(string slug, string? token, Guid listId, string? name) =>
+            new RenameClientGalleryFavoriteListCommandHandler(context, Proofing).Handle(new RenameClientGalleryFavoriteListCommand(slug, listId, name, token), default);
+
+        public Task<ClientGalleryProofingDoneResult> RemoveList(string slug, string? token, Guid listId) =>
+            new RemoveClientGalleryFavoriteListCommandHandler(context, Proofing).Handle(new RemoveClientGalleryFavoriteListCommand(slug, listId, token), default);
+
+        public Task<ClientGalleryFavoriteListResult> Submit(string slug, string? token, Guid listId, string? message = null) =>
+            new SubmitClientGalleryFavoriteListCommandHandler(context, Proofing).Handle(new SubmitClientGalleryFavoriteListCommand(slug, listId, message, token), default);
+
+        public Task<ClientGalleryCommentsResult> Comments(string slug, string? token = null) =>
+            new GetClientGalleryCommentsQueryHandler(context, Proofing).Handle(new GetClientGalleryCommentsQuery(slug, token), default);
+
+        public Task<ClientGalleryCommentResult> Comment(string slug, string? token, Guid mediaId, string? text, Guid? parentId = null) =>
+            new AddClientGalleryCommentCommandHandler(context, Proofing).Handle(new AddClientGalleryCommentCommand(slug, mediaId, text, parentId, token), default);
+
+        public Task<ClientGalleryCommentResult> EditComment(string slug, string? token, Guid commentId, string? text) =>
+            new EditClientGalleryCommentCommandHandler(context, Proofing).Handle(new EditClientGalleryCommentCommand(slug, commentId, text, token), default);
+
+        public Task<ClientGalleryProofingDoneResult> RemoveComment(string slug, string? token, Guid commentId) =>
+            new RemoveClientGalleryCommentCommandHandler(context, Proofing).Handle(new RemoveClientGalleryCommentCommand(slug, commentId, token), default);
+
+        // ---- Admin: favorites and comments
+
+        public Task<ClientGalleryProofingCountsModel> ProofingCounts(Guid id) =>
+            new GetClientGalleryProofingQueryHandler(context).Handle(new GetClientGalleryProofingQuery(id), default);
+
+        public Task<ClientGalleryAdminListsModel> Lists(Guid id) =>
+            new GetClientGalleryFavoriteListsQueryHandler(context).Handle(new GetClientGalleryFavoriteListsQuery(id), default);
+
+        public Task<ClientGalleryAdminListDetailModel> List(Guid id, Guid listId) =>
+            new GetClientGalleryFavoriteListQueryHandler(context).Handle(new GetClientGalleryFavoriteListQuery(id, listId), default);
+
+        public Task<ClientGalleryFileModel> ListExport(Guid id, Guid listId) =>
+            new GetClientGalleryFavoriteListExportQueryHandler(context).Handle(new GetClientGalleryFavoriteListExportQuery(id, listId), default);
+
+        public Task<ClientGalleryAdminListModel> ReopenList(Guid id, Guid listId) =>
+            new ReopenClientGalleryFavoriteListCommandHandler(context, Proofing).Handle(new ReopenClientGalleryFavoriteListCommand(id, listId), default);
+
+        public Task<bool> DeleteList(Guid id, Guid listId) =>
+            new DeleteClientGalleryFavoriteListCommandHandler(context, Proofing).Handle(new DeleteClientGalleryFavoriteListCommand(id, listId), default);
+
+        public Task<ClientGalleryCommentThreadsModel> Threads(Guid id, string? state = null, Guid? mediaId = null, string? before = null, int? take = null) =>
+            new GetClientGalleryCommentThreadsQueryHandler(context).Handle(new GetClientGalleryCommentThreadsQuery(id, state, mediaId, before, take), default);
+
+        public Task<ClientGalleryCommentThreadModel> Reply(Guid id, Guid commentId, string text) =>
+            new ReplyToClientGalleryCommentCommandHandler(context).Handle(new ReplyToClientGalleryCommentCommand(id, commentId, text), default);
+
+        public Task<ClientGalleryCommentThreadModel> Resolve(Guid id, Guid commentId, bool resolved = true) =>
+            new ResolveClientGalleryCommentCommandHandler(context, world.Clock).Handle(new ResolveClientGalleryCommentCommand(id, commentId, resolved), default);
+
+        public Task<bool> DeleteComment(Guid id, Guid commentId) =>
+            new DeleteClientGalleryCommentCommandHandler(context).Handle(new DeleteClientGalleryCommentCommand(id, commentId), default);
+
+        // ---- Admin: the ZIP of a list, a set from a list, the day's summary
+
+        public Task<ClientGalleryArchiveResult> ListArchive(Guid id, Guid listId, string? size = "original") =>
+            new RequestClientGalleryListArchiveCommandHandler(context, world.Storage, world.Queue, world.Options, accessor, world.Clock,
+                NullLogger<RequestClientGalleryListArchiveCommandHandler>.Instance).Handle(new RequestClientGalleryListArchiveCommand(id, listId, size), default);
+
+        public Task<ClientGalleryArchiveModel> OwnerArchive(Guid id, Guid archiveId) =>
+            new GetClientGalleryListArchiveQueryHandler(context, world.Clock).Handle(new GetClientGalleryListArchiveQuery(id, archiveId), default);
+
+        public Task<ClientGalleryArchiveLinksResult> OwnerArchiveLinks(Guid id, Guid archiveId) =>
+            new GetClientGalleryListArchiveLinksQueryHandler(context, world.Storage, world.Options, accessor, world.Clock)
+                .Handle(new GetClientGalleryListArchiveLinksQuery(id, archiveId), default);
+
+        public Task<ClientGallerySetFromListModel> SetFromList(Guid id, Guid listId, string name) =>
+            new CreateClientGallerySetFromListCommandHandler(context).Handle(new CreateClientGallerySetFromListCommand(id, listId, name), default);
+
+        /// <summary>A site's own choice, read as the host reads it: the host's default with the site's row over it</summary>
+        public ITenantSettings<ClientGalleryNoticeSettings> Notices => new TenantSettingsReader<ClientGalleryNoticeSettings>(
+            Microsoft.Extensions.Options.Options.Create(new ClientGalleryNoticeSettings()), context, accessor, world.Cache,
+            Microsoft.Extensions.Options.Options.Create(new TenantSettingsOptions()));
+
+        private ITenantSettings<BookingSettings> Booking => new FixedTenantSettings<BookingSettings>(world.Booking);
+        private ITenantSettings<ResendSettings> Resend => new FixedTenantSettings<ResendSettings>(world.Resend);
+
+        public Task<string> Digest() =>
+            new SendClientGalleryDigestCommandHandler(context, Mailer, Notices, Booking, Resend, world.Options, accessor, world.Clock,
+                NullLogger<SendClientGalleryDigestCommandHandler>.Instance, Microsoft.Extensions.Options.Options.Create(world.Stripe))
+                .Handle(new SendClientGalleryDigestCommand(), default);
+
+        public Task<ClientGalleryDigestSettingsModel> DigestSettings() =>
+            new GetClientGalleryDigestSettingsQueryHandler(context, Notices, Booking, Resend, NullLogger<GetClientGalleryDigestSettingsQueryHandler>.Instance)
+                .Handle(new GetClientGalleryDigestSettingsQuery(), default);
+
+        public Task<ClientGalleryDigestSettingsModel> SaveDigestSettings(bool enabled) =>
+            new SaveClientGalleryDigestSettingsCommandHandler(context, world.Cache, accessor, Booking, Resend,
+                NullLogger<SaveClientGalleryDigestSettingsCommandHandler>.Instance).Handle(new SaveClientGalleryDigestSettingsCommand(enabled), default);
+
+        /// <summary>Switches a gallery's favorites and comments as the test wants them, from everything on</summary>
+        public async Task<ClientGalleryDetailModel> SetFavorites(Guid id, Func<ClientGalleryFavorites, ClientGalleryFavorites>? change = null)
+        {
+            var on = new ClientGalleryFavorites { Enabled = true, Comments = true };
+            return await Update(await Current(id) with { Favorites = change == null ? on : change(on) });
         }
 
         public Task<ClientGalleryMediaResult> Media(string slug, string? token = null, string? ifNoneMatch = null) =>

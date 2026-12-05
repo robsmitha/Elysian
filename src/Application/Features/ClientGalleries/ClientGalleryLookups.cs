@@ -27,6 +27,19 @@ namespace Elysian.Application.Features.ClientGalleries
                 ?? throw new NotFoundException(NoSet);
 
         /// <summary>
+        /// The photos of a gallery that a visitor who may view it is listed: ready, not hidden, not private
+        /// to the client, in a set that is public. The same photos the public photo list holds, so what can
+        /// be favorited or commented on is exactly what can be seen; anything else is not found, whatever
+        /// its id. Assign it to a local before using it inside another query.
+        /// </summary>
+        public static IQueryable<ClientGalleryMedia> ListedMedia(this ElysianContext context, Guid galleryId)
+        {
+            var sets = context.ClientGallerySets.Where(s => s.GalleryId == galleryId && s.Visibility == ClientGallerySetVisibility.Public);
+            return context.ClientGalleryMedia.Where(m => m.GalleryId == galleryId && m.Status == ClientGalleryMediaStatus.Ready && !m.IsHidden
+                && !m.IsClientPrivate && sets.Any(s => s.SetId == m.SetId));
+        }
+
+        /// <summary>
         /// Saves what is tracked and, with it, adds to a gallery's stored total (and marks its content changed).
         /// Many photos of one gallery are processed at the same moment, each in its own request, so the total
         /// is changed by the database in one statement ("add this much") and never written back from a

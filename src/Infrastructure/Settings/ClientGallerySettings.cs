@@ -150,5 +150,62 @@ namespace Elysian.Infrastructure.Settings
         /// ZIPs one gallery may have being built at once
         /// </summary>
         public int MaxArchivesBuilding { get; set; } = 2;
+
+        /// <summary>
+        /// The ceiling for how many lists of favorites a gallery may allow one person
+        /// </summary>
+        public int MaxListsPerVisitor { get; set; } = 10;
+
+        /// <summary>
+        /// The ceiling for how many photos a gallery may allow in one list, and the maximum when a gallery sets none
+        /// </summary>
+        public int MaxFavoritesPerList { get; set; } = 2000;
+
+        /// <summary>
+        /// Photo ids in one change to a list, added and removed together
+        /// </summary>
+        public int MaxFavoriteBatch { get; set; } = 100;
+
+        /// <summary>
+        /// Comments one visitor may write in one gallery in an hour before they are asked to wait
+        /// </summary>
+        public int CommentsPerVisitorPerHour { get; set; } = 20;
+
+        /// <summary>
+        /// Comments one visitor may write in one gallery, ever. A bound on abuse, not a product limit.
+        /// </summary>
+        public int MaxCommentsPerVisitor { get; set; } = 500;
+
+        /// <summary>
+        /// How long a visitor can edit or delete their own comment
+        /// </summary>
+        public int CommentEditMinutes { get; set; } = 15;
+
+        /// <summary>
+        /// How far back one daily summary to the photographer reaches
+        /// </summary>
+        public int DigestMaxDays { get; set; } = 7;
+
+        /// <summary>
+        /// Lines of detail in one daily summary; the rest is "and {n} more"
+        /// </summary>
+        public int DigestMaxLines { get; set; } = 40;
+    }
+
+    /// <summary>
+    /// What one site chooses about the client-gallery emails sent to its photographer. Bound from the
+    /// "ClientGalleryNotices" section and read per site (ITenantSettings), the site's own value saved as its
+    /// TenantSetting row for that section. Its own section on purpose: "ClientGalleries" holds keys and is
+    /// read host-wide, and a site's own settings must never be able to reach those.
+    /// </summary>
+    public class ClientGalleryNoticeSettings
+    {
+        public const string SectionName = "ClientGalleryNotices";
+
+        /// <summary>
+        /// One email a day to the photographer when a client sends a list, writes a comment or downloads a
+        /// gallery. The site's opt-out.
+        /// </summary>
+        public bool DailyDigest { get; set; } = true;
     }
 }

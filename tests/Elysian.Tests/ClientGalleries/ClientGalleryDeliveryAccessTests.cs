@@ -132,6 +132,48 @@ namespace Elysian.Tests.ClientGalleries
             Assert.Equal("off", ClientGalleryAccess.Download(gallery, Open, visitor, false, "gallery", "original", 0, 0, photos: 0).Reason);
         }
 
+        public static TheoryData<string, ClientGalleryDownloads, ClientGalleryGrants, bool, string, ClientGallerySet[], int, string?> Lists()
+        {
+            var on = new ClientGalleryDownloads { Enabled = true };
+            var all = ClientGalleryGrants.Code | ClientGalleryGrants.Email | ClientGalleryGrants.Contact | ClientGalleryGrants.Pin;
+            var everything = new ClientGalleryDownloads { Enabled = true, RequirePin = true, ContactsOnly = true };
+            ClientGallerySet[] mixed = [.. Open, .. Closed];
+            return new()
+            {
+                { "nothing asked but an address", on, ClientGalleryGrants.Email, false, "original", Open, 3, null },
+                { "web size", on, ClientGalleryGrants.Email, false, "web", Open, 3, null },
+                { "downloads off", on with { Enabled = false }, all, true, "original", Open, 3, "off" },
+                // It follows the gallery kind's switch and sizes, not the single photo's
+                { "ZIPs off", on with { Gallery = new ClientGalleryDownloadKind { Enabled = false } }, all, true, "original", Open, 3, "off" },
+                { "single photos off changes nothing", on with { Photo = new ClientGalleryDownloadKind { Enabled = false } }, all, true, "original", Open, 3, null },
+                { "size not offered for ZIPs", on with { Gallery = new ClientGalleryDownloadKind { Sizes = ["web"] } }, all, true, "original", Open, 3, "off" },
+                { "the size ZIPs do offer", on with { Gallery = new ClientGalleryDownloadKind { Sizes = ["web"] } }, all, true, "web", Open, 3, null },
+                { "off while a limit is set", on with { Limit = 5 }, all, true, "original", Open, 3, "off" },
+                // Sets that can't be downloaded are left out; it is refused only when none is left
+                { "some sets off", on, ClientGalleryGrants.Email, false, "original", mixed, 2, null },
+                { "every set off", on, ClientGalleryGrants.Email, false, "original", Closed, 2, "off" },
+                { "no photo that can be downloaded", on, ClientGalleryGrants.Email, false, "original", mixed, 0, "off" },
+                { "never set-off", everything, ClientGalleryGrants.None, false, "original", mixed, 2, "contact" },
+                { "contacts only, off the list now", everything, all, false, "original", Open, 3, "contact" },
+                { "a ZIP needs an address", on with { RequirePin = true }, ClientGalleryGrants.Pin, false, "original", Open, 3, "email" },
+                { "the PIN", on with { RequirePin = true }, ClientGalleryGrants.Email, false, "original", Open, 3, "pin" },
+                { "everything passed", everything, all, true, "original", mixed, 1, null },
+            };
+        }
+
+        [Theory]
+        [MemberData(nameof(Lists))]
+        public void The_ZIP_of_a_list_follows_the_gallery_ZIPs_settings_and_leaves_out_the_sets_that_are_off(string what, ClientGalleryDownloads downloads,
+            ClientGalleryGrants grants, bool isContactNow, string size, ClientGallerySet[] sets, int photos, string? reason)
+        {
+            var gallery = Gallery(downloads);
+
+            var decision = ClientGalleryAccess.Download(gallery, sets, Visitor(gallery, grants), isContactNow, "list", size, used: 0, granted: 0, photos: photos);
+
+            Assert.True(decision.Reason == reason, $"{what}: expected {reason ?? "allowed"}, was {decision.Reason ?? "allowed"}");
+            Assert.Equal(reason == null, decision.Allowed);
+        }
+
         [Theory]
         [InlineData(5, 0, 0, false, true, 5)]
         [InlineData(5, 4, 0, false, true, 1)]
@@ -414,6 +456,11 @@ namespace Elysian.Tests.ClientGalleries
             typeof(VisitClientGalleryCommand), typeof(RegisterClientGalleryVisitorCommand), typeof(RequestClientGalleryContactCodeCommand),
             typeof(VerifyClientGalleryContactCommand), typeof(EnterClientGalleryPinCommand), typeof(RequestClientGalleryDownloadCommand),
             typeof(RequestClientGalleryArchiveCommand), typeof(GetClientGalleryArchiveQuery), typeof(RequestClientGalleryArchiveLinksCommand),
+            // Favorites and comments
+            typeof(GetClientGalleryFavoritesQuery), typeof(ChangeClientGalleryFavoritesCommand), typeof(SetClientGalleryFavoriteNoteCommand),
+            typeof(CreateClientGalleryFavoriteListCommand), typeof(RenameClientGalleryFavoriteListCommand), typeof(RemoveClientGalleryFavoriteListCommand),
+            typeof(SubmitClientGalleryFavoriteListCommand), typeof(GetClientGalleryCommentsQuery), typeof(AddClientGalleryCommentCommand),
+            typeof(EditClientGalleryCommentCommand), typeof(RemoveClientGalleryCommentCommand),
         ];
 
         [Fact]
