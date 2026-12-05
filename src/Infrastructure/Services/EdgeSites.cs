@@ -36,7 +36,8 @@ namespace Elysian.Infrastructure.Services
         /// <summary>
         /// "gallery:{tenant}:{slug}": the head of one published or archived client gallery, which the Worker
         /// draws its cover screen from. JSON: <c>{ tenant, slug, galleryId, version, status, title, eventDate,
-        /// expiresAt, language, requiresCode, cover, design }</c> (ClientGalleryHeadModel). Never the access code.
+        /// expiresAt, language, requiresCode, cover, design, requiresEmail }</c> (ClientGalleryHeadModel). Never the access
+        /// code or the download PIN.
         /// </summary>
         public static string Gallery(string tenantIdentifier, string slug) => $"gallery:{tenantIdentifier}:{slug}";
     }

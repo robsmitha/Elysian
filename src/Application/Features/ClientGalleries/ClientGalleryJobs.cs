@@ -106,6 +106,11 @@ namespace Elysian.Application.Features.ClientGalleries
                         logger.LogError("Refused to remove the files of gallery {GalleryId} of {Tenant}: it has not been deleted", message.GalleryId, tenant);
                         return StillInUse;
                     }
+                    // The people and the records go with the gallery: who visited, what they typed and
+                    // downloaded, and every email written for it. Rows first, so a failure here is retried
+                    // before the files (which can be found again from the folder name alone) are touched.
+                    var rows = await RemoveRecordsAsync(message.GalleryId, cancellationToken);
+                    logger.LogInformation("Removed {Count} records of gallery {GalleryId} of {Tenant}", rows, message.GalleryId, tenant);
                     return await RemoveAsync(ClientGalleryPaths.GalleryFolder(tenant, message.GalleryId), cancellationToken);
 
                 case ClientGalleryJobNames.DeleteCovers:
@@ -134,6 +139,50 @@ namespace Elysian.Application.Features.ClientGalleries
             }
             logger.LogInformation("Removed {Count} files under {Folder}", removed.Originals + removed.Media.Count, folder);
             return $"Removed {removed.Originals + removed.Media.Count} files";
+        }
+
+        /// <summary>
+        /// Removes, for good, every row that hangs off a deleted gallery: contacts, visitors, downloads, gifts,
+        /// ZIP records, emails, activity and daily counts. The gallery's own rows (and its sets and photos)
+        /// stay marked deleted as before. The site's email wording is not a gallery's, and stays.
+        ///
+        /// Rows already marked deleted are removed too, which means reading past the filter that also keeps a
+        /// site to its own rows, so every statement names the tenant itself.
+        ///
+        /// Files of ZIPs are not removed here: they go with the gallery's folder, in
+        /// <see cref="IClientGalleryStorage.DeleteFolderAsync"/>.
+        /// </summary>
+        private async Task<int> RemoveRecordsAsync(Guid galleryId, CancellationToken cancellationToken)
+        {
+            var tenantId = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Id!;
+            var removed = 0;
+
+            // Emails first: they point at contacts, visitors and ZIPs by id
+            removed += await RemoveAsync(context.ClientGalleryEmails, e => e.GalleryId == galleryId, tenantId, cancellationToken);
+            removed += await RemoveAsync(context.ClientGalleryArchives, e => e.GalleryId == galleryId, tenantId, cancellationToken);
+            removed += await RemoveAsync(context.ClientGalleryDownloads, e => e.GalleryId == galleryId, tenantId, cancellationToken);
+            removed += await RemoveAsync(context.ClientGalleryDownloadGrants, e => e.GalleryId == galleryId, tenantId, cancellationToken);
+            removed += await RemoveAsync(context.ClientGalleryActivities, e => e.GalleryId == galleryId, tenantId, cancellationToken);
+            removed += await RemoveAsync(context.ClientGalleryDailyStats, e => e.GalleryId == galleryId, tenantId, cancellationToken);
+            removed += await RemoveAsync(context.ClientGalleryContacts, e => e.GalleryId == galleryId, tenantId, cancellationToken);
+            removed += await RemoveAsync(context.ClientGalleryVisitors, e => e.GalleryId == galleryId, tenantId, cancellationToken);
+            return removed;
+        }
+
+        private async Task<int> RemoveAsync<T>(DbSet<T> set, System.Linq.Expressions.Expression<Func<T, bool>> ofGallery, string tenantId,
+            CancellationToken cancellationToken) where T : class
+        {
+            var rows = set.IgnoreQueryFilters().Where(e => EF.Property<string>(e, "TenantId") == tenantId).Where(ofGallery);
+            if (context.Database.IsRelational())
+            {
+                return await rows.ExecuteDeleteAsync(cancellationToken);
+            }
+
+            // The in-memory provider the tests use has no set-based delete
+            var loaded = await rows.ToListAsync(cancellationToken);
+            set.RemoveRange(loaded);
+            await context.SaveChangesAsync(cancellationToken);
+            return loaded.Count;
         }
 
         /// <summary>
@@ -204,7 +253,7 @@ namespace Elysian.Application.Features.ClientGalleries
             var covers = await CoversAsync([gallery], cancellationToken);
             return new ClientGalleryHeadModel(Tenant, gallery.Slug, gallery.GalleryId, gallery.HeadVersion, StatusName(gallery.Status), gallery.Title,
                 gallery.EventDate, gallery.ExpiresAt?.UtcDateTime, gallery.Language, ClientGalleryAccess.RequiresCode(gallery),
-                covers.GetValueOrDefault(gallery.GalleryId), gallery.Design);
+                covers.GetValueOrDefault(gallery.GalleryId), gallery.Design, ClientGalleryAccess.RequiresEmail(gallery));
         }
 
         /// <summary>
