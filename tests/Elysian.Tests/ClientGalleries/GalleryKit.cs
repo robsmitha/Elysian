@@ -738,6 +738,12 @@ namespace Elysian.Tests.ClientGalleries
 
         // ---- Design: who sees what, and the preview
 
+        public Task<ClientGalleryMediaVisibilityResult> MediaVisibility(Guid id, string visibility, params Guid[] mediaIds) =>
+            new SetClientGalleryMediaVisibilityCommandHandler(context).Handle(new SetClientGalleryMediaVisibilityCommand(id, [.. mediaIds], visibility), default);
+
+        public Task<ClientGalleryPreviewLinkModel> PreviewLink(Guid id, string? @as = null) =>
+            new GetClientGalleryPreviewLinkQueryHandler(context, world.Previews, accessor).Handle(new GetClientGalleryPreviewLinkQuery(id, @as), default);
+
         public Task<ClientGalleryPreviewModel> PreviewHead(string? token) =>
             new GetClientGalleryPreviewQueryHandler(context, world.Previews, Heads, accessor).Handle(new GetClientGalleryPreviewQuery(token), default);
 

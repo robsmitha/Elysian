@@ -1,3 +1,4 @@
+using Elysian.Application.Features.ClientGalleries;
 using Elysian.Application.Features.SiteContent;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
@@ -21,8 +22,9 @@ namespace Elysian.Application.Features.Sites
 
     public sealed record SiteExportVersion(int Version, DateTimeOffset PublishedAt, string TemplateKey, int TemplateVersion, SiteContentDocument Content);
 
+    /// <param name="Visibility">Who the photo itself is shown to: "everyone", "contacts" or "hidden". Its set has its own.</param>
     public sealed record SiteExportClientGalleryPhoto(Guid Id, string FileName, long FileSize, int? Width, int? Height, DateTimeOffset? CapturedAt,
-        string? OriginalUrl);
+        string? OriginalUrl, string Visibility = Domain.Constants.ClientGalleryMediaVisibilities.Everyone);
 
     public sealed record SiteExportClientGallerySet(Guid Id, string Name, string? Description, int SortOrder, string Visibility,
         IReadOnlyList<SiteExportClientGalleryPhoto> Photos);
@@ -154,7 +156,8 @@ namespace Elysian.Application.Features.Sites
                 {
                     photos[photo.SetId] = list = [];
                 }
-                list.Add(new SiteExportClientGalleryPhoto(photo.MediaId, photo.OriginalFileName, photo.OriginalSize, photo.Width, photo.Height, photo.CapturedAt, link));
+                list.Add(new SiteExportClientGalleryPhoto(photo.MediaId, photo.OriginalFileName, photo.OriginalSize, photo.Width, photo.Height, photo.CapturedAt, link,
+                    photo.VisibilityName()));
             }
 
             return [.. galleries.Select(g => new SiteExportClientGallery(g.GalleryId, g.Title, g.Slug, g.Status.ToString(), g.EventDate, g.ExpiresAt,

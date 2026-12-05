@@ -670,7 +670,7 @@ namespace Elysian.Tests.ClientGalleries
                 // The helpers
                 "ClientGalleryLookups.cs",
                 // The photographer's: making a set, choosing who sees it, and reading it back
-                "Commands/ClientGallerySetCommands.cs", "Commands/CreateClientGalleryCommand.cs",
+                "Commands/ClientGallerySetCommands.cs", "Commands/ClientGalleryVisibilityCommands.cs", "Commands/CreateClientGalleryCommand.cs",
                 "Commands/CreateClientGallerySetFromListCommand.cs",
                 "Queries/ClientGalleryAdminQueries.cs",
             ], files);
