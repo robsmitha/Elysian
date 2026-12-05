@@ -225,6 +225,20 @@ namespace Elysian.Tests.Billing
         }
 
         [Fact]
+        public async Task A_module_no_plan_sells_is_left_as_it_was_when_the_plan_changes()
+        {
+            await SubscribedAsync("pro");
+            platform.TenantModules.Add(
+                PlatformContext.Stamp(new TenantModule { TenantId = "t-1", ModuleKey = ModuleNames.Delivery, Status = TenantModuleStatus.Active }, "seed", Now));
+            await platform.SaveChangesAsync();
+
+            await new ChangeSitePlanCommandHandler(Actions()).Handle(new ChangeSitePlanCommand(Site, "basic", "monthly", ChargeSetupDifference: true, "Smaller"), default);
+
+            Assert.Equal(TenantModuleStatus.Active, (await platform.TenantModules.SingleAsync(m => m.ModuleKey == ModuleNames.Delivery)).Status);
+            Assert.DoesNotContain(SitePlanCatalog.All, plan => plan.Modules.Contains(ModuleNames.Delivery));
+        }
+
+        [Fact]
         public async Task Moving_down_switches_off_what_the_plan_does_not_include_and_charges_nothing_once()
         {
             await SubscribedAsync("pro");

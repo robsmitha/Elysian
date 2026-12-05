@@ -66,7 +66,9 @@ namespace Elysian.Tests.ClientGalleries
             Assert.Equal(ModuleNames.Delivery, Application.Behaviors.RequestModules.For(typeof(Application.Features.ClientGalleries.Queries.GetClientGalleryMediaQuery)));
 
             Assert.DoesNotContain(ModuleNames.Delivery, PlatformCatalog.Photography.IncludedModules);
-            Assert.DoesNotContain(ModuleNames.Delivery, PlatformCatalog.Photography.AddOnModules);
+            // The platform owner can give it to a photography site; no plan does
+            Assert.True(PlatformCatalog.Photography.Offers(ModuleNames.Delivery));
+            Assert.DoesNotContain(SitePlanCatalog.All, plan => plan.Modules.Contains(ModuleNames.Delivery));
         }
 
         // ---- Creating

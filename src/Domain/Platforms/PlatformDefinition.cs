@@ -57,7 +57,8 @@ namespace Elysian.Domain.Platforms
             "Photography",
             HasCloudRuntime: true,
             IncludedModules: [ModuleNames.Photos],
-            AddOnModules: [ModuleNames.Booking, ModuleNames.Instagram],
+            // Delivery (client galleries) is given to a site by hand for now: no plan includes it yet
+            AddOnModules: [ModuleNames.Booking, ModuleNames.Instagram, ModuleNames.Delivery],
             MerchantType: "Store",
             DefaultTemplate: "journal",
             FallbackTemplate: "classic");
