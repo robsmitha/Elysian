@@ -1,0 +1,186 @@
+using System.Text.Json;
+using Elysian.Application.Exceptions;
+using Elysian.Application.Features.ClientGalleries.Models;
+using Elysian.Domain.Constants;
+using Elysian.Domain.Data;
+using Elysian.Infrastructure.Context;
+using Elysian.Infrastructure.Settings;
+using Finbuckle.MultiTenant.Abstractions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+
+namespace Elysian.Application.Features.ClientGalleries
+{
+    /// <summary>
+    /// One public favorites or comments request as every handler starts it: the gallery found by its slug
+    /// inside the current tenant, the visitor's own row, and whether the gallery's gates, its switches, its
+    /// contact list and an email address let them go on.
+    /// </summary>
+    /// <param name="Visitor">The row behind the token. Never null once <see cref="Gate"/> allows: an email address is only known while its row exists.</param>
+    /// <param name="Decision">What the token proves, as far as the row backs it</param>
+    /// <param name="IsContact">The visitor has proven an address that is on the gallery's contact list now</param>
+    /// <param name="Gate">Reasons 1 to 4 of <see cref="ClientGalleryAccess.Proofing"/></param>
+    public sealed record ClientGalleryProofingVisit(ClientGalleryVisit Visit, ClientGalleryVisitor? Visitor, ClientGalleryDecision Decision, bool IsContact,
+        ClientGalleryProofingDecision Gate)
+    {
+        public ClientGallery Gallery => Visit.Gallery;
+        public Guid GalleryId => Visit.Gallery.GalleryId;
+        public DateTimeOffset Now => Visit.Now;
+
+        /// <summary>Whose lists and comments this request may touch. Only read once <see cref="Gate"/> allows.</summary>
+        public Guid VisitorId => Visitor!.VisitorId;
+
+        /// <summary>The gates still to pass, or null when there are none: what the result of a refused request carries</summary>
+        public IReadOnlyList<string>? Requires => Visit.Requires;
+    }
+
+    /// <summary>
+    /// What the public favorites and comments handlers share. A list, a favorite and a comment are only ever
+    /// found together with the gallery (by slug, inside the tenant the edge resolved) and the visitor they
+    /// belong to: an id that is another visitor's, another gallery's or another site's is "not found", the
+    /// same answer as an id that does not exist.
+    /// </summary>
+    public class ClientGalleryProofing(ElysianContext context, ClientGalleryVisitors visitors, IOptions<ClientGallerySettings> settings,
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor)
+    {
+        public const string NoList = "There is no list at this address.";
+        public const string NoPhoto = "There is no photo at this address.";
+        public const string NoComment = "There is no comment at this address.";
+
+        /// <summary>The longest a line for the photographer's feed may be; the column holds 400</summary>
+        public const int MaxDetailLength = 400;
+
+        private static readonly JsonSerializerOptions DetailJson = new(JsonSerializerDefaults.Web);
+
+        public ClientGallerySettings Settings => settings.Value;
+
+        public ClientGalleryProofingLimits Limits => LimitsFrom(settings.Value);
+
+        public static ClientGalleryProofingLimits LimitsFrom(ClientGallerySettings settings) =>
+            new(settings.MaxFavoritesPerList, settings.MaxListsPerVisitor, settings.CommentsPerVisitorPerHour, settings.MaxCommentsPerVisitor);
+
+        /// <summary>
+        /// Finds the gallery, reads the visitor's token, finds their row, and asks whether the action can go
+        /// on at all. A gallery with the switch off answers without looking for anyone.
+        /// </summary>
+        /// <param name="action">One of <see cref="ClientGalleryProofingActions"/></param>
+        /// <exception cref="NotFoundException">Unknown, or still a draft</exception>
+        /// <exception cref="GoneException">Expired or archived</exception>
+        public async Task<ClientGalleryProofingVisit> OpenAsync(string slug, string? token, string action, CancellationToken cancellationToken)
+        {
+            var visit = await visitors.OpenAsync(slug, token, tracked: false, cancellationToken);
+            var gallery = visit.Gallery;
+
+            var first = ClientGalleryAccess.ProofingGate(gallery, visit.Decision, isContactNow: false, action);
+            if (first == ClientGalleryProofingDecision.MayNotView || first.Reason == ClientGalleryProofingReasons.Off)
+            {
+                return new ClientGalleryProofingVisit(visit, null, visit.Decision, false, first);
+            }
+
+            var visitor = await visitors.FindAsync(visit, cancellationToken);
+            var decision = ClientGalleryVisitors.Backed(visit.Decision, visitor);
+            var grants = decision.Visitor?.Grants ?? ClientGalleryGrants.None;
+
+            // Looked up only when the answer depends on it
+            var isContact = gallery.Favorites.ContactsOnly && grants.HasFlag(ClientGalleryGrants.Contact)
+                && await visitors.IsContactAsync(gallery.GalleryId, visitor?.Email, cancellationToken);
+
+            return new ClientGalleryProofingVisit(visit, visitor, decision, isContact, ClientGalleryAccess.ProofingGate(gallery, decision, isContact, action));
+        }
+
+        /// <summary>Reasons 5 to 9 of <see cref="ClientGalleryAccess.Proofing"/>, for a visit whose gate already allows</summary>
+        public ClientGalleryProofingDecision May(ClientGalleryProofingVisit visit, string action, ClientGalleryFavoriteList? list = null, int photosAfter = 0, int lists = 0,
+            int commentsThisHour = 0, int commentsEver = 0) =>
+            ClientGalleryAccess.Proofing(visit.Gallery, visit.Decision, visit.IsContact, action, Limits, list, photosAfter, lists, commentsThisHour, commentsEver);
+
+        public int MaxPerList(ClientGallery gallery) => ClientGalleryAccess.MaxPerList(gallery.Favorites, Limits);
+
+        public int MaxLists(ClientGallery gallery) => ClientGalleryAccess.MaxLists(gallery.Favorites, Limits);
+
+        /// <summary>This visitor's lists in this gallery, and nobody else's</summary>
+        public IQueryable<ClientGalleryFavoriteList> Lists(ClientGalleryProofingVisit visit)
+        {
+            var (galleryId, visitorId) = (visit.GalleryId, visit.VisitorId);
+            return context.ClientGalleryFavoriteLists.Where(l => l.GalleryId == galleryId && l.VisitorId == visitorId);
+        }
+
+        /// <exception cref="NotFoundException">Not a list of this visitor's in this gallery</exception>
+        public async Task<ClientGalleryFavoriteList> RequireListAsync(ClientGalleryProofingVisit visit, Guid listId, CancellationToken cancellationToken) =>
+            await Lists(visit).FirstOrDefaultAsync(l => l.ListId == listId, cancellationToken) ?? throw new NotFoundException(NoList);
+
+        /// <summary>The favorites of a list whose photos a visitor is listed now: the only ones any answer or count holds</summary>
+        public IQueryable<ClientGalleryFavorite> ListedFavorites(Guid galleryId)
+        {
+            var listed = context.ListedMedia(galleryId);
+            return context.ClientGalleryFavorites.Where(f => f.GalleryId == galleryId && listed.Any(m => m.MediaId == f.MediaId));
+        }
+
+        public Task<int> CountAsync(Guid galleryId, Guid listId, CancellationToken cancellationToken) =>
+            ListedFavorites(galleryId).CountAsync(f => f.ListId == listId, cancellationToken);
+
+        public static ClientGalleryFavoriteListModel ToModel(ClientGallery gallery, ClientGalleryFavoriteList list, int count,
+            IReadOnlyList<Guid>? photos = null, IReadOnlyDictionary<Guid, string>? notes = null) =>
+            new(list.ListId, list.Name, list.IsDefault, list.Version, list.SubmittedAt, ClientGalleryAccess.IsLocked(gallery, list), count, photos, notes);
+
+        /// <summary>
+        /// One line for the photographer's feed about a list or a comment. Tracked, not saved. The one piece
+        /// of text in it (a list's name, a file's name) is cut until the line fits its column, because a
+        /// name in another alphabet takes six characters a letter once it is written as JSON. Never pass a
+        /// note, a message or a comment.
+        /// </summary>
+        /// <param name="detail">Makes the small object from the text as it will be kept</param>
+        public void AddActivity(ClientGalleryProofingVisit visit, string kind, string text, Func<string, object> detail)
+        {
+            var kept = text;
+            while (kept.Length > 0 && JsonSerializer.Serialize(detail(kept), DetailJson).Length > MaxDetailLength)
+            {
+                var cut = Math.Max(0, kept.Length - 8);
+                kept = kept[..(cut > 0 && char.IsHighSurrogate(kept[cut - 1]) ? cut - 1 : cut)];
+            }
+            visitors.AddActivity(visit.GalleryId, kind, visit.VisitorId, visit.Visitor?.Email, detail(kept), visit.Now);
+        }
+
+        /// <summary>
+        /// Runs a change to a list, and runs it again from the start when the database refuses the save
+        /// because another request got there first: the same photo added twice at the same moment, a first
+        /// list made twice, a list sent while it was being changed. Every such change is worked out afresh
+        /// from what is there now, so sending a request twice gives the same answer as sending it once.
+        /// </summary>
+        public async Task<T> RetryAsync<T>(Func<Task<T>> change)
+        {
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    return await change();
+                }
+                catch (DbUpdateException) when (attempt < 4)
+                {
+                    // Nothing of the refused save is kept; what is in the database is read again
+                    context.ChangeTracker.Clear();
+                }
+            }
+        }
+
+        /// <summary>
+        /// Comments a visitor wrote in a gallery, counted past the "deleted" mark so that writing and
+        /// deleting is no way round the limit. Reading past that mark also reads past the filter that keeps
+        /// a site to its own rows, so the statement names the tenant itself.
+        /// </summary>
+        public IQueryable<ClientGalleryComment> WrittenBy(ClientGalleryProofingVisit visit)
+        {
+            var tenantId = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Id!;
+            var (galleryId, visitorId) = (visit.GalleryId, visit.VisitorId);
+            return context.ClientGalleryComments.IgnoreQueryFilters()
+                .Where(c => EF.Property<string>(c, "TenantId") == tenantId)
+                .Where(c => c.GalleryId == galleryId && c.ThreadVisitorId == visitorId && !c.ByOwner);
+        }
+
+        public bool CanEdit(ClientGalleryComment comment, Guid visitorId, DateTimeOffset now) =>
+            !comment.ByOwner && comment.ThreadVisitorId == visitorId && now - comment.CreatedAt < TimeSpan.FromMinutes(Math.Max(1, Settings.CommentEditMinutes));
+
+        public ClientGalleryCommentModel ToModel(ClientGalleryComment comment, Guid visitorId, bool resolved, DateTimeOffset now) =>
+            new(comment.CommentId, comment.MediaId, comment.ParentId, comment.ByOwner ? "site" : "you", comment.Text, comment.CreatedAt, comment.EditedAt,
+                CanEdit(comment, visitorId, now), resolved);
+    }
+}

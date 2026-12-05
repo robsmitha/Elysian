@@ -140,7 +140,7 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
                     s.CanDownload, counts.GetValueOrDefault(s.SetId)))],
                 host == null ? null : $"{TenantHosts.Url(host)}/g/{gallery.Slug}",
                 counts.Values.Sum(), gallery.StoredBytes, storage, gallery.CreatedAt, gallery.PublishedAt,
-                gallery.ToDownloadsModel(sets), gallery.Privacy);
+                gallery.ToDownloadsModel(sets), gallery.Privacy, gallery.Favorites);
         }
     }
 }

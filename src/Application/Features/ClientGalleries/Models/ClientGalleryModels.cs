@@ -39,7 +39,7 @@ namespace Elysian.Application.Features.ClientGalleries.Models
         string? AccessCode, string Language, Guid? CoverMediaId, double CoverFocusX, double CoverFocusY, ClientGalleryCoverModel? Cover,
         ClientGalleryDesign Design, IReadOnlyList<ClientGallerySetModel> Sets, string? PublicUrl, int Photos, long StoredBytes,
         ClientGalleryStorageModel Storage, DateTimeOffset CreatedAt, DateTimeOffset? PublishedAt,
-        ClientGalleryDownloadsModel Downloads, ClientGalleryPrivacy Privacy);
+        ClientGalleryDownloadsModel Downloads, ClientGalleryPrivacy Privacy, ClientGalleryFavorites Favorites);
 
     /// <param name="Size">The file's measured size, or what the browser said while it is still arriving</param>
     /// <param name="Status">"uploading", "processing", "ready" or "failed"</param>
@@ -110,7 +110,14 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     public sealed record ClientGalleryMyDownloadsModel(IReadOnlyList<string> Photo, IReadOnlyList<string> Gallery, IReadOnlyList<Guid> SetsOff,
         IReadOnlyList<string> Needs, int? Limit, int? Used, int? Left);
 
-    public sealed record ClientGalleryMeModel(ClientGalleryVisitorModel Visitor, ClientGalleryMyDownloadsModel Downloads);
+    /// <summary>
+    /// Whether this visitor can favorite and comment, for the page to decide whether to load that part at all.
+    /// No lists, no ids and no count: the page asks for those only when there can be any.
+    /// </summary>
+    /// <param name="Needs">What is still to do before either can work, in order, from "contact", "email"; empty when both are off</param>
+    public sealed record ClientGalleryMyProofingModel(bool Favorites, bool Comments, IReadOnlyList<string> Needs);
+
+    public sealed record ClientGalleryMeModel(ClientGalleryVisitorModel Visitor, ClientGalleryMyDownloadsModel Downloads, ClientGalleryMyProofingModel Proofing);
 
     /// <summary>
     /// The answer to a page load asking who the visitor is and what they may download
@@ -305,6 +312,190 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// <param name="Requires">The gates still to pass; the host answers 401 with these. Null when there are none.</param>
     public sealed record ClientGalleryArchiveLinksResult(ClientGalleryArchiveLinksModel? Links, string? Reason = null, string? Status = null,
         IReadOnlyList<string>? Requires = null);
+
+    // ---- Proofing: what a visitor is told
+    //
+    // Every answer below is read the same way by the host. Requires set: 401 with it. Reason "wait": 429 with
+    // it and Retry-After from RetryAt. Reason "replied": 409 with it. Any other Reason: 403 with it (and
+    // "max" when Max is set). Otherwise 200. An unknown gallery, list, photo or comment is a
+    // NotFoundException and a closed gallery a GoneException, as on every other public request.
+
+    /// <summary>
+    /// One list of favorites as its visitor sees it
+    /// </summary>
+    /// <param name="Version">Goes up when a photo is added or removed</param>
+    /// <param name="Locked">Sent, in a gallery where a sent list can no longer be changed</param>
+    /// <param name="Count">Photos in the list that this visitor is listed now</param>
+    /// <param name="Photos">Those photos' ids, oldest favorite first. Only on the answer to reading the lists.</param>
+    /// <param name="Notes">The note of each photo that has one, by photo id. Only on the answer to reading the lists.</param>
+    public sealed record ClientGalleryFavoriteListModel(Guid Id, string Name, bool IsDefault, int Version, DateTimeOffset? SubmittedAt, bool Locked, int Count,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<Guid>? Photos = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyDictionary<Guid, string>? Notes = null);
+
+    /// <param name="Lists">The visitor's lists in the order they were made</param>
+    /// <param name="MaxPerList">The most photos one list may hold: the gallery's own maximum, or the host's</param>
+    /// <param name="MaxLists">The most lists this visitor may have</param>
+    public sealed record ClientGalleryFavoritesModel(IReadOnlyList<ClientGalleryFavoriteListModel> Lists, int MaxPerList, int MaxLists, bool Notes, bool LockOnSubmit);
+
+    /// <summary>
+    /// The answer to a visitor reading their lists
+    /// </summary>
+    /// <param name="Favorites">Null when refused; the host writes it as the body</param>
+    /// <param name="Reason">One of "off", "contact", "email"; the host answers 403 with it</param>
+    /// <param name="Requires">The gates still to pass; the host answers 401 with these. Null when there are none.</param>
+    public sealed record ClientGalleryFavoritesResult(ClientGalleryFavoritesModel? Favorites, string? Reason = null, IReadOnlyList<string>? Requires = null);
+
+    /// <summary>
+    /// The answer to a visitor adding photos to a list or taking them out
+    /// </summary>
+    /// <param name="List">
+    /// The list as it is now, without its photos. Null when refused, and when photos were only taken out
+    /// and the visitor has no list to take them from (nothing was changed, and that is not an error).
+    /// </param>
+    /// <param name="Skipped">Ids that were not added because they are not photos this visitor is listed; null when refused</param>
+    /// <param name="Reason">One of "off", "contact", "email", "locked", "full", "lists"; the host answers 403 with it</param>
+    /// <param name="Max">With "full": the most photos the list may hold</param>
+    /// <param name="Requires">The gates still to pass; the host answers 401 with these. Null when there are none.</param>
+    public sealed record ClientGalleryFavoriteChangeResult(ClientGalleryFavoriteListModel? List, IReadOnlyList<Guid>? Skipped = null, string? Reason = null,
+        int? Max = null, IReadOnlyList<string>? Requires = null);
+
+    /// <summary>
+    /// The answer to a visitor writing, changing or clearing the note on a favorite
+    /// </summary>
+    /// <param name="Saved">False when refused</param>
+    /// <param name="Note">The note as kept, or null when it was cleared</param>
+    /// <param name="Reason">One of "off", "contact", "email", "locked"; the host answers 403 with it</param>
+    public sealed record ClientGalleryFavoriteNoteResult(bool Saved, string? Note = null, string? Reason = null, IReadOnlyList<string>? Requires = null);
+
+    /// <summary>
+    /// The answer to a visitor making, renaming or sending a list
+    /// </summary>
+    /// <param name="List">The list as it is now, without its photos; null when refused</param>
+    /// <param name="Reason">One of "off", "contact", "email", "locked", "lists", "empty"; the host answers 403 with it</param>
+    public sealed record ClientGalleryFavoriteListResult(ClientGalleryFavoriteListModel? List, string? Reason = null, IReadOnlyList<string>? Requires = null);
+
+    /// <summary>
+    /// The answer to a visitor deleting a list or one of their own comments
+    /// </summary>
+    /// <param name="Success">False when refused</param>
+    /// <param name="Reason">
+    /// "replied" (the comment has been answered; the host answers 409 with it), or one of "off", "contact",
+    /// "email", "locked", "late" (the host answers 403 with it)
+    /// </param>
+    public sealed record ClientGalleryProofingDoneResult(bool Success, string? Reason = null, IReadOnlyList<string>? Requires = null);
+
+    /// <summary>
+    /// One comment as its visitor sees it. The photographer's name and address are never sent.
+    /// </summary>
+    /// <param name="ParentId">Null for the first comment of a thread; otherwise that comment's id</param>
+    /// <param name="By">"you" or "site"</param>
+    /// <param name="CanEdit">The visitor's own comment, still young enough to edit or delete</param>
+    /// <param name="Resolved">The thread's, repeated on each of its comments</param>
+    public sealed record ClientGalleryCommentModel(Guid Id, Guid MediaId, Guid? ParentId, string By, string Text, DateTimeOffset At, DateTimeOffset? EditedAt,
+        bool CanEdit, bool Resolved);
+
+    /// <summary>
+    /// The answer to a visitor reading their comments
+    /// </summary>
+    /// <param name="Comments">Their own threads and the photographer's replies in them, oldest first; null when refused</param>
+    /// <param name="Reason">One of "off", "contact", "email"; the host answers 403 with it</param>
+    public sealed record ClientGalleryCommentsResult(IReadOnlyList<ClientGalleryCommentModel>? Comments, string? Reason = null, IReadOnlyList<string>? Requires = null);
+
+    /// <summary>
+    /// The answer to a visitor writing or editing a comment
+    /// </summary>
+    /// <param name="Comment">Null when refused</param>
+    /// <param name="Reason">"wait" (the host answers 429 with it), or one of "off", "contact", "email", "late" (the host answers 403 with it)</param>
+    /// <param name="RetryAt">With "wait": when it is worth trying again, for a Retry-After header</param>
+    public sealed record ClientGalleryCommentResult(ClientGalleryCommentModel? Comment, string? Reason = null, DateTimeOffset? RetryAt = null,
+        IReadOnlyList<string>? Requires = null);
+
+    // ---- Proofing: what the photographer sees
+
+    /// <summary>
+    /// One photo's marks for the admin app's grid. Written as an array to keep a large gallery's answer
+    /// small: [id, lists that hold the photo, open threads on it].
+    /// </summary>
+    [JsonConverter(typeof(ClientGalleryProofingMediaEntryConverter))]
+    public sealed record ClientGalleryProofingMediaEntry(Guid Id, int Lists, int OpenThreads);
+
+    /// <summary>
+    /// How much there is to look at in a gallery, without loading any of it
+    /// </summary>
+    /// <param name="Lists">Lists of favorites, sent or not</param>
+    /// <param name="Submitted">Of those, how many have been sent</param>
+    /// <param name="People">Visitors who have a list</param>
+    /// <param name="OpenComments">Threads not marked as done</param>
+    /// <param name="Media">Only the photos that are in a list or have an open thread</param>
+    public sealed record ClientGalleryProofingCountsModel(int Lists, int Submitted, int People, int OpenComments, IReadOnlyList<ClientGalleryProofingMediaEntry> Media);
+
+    /// <param name="Contact">Has proven an address that is on the contact list now</param>
+    public sealed record ClientGalleryListVisitorModel(Guid Id, string? Email, string? Name, bool Contact);
+
+    /// <summary>
+    /// One visitor's list of favorites as the photographer sees it
+    /// </summary>
+    /// <param name="Photos">Photos in the list that still exist, whether or not visitors can see them now</param>
+    /// <param name="Notes">How many of them have a note</param>
+    /// <param name="Message">What the visitor wrote when sending it</param>
+    /// <param name="Locked">Sent, in a gallery where a sent list can no longer be changed by its visitor</param>
+    /// <param name="UpdatedAt">When a photo was last added or removed, or the list renamed or sent</param>
+    public sealed record ClientGalleryAdminListModel(Guid Id, string Name, ClientGalleryListVisitorModel Visitor, int Photos, int Notes,
+        DateTimeOffset? SubmittedAt, string? Message, bool Locked, DateTimeOffset UpdatedAt);
+
+    /// <param name="Lists">Sent lists first, newest first; then the rest by last change</param>
+    public sealed record ClientGalleryAdminListsModel(IReadOnlyList<ClientGalleryAdminListModel> Lists);
+
+    /// <param name="FileName">The photo's name as uploaded. The admin app builds its Lightroom and Capture One text from these.</param>
+    /// <param name="Listed">False when visitors cannot see the photo now: it is hidden, or its set is not public</param>
+    public sealed record ClientGalleryAdminListPhotoModel(Guid MediaId, string FileName, Guid SetId, string? SetName, string? Note, DateTimeOffset AddedAt, bool Listed);
+
+    /// <summary>
+    /// One list with its photos, in the gallery's display order
+    /// </summary>
+    public sealed record ClientGalleryAdminListDetailModel(ClientGalleryAdminListModel List, IReadOnlyList<ClientGalleryAdminListPhotoModel> Photos);
+
+    public sealed record ClientGalleryThreadVisitorModel(Guid Id, string? Email, string? Name);
+
+    /// <param name="By">"visitor" or "owner"</param>
+    public sealed record ClientGalleryThreadCommentModel(Guid Id, string By, string Text, DateTimeOffset At, DateTimeOffset? EditedAt);
+
+    /// <summary>
+    /// One visitor's conversation with the photographer about one photo
+    /// </summary>
+    /// <param name="Id">The id of its first comment: what a reply, "done" and delete name</param>
+    /// <param name="Visitor">Who wrote it, with their name and address as they were when it was started</param>
+    /// <param name="At">When it was started</param>
+    /// <param name="Comments">Oldest first</param>
+    public sealed record ClientGalleryCommentThreadModel(Guid Id, Guid MediaId, string? FileName, ClientGalleryThreadVisitorModel Visitor, bool Resolved,
+        DateTimeOffset? ResolvedAt, DateTimeOffset At, IReadOnlyList<ClientGalleryThreadCommentModel> Comments);
+
+    /// <param name="Threads">Newest thread first</param>
+    /// <param name="Next">The cursor for the next page (pass it as "before"), or null when this is the last</param>
+    public sealed record ClientGalleryCommentThreadsModel(IReadOnlyList<ClientGalleryCommentThreadModel> Threads, string? Next);
+
+    public sealed class ClientGalleryProofingMediaEntryConverter : JsonConverter<ClientGalleryProofingMediaEntry>
+    {
+        public override ClientGalleryProofingMediaEntry Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            using var document = JsonDocument.ParseValue(ref reader);
+            var values = document.RootElement;
+            if (values.ValueKind != JsonValueKind.Array || values.GetArrayLength() != 3)
+            {
+                throw new JsonException("A photo's marks are an array of three values.");
+            }
+            return new ClientGalleryProofingMediaEntry(values[0].GetGuid(), values[1].GetInt32(), values[2].GetInt32());
+        }
+
+        public override void Write(Utf8JsonWriter writer, ClientGalleryProofingMediaEntry value, JsonSerializerOptions options)
+        {
+            writer.WriteStartArray();
+            writer.WriteStringValue(value.Id);
+            writer.WriteNumberValue(value.Lists);
+            writer.WriteNumberValue(value.OpenThreads);
+            writer.WriteEndArray();
+        }
+    }
 
     public sealed class ClientGalleryMediaEntryConverter : JsonConverter<ClientGalleryMediaEntry>
     {

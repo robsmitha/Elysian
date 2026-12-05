@@ -18,10 +18,13 @@ namespace Elysian.Tests
 
         private readonly ServiceProvider serviceProvider;
         private readonly List<ElysianContext> otherTenants = [];
+        private readonly TimeProvider clock;
 
         /// <param name="interceptor">An extra interceptor, e.g. to make a save fail the way the database would</param>
-        public TestHost(ClaimsPrincipal? principal = null, Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? interceptor = null)
+        /// <param name="clock">What rows are stamped by, when a test needs "created at" to follow its own clock; the system's otherwise</param>
+        public TestHost(ClaimsPrincipal? principal = null, Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? interceptor = null, TimeProvider? clock = null)
         {
+            this.clock = clock ?? TimeProvider.System;
             var services = new ServiceCollection();
             services.AddMultiTenant<ElysianTenantInfo>().WithInMemoryStore();
             serviceProvider = services.BuildServiceProvider();
@@ -34,7 +37,7 @@ namespace Elysian.Tests
 
             var builder = new DbContextOptionsBuilder<ElysianContext>()
                 .UseInMemoryDatabase(DatabaseName)
-                .AddInterceptors(new AuditableEntityInterceptor(ClaimsPrincipalAccessor, TimeProvider.System));
+                .AddInterceptors(new AuditableEntityInterceptor(ClaimsPrincipalAccessor, this.clock));
             if (interceptor != null)
             {
                 builder.AddInterceptors(interceptor);
@@ -69,7 +72,7 @@ namespace Elysian.Tests
 
             var options = new DbContextOptionsBuilder<ElysianContext>()
                 .UseInMemoryDatabase(DatabaseName)
-                .AddInterceptors(new AuditableEntityInterceptor(ClaimsPrincipalAccessor, TimeProvider.System))
+                .AddInterceptors(new AuditableEntityInterceptor(ClaimsPrincipalAccessor, clock))
                 .Options;
             var context = new ElysianContext(accessor, options);
             otherTenants.Add(context);

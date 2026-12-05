@@ -47,12 +47,16 @@ namespace Elysian.Tests.ClientGalleries
             var open = requests.Where(r => r.Value == null).Select(r => r.Key).Order().ToList();
             Assert.Equal(
             [
-                "EnterClientGalleryCommand", "EnterClientGalleryPinCommand", "GetClientGalleryArchiveQuery", "GetClientGalleryHeadQuery", "GetClientGalleryMediaQuery",
+                "AddClientGalleryCommentCommand", "ChangeClientGalleryFavoritesCommand", "CreateClientGalleryFavoriteListCommand", "EditClientGalleryCommentCommand",
+                "EnterClientGalleryCommand", "EnterClientGalleryPinCommand", "GetClientGalleryArchiveQuery", "GetClientGalleryCommentsQuery",
+                "GetClientGalleryFavoritesQuery", "GetClientGalleryHeadQuery", "GetClientGalleryMediaQuery",
                 // Sent by the host's queue and timer, never from a route
                 "ProcessClientGalleryMediaCommand",
-                "RegisterClientGalleryVisitorCommand", "RequestClientGalleryArchiveCommand", "RequestClientGalleryArchiveLinksCommand",
+                "RegisterClientGalleryVisitorCommand", "RemoveClientGalleryCommentCommand", "RemoveClientGalleryFavoriteListCommand",
+                "RenameClientGalleryFavoriteListCommand", "RequestClientGalleryArchiveCommand", "RequestClientGalleryArchiveLinksCommand",
                 "RequestClientGalleryContactCodeCommand", "RequestClientGalleryDownloadCommand",
-                "RunClientGalleryJobCommand", "RunClientGalleryNightlyCommand", "SendDueClientGalleryEmailsCommand", "SweepClientGalleryUploadsCommand",
+                "RunClientGalleryJobCommand", "RunClientGalleryNightlyCommand", "SendDueClientGalleryEmailsCommand", "SetClientGalleryFavoriteNoteCommand",
+                "SubmitClientGalleryFavoriteListCommand", "SweepClientGalleryUploadsCommand",
                 "VerifyClientGalleryContactCommand", "VisitClientGalleryCommand",
             ], open);
 

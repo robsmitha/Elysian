@@ -414,6 +414,11 @@ namespace Elysian.Tests.ClientGalleries
             typeof(VisitClientGalleryCommand), typeof(RegisterClientGalleryVisitorCommand), typeof(RequestClientGalleryContactCodeCommand),
             typeof(VerifyClientGalleryContactCommand), typeof(EnterClientGalleryPinCommand), typeof(RequestClientGalleryDownloadCommand),
             typeof(RequestClientGalleryArchiveCommand), typeof(GetClientGalleryArchiveQuery), typeof(RequestClientGalleryArchiveLinksCommand),
+            // Favorites and comments
+            typeof(GetClientGalleryFavoritesQuery), typeof(ChangeClientGalleryFavoritesCommand), typeof(SetClientGalleryFavoriteNoteCommand),
+            typeof(CreateClientGalleryFavoriteListCommand), typeof(RenameClientGalleryFavoriteListCommand), typeof(RemoveClientGalleryFavoriteListCommand),
+            typeof(SubmitClientGalleryFavoriteListCommand), typeof(GetClientGalleryCommentsQuery), typeof(AddClientGalleryCommentCommand),
+            typeof(EditClientGalleryCommentCommand), typeof(RemoveClientGalleryCommentCommand),
         ];
 
         [Fact]

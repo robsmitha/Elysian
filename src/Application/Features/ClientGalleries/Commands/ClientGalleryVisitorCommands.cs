@@ -23,7 +23,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
     // they came from stay out of request logging.
 
     /// <summary>
-    /// Who the visitor is and what they may download, asked once per page load after the photos are showing.
+    /// Who the visitor is, what they may download and whether they can favorite and comment, asked once per
+    /// page load after the photos are showing.
     /// A visitor with no token is given one, so every viewer has a visitor id.
     ///
     /// It is also the view count: it adds one to today's views, and one to today's visitors when this visitor
@@ -111,7 +112,10 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                     ClientGalleryAccess.Needs(gallery, decision, isContact),
                     downloads.Limit,
                     allowance?.Used,
-                    allowance == null ? null : ClientGalleryAccess.Left(downloads, allowance.Used, allowance.Gifted)));
+                    allowance == null ? null : ClientGalleryAccess.Left(downloads, allowance.Used, allowance.Gifted)),
+                // From the gallery and the token alone: no lists, no ids, no count, and no further query
+                new ClientGalleryMyProofingModel(gallery.Favorites.Enabled, gallery.Favorites.Comments,
+                    ClientGalleryAccess.ProofingNeeds(gallery, decision, isContact)));
 
             return new ClientGalleryMeResult(me, null, issued?.Token, issued?.ExpiresAt);
         }
