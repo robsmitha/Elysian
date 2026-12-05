@@ -58,5 +58,12 @@ namespace Elysian.Domain.Data
         /// platform's default (PlatformStorage:DefaultQuotaGb).
         /// </summary>
         public int? StorageQuotaGb { get; set; }
+
+        /// <summary>
+        /// What this site's client galleries may hold, in gigabytes, when it has an allowance of its own. Null
+        /// for the platform's default (PlatformStorage:DefaultDeliveryQuotaGb). Separate from
+        /// <see cref="StorageQuotaGb"/>: the photos on the site and the photos delivered to clients are sold apart.
+        /// </summary>
+        public int? DeliveryQuotaGb { get; set; }
     }
 }

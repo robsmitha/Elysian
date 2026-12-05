@@ -22,6 +22,7 @@ namespace Elysian.Application.Behaviors
             ["Assistant"] = ModuleNames.Assistant,
             ["Billing"] = null,
             ["Booking"] = ModuleNames.Booking,
+            ["ClientGalleries"] = ModuleNames.Delivery,
             ["CloudStorage"] = null,
             ["Code"] = ModuleNames.Code,
             ["Congress"] = ModuleNames.Congress,
