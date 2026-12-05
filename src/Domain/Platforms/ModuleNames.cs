@@ -14,6 +14,11 @@ namespace Elysian.Domain.Platforms
         public const string Congress = "congress";
         public const string Code = "code";
 
-        public static readonly IReadOnlyList<string> All = [Photos, Booking, Instagram, Finance, Assistant, Congress, Code];
+        /// <summary>
+        /// Client galleries: private galleries a photographer delivers to a client by link
+        /// </summary>
+        public const string Delivery = "delivery";
+
+        public static readonly IReadOnlyList<string> All = [Photos, Booking, Instagram, Finance, Assistant, Congress, Code, Delivery];
     }
 }

@@ -31,6 +31,9 @@ namespace Elysian.Infrastructure.Context
         public DbSet<BudgetMonth> BudgetMonths { get; set; }
         public DbSet<BudgetTarget> BudgetTargets { get; set; }
         public DbSet<CategoryRule> CategoryRules { get; set; }
+        public DbSet<ClientGallery> ClientGalleries { get; set; }
+        public DbSet<ClientGallerySet> ClientGallerySets { get; set; }
+        public DbSet<ClientGalleryMedia> ClientGalleryMedia { get; set; }
         public DbSet<FinancialAccount> FinancialAccounts { get; set; }
         public DbSet<FinancialCategory> FinancialCategories { get; set; }
         public DbSet<IncomeSource> IncomeSources { get; set; }

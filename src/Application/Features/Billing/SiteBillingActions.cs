@@ -40,6 +40,13 @@ namespace Elysian.Application.Features.Billing
                     || plan.Modules.Contains(module, StringComparer.OrdinalIgnoreCase);
                 var row = rows.FirstOrDefault(m => string.Equals(m.ModuleKey, module, StringComparison.OrdinalIgnoreCase));
 
+                // A module no plan sells is given to a site by hand, so a plan has no say over it: without
+                // this, changing a site's plan would switch off what the platform owner switched on
+                if (!wanted && !SitePlanCatalog.All.Any(p => p.Modules.Contains(module, StringComparer.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+
                 if (wanted && row == null)
                 {
                     platform.TenantModules.Add(PlatformContext.Stamp(new TenantModule

@@ -1,0 +1,151 @@
+using System.Text.Json;
+using Elysian.Domain.Constants;
+using Elysian.Domain.Seedwork;
+using Finbuckle.MultiTenant;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+namespace Elysian.Domain.Data
+{
+    /// <summary>
+    /// How a client gallery's public page looks. Kept as one JSON value so a preset can copy it whole. Each
+    /// value is a key the gallery page knows how to draw.
+    /// </summary>
+    public sealed record ClientGalleryDesign(string Cover = "center", string Palette = "light", string Font = "sans", string Grid = "masonry")
+    {
+        private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+        public static readonly ClientGalleryDesign Default = new();
+
+        public string ToJson() => JsonSerializer.Serialize(this, JsonOptions);
+
+        /// <summary>
+        /// A value missing from what was stored takes its default, so a look added later needs no migration
+        /// </summary>
+        public static ClientGalleryDesign FromJson(string? json) =>
+            string.IsNullOrWhiteSpace(json) ? Default : JsonSerializer.Deserialize<ClientGalleryDesign>(json, JsonOptions) ?? Default;
+    }
+
+    /// <summary>
+    /// A private gallery a photographer delivers to a client by link: sets of photos behind an optional
+    /// access code, open until it expires. Not a portfolio category, which is also called a gallery elsewhere.
+    /// </summary>
+    public class ClientGallery : AuditableEntity
+    {
+        /// <summary>
+        /// Also the storage folder for everything the gallery holds, so it must never be reused
+        /// </summary>
+        public Guid GalleryId { get; set; }
+
+        public string Title { get; set; }
+
+        /// <summary>
+        /// The end of the gallery's public address (/g/{slug}), unique per tenant. Random by default, so an
+        /// address can't be guessed from a client's name.
+        /// </summary>
+        public string Slug { get; set; }
+
+        public DateOnly? EventDate { get; set; }
+        public ClientGalleryStatus Status { get; set; }
+
+        /// <summary>
+        /// First time the gallery was published
+        /// </summary>
+        public DateTimeOffset? PublishedAt { get; set; }
+
+        /// <summary>
+        /// One of this gallery's photos, or null for no cover. Deliberately not a foreign key: photos point at
+        /// their gallery, and a second key pointing back would leave neither table deletable first when a
+        /// site's rows are erased. The handlers that delete photos clear it.
+        /// </summary>
+        public Guid? CoverMediaId { get; set; }
+
+        /// <summary>
+        /// Where the cover's subject is, 0..1 from the top-left; the page keeps this point in view
+        /// </summary>
+        public double CoverFocusX { get; set; } = 0.5;
+        public double CoverFocusY { get; set; } = 0.5;
+
+        /// <summary>
+        /// Goes up each time a different photo becomes the cover, so a cover address is never overwritten
+        /// </summary>
+        public int CoverVersion { get; set; }
+
+        /// <summary>
+        /// What a visitor types to get in, or null when the link alone is enough. Kept readable, not hashed,
+        /// on purpose: the photographer has to be able to see it again and copy it into a message to a client.
+        /// It protects photos, not an account, and is never logged or sent to the edge.
+        /// </summary>
+        public string? AccessCode { get; set; }
+
+        /// <summary>
+        /// When the gallery closes to visitors, or null for never
+        /// </summary>
+        public DateTimeOffset? ExpiresAt { get; set; }
+
+        public string Language { get; set; } = "en";
+
+        /// <summary>
+        /// Goes up when photos or sets change; visitors' photo lists are cached by it
+        /// </summary>
+        public int ContentVersion { get; set; }
+
+        /// <summary>
+        /// Goes up when the access code changes. A visitor's token names the version it was issued for, so
+        /// changing the code signs everyone out.
+        /// </summary>
+        public int AccessVersion { get; set; }
+
+        /// <summary>
+        /// Goes up when anything the edge draws the cover screen from changes
+        /// </summary>
+        public int HeadVersion { get; set; }
+
+        /// <summary>
+        /// Measured bytes of everything kept for the gallery: originals and the display sizes made from them
+        /// </summary>
+        public long StoredBytes { get; set; }
+
+        public ClientGalleryDesign Design { get; set; } = ClientGalleryDesign.Default;
+
+        /// <summary>
+        /// Wrong access codes tried since <see cref="WrongCodeWindowStart"/>. Counted here, in the database,
+        /// so the ceiling holds across every instance of the host.
+        /// </summary>
+        public int WrongCodeCount { get; set; }
+        public DateTimeOffset? WrongCodeWindowStart { get; set; }
+
+        public List<ClientGallerySet> Sets { get; set; } = [];
+
+        public class Configuration : AuditableEntityConfiguration<ClientGallery>
+        {
+            public override void Configure(EntityTypeBuilder<ClientGallery> builder)
+            {
+                base.Configure(builder);
+
+                builder.IsMultiTenant();
+
+                builder.HasKey(k => k.GalleryId);
+                builder.Property(e => e.GalleryId).ValueGeneratedNever();
+
+                builder.Property(e => e.Title).IsRequired().HasMaxLength(160);
+                builder.Property(e => e.Slug).IsRequired().HasMaxLength(64);
+                builder.HasIndex(["Slug", "TenantId"])
+                    .IsUnique()
+                    .HasDatabaseName("AK_ClientGallery_Slug")
+                    .HasFilter($"[{nameof(IsDeleted)}] = 0");
+                builder.HasIndex(["TenantId", "CreatedAt"]).HasDatabaseName("IX_ClientGallery_Tenant_CreatedAt");
+
+                builder.Property(e => e.Status).HasConversion<string>().HasMaxLength(16);
+                builder.Property(e => e.AccessCode).HasMaxLength(32);
+                builder.Property(e => e.Language).IsRequired().HasMaxLength(16);
+                builder.Property(e => e.Design)
+                    .HasConversion(design => design.ToJson(), json => ClientGalleryDesign.FromJson(json))
+                    .IsRequired()
+                    .HasMaxLength(2000);
+
+                builder.ToTable("ClientGallery");
+            }
+        }
+    }
+}

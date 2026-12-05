@@ -1,0 +1,150 @@
+using Elysian.Application.Features.ClientGalleries;
+
+namespace Elysian.Application.Interfaces
+{
+    /// <param name="Size">The file's real size in storage, in bytes</param>
+    public sealed record ClientGalleryOriginal(long Size);
+
+    /// <param name="Originals">How many uploaded files were removed</param>
+    /// <param name="Media">The names of the display files that were removed, so their cached copies can be purged</param>
+    public sealed record ClientGalleryDeletedFiles(int Originals, IReadOnlyList<string> Media);
+
+    /// <summary>
+    /// The two private containers client galleries keep their files in: what was uploaded, and the display
+    /// sizes made from it. Every blob name starts with the tenant (see <see cref="ClientGalleryPaths"/>).
+    /// </summary>
+    public interface IClientGalleryStorage
+    {
+        /// <summary>
+        /// A short-lived link the browser can write one original to, and do nothing else with
+        /// </summary>
+        Task<Uri> CreateUploadUriAsync(string blobName, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// The original as it really is in storage, or null when it isn't there
+        /// </summary>
+        Task<ClientGalleryOriginal?> GetOriginalPropertiesAsync(string blobName, CancellationToken cancellationToken = default);
+
+        Task<Stream> OpenOriginalAsync(string blobName, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// A read-only link to one original that stops working after <paramref name="lifetime"/>
+        /// </summary>
+        Task<Uri> CreateOriginalDownloadUriAsync(string blobName, TimeSpan lifetime, CancellationToken cancellationToken = default);
+
+        Task DeleteOriginalAsync(string blobName, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Writes a display file, to be cached for a year by the browser that was allowed to load it
+        /// </summary>
+        Task UploadMediaAsync(string blobName, byte[] content, string contentType, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Copies one display file to another name in the same container, e.g. a photo's size to a cover's
+        /// </summary>
+        Task CopyMediaAsync(string sourceBlobName, string destinationBlobName, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Names of the display files that start with <paramref name="prefix"/>, which must reach at least
+        /// into one gallery ("{tenant}/{galleryId}/...")
+        /// </summary>
+        Task<IReadOnlyList<string>> ListMediaAsync(string prefix, CancellationToken cancellationToken = default);
+
+        Task DeleteMediaAsync(IReadOnlyCollection<string> blobNames, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Deletes everything under a folder in both containers: one photo, one gallery, or one tenant.
+        /// The folder must name one and end with a slash.
+        /// </summary>
+        Task<ClientGalleryDeletedFiles> DeleteFolderAsync(string folder, CancellationToken cancellationToken = default);
+    }
+
+    /// <summary>
+    /// Queues background work on a client gallery (a Storage queue the host drains, <see cref="ClientGalleryJobMessage.QueueName"/>)
+    /// </summary>
+    public interface IClientGalleryQueue
+    {
+        /// <param name="delay">How long the message stays hidden before it can be run</param>
+        Task EnqueueAsync(ClientGalleryJobMessage message, TimeSpan? delay = null, CancellationToken cancellationToken = default);
+    }
+
+    /// <summary>
+    /// What a visitor of a client gallery has proven. Stateless and signed: good for one gallery of one tenant,
+    /// at the gallery's access version when it was issued, until it expires. Changing the gallery's access
+    /// code raises that version, which is how everyone is signed out at once.
+    /// </summary>
+    public interface IClientGalleryVisitorTokens
+    {
+        (string Token, DateTimeOffset ExpiresAt) Issue(string tenantIdentifier, Guid galleryId, int accessVersion, Guid visitorId, ClientGalleryGrants grants);
+
+        /// <summary>
+        /// What a token says, or null when it is malformed, was issued for another tenant, has been altered,
+        /// or has expired. Whether it is for this gallery and still current is <see cref="ClientGalleryAccess"/>'s call.
+        /// </summary>
+        ClientGalleryVisitorClaims? Read(string tenantIdentifier, string? token);
+    }
+
+    /// <summary>
+    /// The addresses of a gallery's images on the images host. Photos need the signature; covers don't.
+    /// </summary>
+    public interface IClientGalleryMediaUrls
+    {
+        /// <summary>
+        /// False when the host has no address for gallery images, so none can be linked or purged
+        /// </summary>
+        bool HasBaseUrl { get; }
+
+        /// <summary>"{MediaBaseUrl}/{tenant}/{galleryId}": a photo is at "{base}/{mediaId}/v{n}/{width}.webp?{sign}"</summary>
+        string Base(string tenantIdentifier, Guid galleryId);
+
+        /// <summary>
+        /// "e={expiry}&amp;s={signature}": one signature for the whole gallery, the same for everyone until the
+        /// end of the next UTC day, so browsers and the edge cache what they load
+        /// </summary>
+        string Sign(string tenantIdentifier, Guid galleryId, DateTimeOffset now);
+
+        /// <summary>"{base}/cover-v{n}": a cover is at "{coverBase}-{width}.webp", with no signature</summary>
+        string CoverBase(string tenantIdentifier, Guid galleryId, int coverVersion);
+
+        /// <summary>
+        /// The address a display file is served at, without any signature: what the edge caches it under
+        /// </summary>
+        string Address(string blobName);
+    }
+
+    /// <summary>
+    /// Keeps the edge's copy of a gallery's head (title, cover, look, gates) level with the database, so the
+    /// cover screen is drawn without waiting on this backend. On a host with no edge store it does nothing.
+    /// </summary>
+    public interface IClientGalleryHeadPublisher
+    {
+        /// <summary>
+        /// Writes the head of a published or archived gallery; removes it for a draft. Safe to repeat.
+        /// </summary>
+        Task PublishAsync(Guid galleryId, CancellationToken cancellationToken = default);
+
+        Task RemoveAsync(string tenantIdentifier, string slug, CancellationToken cancellationToken = default);
+    }
+
+    /// <param name="Widths">WebP widths wanted; each is capped at the image's own width and repeats are dropped</param>
+    /// <param name="JpegWidth">The width of one JPEG to make as well, capped the same way, or null for none</param>
+    public sealed record PhotoRenditionRequest(IReadOnlyCollection<int> Widths, int? JpegWidth = null, int JpegQuality = 90);
+
+    /// <param name="Width">Oriented pixel width of the original</param>
+    /// <param name="MimeType">What the file really is, from its contents</param>
+    /// <param name="CapturedAt">When the camera says it was taken, read before metadata is stripped; null when it doesn't say</param>
+    /// <param name="Color">The image's average color as "#rrggbb"</param>
+    public sealed record PhotoRenditions(int Width, int Height, string? MimeType, IReadOnlyList<PhotoVariant> Variants, PhotoVariant? Jpeg,
+        DateTimeOffset? CapturedAt, string Color);
+
+    /// <summary>
+    /// The wider call into the one image pipeline: display sizes in WebP, optionally a JPEG, and what the
+    /// file says about itself. Everything made carries no EXIF, XMP or IPTC (the color profile is kept), and
+    /// nothing is ever made wider than the original.
+    /// </summary>
+    public interface IPhotoRenditionProcessor
+    {
+        /// <exception cref="Exceptions.PhotoProcessingException">The stream is not a supported, sane image.</exception>
+        Task<PhotoRenditions> RenderAsync(Stream original, PhotoRenditionRequest request, CancellationToken cancellationToken = default);
+    }
+}

@@ -1,0 +1,258 @@
+using Elysian.Application.Exceptions;
+using Elysian.Application.Features.ClientGalleries.Models;
+using Elysian.Application.Features.ClientGalleries.Queries;
+using Elysian.Application.Features.Photos;
+using Elysian.Application.Interfaces;
+using Elysian.Domain.Constants;
+using Elysian.Domain.Data;
+using Elysian.Domain.Security;
+using Elysian.Infrastructure.Context;
+using Elysian.Infrastructure.Settings;
+using Finbuckle.MultiTenant.Abstractions;
+using FluentValidation;
+using MediatR;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+
+namespace Elysian.Application.Features.ClientGalleries.Commands
+{
+    /// <summary>
+    /// Saves a gallery's details. Every value is the value to keep: an empty event date, expiry, access code
+    /// or cover means the gallery has none.
+    ///
+    /// Changing the access code signs every visitor out. Changing the slug moves the gallery to a new address
+    /// and the old one stops answering. Choosing a cover copies that photo's display sizes to a new cover address.
+    /// </summary>
+    /// <param name="AccessCode">What visitors must type, or null (or empty) for a gallery the link alone opens</param>
+    /// <param name="ExpiresAt">When the gallery closes, or null for never</param>
+    /// <param name="CoverMediaId">A ready photo of this gallery, or null for no cover</param>
+    /// <param name="Design">The page's look, or null to leave it as it is</param>
+    [Authorize(Policy = PolicyNames.DeliveryWrite)]
+    public record UpdateClientGalleryCommand(Guid GalleryId, string Title, string Slug, DateOnly? EventDate, DateTimeOffset? ExpiresAt,
+        string? AccessCode, string Language = "en", Guid? CoverMediaId = null, double CoverFocusX = 0.5, double CoverFocusY = 0.5,
+        ClientGalleryDesign? Design = null) : IRequest<ClientGalleryDetailModel>;
+
+    public class UpdateClientGalleryCommandValidator : AbstractValidator<UpdateClientGalleryCommand>
+    {
+        private const string Key = "^[a-z0-9-]{1,32}$";
+
+        public UpdateClientGalleryCommandValidator()
+        {
+            RuleFor(v => v.Title)
+                .Must(t => !string.IsNullOrWhiteSpace(t)).WithMessage("Give the gallery a title.")
+                .MaximumLength(160).WithMessage("The title can be up to 160 characters.");
+
+            RuleFor(v => v.Slug)
+                .Must(s => ClientGallerySlugs.IsValid(ClientGallerySlugs.Normalize(s)))
+                .WithMessage($"That can't be used as the gallery's link. {ClientGallerySlugs.Rule}");
+
+            RuleFor(v => v.AccessCode)
+                .Must(c => ClientGalleryCodes.IsValid(ClientGalleryCodes.Normalize(c)))
+                .When(v => !string.IsNullOrWhiteSpace(v.AccessCode))
+                .WithMessage($"That can't be used as the access code. {ClientGalleryCodes.Rule}");
+
+            RuleFor(v => v.Language)
+                .NotEmpty().Matches("^[a-z]{2}(-[A-Z]{2})?$")
+                .WithMessage("Choose a language for the gallery, e.g. en.");
+
+            RuleFor(v => v.CoverFocusX).InclusiveBetween(0, 1).WithMessage("The cover's focal point must be inside the photo.");
+            RuleFor(v => v.CoverFocusY).InclusiveBetween(0, 1).WithMessage("The cover's focal point must be inside the photo.");
+
+            When(v => v.Design != null, () =>
+            {
+                RuleFor(v => v.Design!.Cover).NotNull().Matches(Key).WithMessage("Choose a cover layout.");
+                RuleFor(v => v.Design!.Palette).NotNull().Matches(Key).WithMessage("Choose a color palette.");
+                RuleFor(v => v.Design!.Font).NotNull().Matches(Key).WithMessage("Choose a font.");
+                RuleFor(v => v.Design!.Grid).NotNull().Matches(Key).WithMessage("Choose a grid layout.");
+            });
+        }
+    }
+
+    public class UpdateClientGalleryCommandHandler(ElysianContext context, IClientGalleryStorage storage, IOptions<ClientGallerySettings> settings,
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, ClientGalleryHeads heads, StorageQuota? quota = null)
+        : IRequestHandler<UpdateClientGalleryCommand, ClientGalleryDetailModel>
+    {
+        public async Task<ClientGalleryDetailModel> Handle(UpdateClientGalleryCommand request, CancellationToken cancellationToken)
+        {
+            var gallery = await context.RequireGalleryAsync(request.GalleryId, cancellationToken);
+            var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
+
+            var slug = ClientGallerySlugs.Normalize(request.Slug);
+            var code = string.IsNullOrWhiteSpace(request.AccessCode) ? null : ClientGalleryCodes.Normalize(request.AccessCode);
+            var title = request.Title.Trim();
+            var design = request.Design ?? gallery.Design;
+
+            var oldSlug = gallery.Slug;
+            var slugChanged = !string.Equals(slug, oldSlug, StringComparison.Ordinal);
+            if (slugChanged && await context.ClientGalleries.AnyAsync(g => g.Slug == slug && g.GalleryId != gallery.GalleryId, cancellationToken))
+            {
+                throw new ConflictException("Another gallery already uses that link. Choose a different one.");
+            }
+
+            // The new cover's files are in place before anything says to use them
+            var coverChanged = request.CoverMediaId != gallery.CoverMediaId;
+            if (coverChanged && request.CoverMediaId is Guid coverId)
+            {
+                var photo = await context.ClientGalleryMedia.AsNoTracking()
+                    .FirstOrDefaultAsync(m => m.MediaId == coverId && m.GalleryId == gallery.GalleryId, cancellationToken);
+                if (photo is not { Status: ClientGalleryMediaStatus.Ready, Width: > 0 })
+                {
+                    throw new ConflictException("Choose a photo from this gallery that has finished processing as the cover.");
+                }
+
+                var version = gallery.CoverVersion + 1;
+                foreach (var width in ClientGalleryHeads.CoverWidths(settings.Value, photo.Width.Value))
+                {
+                    await storage.CopyMediaAsync(
+                        ClientGalleryPaths.Variant(tenant, gallery.GalleryId, photo.MediaId, photo.Version, width),
+                        ClientGalleryPaths.Cover(tenant, gallery.GalleryId, version, width), cancellationToken);
+                }
+                gallery.CoverVersion = version;
+            }
+
+            var codeChanged = !string.Equals(code, gallery.AccessCode, StringComparison.Ordinal);
+            var headChanged = slugChanged || coverChanged
+                || title != gallery.Title || request.EventDate != gallery.EventDate || request.ExpiresAt != gallery.ExpiresAt
+                || request.Language != gallery.Language || design != gallery.Design
+                || request.CoverFocusX != gallery.CoverFocusX || request.CoverFocusY != gallery.CoverFocusY
+                || (code == null) != (gallery.AccessCode == null);
+
+            gallery.Title = title;
+            gallery.Slug = slug;
+            gallery.EventDate = request.EventDate;
+            gallery.ExpiresAt = request.ExpiresAt;
+            gallery.Language = request.Language;
+            gallery.Design = design;
+            gallery.CoverMediaId = request.CoverMediaId;
+            gallery.CoverFocusX = request.CoverFocusX;
+            gallery.CoverFocusY = request.CoverFocusY;
+            if (codeChanged)
+            {
+                // Tokens name the version they were issued for, so this signs every visitor out
+                gallery.AccessCode = code;
+                gallery.AccessVersion++;
+                gallery.WrongCodeCount = 0;
+                gallery.WrongCodeWindowStart = null;
+            }
+            if (headChanged)
+            {
+                gallery.HeadVersion++;
+            }
+
+            var isPublic = gallery.Status != ClientGalleryStatus.Draft;
+            if (slugChanged && isPublic)
+            {
+                await heads.RemoveAsync(oldSlug, cancellationToken);
+            }
+
+            await context.SaveChangesAsync(cancellationToken);
+
+            if (headChanged && isPublic)
+            {
+                await heads.SyncAsync(gallery, cancellationToken);
+            }
+            if (coverChanged)
+            {
+                await heads.QueueCoverCleanupAsync(gallery.GalleryId, cancellationToken);
+            }
+
+            return await context.ToDetailAsync(gallery, heads, quota, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Publishes a gallery, takes it back to a draft, or archives it. A draft answers nowhere; an archived
+    /// gallery tells visitors it is no longer available.
+    /// </summary>
+    /// <param name="Status">"draft", "published" or "archived"</param>
+    [Authorize(Policy = PolicyNames.DeliveryWrite)]
+    public record SetClientGalleryStatusCommand(Guid GalleryId, string Status) : IRequest<ClientGalleryDetailModel>;
+
+    public class SetClientGalleryStatusCommandValidator : AbstractValidator<SetClientGalleryStatusCommand>
+    {
+        public SetClientGalleryStatusCommandValidator()
+        {
+            RuleFor(v => v.Status)
+                .Must(s => SetClientGalleryStatusCommandHandler.Parse(s) != null)
+                .WithMessage("Choose draft, published or archived.");
+        }
+    }
+
+    public class SetClientGalleryStatusCommandHandler(ElysianContext context, TimeProvider timeProvider, ClientGalleryHeads heads, StorageQuota? quota = null)
+        : IRequestHandler<SetClientGalleryStatusCommand, ClientGalleryDetailModel>
+    {
+        public static ClientGalleryStatus? Parse(string? status) =>
+            Enum.GetValues<ClientGalleryStatus>().Cast<ClientGalleryStatus?>()
+                .FirstOrDefault(s => string.Equals(s.ToString(), status?.Trim(), StringComparison.OrdinalIgnoreCase));
+
+        public async Task<ClientGalleryDetailModel> Handle(SetClientGalleryStatusCommand request, CancellationToken cancellationToken)
+        {
+            var gallery = await context.RequireGalleryAsync(request.GalleryId, cancellationToken);
+            var status = Parse(request.Status)!.Value;
+
+            if (status != gallery.Status)
+            {
+                // Off the public site first: if the edge can't be told, nothing changes
+                if (status == ClientGalleryStatus.Draft)
+                {
+                    await heads.RemoveAsync(gallery.Slug, cancellationToken);
+                }
+
+                gallery.Status = status;
+                gallery.HeadVersion++;
+                if (status == ClientGalleryStatus.Published)
+                {
+                    gallery.PublishedAt ??= timeProvider.GetUtcNow();
+                }
+                await context.SaveChangesAsync(cancellationToken);
+
+                if (status != ClientGalleryStatus.Draft)
+                {
+                    await heads.SyncAsync(gallery, cancellationToken);
+                }
+            }
+
+            return await context.ToDetailAsync(gallery, heads, quota, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Deletes a gallery with its sets and photos. Its address stops answering at once; its files are removed
+    /// in the background, because a large gallery takes longer than a request may.
+    /// </summary>
+    [Authorize(Policy = PolicyNames.DeliveryDelete)]
+    public record DeleteClientGalleryCommand(Guid GalleryId) : IRequest<bool>;
+
+    public class DeleteClientGalleryCommandHandler(ElysianContext context, IClientGalleryQueue queue,
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, ClientGalleryHeads heads)
+        : IRequestHandler<DeleteClientGalleryCommand, bool>
+    {
+        /// <summary>
+        /// A removal is queued before the delete is saved, hidden for this long. Queued first, a failure to
+        /// queue leaves nothing deleted, where the other order could leave files nobody will ever remove.
+        /// The job refuses anything the database still has, so a save that then fails costs nothing.
+        /// </summary>
+        public static readonly TimeSpan RemovalDelay = TimeSpan.FromSeconds(30);
+
+        public async Task<bool> Handle(DeleteClientGalleryCommand request, CancellationToken cancellationToken)
+        {
+            var gallery = await context.RequireGalleryAsync(request.GalleryId, cancellationToken);
+            var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
+
+            if (gallery.Status != ClientGalleryStatus.Draft)
+            {
+                await heads.RemoveAsync(gallery.Slug, cancellationToken);
+            }
+            await queue.EnqueueAsync(new ClientGalleryJobMessage(tenant, ClientGalleryJobNames.DeleteGallery, gallery.GalleryId), RemovalDelay, cancellationToken);
+
+            var media = await context.ClientGalleryMedia.Where(m => m.GalleryId == gallery.GalleryId).ToListAsync(cancellationToken);
+            var sets = await context.ClientGallerySets.Where(s => s.GalleryId == gallery.GalleryId).ToListAsync(cancellationToken);
+            media.ForEach(m => m.IsDeleted = true);
+            sets.ForEach(s => s.IsDeleted = true);
+            gallery.IsDeleted = true;
+            await context.SaveChangesAsync(cancellationToken);
+
+            return true;
+        }
+    }
+}

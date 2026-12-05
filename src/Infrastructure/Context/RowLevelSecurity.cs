@@ -40,7 +40,8 @@ namespace Elysian.Infrastructure.Context
         public static readonly IReadOnlyList<string> ProtectedTables =
         [
             "AssistantAction", "AssistantConversation", "AssistantDraft", "AssistantMessage", "AssistantUsage", "AssistantUserSetting", "AssistantWatch", "BankTransaction", "BillTracking", "BookingPayment", "Budget", "BudgetAccessItem",
-            "BudgetCategory", "BudgetExcludedTransaction", "BudgetMonth", "BudgetTarget", "CategoryRule", "Debt",
+            "BudgetCategory", "BudgetExcludedTransaction", "BudgetMonth", "BudgetTarget", "CategoryRule",
+            "ClientGallery", "ClientGalleryMedia", "ClientGallerySet", "Debt",
             "DebtPlan", "DebtPlanPayment", "FinancialAccount", "FinancialCategory", "GoalContribution", "IncomePayment", "IncomeSource",
             "IncomeStream", "InstagramPost", "InstitutionAccessItem", "InstitutionAccessItemUser", "ManagedUser",
             "NotificationSettings", "OAuthState", "OAuthToken", "PaymentAccount", "Photo", "Placement", "PlaidWebhookEvent", "Product",

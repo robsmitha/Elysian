@@ -67,6 +67,7 @@ namespace Elysian.Tests.Platforms
             Assert.Equal([ModuleNames.Photos], platform.IncludedModules);
             Assert.True(platform.Offers(ModuleNames.Booking));
             Assert.True(platform.Offers(ModuleNames.Instagram));
+            Assert.True(platform.Offers(ModuleNames.Delivery));
             Assert.False(platform.Offers(ModuleNames.Finance));
             Assert.Null(PlatformCatalog.Find("unknown"));
         }

@@ -206,7 +206,8 @@ namespace Elysian.Application.Features.Platform.Commands
     public class PurgeSiteCommandHandler(ElysianContext context, PlatformContext platform, ITenantDataEraser eraser,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, ILogger<PurgeSiteCommandHandler> logger,
         IEdgeConfigStore? edge = null, IEdgeHostMap? hostMap = null, IPhotoStorage? photos = null, IPlacementStore? placements = null,
-        ICdnPurger? purger = null, TimeProvider? timeProvider = null) : IRequestHandler<PurgeSiteCommand, string>
+        ICdnPurger? purger = null, TimeProvider? timeProvider = null, IClientGalleryStorage? galleries = null,
+        IClientGalleryMediaUrls? galleryUrls = null) : IRequestHandler<PurgeSiteCommand, string>
     {
         public const string NotMarked = "Skipped: the site is not marked as being deleted";
         public const string NotDue = "Skipped: the site can still be brought back";
@@ -251,6 +252,11 @@ namespace Elysian.Application.Features.Platform.Commands
                 {
                     await edge.DeleteAsync(EdgeKeys.Content(identifier, version), cancellationToken);
                 }
+                // The heads of its client galleries, so none is still drawn at the edge
+                foreach (var slug in await context.ClientGalleries.AsNoTracking().Select(g => g.Slug).ToListAsync(cancellationToken))
+                {
+                    await edge.DeleteAsync(EdgeKeys.Gallery(identifier, slug), cancellationToken);
+                }
             }
 
             // 2. Files. Their public addresses are noted first, so the copies the CDN holds can be purged:
@@ -270,6 +276,16 @@ namespace Elysian.Application.Features.Platform.Commands
                 var removed = await placements.DeleteAllAsync(folder, cancellationToken);
                 urls.AddRange(removed.Select(placements.GetPublicUrl));
                 files += removed.Count;
+            }
+            if (galleries != null)
+            {
+                // Client galleries: both private containers. Their display files are cached at the edge too.
+                var removed = await galleries.DeleteFolderAsync(folder, cancellationToken);
+                if (galleryUrls is { HasBaseUrl: true })
+                {
+                    urls.AddRange(removed.Media.Select(galleryUrls.Address));
+                }
+                files += removed.Originals + removed.Media.Count;
             }
             if (purger is { IsConfigured: true } && urls.Count > 0)
             {
