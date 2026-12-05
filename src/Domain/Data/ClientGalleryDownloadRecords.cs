@@ -125,7 +125,7 @@ namespace Elysian.Domain.Data
     }
 
     /// <summary>
-    /// One ZIP of a set or of a whole gallery, in one or more parts. Its id is also its folder in the
+    /// One ZIP of a set, of a whole gallery or of a list of favorites, in one or more parts. Its id is also its folder in the
     /// archives container. Reused for as long as the gallery's content has not changed.
     /// </summary>
     public class ClientGalleryArchive : AuditableEntity
@@ -138,6 +138,18 @@ namespace Elysian.Domain.Data
         /// <summary>One of <see cref="ClientGalleryArchiveScopes"/></summary>
         public string Scope { get; set; }
         public Guid? SetId { get; set; }
+
+        /// <summary>The list of favorites, when <see cref="Scope"/> is <see cref="ClientGalleryArchiveScopes.List"/>. Not a key: a list may be deleted first.</summary>
+        public Guid? ListId { get; set; }
+
+        /// <summary>The list's <see cref="ClientGalleryFavoriteList.Version"/> when the ZIP was asked for</summary>
+        public int? ListVersion { get; set; }
+
+        /// <summary>
+        /// Asked for in the admin app. Holds every photo of the list, whatever the download settings say,
+        /// and is never handed to a visitor.
+        /// </summary>
+        public bool ForOwner { get; set; }
 
         /// <summary>One of <see cref="ClientGalleryDownloadSizes"/></summary>
         public string Size { get; set; }
@@ -186,7 +198,10 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.Error).HasMaxLength(512);
 
                 builder.HasIndex(["GalleryId", "Scope", "SetId", "Size", "ContentVersion"]).HasDatabaseName("IX_ClientGalleryArchive_Gallery_Scope_Set_Size_Version");
+                builder.HasIndex(["GalleryId", "ListId", "Size", "ListVersion"]).HasDatabaseName("IX_ClientGalleryArchive_Gallery_List");
                 builder.HasIndex(["TenantId", "ExpiresAt"]).HasDatabaseName("IX_ClientGalleryArchive_Tenant_ExpiresAt");
+
+                builder.Property(e => e.ForOwner).HasDefaultValue(false);
 
                 builder.HasOne(b => b.Gallery)
                     .WithMany()

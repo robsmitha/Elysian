@@ -127,6 +127,9 @@ namespace Elysian.Domain.Data
 
         public ClientGalleryPrivacy Privacy { get; set; } = ClientGalleryPrivacy.Default;
 
+        /// <summary>Favorites and comments. Off until the photographer switches them on, or the gallery is made with them on.</summary>
+        public ClientGalleryFavorites Favorites { get; set; } = ClientGalleryFavorites.Off;
+
         /// <summary>
         /// Wrong PINs tried since <see cref="WrongPinWindowStart"/>, counted in the database like wrong codes.
         /// A 4-digit PIN is only safe with this ceiling.
@@ -179,6 +182,13 @@ namespace Elysian.Domain.Data
                     .HasMaxLength(2000)
                     .HasDefaultValueSql("N'{}'");
                 builder.Property(e => e.WrongPinCount).HasDefaultValue(0);
+
+                // The column default is what a gallery made before favorites existed reads: both off
+                builder.Property(e => e.Favorites)
+                    .HasConversion(favorites => favorites.ToJson(), json => ClientGalleryFavorites.FromJson(json))
+                    .IsRequired()
+                    .HasMaxLength(2000)
+                    .HasDefaultValueSql("N'{}'");
 
                 builder.ToTable("ClientGallery");
             }

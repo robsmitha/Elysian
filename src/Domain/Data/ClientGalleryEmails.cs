@@ -14,7 +14,7 @@ namespace Elysian.Domain.Data
     {
         public Guid EmailId { get; set; }
 
-        /// <summary>Null only for an email about the whole site, of which there are none yet</summary>
+        /// <summary>Null only for an email about the whole site: the day's summary to the photographer</summary>
         public Guid? GalleryId { get; set; }
         public ClientGallery? Gallery { get; set; }
 
@@ -28,6 +28,9 @@ namespace Elysian.Domain.Data
         public Guid? ContactId { get; set; }
         public Guid? VisitorId { get; set; }
         public Guid? ArchiveId { get; set; }
+
+        /// <summary>On the day's summary: the newest activity row it covers, so the next one starts after it</summary>
+        public long? ThroughActivityId { get; set; }
 
         /// <summary>
         /// As written, tags not yet filled, until it is sent; then as sent. A verification's subject is kept
