@@ -20,8 +20,13 @@ namespace Elysian.Application.Features.ClientGalleries
     /// <param name="Decision">What the token proves, as far as the row backs it</param>
     /// <param name="IsContact">The visitor has proven an address that is on the gallery's contact list now</param>
     /// <param name="Gate">Reasons 1 to 4 of <see cref="ClientGalleryAccess.Proofing"/></param>
+    /// <param name="Audience">
+    /// Who this request is listed photos as. It comes from the request's own token, never from the row: a
+    /// visitor row belongs to an address nobody checked, so someone who typed a client's address is on that
+    /// client's row and is still a guest.
+    /// </param>
     public sealed record ClientGalleryProofingVisit(ClientGalleryVisit Visit, ClientGalleryVisitor? Visitor, ClientGalleryDecision Decision, bool IsContact,
-        ClientGalleryProofingDecision Gate)
+        ClientGalleryProofingDecision Gate, ClientGalleryAudience Audience = ClientGalleryAudience.Guest)
     {
         public ClientGallery Gallery => Visit.Gallery;
         public Guid GalleryId => Visit.Gallery.GalleryId;
@@ -80,16 +85,18 @@ namespace Elysian.Application.Features.ClientGalleries
                 return new ClientGalleryProofingVisit(visit, null, visit.Decision, false, first);
             }
 
+            // The contact list is looked at only when the token has the grant, so a guest costs nothing here.
+            // It decides two things: whether a gallery whose favorites are for contacts lets them in, and
+            // which photos they are listed.
             var visitor = await visitors.FindAsync(visit, cancellationToken);
-            var decision = ClientGalleryVisitors.Backed(visit.Decision, visitor);
-            var grants = decision.Visitor?.Grants ?? ClientGalleryGrants.None;
+            var (decision, isContact, audience) = await visitors.AudienceAsync(visit, visitor, cancellationToken);
 
-            // Looked up only when the answer depends on it
-            var isContact = gallery.Favorites.ContactsOnly && grants.HasFlag(ClientGalleryGrants.Contact)
-                && await visitors.IsContactAsync(gallery.GalleryId, visitor?.Email, cancellationToken);
-
-            return new ClientGalleryProofingVisit(visit, visitor, decision, isContact, ClientGalleryAccess.ProofingGate(gallery, decision, isContact, action));
+            return new ClientGalleryProofingVisit(visit, visitor, decision, isContact, ClientGalleryAccess.ProofingGate(gallery, decision, isContact, action),
+                audience);
         }
+
+        /// <summary>The photos this request is listed: the only ones it can favorite, write on or read about</summary>
+        public IQueryable<ClientGalleryMedia> Listed(ClientGalleryProofingVisit visit) => context.ListedMedia(visit.GalleryId, visit.Audience);
 
         /// <summary>Reasons 5 to 9 of <see cref="ClientGalleryAccess.Proofing"/>, for a visit whose gate already allows</summary>
         public ClientGalleryProofingDecision May(ClientGalleryProofingVisit visit, string action, ClientGalleryFavoriteList? list = null, int photosAfter = 0, int lists = 0,
@@ -111,15 +118,20 @@ namespace Elysian.Application.Features.ClientGalleries
         public async Task<ClientGalleryFavoriteList> RequireListAsync(ClientGalleryProofingVisit visit, Guid listId, CancellationToken cancellationToken) =>
             await Lists(visit).FirstOrDefaultAsync(l => l.ListId == listId, cancellationToken) ?? throw new NotFoundException(NoList);
 
-        /// <summary>The favorites of a list whose photos a visitor is listed now: the only ones any answer or count holds</summary>
-        public IQueryable<ClientGalleryFavorite> ListedFavorites(Guid galleryId)
+        /// <summary>
+        /// The favorites whose photos this request is listed now: the only ones any answer or count holds.
+        /// Whoever's row the lists are on, a guest's request sees none of what only a contact is listed: not
+        /// the photo's id, not its note, and not in the count.
+        /// </summary>
+        public IQueryable<ClientGalleryFavorite> ListedFavorites(ClientGalleryProofingVisit visit)
         {
-            var listed = context.ListedMedia(galleryId);
+            var galleryId = visit.GalleryId;
+            var listed = Listed(visit);
             return context.ClientGalleryFavorites.Where(f => f.GalleryId == galleryId && listed.Any(m => m.MediaId == f.MediaId));
         }
 
-        public Task<int> CountAsync(Guid galleryId, Guid listId, CancellationToken cancellationToken) =>
-            ListedFavorites(galleryId).CountAsync(f => f.ListId == listId, cancellationToken);
+        public Task<int> CountAsync(ClientGalleryProofingVisit visit, Guid listId, CancellationToken cancellationToken) =>
+            ListedFavorites(visit).CountAsync(f => f.ListId == listId, cancellationToken);
 
         public static ClientGalleryFavoriteListModel ToModel(ClientGallery gallery, ClientGalleryFavoriteList list, int count,
             IReadOnlyList<Guid>? photos = null, IReadOnlyDictionary<Guid, string>? notes = null) =>

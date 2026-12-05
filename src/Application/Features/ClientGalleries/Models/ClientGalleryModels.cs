@@ -18,9 +18,31 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// <param name="Version">Goes up whenever anything here changes</param>
     /// <param name="Status">"published" or "archived"; a draft has no head</param>
     /// <param name="ExpiresAt">UTC, or null for never. The edge decides "expired" from this.</param>
+    /// <param name="Sharing">The page offers "Share gallery". Written only when true: a head without it means no button.</param>
     public sealed record ClientGalleryHeadModel(string Tenant, string Slug, Guid GalleryId, int Version, string Status, string Title,
-        DateOnly? EventDate, DateTime? ExpiresAt, string Language, bool RequiresCode, ClientGalleryCoverModel? Cover, ClientGalleryDesign Design,
-        bool RequiresEmail = false);
+        DateOnly? EventDate, DateTime? ExpiresAt, string Language, bool RequiresCode, ClientGalleryCoverModel? Cover, ClientGalleryHeadDesignModel Design,
+        bool RequiresEmail = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Sharing = false);
+
+    /// <summary>
+    /// A gallery's look as its head carries it. The first four keys are always written. The three added
+    /// later are written only when they are not the default, so the head of a gallery nobody has restyled
+    /// is the same bytes it was before they existed; a head without one means "regular", "regular", "bar".
+    /// </summary>
+    public sealed record ClientGalleryHeadDesignModel(string Cover, string Palette, string Font, string Grid,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Size = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Spacing = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Nav = null)
+    {
+        public static ClientGalleryHeadDesignModel From(ClientGalleryDesign design) => new(design.Cover, design.Palette, design.Font, design.Grid,
+            design.Size is null or Domain.Constants.ClientGalleryDesigns.Size ? null : design.Size,
+            design.Spacing is null or Domain.Constants.ClientGalleryDesigns.Spacing ? null : design.Spacing,
+            design.Nav is null or Domain.Constants.ClientGalleryDesigns.Nav ? null : design.Nav);
+
+        /// <summary>The look with every key filled in</summary>
+        public ClientGalleryDesign ToDesign() => new(Cover, Palette, Font, Grid, Size ?? Domain.Constants.ClientGalleryDesigns.Size,
+            Spacing ?? Domain.Constants.ClientGalleryDesigns.Spacing, Nav ?? Domain.Constants.ClientGalleryDesigns.Nav);
+    }
 
     public sealed record ClientGalleryListItemModel(Guid Id, string Title, string Slug, string Status, DateOnly? EventDate, DateTimeOffset? ExpiresAt,
         ClientGalleryCoverModel? Cover, int Photos, long StoredBytes, DateTimeOffset CreatedAt);
@@ -43,8 +65,35 @@ namespace Elysian.Application.Features.ClientGalleries.Models
 
     /// <param name="Size">The file's measured size, or what the browser said while it is still arriving</param>
     /// <param name="Status">"uploading", "processing", "ready" or "failed"</param>
+    /// <param name="Visibility">
+    /// Who the photo itself is shown to: "everyone", "contacts" or "hidden". Its set has a visibility of its
+    /// own, and a visitor is listed the photo only when both say yes.
+    /// </param>
     public sealed record ClientGalleryMediaItemModel(Guid Id, Guid SetId, string FileName, long Size, int? Width, int? Height, string? Color,
-        int Version, string Status, string? Error, DateTimeOffset? CapturedAt);
+        int Version, string Status, string? Error, DateTimeOffset? CapturedAt, string Visibility = Domain.Constants.ClientGalleryMediaVisibilities.Everyone);
+
+    /// <summary>
+    /// The answer to changing who some photos are shown to
+    /// </summary>
+    /// <param name="Changed">How many photos now have a different visibility</param>
+    /// <param name="CoverAffected">
+    /// The gallery's cover is one of the photos sent and is not shown to everyone. The cover itself stays:
+    /// it is a copy, shown before the access code. The admin app warns and offers another.
+    /// </param>
+    public sealed record ClientGalleryMediaVisibilityResult(int Changed, bool CoverAffected);
+
+    /// <summary>
+    /// A link that shows a gallery's page inside the admin app, whatever its status
+    /// </summary>
+    /// <param name="Token">Goes in the page's address as "gallery-preview"; names this gallery of this site and nothing else</param>
+    public sealed record ClientGalleryPreviewLinkModel(string Token, DateTimeOffset ExpiresAt)
+    {
+        // The token is a key, however short-lived: it never prints
+        public override string ToString() => nameof(ClientGalleryPreviewLinkModel);
+    }
+
+    /// <summary>What the Worker draws a preview from</summary>
+    public sealed record ClientGalleryPreviewModel(ClientGalleryHeadModel Head);
 
     /// <summary>
     /// A gallery's photos for the admin app. A photo's address is "{Base}/{id}/v{version}/{w}.webp?{Sign}",
@@ -57,14 +106,20 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// <param name="Uploads">One per file asked for, in the same order</param>
     public sealed record ClientGalleryUploadsModel(IReadOnlyList<ClientGalleryUploadModel> Uploads);
 
-    public sealed record ClientGalleryPublicSetModel(Guid Id, string Name, string? Description);
+    /// <param name="Private">
+    /// Only contacts are listed this set. Written, as "private": true, only then, and only ever to a contact:
+    /// a guest is not listed such a set at all, so a guest's answer never has the key.
+    /// </param>
+    public sealed record ClientGalleryPublicSetModel(Guid Id, string Name, string? Description,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Private = false);
 
     /// <summary>
     /// One photo in a visitor's list. Written as an array, not an object, to keep a 2,000-photo list small:
-    /// [id, index of its set in sets, width, height, color, version, file name].
+    /// [id, index of its set in sets, width, height, color, version, file name]. A photo only contacts are
+    /// listed (its own choice, or its set's) has an eighth value, 1, and is only ever sent to a contact.
     /// </summary>
     [JsonConverter(typeof(ClientGalleryMediaEntryConverter))]
-    public sealed record ClientGalleryMediaEntry(Guid Id, int Set, int Width, int Height, string? Color, int Version, string FileName);
+    public sealed record ClientGalleryMediaEntry(Guid Id, int Set, int Width, int Height, string? Color, int Version, string FileName, bool Private = false);
 
     /// <summary>
     /// A gallery's photos for a visitor, in display order. A photo's address is
@@ -81,7 +136,13 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// <param name="ETag">Names this version of the list; send it back as the ETag header</param>
     /// <param name="Requires">The gates still to pass, e.g. ["code"]; the host answers 401 with these. Null when there are none.</param>
     /// <param name="NotModified">The visitor already has this version (their If-None-Match matched); the host answers 304</param>
-    public sealed record ClientGalleryMediaResult(ClientGalleryMediaListModel? List, string? ETag, IReadOnlyList<string>? Requires, bool NotModified = false);
+    /// <param name="VaryByCookie">
+    /// The answer depends on who asks, so the host adds "Vary: Cookie" beside "Cache-Control: private,
+    /// no-cache", on the 200 and on the 304. True for every list and every 304; false for a preview.
+    /// </param>
+    /// <param name="Preview">Answered for a preview link: the host sends "Cache-Control: no-store", no ETag and no cookie</param>
+    public sealed record ClientGalleryMediaResult(ClientGalleryMediaListModel? List, string? ETag, IReadOnlyList<string>? Requires, bool NotModified = false,
+        bool VaryByCookie = false, bool Preview = false);
 
     /// <summary>
     /// The answer to a visitor entering a gallery
@@ -117,7 +178,12 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// <param name="Needs">What is still to do before either can work, in order, from "contact", "email"; empty when both are off</param>
     public sealed record ClientGalleryMyProofingModel(bool Favorites, bool Comments, IReadOnlyList<string> Needs);
 
-    public sealed record ClientGalleryMeModel(ClientGalleryVisitorModel Visitor, ClientGalleryMyDownloadsModel Downloads, ClientGalleryMyProofingModel Proofing);
+    /// <param name="SignIn">
+    /// The page offers "Client sign-in": the gallery has at least one contact, and this caller has not proven
+    /// they are one now. It says nothing of whether anything is private.
+    /// </param>
+    public sealed record ClientGalleryMeModel(ClientGalleryVisitorModel Visitor, ClientGalleryMyDownloadsModel Downloads, ClientGalleryMyProofingModel Proofing,
+        bool SignIn = false);
 
     /// <summary>
     /// The answer to a page load asking who the visitor is and what they may download
@@ -125,7 +191,9 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// <param name="Me">Null when a gate remains</param>
     /// <param name="Requires">The gates still to pass; the host answers 401 with these. Null when there are none.</param>
     /// <param name="Token">A new token for the host to set as the gallery's cookie, when the visitor had none</param>
-    public sealed record ClientGalleryMeResult(ClientGalleryMeModel? Me, IReadOnlyList<string>? Requires = null, string? Token = null, DateTimeOffset? ExpiresAt = null);
+    /// <param name="Preview">Answered for a preview link: the host sends "Cache-Control: no-store" and sets no cookie</param>
+    public sealed record ClientGalleryMeResult(ClientGalleryMeModel? Me, IReadOnlyList<string>? Requires = null, string? Token = null, DateTimeOffset? ExpiresAt = null,
+        bool Preview = false);
 
     /// <summary>
     /// The answer to a visitor giving their email address
@@ -448,7 +516,8 @@ namespace Elysian.Application.Features.ClientGalleries.Models
 
     /// <param name="FileName">The photo's name as uploaded. The admin app builds its Lightroom and Capture One text from these.</param>
     /// <param name="Listed">False when visitors cannot see the photo now: it is hidden, or its set is not public</param>
-    public sealed record ClientGalleryAdminListPhotoModel(Guid MediaId, string FileName, Guid SetId, string? SetName, string? Note, DateTimeOffset AddedAt, bool Listed);
+    public sealed record ClientGalleryAdminListPhotoModel(Guid MediaId, string FileName, Guid SetId, string? SetName, string? Note, DateTimeOffset AddedAt, bool Listed,
+        string Visibility = Domain.Constants.ClientGalleryMediaVisibilities.Everyone);
 
     /// <summary>
     /// One list with its photos, in the gallery's display order
@@ -521,12 +590,13 @@ namespace Elysian.Application.Features.ClientGalleries.Models
         {
             using var document = JsonDocument.ParseValue(ref reader);
             var values = document.RootElement;
-            if (values.ValueKind != JsonValueKind.Array || values.GetArrayLength() != 7)
+            if (values.ValueKind != JsonValueKind.Array || values.GetArrayLength() is not (7 or 8))
             {
-                throw new JsonException("A gallery photo is an array of seven values.");
+                throw new JsonException("A gallery photo is an array of seven or eight values.");
             }
             return new ClientGalleryMediaEntry(values[0].GetGuid(), values[1].GetInt32(), values[2].GetInt32(), values[3].GetInt32(),
-                values[4].GetString(), values[5].GetInt32(), values[6].GetString() ?? string.Empty);
+                values[4].GetString(), values[5].GetInt32(), values[6].GetString() ?? string.Empty,
+                values.GetArrayLength() == 8 && values[7].GetInt32() == 1);
         }
 
         public override void Write(Utf8JsonWriter writer, ClientGalleryMediaEntry value, JsonSerializerOptions options)
@@ -539,6 +609,10 @@ namespace Elysian.Application.Features.ClientGalleries.Models
             writer.WriteStringValue(value.Color);
             writer.WriteNumberValue(value.Version);
             writer.WriteStringValue(value.FileName);
+            if (value.Private)
+            {
+                writer.WriteNumberValue(1);
+            }
             writer.WriteEndArray();
         }
     }

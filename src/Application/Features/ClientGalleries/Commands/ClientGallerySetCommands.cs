@@ -60,7 +60,10 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
         }
     }
 
-    /// <param name="Visibility">"public", "clientonly" or "hidden"; null leaves it as it is. Only public sets are shown to visitors.</param>
+    /// <param name="Visibility">
+    /// "public", "clientonly" or "hidden"; null leaves it as it is. A public set is listed to every visitor, a
+    /// "clientonly" one only to a proven contact, and a hidden one to nobody
+    /// </param>
     [Authorize(Policy = PolicyNames.DeliveryWrite)]
     public record UpdateClientGallerySetCommand(Guid GalleryId, Guid SetId, string Name, string? Description = null, string? Visibility = null)
         : IRequest<ClientGallerySetModel>;

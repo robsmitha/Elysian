@@ -48,7 +48,7 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
             var listIds = lists.Select(l => l.ListId).ToList();
             var favorites = lists.Count == 0
                 ? []
-                : await proofing.ListedFavorites(gallery.GalleryId).AsNoTracking()
+                : await proofing.ListedFavorites(visit).AsNoTracking()
                     .Where(f => listIds.Contains(f.ListId))
                     .OrderBy(f => f.FavoriteId)
                     .Select(f => new { f.ListId, f.MediaId, f.Note })
@@ -98,7 +98,7 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
             var (galleryId, visitorId, now) = (visit.GalleryId, visit.VisitorId, visit.Now);
 
             // The one condition: the thread is theirs. And only about photos they are listed now.
-            var listed = context.ListedMedia(galleryId);
+            var listed = proofing.Listed(visit);
             var comments = await context.ClientGalleryComments.AsNoTracking()
                 .Where(c => c.GalleryId == galleryId && c.ThreadVisitorId == visitorId && listed.Any(m => m.MediaId == c.MediaId))
                 // Oldest first; written in the same instant, a first comment comes before its answer
@@ -204,7 +204,6 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
             var favorited = context.ClientGalleryFavorites.Where(f => f.ListId == listId && f.GalleryId == galleryId);
             var media = await context.ClientGalleryMedia.AsNoTracking()
                 .Where(m => m.GalleryId == galleryId && favorited.Any(f => f.MediaId == m.MediaId))
-                .Select(m => new { m.MediaId, m.SetId, m.SortOrder, m.CreatedAt, m.OriginalFileName, m.Status, m.IsHidden, m.IsClientPrivate })
                 .ToListAsync(cancellationToken);
             var byPhoto = favorites.ToDictionary(f => f.MediaId);
 
@@ -214,8 +213,9 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
                 .Select(m =>
                 {
                     var set = sets.GetValueOrDefault(m.SetId);
-                    var listed = m.Status == ClientGalleryMediaStatus.Ready && !m.IsHidden && !m.IsClientPrivate && set?.Visibility == ClientGallerySetVisibility.Public;
-                    return new ClientGalleryAdminListPhotoModel(m.MediaId, m.OriginalFileName, m.SetId, set?.Name, byPhoto[m.MediaId].Note, byPhoto[m.MediaId].CreatedAt, listed);
+                    // "Listed" is what a guest is listed; the photo's own visibility says the rest
+                    return new ClientGalleryAdminListPhotoModel(m.MediaId, m.OriginalFileName, m.SetId, set?.Name, byPhoto[m.MediaId].Note, byPhoto[m.MediaId].CreatedAt,
+                        m.IsListedTo(set, ClientGalleryAudience.Guest), m.VisibilityName());
                 })];
         }
 

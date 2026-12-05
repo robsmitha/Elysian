@@ -644,6 +644,98 @@ namespace Elysian.Infrastructure.Services
 
 
     /// <summary>
+    /// "{payload}.{signature}", both base64url. The payload is the gallery id, one byte for who the gallery
+    /// is shown as and the expiry in whole seconds; the signature is HMAC-SHA256 with the visitor-token key
+    /// over a first line of its own, the tenant and the payload.
+    /// </summary>
+    public class HmacClientGalleryPreviewTokens(IOptions<ClientGallerySettings> options, TimeProvider timeProvider) : IClientGalleryPreviewTokens
+    {
+        public const string PurposeLine = "elysian.gallery-preview.v1";
+
+        /// <summary>The longest a preview link may be set to live: a mistyped setting can't make a lasting key</summary>
+        public const int MaxMinutes = 120;
+
+        private const int PayloadBytes = 16 + 1 + sizeof(long);
+        private const byte GuestByte = 0;
+        private const byte ContactByte = 1;
+
+        public (string Token, DateTimeOffset ExpiresAt) Issue(string tenantIdentifier, Guid galleryId, ClientGalleryAudience audience)
+        {
+            var settings = options.Value;
+            var key = Key(settings);
+
+            // Whole seconds, because that is all the token carries
+            var expiresAt = DateTimeOffset.FromUnixTimeSeconds(
+                timeProvider.GetUtcNow().AddMinutes(Math.Clamp(settings.PreviewMinutes, 1, MaxMinutes)).ToUnixTimeSeconds());
+
+            var payload = new byte[PayloadBytes];
+            galleryId.TryWriteBytes(payload);
+            payload[16] = audience == ClientGalleryAudience.Contact ? ContactByte : GuestByte;
+            BinaryPrimitives.WriteInt64BigEndian(payload.AsSpan(17), expiresAt.ToUnixTimeSeconds());
+
+            return ($"{Base64UrlEncoder.Encode(payload)}.{Base64UrlEncoder.Encode(Sign(key, tenantIdentifier, payload))}", expiresAt);
+        }
+
+        public ClientGalleryPreviewClaims? Read(string tenantIdentifier, string? token)
+        {
+            var key = Key(options.Value);
+
+            var parts = token?.Split('.');
+            if (parts is not { Length: 2 } || !TryDecode(parts[0], out var payload) || !TryDecode(parts[1], out var signature)
+                || payload.Length != PayloadBytes)
+            {
+                return null;
+            }
+
+            if (!CryptographicOperations.FixedTimeEquals(signature, Sign(key, tenantIdentifier, payload)))
+            {
+                return null;
+            }
+
+            var seconds = BinaryPrimitives.ReadInt64BigEndian(payload.AsSpan(17));
+            if (payload[16] is not (GuestByte or ContactByte) || seconds < 0 || seconds > 253_402_300_799)
+            {
+                return null;
+            }
+
+            var expiresAt = DateTimeOffset.FromUnixTimeSeconds(seconds);
+            if (timeProvider.GetUtcNow() >= expiresAt)
+            {
+                return null;
+            }
+
+            return new ClientGalleryPreviewClaims(new Guid(payload.AsSpan(0, 16)),
+                payload[16] == ContactByte ? ClientGalleryAudience.Contact : ClientGalleryAudience.Guest, expiresAt);
+        }
+
+        // A tenant identifier never contains a line break, so the lines keep purpose, tenant and payload apart
+        private static byte[] Sign(byte[] key, string tenantIdentifier, byte[] payload)
+        {
+            using var hmac = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, key);
+            hmac.AppendData(Encoding.UTF8.GetBytes($"{PurposeLine}\n{tenantIdentifier}\n"));
+            hmac.AppendData(payload);
+            return hmac.GetHashAndReset();
+        }
+
+        private static bool TryDecode(string value, out byte[] bytes)
+        {
+            try
+            {
+                bytes = Base64UrlEncoder.DecodeBytes(value);
+                return true;
+            }
+            catch (Exception ex) when (ex is FormatException or ArgumentException)
+            {
+                bytes = [];
+                return false;
+            }
+        }
+
+        private static byte[] Key(ClientGallerySettings settings) =>
+            ClientGalleryKeys.Read(settings.VisitorTokenKey, nameof(ClientGallerySettings.VisitorTokenKey), "a gallery can't be previewed");
+    }
+
+    /// <summary>
     /// HMAC-SHA256 with the visitor-token key, hex. The first line of what is signed names the purpose.
     /// </summary>
     public class HmacClientGalleryHashes(IOptions<ClientGallerySettings> options) : IClientGalleryHashes

@@ -151,6 +151,13 @@ namespace Elysian.Domain.Data
         /// </summary>
         public bool ForOwner { get; set; }
 
+        /// <summary>
+        /// Who the photos were chosen as listed to: one of <see cref="ClientGalleryAudiences"/>. A guest's ZIP
+        /// and a contact's of the same photos are two ZIPs, and each is handed only to its own audience.
+        /// Every ZIP made before this existed was made from what a guest is listed, which is the default.
+        /// </summary>
+        public string Audience { get; set; } = ClientGalleryAudiences.Guest;
+
         /// <summary>One of <see cref="ClientGalleryDownloadSizes"/></summary>
         public string Size { get; set; }
 
@@ -202,6 +209,7 @@ namespace Elysian.Domain.Data
                 builder.HasIndex(["TenantId", "ExpiresAt"]).HasDatabaseName("IX_ClientGalleryArchive_Tenant_ExpiresAt");
 
                 builder.Property(e => e.ForOwner).HasDefaultValue(false);
+                builder.Property(e => e.Audience).IsRequired().HasMaxLength(8).HasDefaultValue(ClientGalleryAudiences.Guest);
 
                 builder.HasOne(b => b.Gallery)
                     .WithMany()

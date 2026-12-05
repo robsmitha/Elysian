@@ -16,7 +16,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
     /// <summary>
     /// A new gallery, as a draft nobody else can see yet. It starts safe without the photographer choosing
     /// anything: an address that can't be guessed, an access code, one set to upload into, an expiry, downloads
-    /// switched on behind a PIN, and favorites on with comments off.
+    /// switched on behind a PIN, favorites on with comments off, and a Share button.
     /// </summary>
     [Authorize(Policy = PolicyNames.DeliveryWrite)]
     public record CreateClientGalleryCommand(string Title, DateOnly? EventDate = null) : IRequest<ClientGalleryDetailModel>;
@@ -60,6 +60,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 DownloadPin = ClientGalleryPins.Generate(),
                 // Favorites cost the photographer nothing until a list arrives; comments ask for replies, so they wait
                 Favorites = ClientGalleryFavorites.ForNewGallery,
+                // A Share button that passes on the link and never the access code
+                Privacy = ClientGalleryPrivacy.ForNewGallery,
                 ExpiresAt = days > 0 ? timeProvider.GetUtcNow().AddDays(days) : null,
                 HeadVersion = 1,
                 AccessVersion = 1,

@@ -461,6 +461,8 @@ namespace Elysian.Tests.ClientGalleries
             typeof(CreateClientGalleryFavoriteListCommand), typeof(RenameClientGalleryFavoriteListCommand), typeof(RemoveClientGalleryFavoriteListCommand),
             typeof(SubmitClientGalleryFavoriteListCommand), typeof(GetClientGalleryCommentsQuery), typeof(AddClientGalleryCommentCommand),
             typeof(EditClientGalleryCommentCommand), typeof(RemoveClientGalleryCommentCommand),
+            // The Worker's preview of a gallery's page
+            typeof(GetClientGalleryPreviewQuery),
         ];
 
         [Fact]
@@ -516,7 +518,11 @@ namespace Elysian.Tests.ClientGalleries
             [
                 new EnterClientGalleryCommand("smith", secret, secret, secret, secret),
                 new GetClientGalleryMediaQuery("smith", secret),
+                new GetClientGalleryMediaQuery("smith", secret, secret, secret),
                 new VisitClientGalleryCommand("smith", secret, secret, secret),
+                new VisitClientGalleryCommand("smith", secret, secret, secret, secret),
+                new GetClientGalleryPreviewQuery(secret),
+                new ClientGalleryPreviewLinkModel(secret, DateTimeOffset.UnixEpoch),
                 new RegisterClientGalleryVisitorCommand("smith", secret, secret, secret, secret, secret),
                 new RequestClientGalleryContactCodeCommand("smith", secret, secret, secret, secret),
                 new VerifyClientGalleryContactCommand("smith", secret, secret, secret, secret, secret),

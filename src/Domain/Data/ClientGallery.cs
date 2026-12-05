@@ -10,9 +10,12 @@ namespace Elysian.Domain.Data
 {
     /// <summary>
     /// How a client gallery's public page looks. Kept as one JSON value so a preset can copy it whole. Each
-    /// value is a key the gallery page knows how to draw.
+    /// value is a key the gallery page knows how to draw, from the lists in <see cref="ClientGalleryDesigns"/>.
+    /// The last three were added later: a row stored before them holds only the first four, and reads as
+    /// "regular", "regular", "bar", which is the grid and the menu that row always had.
     /// </summary>
-    public sealed record ClientGalleryDesign(string Cover = "center", string Palette = "light", string Font = "sans", string Grid = "masonry")
+    public sealed record ClientGalleryDesign(string Cover = "center", string Palette = "light", string Font = "sans", string Grid = "masonry",
+        string Size = "regular", string Spacing = "regular", string Nav = "bar")
     {
         private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 

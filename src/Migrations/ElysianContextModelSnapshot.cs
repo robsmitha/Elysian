@@ -1457,6 +1457,13 @@ namespace Elysian.Migrations
                     b.Property<Guid>("ArchiveId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("Audience")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(8)
+                        .HasColumnType("nvarchar(8)")
+                        .HasDefaultValue("guest");
+
                     b.Property<long>("Bytes")
                         .HasColumnType("bigint");
 

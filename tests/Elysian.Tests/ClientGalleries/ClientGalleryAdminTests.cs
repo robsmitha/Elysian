@@ -50,6 +50,8 @@ namespace Elysian.Tests.ClientGalleries
                 "AddClientGalleryCommentCommand", "ChangeClientGalleryFavoritesCommand", "CreateClientGalleryFavoriteListCommand", "EditClientGalleryCommentCommand",
                 "EnterClientGalleryCommand", "EnterClientGalleryPinCommand", "GetClientGalleryArchiveQuery", "GetClientGalleryCommentsQuery",
                 "GetClientGalleryFavoritesQuery", "GetClientGalleryHeadQuery", "GetClientGalleryMediaQuery",
+                // Sent by the Worker alone, with the token from a preview's address; not in PUBLIC_API, so a browser gets 404
+                "GetClientGalleryPreviewQuery",
                 // Sent by the host's queue and timer, never from a route
                 "ProcessClientGalleryMediaCommand",
                 "RegisterClientGalleryVisitorCommand", "RemoveClientGalleryCommentCommand", "RemoveClientGalleryFavoriteListCommand",
@@ -186,7 +188,8 @@ namespace Elysian.Tests.ClientGalleries
             var root = head.RootElement;
 
             Assert.Equal(
-                ["tenant", "slug", "galleryId", "version", "status", "title", "eventDate", "expiresAt", "language", "requiresCode", "cover", "design", "requiresEmail"],
+                // "sharing" is there because a gallery made now has the Share button; one made before has no such key
+                ["tenant", "slug", "galleryId", "version", "status", "title", "eventDate", "expiresAt", "language", "requiresCode", "cover", "design", "requiresEmail", "sharing"],
                 root.EnumerateObject().Select(p => p.Name));
             Assert.Equal("test", root.GetProperty("tenant").GetString());
             Assert.Equal(created.Id.ToString("D"), root.GetProperty("galleryId").GetString());
@@ -363,12 +366,14 @@ namespace Elysian.Tests.ClientGalleries
         }
 
         [Fact]
-        public void A_looks_values_are_short_keys_and_nothing_else()
+        public void A_looks_values_are_keys_from_the_fixed_lists_and_nothing_else()
         {
             var command = new UpdateClientGalleryCommand(Guid.NewGuid(), "Smith", "smith", null, null, null, Design: new ClientGalleryDesign(Cover: "<script>"));
 
-            Assert.Equal("Choose a cover layout.", Assert.Single(new UpdateClientGalleryCommandValidator().Validate(command).Errors).ErrorMessage);
-            Assert.True(new UpdateClientGalleryCommandValidator().Validate(command with { Design = new ClientGalleryDesign("none", "dark", "serif", "grid") }).IsValid);
+            Assert.Equal("Choose a cover layout from the list.", Assert.Single(new UpdateClientGalleryCommandValidator().Validate(command).Errors).ErrorMessage);
+            // A well-formed key that is not on a list is refused too: it used to be saved and drawn as the default
+            Assert.False(new UpdateClientGalleryCommandValidator().Validate(command with { Design = new ClientGalleryDesign("none", "dark", "serif", "grid") }).IsValid);
+            Assert.True(new UpdateClientGalleryCommandValidator().Validate(command with { Design = new ClientGalleryDesign("split", "dark", "jost", "rows") }).IsValid);
         }
 
         // ---- The cover
@@ -728,7 +733,7 @@ namespace Elysian.Tests.ClientGalleries
             var json = JsonSerializer.Serialize(media, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
             using var document = JsonDocument.Parse(json);
             Assert.Equal(["base", "sign", "widths", "media"], document.RootElement.EnumerateObject().Select(p => p.Name));
-            Assert.Equal(["id", "setId", "fileName", "size", "width", "height", "color", "version", "status", "error", "capturedAt"],
+            Assert.Equal(["id", "setId", "fileName", "size", "width", "height", "color", "version", "status", "error", "capturedAt", "visibility"],
                 document.RootElement.GetProperty("media")[0].EnumerateObject().Select(p => p.Name));
             Assert.Equal((photo.MediaId, 5000L, "ready", 1), (media.Media[0].Id, media.Media[0].Size, media.Media[0].Status, media.Media[0].Version));
         }

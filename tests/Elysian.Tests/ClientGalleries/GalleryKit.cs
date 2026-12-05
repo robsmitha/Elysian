@@ -67,6 +67,7 @@ namespace Elysian.Tests.ClientGalleries
         public HmacClientGalleryMediaUrls Urls => new(Options);
         public HmacClientGalleryVisitorTokens Tokens => new(Options, Clock);
         public HmacClientGalleryHashes Hashes => new(Options);
+        public HmacClientGalleryPreviewTokens Previews => new(Options, Clock);
     }
 
     internal sealed class Clock : TimeProvider
@@ -470,8 +471,9 @@ namespace Elysian.Tests.ClientGalleries
             new EnterClientGalleryCommandHandler(context, Visitors, world.Options, NullLogger<EnterClientGalleryCommandHandler>.Instance)
                 .Handle(new EnterClientGalleryCommand(slug, code, token, address, userAgent), default);
 
-        public Task<ClientGalleryMeResult> Me(string slug, string? token = null, string? address = Address, string? userAgent = Browser) =>
-            new VisitClientGalleryCommandHandler(context, Visitors).Handle(new VisitClientGalleryCommand(slug, token, address, userAgent), default);
+        public Task<ClientGalleryMeResult> Me(string slug, string? token = null, string? address = Address, string? userAgent = Browser, string? preview = null) =>
+            new VisitClientGalleryCommandHandler(context, Visitors, world.Previews, accessor)
+                .Handle(new VisitClientGalleryCommand(slug, token, address, userAgent, preview), default);
 
         public Task<ClientGalleryRegisterResult> Register(string slug, string? email, string? name = null, string? token = null, string? address = Address) =>
             new RegisterClientGalleryVisitorCommandHandler(context, Visitors)
@@ -730,9 +732,20 @@ namespace Elysian.Tests.ClientGalleries
             return await Update(await Current(id) with { Favorites = change == null ? on : change(on) });
         }
 
-        public Task<ClientGalleryMediaResult> Media(string slug, string? token = null, string? ifNoneMatch = null) =>
-            new GetClientGalleryMediaQueryHandler(context, world.Tokens, world.Urls, world.Options, accessor, world.Clock)
-                .Handle(new GetClientGalleryMediaQuery(slug, token, ifNoneMatch), default);
+        public Task<ClientGalleryMediaResult> Media(string slug, string? token = null, string? ifNoneMatch = null, string? preview = null) =>
+            new GetClientGalleryMediaQueryHandler(context, Visitors, world.Previews, world.Urls, world.Options, accessor, world.Clock)
+                .Handle(new GetClientGalleryMediaQuery(slug, token, ifNoneMatch, preview), default);
+
+        // ---- Design: who sees what, and the preview
+
+        public Task<ClientGalleryMediaVisibilityResult> MediaVisibility(Guid id, string visibility, params Guid[] mediaIds) =>
+            new SetClientGalleryMediaVisibilityCommandHandler(context).Handle(new SetClientGalleryMediaVisibilityCommand(id, [.. mediaIds], visibility), default);
+
+        public Task<ClientGalleryPreviewLinkModel> PreviewLink(Guid id, string? @as = null) =>
+            new GetClientGalleryPreviewLinkQueryHandler(context, world.Previews, accessor).Handle(new GetClientGalleryPreviewLinkQuery(id, @as), default);
+
+        public Task<ClientGalleryPreviewModel> PreviewHead(string? token) =>
+            new GetClientGalleryPreviewQueryHandler(context, world.Previews, Heads, accessor).Handle(new GetClientGalleryPreviewQuery(token), default);
 
         // ---- Shortcuts
 
