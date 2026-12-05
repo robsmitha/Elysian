@@ -134,6 +134,105 @@ namespace Elysian.Application.Features.ClientGalleries
         }
     }
 
+
+    /// <summary>
+    /// A gallery's download PIN: a short number a client types before their first download
+    /// </summary>
+    public static partial class ClientGalleryPins
+    {
+        public const int GeneratedLength = 4;
+        public const int MinLength = 4;
+        public const int MaxLength = 8;
+
+        public const string Rule = "Use 4 to 8 digits.";
+
+        [GeneratedRegex("^[0-9]{4,8}$")]
+        private static partial Regex Pattern();
+
+        /// <summary>Four random digits. Only safe because wrong tries are counted per visitor and per gallery.</summary>
+        public static string Generate() => RandomNumberGenerator.GetInt32(0, 10_000).ToString("D4");
+
+        public static string Normalize(string? pin) => (pin ?? string.Empty).Trim();
+
+        /// <summary>Expects a normalized PIN</summary>
+        public static bool IsValid(string? pin) => pin != null && Pattern().IsMatch(pin);
+
+        /// <summary>
+        /// Whether what was typed is the gallery's PIN, compared the way access codes are: hashed first, in
+        /// constant time
+        /// </summary>
+        public static bool Matches(string? expected, string? typed) => ClientGalleryCodes.Matches(expected, typed);
+    }
+
+    /// <summary>
+    /// Email addresses as client galleries keep and compare them: trimmed and in lower case
+    /// </summary>
+    public static class ClientGalleryEmailAddresses
+    {
+        public const int MaxLength = 320;
+        public const string Invalid = "Please enter a valid email address.";
+
+        public static string Normalize(string? email) => (email ?? string.Empty).Trim().ToLowerInvariant();
+
+        /// <summary>
+        /// Exactly one plain address: no display name, no list, nothing that could start another header.
+        /// The test <see cref="Contact.RequestContactEmailCommandHandler"/> uses. Expects a normalized address.
+        /// </summary>
+        public static bool IsValid(string? email) =>
+            email is { Length: > 0 and <= MaxLength }
+            && !email.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || c is ',' or ';' or '<' or '>' or '"')
+            && System.Net.Mail.MailAddress.TryCreate(email, out var parsed) && parsed.Address == email;
+    }
+
+    /// <summary>
+    /// The names downloads are saved under: a photo's own file name made safe for any computer, and for the
+    /// header that tells the browser to save it
+    /// </summary>
+    public static class ClientGalleryFileNames
+    {
+        /// <summary>The most characters kept before the extension</summary>
+        public const int MaxStem = 120;
+
+        private const string Forbidden = "<>:\"/\\|?*";
+
+        /// <summary>
+        /// A file name without control characters or the characters Windows refuses, without dots or spaces
+        /// at its ends, and cut to <see cref="MaxStem"/> characters before the extension. A name with nothing
+        /// left is "photo-{number}".
+        /// </summary>
+        /// <param name="extension">Replaces the name's own, e.g. ".jpg" for the web size; null keeps it</param>
+        public static string Safe(string? fileName, int number = 1, string? extension = null)
+        {
+            var cleaned = new string((fileName ?? string.Empty).Where(c => !char.IsControl(c) && !Forbidden.Contains(c)).ToArray()).Trim(' ', '.');
+
+            var dot = cleaned.LastIndexOf('.');
+            var own = dot > 0 && cleaned.Length - dot <= 10 && !cleaned[dot..].Contains(' ') ? cleaned[dot..] : string.Empty;
+            var stem = cleaned[..(cleaned.Length - own.Length)].Trim(' ', '.');
+
+            if (stem.Length > MaxStem)
+            {
+                // Never half of a character that takes two
+                stem = stem[..(char.IsHighSurrogate(stem[MaxStem - 1]) ? MaxStem - 1 : MaxStem)].Trim(' ', '.');
+            }
+            if (stem.Length == 0)
+            {
+                stem = $"photo-{number}";
+            }
+            return stem + (extension ?? own);
+        }
+
+        /// <summary>
+        /// The Content-Disposition that makes a browser save a file under <paramref name="fileName"/>: a plain
+        /// ASCII name for old browsers and the real one, percent-encoded, for the rest. Whatever the name
+        /// holds (quotes, line breaks, other alphabets), it can't end the header early or start another.
+        /// </summary>
+        public static string ContentDisposition(string? fileName)
+        {
+            var safe = Safe(fileName);
+            var ascii = new string(safe.Select(c => c is >= ' ' and <= '~' and not ('"' or '\\' or '%' or ';') ? c : '_').ToArray());
+            return $"attachment; filename=\"{ascii}\"; filename*=UTF-8''{Uri.EscapeDataString(safe)}";
+        }
+    }
     /// <summary>
     /// CRC-32 as ZIP files use it (IEEE 802.3, reflected, polynomial 0xEDB88320). Small enough to keep here
     /// rather than take a package for.

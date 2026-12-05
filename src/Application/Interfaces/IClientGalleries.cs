@@ -28,9 +28,17 @@ namespace Elysian.Application.Interfaces
         Task<Stream> OpenOriginalAsync(string blobName, CancellationToken cancellationToken = default);
 
         /// <summary>
-        /// A read-only link to one original that stops working after <paramref name="lifetime"/>
+        /// A read-only link to one original that stops working after <paramref name="lifetime"/> and answers
+        /// as an attachment, so a browser saves it under <paramref name="fileName"/> rather than showing it
         /// </summary>
-        Task<Uri> CreateOriginalDownloadUriAsync(string blobName, TimeSpan lifetime, CancellationToken cancellationToken = default);
+        /// <param name="fileName">The name the browser saves it as; made safe for a header here, whatever it holds</param>
+        /// <param name="contentType">What the file is, e.g. "image/jpeg"</param>
+        Task<Uri> CreateOriginalDownloadUriAsync(string blobName, TimeSpan lifetime, string fileName, string contentType, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// The same for one display file: a photo's web-size JPEG
+        /// </summary>
+        Task<Uri> CreateMediaDownloadUriAsync(string blobName, TimeSpan lifetime, string fileName, string contentType, CancellationToken cancellationToken = default);
 
         Task DeleteOriginalAsync(string blobName, CancellationToken cancellationToken = default);
 
@@ -84,6 +92,59 @@ namespace Elysian.Application.Interfaces
         ClientGalleryVisitorClaims? Read(string tenantIdentifier, string? token);
     }
 
+
+    /// <summary>
+    /// Keyed hashes for what must be recognised again but never kept: a visitor's address and browser, and a
+    /// code that was emailed. The key is the visitor-token key with a different first line for each purpose,
+    /// so a value made for one is useless as another.
+    /// </summary>
+    public interface IClientGalleryHashes
+    {
+        /// <summary>
+        /// Hex of a hash of the tenant, the gallery, the visitor's address and their browser, or null when
+        /// the address isn't known. It finds the row of a visitor who has no token yet.
+        /// </summary>
+        string? VisitorKey(string tenantIdentifier, Guid galleryId, string? address, string? userAgent);
+
+        /// <summary>
+        /// Hex of a hash of the six-digit code emailed to <paramref name="email"/> for this gallery of this tenant
+        /// </summary>
+        string ContactCode(string tenantIdentifier, Guid galleryId, string email, string code);
+    }
+
+    /// <summary>
+    /// What a site may still send today of its daily share of client-gallery email
+    /// </summary>
+    /// <param name="Share">Client-gallery emails the site may send in a UTC day</param>
+    /// <param name="LeftForInvitations">What is left less the part kept back for codes and "download ready"</param>
+    /// <param name="ResetsAt">The next UTC midnight</param>
+    public sealed record ClientGalleryMailQuota(int Share, int SentToday, int LeftToday, int LeftForInvitations, DateTimeOffset ResetsAt);
+
+    /// <param name="EmailId">The row written for the send</param>
+    /// <param name="Status">"sent", "refused" (the day's share, the site's own daily limit or the provider said no) or "failed"</param>
+    public sealed record ClientGalleryMailResult(Guid EmailId, string Status)
+    {
+        public bool Sent => Status == Domain.Constants.ClientGalleryEmailStatuses.Sent;
+    }
+
+    /// <summary>
+    /// Sends client-gallery email as the current site and keeps the record of it: one row per person per
+    /// send, written before the send is tried and then marked sent, refused or failed. The site's daily share
+    /// is counted from those rows.
+    /// </summary>
+    public interface IClientGalleryMailer
+    {
+        Task<ClientGalleryMailQuota> QuotaAsync(CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Emails the six-digit code that proves a visitor reads a contact's address. May use the whole of
+        /// the day's share. The row it writes never holds the code. Never throws for a send that didn't
+        /// work: the result says what happened.
+        /// </summary>
+        /// <param name="toEmail">Trimmed and lower case</param>
+        Task<ClientGalleryMailResult> SendVerificationAsync(Domain.Data.ClientGallery gallery, Guid visitorId, string toEmail, string? toName, string code,
+            CancellationToken cancellationToken = default);
+    }
     /// <summary>
     /// The addresses of a gallery's images on the images host. Photos need the signature; covers don't.
     /// </summary>

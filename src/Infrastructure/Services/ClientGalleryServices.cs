@@ -48,8 +48,11 @@ namespace Elysian.Infrastructure.Services
             return OriginalSas(blobName, BlobSasPermissions.Create | BlobSasPermissions.Write, TimeSpan.FromMinutes(_settings.UploadUrlLifetimeMinutes));
         }
 
-        public Task<Uri> CreateOriginalDownloadUriAsync(string blobName, TimeSpan lifetime, CancellationToken cancellationToken = default) =>
-            Task.FromResult(OriginalSas(blobName, BlobSasPermissions.Read, lifetime));
+        public Task<Uri> CreateOriginalDownloadUriAsync(string blobName, TimeSpan lifetime, string fileName, string contentType, CancellationToken cancellationToken = default) =>
+            Task.FromResult(DownloadSas(_originals, blobName, lifetime, fileName, contentType));
+
+        public Task<Uri> CreateMediaDownloadUriAsync(string blobName, TimeSpan lifetime, string fileName, string contentType, CancellationToken cancellationToken = default) =>
+            Task.FromResult(DownloadSas(_media, blobName, lifetime, fileName, contentType));
 
         public async Task<ClientGalleryOriginal?> GetOriginalPropertiesAsync(string blobName, CancellationToken cancellationToken = default)
         {
@@ -168,6 +171,42 @@ namespace Elysian.Infrastructure.Services
 
             return new BlobUriBuilder(_originals.GetBlobClient(blobName).Uri) { Sas = sasToken }.ToUri();
         }
+
+        /// <summary>
+        /// A link that reads one blob and nothing else, and answers as an attachment under the given name.
+        /// https only, except against the storage emulator on this machine, which has no https.
+        /// </summary>
+        private Uri DownloadSas(BlobContainerClient container, string blobName, TimeSpan lifetime, string fileName, string contentType)
+        {
+            var blob = container.GetBlobClient(blobName);
+            var now = DateTimeOffset.UtcNow;
+            var sasBuilder = new BlobSasBuilder
+            {
+                BlobContainerName = container.Name,
+                BlobName = blobName,
+                Resource = "b",
+                StartsOn = now.AddMinutes(-5),
+                ExpiresOn = now.Add(lifetime),
+                Protocol = blob.Uri is { Scheme: "http", IsLoopback: true } ? SasProtocol.HttpsAndHttp : SasProtocol.Https,
+                ContentDisposition = ClientGalleryFileNames.ContentDisposition(fileName),
+                ContentType = SafeContentType(contentType),
+            };
+            sasBuilder.SetPermissions(BlobSasPermissions.Read);
+
+            var sasToken = sasBuilder.ToSasQueryParameters(
+                new StorageSharedKeyCredential(blobServiceClient.AccountName, azureStorageSettings.Value.AccountKey));
+
+            return new BlobUriBuilder(blob.Uri) { Sas = sasToken }.ToUri();
+        }
+
+        /// <summary>
+        /// A mime type as a response header: "type/subtype" in plain characters, or a download of unknown kind
+        /// </summary>
+        public static string SafeContentType(string? contentType) =>
+            contentType is { Length: > 0 and <= 100 } && contentType.Count(c => c == '/') == 1
+            && contentType.All(c => char.IsAsciiLetterOrDigit(c) || c is '/' or '-' or '+' or '.')
+                ? contentType
+                : "application/octet-stream";
 
         private async Task EnsureContainersAsync(CancellationToken cancellationToken)
         {
@@ -362,6 +401,37 @@ namespace Elysian.Infrastructure.Services
             ClientGalleryKeys.Read(settings.VisitorTokenKey, nameof(ClientGallerySettings.VisitorTokenKey), "visitors can't be let in to client galleries");
     }
 
+
+    /// <summary>
+    /// HMAC-SHA256 with the visitor-token key, hex. The first line of what is signed names the purpose.
+    /// </summary>
+    public class HmacClientGalleryHashes(IOptions<ClientGallerySettings> options) : IClientGalleryHashes
+    {
+        public const string VisitorKeyPurpose = "elysian.gallery-visitor-key.v1";
+        public const string ContactCodePurpose = "elysian.gallery-contact-code.v1";
+
+        /// <summary>A browser's name is cut to this before it is hashed, as the host cuts it</summary>
+        public const int MaxUserAgent = 256;
+
+        public string? VisitorKey(string tenantIdentifier, Guid galleryId, string? address, string? userAgent)
+        {
+            if (string.IsNullOrWhiteSpace(address))
+            {
+                return null;
+            }
+            var agent = (userAgent ?? string.Empty).ReplaceLineEndings(" ");
+            return Hash($"{VisitorKeyPurpose}\n{tenantIdentifier}\n{galleryId:D}\n{address.Trim().ReplaceLineEndings(" ")}\n{(agent.Length > MaxUserAgent ? agent[..MaxUserAgent] : agent)}");
+        }
+
+        public string ContactCode(string tenantIdentifier, Guid galleryId, string email, string code) =>
+            Hash($"{ContactCodePurpose}\n{tenantIdentifier}\n{galleryId:D}\n{email}\n{code}");
+
+        private string Hash(string text)
+        {
+            var key = ClientGalleryKeys.Read(options.Value.VisitorTokenKey, nameof(ClientGallerySettings.VisitorTokenKey), "visitors can't be let in to client galleries");
+            return Convert.ToHexString(HMACSHA256.HashData(key, Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+        }
+    }
     /// <summary>
     /// Gallery image addresses, and the signature the images Worker checks before it serves one. The Worker
     /// computes exactly this, so a change here is a change there:
