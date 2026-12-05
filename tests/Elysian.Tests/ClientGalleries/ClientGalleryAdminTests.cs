@@ -55,7 +55,8 @@ namespace Elysian.Tests.ClientGalleries
                 "RegisterClientGalleryVisitorCommand", "RemoveClientGalleryCommentCommand", "RemoveClientGalleryFavoriteListCommand",
                 "RenameClientGalleryFavoriteListCommand", "RequestClientGalleryArchiveCommand", "RequestClientGalleryArchiveLinksCommand",
                 "RequestClientGalleryContactCodeCommand", "RequestClientGalleryDownloadCommand",
-                "RunClientGalleryJobCommand", "RunClientGalleryNightlyCommand", "SendDueClientGalleryEmailsCommand", "SetClientGalleryFavoriteNoteCommand",
+                "RunClientGalleryJobCommand", "RunClientGalleryNightlyCommand", "SendClientGalleryDigestCommand", "SendDueClientGalleryEmailsCommand",
+                "SetClientGalleryFavoriteNoteCommand",
                 "SubmitClientGalleryFavoriteListCommand", "SweepClientGalleryUploadsCommand",
                 "VerifyClientGalleryContactCommand", "VisitClientGalleryCommand",
             ], open);
