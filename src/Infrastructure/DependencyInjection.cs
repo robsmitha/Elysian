@@ -298,7 +298,9 @@ namespace Elysian.Infrastructure
         ///
         /// The host: drains <see cref="Application.Features.ClientGalleries.ClientGalleryJobMessage.QueueName"/> with a queue
         /// trigger that sets the tenant from the message and sends RunClientGalleryJobCommand, queues the
-        /// "delivery-sweep" tenant job every quarter of an hour, and keeps the visitor's token in a cookie.
+        /// "delivery-sweep" and "delivery-mail" tenant jobs every quarter of an hour and "delivery-nightly" once a
+        /// night, and keeps the visitor's token in a cookie. ZIPs are kept in a third, private container
+        /// (ClientGalleries:ArchivesContainer), made on first use.
         /// </summary>
         public static IServiceCollection AddClientGalleryFeatures(this IServiceCollection services, IConfiguration configuration)
         {
@@ -320,7 +322,9 @@ namespace Elysian.Infrastructure
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryCdn>();
             services.TryAddScoped<IClientGalleryHeadPublisher, EdgeClientGalleryHeads>();
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryVisitors>();
-            services.TryAddScoped<IClientGalleryMailer, Elysian.Application.Features.ClientGalleries.ClientGalleryMailer>();
+            services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryMailer>();
+            services.TryAddScoped<IClientGalleryMailer>(provider => provider.GetRequiredService<Elysian.Application.Features.ClientGalleries.ClientGalleryMailer>());
+            services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryArchiveJobs>();
             return services;
         }
 

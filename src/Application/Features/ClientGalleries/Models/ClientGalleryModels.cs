@@ -220,6 +220,92 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// <param name="Days">Every UTC day in the range, oldest first, zeros included</param>
     public sealed record ClientGalleryStatsModel(IReadOnlyList<ClientGalleryStatsDayModel> Days, ClientGalleryStatsTotalsModel Totals);
 
+    // ---- Delivery: email
+
+    /// <param name="IsDefault">True while the site has no wording of its own for this kind</param>
+    /// <param name="Button">The words on the email's button, which are fixed; null when it has none</param>
+    public sealed record ClientGalleryMailTemplateModel(string Kind, string Subject, string Message, bool IsDefault, string DefaultSubject, string DefaultMessage,
+        string? Button);
+
+    /// <param name="Tags">Every tag, with the kinds of email that may use it</param>
+    /// <param name="Templates">One per kind, in the order the admin app shows them</param>
+    public sealed record ClientGalleryMailTemplatesModel(IReadOnlyList<Features.ClientGalleries.ClientGalleryEmailTag> Tags,
+        IReadOnlyList<ClientGalleryMailTemplateModel> Templates);
+
+    public sealed record ClientGalleryMailButtonModel(string Label, string Url);
+
+    /// <summary>
+    /// An email as it would arrive, in parts: the admin app draws the layout from these itself, as text
+    /// </summary>
+    /// <param name="Text">The message with its tags filled; blank lines part its paragraphs</param>
+    /// <param name="Accent">"#rrggbb", for the button</param>
+    /// <param name="Logo">The address of the site's logo, or null when the email writes the site's name</param>
+    /// <param name="Cover">The address of the cover image, or null when the email has none</param>
+    /// <param name="CoverColor">The color shown behind the cover, "#rrggbb", or null</param>
+    public sealed record ClientGalleryMailPreviewModel(string Subject, string Text, ClientGalleryMailButtonModel? Button, string SiteName, string Accent,
+        string? Logo, string? Cover, string? CoverColor = null);
+
+    /// <param name="Status">"sent", "refused", "failed" or "scheduled"</param>
+    public sealed record ClientGalleryInvitationModel(Guid Id, Guid ContactId, string To, string Status);
+
+    /// <summary>
+    /// The answer to sending invitations
+    /// </summary>
+    /// <param name="Emails">One per person, each with what became of it; null when nothing was sent</param>
+    /// <param name="LeftToday">What the site may still send today, after these</param>
+    /// <param name="LeftForInvitations">
+    /// Set only when there were more people than today's share has room for, so nothing was sent: how many
+    /// invitations could still go today. The host answers 429 with it, and Retry-After from <paramref name="RetryAt"/>.
+    /// </param>
+    /// <param name="RetryAt">The next UTC midnight, when the share starts again</param>
+    public sealed record ClientGalleryInvitationsResult(IReadOnlyList<ClientGalleryInvitationModel>? Emails, int LeftToday, int? LeftForInvitations = null,
+        DateTimeOffset? RetryAt = null);
+
+    public sealed record ClientGalleryEmailItemModel(Guid Id, string Kind, string To, string? ToName, string Subject, string Status, DateTimeOffset? DueAt,
+        DateTimeOffset? SentAt, string? Error);
+
+    /// <param name="Next">The cursor for the next page (pass it as "before"), or null when this is the last</param>
+    public sealed record ClientGalleryEmailsPageModel(IReadOnlyList<ClientGalleryEmailItemModel> Emails, string? Next);
+
+    // ---- Delivery: ZIPs
+
+    /// <param name="Status">"building", "ready" or "failed"</param>
+    /// <param name="Bytes">Of the parts written so far</param>
+    /// <param name="EmailTo">The visitor's own address, where the link will also be sent; only on the answer to asking for the ZIP</param>
+    /// <param name="ExpiresAt">When the ZIP is deleted</param>
+    public sealed record ClientGalleryArchiveModel(Guid ArchiveId, string Status, int Parts, int PartsDone, int Photos, long Bytes,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EmailTo, DateTimeOffset ExpiresAt);
+
+    /// <summary>
+    /// The answer to a visitor asking for a ZIP, or how one is coming along
+    /// </summary>
+    /// <param name="Archive">Null when refused. The host answers 200 when its status is "ready", else 202 (asking) or 200 (reading)</param>
+    /// <param name="Reason">
+    /// "busy" (the gallery has as many ZIPs being made as it may; the host answers 429 with it), or one of "off",
+    /// "set-off", "contact", "email", "pin", "limit" (the host answers 403 with it)
+    /// </param>
+    /// <param name="Requires">The gates still to pass; the host answers 401 with these. Null when there are none.</param>
+    /// <param name="RetryAt">With "busy": when it is worth asking again, for a Retry-After header</param>
+    public sealed record ClientGalleryArchiveResult(ClientGalleryArchiveModel? Archive, string? Reason = null, IReadOnlyList<string>? Requires = null,
+        DateTimeOffset? RetryAt = null);
+
+    /// <param name="N">From 1</param>
+    /// <param name="Url">A read-only link to that one part, which answers as an attachment. A plain link the visitor presses.</param>
+    public sealed record ClientGalleryArchivePartModel(int N, string Url, string FileName, long Bytes);
+
+    /// <param name="ExpiresAt">When the links stop working</param>
+    public sealed record ClientGalleryArchiveLinksModel(IReadOnlyList<ClientGalleryArchivePartModel> Parts, DateTimeOffset ExpiresAt);
+
+    /// <summary>
+    /// The answer to a visitor asking for a finished ZIP's links
+    /// </summary>
+    /// <param name="Links">Null when refused or not ready</param>
+    /// <param name="Reason">One of "off", "set-off", "contact", "email", "pin", "limit"; the host answers 403 with it</param>
+    /// <param name="Status">"building" or "failed" when the ZIP is not ready; the host answers 409 with it</param>
+    /// <param name="Requires">The gates still to pass; the host answers 401 with these. Null when there are none.</param>
+    public sealed record ClientGalleryArchiveLinksResult(ClientGalleryArchiveLinksModel? Links, string? Reason = null, string? Status = null,
+        IReadOnlyList<string>? Requires = null);
+
     public sealed class ClientGalleryMediaEntryConverter : JsonConverter<ClientGalleryMediaEntry>
     {
         public override ClientGalleryMediaEntry Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)

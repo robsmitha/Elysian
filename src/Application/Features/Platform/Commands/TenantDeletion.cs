@@ -279,13 +279,13 @@ namespace Elysian.Application.Features.Platform.Commands
             }
             if (galleries != null)
             {
-                // Client galleries: both private containers. Their display files are cached at the edge too.
+                // Client galleries: all three private containers, ZIPs included. Their display files are cached at the edge too.
                 var removed = await galleries.DeleteFolderAsync(folder, cancellationToken);
                 if (galleryUrls is { HasBaseUrl: true })
                 {
                     urls.AddRange(removed.Media.Select(galleryUrls.Address));
                 }
-                files += removed.Originals + removed.Media.Count;
+                files += removed.Originals + removed.Media.Count + removed.Archives;
             }
             if (purger is { IsConfigured: true } && urls.Count > 0)
             {

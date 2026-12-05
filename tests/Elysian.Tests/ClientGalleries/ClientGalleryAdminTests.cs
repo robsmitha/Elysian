@@ -47,11 +47,12 @@ namespace Elysian.Tests.ClientGalleries
             var open = requests.Where(r => r.Value == null).Select(r => r.Key).Order().ToList();
             Assert.Equal(
             [
-                "EnterClientGalleryCommand", "EnterClientGalleryPinCommand", "GetClientGalleryHeadQuery", "GetClientGalleryMediaQuery",
+                "EnterClientGalleryCommand", "EnterClientGalleryPinCommand", "GetClientGalleryArchiveQuery", "GetClientGalleryHeadQuery", "GetClientGalleryMediaQuery",
                 // Sent by the host's queue and timer, never from a route
                 "ProcessClientGalleryMediaCommand",
-                "RegisterClientGalleryVisitorCommand", "RequestClientGalleryContactCodeCommand", "RequestClientGalleryDownloadCommand",
-                "RunClientGalleryJobCommand", "SweepClientGalleryUploadsCommand",
+                "RegisterClientGalleryVisitorCommand", "RequestClientGalleryArchiveCommand", "RequestClientGalleryArchiveLinksCommand",
+                "RequestClientGalleryContactCodeCommand", "RequestClientGalleryDownloadCommand",
+                "RunClientGalleryJobCommand", "RunClientGalleryNightlyCommand", "SendDueClientGalleryEmailsCommand", "SweepClientGalleryUploadsCommand",
                 "VerifyClientGalleryContactCommand", "VisitClientGalleryCommand",
             ], open);
 

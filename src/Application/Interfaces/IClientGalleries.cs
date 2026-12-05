@@ -7,11 +7,26 @@ namespace Elysian.Application.Interfaces
 
     /// <param name="Originals">How many uploaded files were removed</param>
     /// <param name="Media">The names of the display files that were removed, so their cached copies can be purged</param>
-    public sealed record ClientGalleryDeletedFiles(int Originals, IReadOnlyList<string> Media);
+    /// <param name="Archives">How many files of ZIPs were removed</param>
+    public sealed record ClientGalleryDeletedFiles(int Originals, IReadOnlyList<string> Media, int Archives = 0);
+
+    /// <param name="Name">The file's whole name in the archives container</param>
+    public sealed record ClientGalleryArchiveBlob(string Name, long Size);
 
     /// <summary>
-    /// The two private containers client galleries keep their files in: what was uploaded, and the display
-    /// sizes made from it. Every blob name starts with the tenant (see <see cref="ClientGalleryPaths"/>).
+    /// One file of a ZIP being written to the archives container. Nothing written to it can be read, listed
+    /// or downloaded until <see cref="CommitAsync"/> has returned: a write that stops halfway, for any reason,
+    /// leaves no file behind.
+    /// </summary>
+    public abstract class ClientGalleryArchiveUpload : Stream
+    {
+        /// <summary>Makes what was written the file. Call it once, last, and only when all of it was written.</summary>
+        public abstract Task CommitAsync(CancellationToken cancellationToken = default);
+    }
+
+    /// <summary>
+    /// The three private containers client galleries keep their files in: what was uploaded, the display
+    /// sizes made from it, and ZIPs while they can be downloaded. Every blob name starts with the tenant (see <see cref="ClientGalleryPaths"/>).
     /// </summary>
     public interface IClientGalleryStorage
     {
@@ -61,10 +76,43 @@ namespace Elysian.Application.Interfaces
         Task DeleteMediaAsync(IReadOnlyCollection<string> blobNames, CancellationToken cancellationToken = default);
 
         /// <summary>
-        /// Deletes everything under a folder in both containers: one photo, one gallery, or one tenant.
+        /// Deletes everything under a folder in all three containers: one photo, one gallery, or one tenant.
         /// The folder must name one and end with a slash.
         /// </summary>
         Task<ClientGalleryDeletedFiles> DeleteFolderAsync(string folder, CancellationToken cancellationToken = default);
+
+        // ---- ZIPs
+
+        /// <summary>
+        /// Opens a file a ZIP is made from, or null when it is no longer there
+        /// </summary>
+        /// <param name="container">"originals" or "media" (<see cref="ClientGalleryZip"/>), never a container's real name</param>
+        Task<Stream?> OpenForArchiveAsync(string container, string blobName, CancellationToken cancellationToken = default);
+
+        /// <summary>Writes a small file whole to the archives container: a ZIP's plan</summary>
+        Task WriteArchiveFileAsync(string blobName, byte[] content, string contentType, CancellationToken cancellationToken = default);
+
+        /// <summary>A small file from the archives container, or null when it isn't there</summary>
+        Task<byte[]?> ReadArchiveFileAsync(string blobName, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Starts writing one part of a ZIP. The part exists only once the upload is committed.
+        /// </summary>
+        Task<ClientGalleryArchiveUpload> BeginArchiveUploadAsync(string blobName, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// The finished files in one ZIP's folder, which must reach into one gallery ("{tenant}/{galleryId}/...") and end with a slash
+        /// </summary>
+        Task<IReadOnlyList<ClientGalleryArchiveBlob>> ListArchiveAsync(string folder, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// A read-only link to one part of a ZIP that stops working after <paramref name="lifetime"/> and
+        /// answers as an attachment named <paramref name="fileName"/>
+        /// </summary>
+        Task<Uri> CreateArchiveDownloadUriAsync(string blobName, TimeSpan lifetime, string fileName, CancellationToken cancellationToken = default);
+
+        /// <summary>Deletes one ZIP's files. The folder must reach into one gallery and end with a slash.</summary>
+        Task<int> DeleteArchiveFolderAsync(string folder, CancellationToken cancellationToken = default);
     }
 
     /// <summary>
@@ -93,6 +141,9 @@ namespace Elysian.Application.Interfaces
     }
 
 
+    /// <param name="ExpiresAt">Whole seconds, UTC</param>
+    public sealed record ClientGalleryArchiveLinkClaims(Guid ArchiveId, int AccessVersion, Guid VisitorId, DateTimeOffset ExpiresAt);
+
     /// <summary>
     /// Keyed hashes for what must be recognised again but never kept: a visitor's address and browser, and a
     /// code that was emailed. The key is the visitor-token key with a different first line for each purpose,
@@ -110,6 +161,20 @@ namespace Elysian.Application.Interfaces
         /// Hex of a hash of the six-digit code emailed to <paramref name="email"/> for this gallery of this tenant
         /// </summary>
         string ContactCode(string tenantIdentifier, Guid galleryId, string email, string code);
+
+        /// <summary>
+        /// The token in an emailed "your download is ready" link: "{payload}.{signature}", both base64url.
+        /// It names the ZIP, the gallery's access version, the visitor and when it stops working, and is signed
+        /// for this gallery of this tenant, so it opens nothing else.
+        /// </summary>
+        string ArchiveLink(string tenantIdentifier, Guid galleryId, Guid archiveId, int accessVersion, Guid visitorId, DateTimeOffset expiresAt);
+
+        /// <summary>
+        /// What an emailed link's token says, or null when it is malformed, altered, or was made for another
+        /// gallery or tenant. Whether it has expired, and whether the gallery's code or PIN has changed since,
+        /// is the caller's to decide: those are "expired", not "never existed".
+        /// </summary>
+        ClientGalleryArchiveLinkClaims? ReadArchiveLink(string tenantIdentifier, Guid galleryId, string? token);
     }
 
     /// <summary>

@@ -413,6 +413,7 @@ namespace Elysian.Tests.ClientGalleries
             typeof(GetClientGalleryHeadQuery), typeof(EnterClientGalleryCommand), typeof(GetClientGalleryMediaQuery),
             typeof(VisitClientGalleryCommand), typeof(RegisterClientGalleryVisitorCommand), typeof(RequestClientGalleryContactCodeCommand),
             typeof(VerifyClientGalleryContactCommand), typeof(EnterClientGalleryPinCommand), typeof(RequestClientGalleryDownloadCommand),
+            typeof(RequestClientGalleryArchiveCommand), typeof(GetClientGalleryArchiveQuery), typeof(RequestClientGalleryArchiveLinksCommand),
         ];
 
         [Fact]

@@ -59,7 +59,7 @@ namespace Elysian.Tests.ClientGalleries
 
             Assert.Throws<InvalidOperationException>(() => ClientGalleryJobMessage.Deserialize("""{"job":"process","galleryId":"11111111-2222-3333-4444-555555555555"}"""));
             Assert.Throws<InvalidOperationException>(() => ClientGalleryJobMessage.Deserialize("""{"tenant":"test","job":"process"}"""));
-            Assert.Equal(["process", "delete-media", "delete-gallery", "publish-head", "delete-covers"], ClientGalleryJobNames.All);
+            Assert.Equal(["process", "delete-media", "delete-gallery", "publish-head", "delete-covers", "zip-part", "zip-finish"], ClientGalleryJobNames.All);
         }
 
         [Fact]
@@ -460,6 +460,12 @@ namespace Elysian.Tests.ClientGalleries
             var theirPhoto = await other.AddReadyPhoto(theirs.Id, theirs.Sets[0].Id);
             await other.SetStatus(theirs.Id, "published");
 
+            // A ZIP of each site, in the third container
+            var theirZip = ClientGalleryPaths.ArchivePart("other", theirs.Id, Guid.NewGuid(), 1);
+            world.Storage.Archives[ClientGalleryPaths.ArchivePart("test", gallery.Id, Guid.NewGuid(), 1)] = (new byte[10], "application/zip");
+            world.Storage.Archives[ClientGalleryPaths.ArchiveManifest("test", gallery.Id, Guid.NewGuid())] = (new byte[2], "application/json");
+            world.Storage.Archives[theirZip] = (new byte[10], "application/zip");
+
             using var platform = new PlatformContext(new DbContextOptionsBuilder<PlatformContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
             var doomed = TestHost.Tenant with { Runtime = RuntimeNames.Cloud, Status = TenantStatusNames.Deleting, DeleteAfter = world.Clock.Now.AddMinutes(-1) };
             platform.Tenants.Add(doomed);
@@ -474,7 +480,8 @@ namespace Elysian.Tests.ClientGalleries
             Assert.Equal([$"gallery:other:{theirs.Slug}"], world.Edge.Values.Keys);
             Assert.NotEqual(draft.Slug, gallery.Slug);
 
-            // Storage: both containers, this site's folder only
+            // Storage: all three containers, this site's folder only
+            Assert.Equal([theirZip], world.Storage.Archives.Keys);
             Assert.All(world.Storage.Media.Keys, k => Assert.StartsWith("other/", k));
             Assert.Equal([theirPhoto.OriginalBlobName], world.Storage.Originals.Keys);
             Assert.Equal(5, world.Storage.Media.Count);

@@ -33,7 +33,13 @@ namespace Elysian.Application.Features.ClientGalleries
         /// <summary>Remove the covers a gallery no longer uses, once the edge has stopped pointing at them</summary>
         public const string DeleteCovers = "delete-covers";
 
-        public static readonly IReadOnlyList<string> All = [Process, DeleteMedia, DeleteGallery, PublishHead, DeleteCovers];
+        /// <summary>Write one part of a ZIP</summary>
+        public const string ZipPart = "zip-part";
+
+        /// <summary>Send the "your download is ready" emails that were waiting on a ZIP</summary>
+        public const string ZipFinish = "zip-finish";
+
+        public static readonly IReadOnlyList<string> All = [Process, DeleteMedia, DeleteGallery, PublishHead, DeleteCovers, ZipPart, ZipFinish];
     }
 
     /// <summary>
@@ -41,11 +47,15 @@ namespace Elysian.Application.Features.ClientGalleries
     /// message's properties as binding data, and hosts resolve the tenant from the one named "tenant".
     /// </summary>
     /// <param name="Job">One of <see cref="ClientGalleryJobNames"/></param>
+    /// <param name="ArchiveId">The ZIP, for "zip-part" and "zip-finish"</param>
+    /// <param name="Part">Which part to write, from 1, for "zip-part"</param>
     public record ClientGalleryJobMessage(
         [property: JsonPropertyName("tenant")] string Tenant,
         [property: JsonPropertyName("job")] string Job,
         [property: JsonPropertyName("galleryId")] Guid GalleryId,
-        [property: JsonPropertyName("mediaId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? MediaId = null)
+        [property: JsonPropertyName("mediaId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? MediaId = null,
+        [property: JsonPropertyName("archiveId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? ArchiveId = null,
+        [property: JsonPropertyName("part"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Part = null)
     {
         public const string QueueName = "gallery-media";
 
@@ -66,12 +76,23 @@ namespace Elysian.Application.Features.ClientGalleries
     /// Every job is safe to run twice, because a queue delivers at least once.
     /// </summary>
     [RequiresModule(null)]
-    public record RunClientGalleryJobCommand(ClientGalleryJobMessage Message) : IRequest<string>;
+    /// <param name="DequeueCount">
+    /// How many times the queue has handed this message out, this time included, when the host knows. A ZIP
+    /// part that fails on its last try (<see cref="RunClientGalleryJobCommandHandler.LastTry"/>) gives the ZIP up
+    /// there and then, so the visitor's page says so; without it the night's tidying does, hours later.
+    /// </param>
+    public record RunClientGalleryJobCommand(ClientGalleryJobMessage Message, int? DequeueCount = null) : IRequest<string>;
 
     public class RunClientGalleryJobCommandHandler(ElysianContext context, ISender sender, IClientGalleryStorage storage,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, ILogger<RunClientGalleryJobCommandHandler> logger,
-        ClientGalleryCdn? cdn = null, IClientGalleryHeadPublisher? heads = null) : IRequestHandler<RunClientGalleryJobCommand, string>
+        ClientGalleryCdn? cdn = null, IClientGalleryHeadPublisher? heads = null, ClientGalleryArchiveJobs? archives = null)
+        : IRequestHandler<RunClientGalleryJobCommand, string>
     {
+        /// <summary>The queue trigger's last delivery of a message before it goes to the poison queue (the Functions default)</summary>
+        public const int LastTry = 5;
+
+        public const string NoArchives = "Skipped: this host makes no ZIPs";
+
         public const string StillInUse = "Skipped: it has not been deleted";
 
         public async Task<string> Handle(RunClientGalleryJobCommand request, CancellationToken cancellationToken)
@@ -124,9 +145,30 @@ namespace Elysian.Application.Features.ClientGalleries
                     await heads.PublishAsync(message.GalleryId, cancellationToken);
                     return "Published";
 
+                case ClientGalleryJobNames.ZipPart when message.ArchiveId is Guid archiveId && message.Part is int part:
+                    if (archives == null)
+                    {
+                        return NoArchives;
+                    }
+                    try
+                    {
+                        return await archives.WritePartAsync(message.GalleryId, archiveId, part, cancellationToken);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException && request.DequeueCount >= LastTry)
+                    {
+                        // The last try: the ZIP is given up now, and the message still goes to the poison
+                        // queue, where it will be seen
+                        logger.LogError(ex, "Part {Part} of ZIP {ArchiveId} of {Tenant} failed on its last try", part, archiveId, tenant);
+                        await archives.FailAsync(message.GalleryId, archiveId, CancellationToken.None);
+                        throw;
+                    }
+
+                case ClientGalleryJobNames.ZipFinish when message.ArchiveId is Guid archiveId:
+                    return archives == null ? NoArchives : await archives.FinishAsync(message.GalleryId, archiveId, cancellationToken);
+
                 default:
                     // Retrying won't make it a job; let it fall to the poison queue where it will be seen
-                    throw new InvalidOperationException($"'{message.Job}' is not a client gallery job, or it names no photo.");
+                    throw new InvalidOperationException($"'{message.Job}' is not a client gallery job, or it names no photo or ZIP.");
             }
         }
 

@@ -7,6 +7,7 @@ using Azure.Identity;
 using Azure.Storage;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
+using Azure.Storage.Blobs.Specialized;
 using Azure.Storage.Queues;
 using Azure.Storage.Sas;
 using Elysian.Application.Features.ClientGalleries;
@@ -24,9 +25,9 @@ using Microsoft.IdentityModel.Tokens;
 namespace Elysian.Infrastructure.Services
 {
     /// <summary>
-    /// Client galleries' two containers on the platform's storage account. Both are private: created with no
-    /// anonymous access, whatever the account allows. Originals are reached only by this backend and by
-    /// links it signs for one blob; display files only by this backend and the images Worker.
+    /// Client galleries' three containers on the platform's storage account. All are private: created with no
+    /// anonymous access, whatever the account allows. Originals and ZIPs are reached only by this backend and
+    /// by links it signs for one blob; display files only by this backend and the images Worker.
     /// </summary>
     public class AzureClientGalleryStorage(BlobServiceClient blobServiceClient, IOptions<AzureStorageSettings> azureStorageSettings,
         IOptions<ClientGallerySettings> gallerySettings) : IClientGalleryStorage
@@ -36,11 +37,16 @@ namespace Elysian.Infrastructure.Services
         /// </summary>
         public const string MediaCacheControl = "private, max-age=31536000, immutable";
 
-        private static volatile bool containersEnsured;
+        /// <summary>The size of the pieces a ZIP is sent to storage in, and so the memory writing one takes</summary>
+        public const int ArchiveBlockBytes = 8 * 1024 * 1024;
+
+        // By account and container names, so a host (or a test) with other names makes its own
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> ContainersEnsured = new();
 
         private readonly ClientGallerySettings _settings = gallerySettings.Value;
         private readonly BlobContainerClient _originals = blobServiceClient.GetBlobContainerClient(gallerySettings.Value.OriginalsContainer);
         private readonly BlobContainerClient _media = blobServiceClient.GetBlobContainerClient(gallerySettings.Value.MediaContainer);
+        private readonly BlobContainerClient _archives = blobServiceClient.GetBlobContainerClient(gallerySettings.Value.ArchivesContainer);
 
         public async Task<Uri> CreateUploadUriAsync(string blobName, CancellationToken cancellationToken = default)
         {
@@ -114,20 +120,127 @@ namespace Elysian.Infrastructure.Services
         {
             RequireFolder(folder);
 
-            var media = new List<string>();
-            await foreach (var blob in _media.GetBlobsAsync(prefix: folder, cancellationToken: cancellationToken))
-            {
-                await _media.DeleteBlobIfExistsAsync(blob.Name, cancellationToken: cancellationToken);
-                media.Add(blob.Name);
-            }
+            var media = await DeleteUnderAsync(_media, folder, cancellationToken);
+            var originals = await DeleteUnderAsync(_originals, folder, cancellationToken);
+            var archives = await DeleteUnderAsync(_archives, folder, cancellationToken);
+            return new ClientGalleryDeletedFiles(originals.Count, media, archives.Count);
+        }
 
-            var originals = 0;
-            await foreach (var blob in _originals.GetBlobsAsync(prefix: folder, cancellationToken: cancellationToken))
+        /// <summary>
+        /// Deletes what a container holds under a folder and says what went. A container that was never
+        /// made holds nothing: that is not an error, on an account where no gallery or no ZIP has been made yet.
+        /// </summary>
+        private static async Task<List<string>> DeleteUnderAsync(BlobContainerClient container, string folder, CancellationToken cancellationToken)
+        {
+            var names = new List<string>();
+            try
             {
-                await _originals.DeleteBlobIfExistsAsync(blob.Name, cancellationToken: cancellationToken);
-                originals++;
+                await foreach (var blob in container.GetBlobsAsync(prefix: folder, cancellationToken: cancellationToken))
+                {
+                    await container.DeleteBlobIfExistsAsync(blob.Name, cancellationToken: cancellationToken);
+                    names.Add(blob.Name);
+                }
             }
-            return new ClientGalleryDeletedFiles(originals, media);
+            catch (RequestFailedException ex) when (ex.Status == 404 && ex.ErrorCode == "ContainerNotFound")
+            {
+            }
+            return names;
+        }
+
+        // ---- ZIPs
+
+        public async Task<Stream?> OpenForArchiveAsync(string container, string blobName, CancellationToken cancellationToken = default)
+        {
+            var from = container switch
+            {
+                ClientGalleryZip.Originals => _originals,
+                ClientGalleryZip.Media => _media,
+                _ => throw new ArgumentException("A ZIP is made from originals or display files only.", nameof(container)),
+            };
+            RequireInsideGallery(blobName);
+            try
+            {
+                return await from.GetBlobClient(blobName).OpenReadAsync(cancellationToken: cancellationToken);
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404)
+            {
+                return null;
+            }
+        }
+
+        public async Task WriteArchiveFileAsync(string blobName, byte[] content, string contentType, CancellationToken cancellationToken = default)
+        {
+            RequireInsideGallery(blobName);
+            await EnsureContainersAsync(cancellationToken);
+            await _archives.GetBlobClient(blobName).UploadAsync(new BinaryData(content), new BlobUploadOptions
+            {
+                HttpHeaders = new BlobHttpHeaders { ContentType = SafeContentType(contentType) }
+            }, cancellationToken);
+        }
+
+        public async Task<byte[]?> ReadArchiveFileAsync(string blobName, CancellationToken cancellationToken = default)
+        {
+            RequireInsideGallery(blobName);
+            try
+            {
+                return (await _archives.GetBlobClient(blobName).DownloadContentAsync(cancellationToken)).Value.Content.ToArray();
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404)
+            {
+                return null;
+            }
+        }
+
+        public async Task<ClientGalleryArchiveUpload> BeginArchiveUploadAsync(string blobName, CancellationToken cancellationToken = default)
+        {
+            RequireInsideGallery(blobName);
+            await EnsureContainersAsync(cancellationToken);
+            return new BlockBlobArchiveUpload(_archives.GetBlockBlobClient(blobName), ArchiveBlockBytes);
+        }
+
+        public async Task<IReadOnlyList<ClientGalleryArchiveBlob>> ListArchiveAsync(string folder, CancellationToken cancellationToken = default)
+        {
+            RequireFolder(folder);
+            RequireInsideGallery(folder);
+            var files = new List<ClientGalleryArchiveBlob>();
+            try
+            {
+                // Only finished files: blocks that were never committed are not listed
+                await foreach (var blob in _archives.GetBlobsAsync(prefix: folder, cancellationToken: cancellationToken))
+                {
+                    files.Add(new ClientGalleryArchiveBlob(blob.Name, blob.Properties.ContentLength ?? 0));
+                }
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404)
+            {
+                // No container yet: no ZIP was ever made on this account
+            }
+            return files;
+        }
+
+        public Task<Uri> CreateArchiveDownloadUriAsync(string blobName, TimeSpan lifetime, string fileName, CancellationToken cancellationToken = default)
+        {
+            RequireInsideGallery(blobName);
+            return Task.FromResult(DownloadSas(_archives, blobName, lifetime, fileName, "application/zip"));
+        }
+
+        public async Task<int> DeleteArchiveFolderAsync(string folder, CancellationToken cancellationToken = default)
+        {
+            RequireFolder(folder);
+            RequireInsideGallery(folder);
+            var removed = 0;
+            try
+            {
+                await foreach (var blob in _archives.GetBlobsAsync(prefix: folder, cancellationToken: cancellationToken))
+                {
+                    await _archives.DeleteBlobIfExistsAsync(blob.Name, cancellationToken: cancellationToken);
+                    removed++;
+                }
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404)
+            {
+            }
+            return removed;
         }
 
         /// <summary>
@@ -210,16 +323,144 @@ namespace Elysian.Infrastructure.Services
 
         private async Task EnsureContainersAsync(CancellationToken cancellationToken)
         {
-            if (containersEnsured)
+            var key = $"{blobServiceClient.Uri}|{_originals.Name}|{_media.Name}|{_archives.Name}";
+            if (ContainersEnsured.ContainsKey(key))
             {
                 return;
             }
 
-            // The account allows public containers, for the portfolio. These two must never be one.
+            // The account allows public containers, for the portfolio. These three must never be one.
             await _originals.CreateIfNotExistsAsync(PublicAccessType.None, cancellationToken: cancellationToken);
             await _media.CreateIfNotExistsAsync(PublicAccessType.None, cancellationToken: cancellationToken);
+            await _archives.CreateIfNotExistsAsync(PublicAccessType.None, cancellationToken: cancellationToken);
 
-            containersEnsured = true;
+            ContainersEnsured[key] = true;
+        }
+    }
+
+    /// <summary>
+    /// One file of a ZIP on its way into storage. What is written is sent in blocks of a fixed size as it
+    /// arrives, so memory is one block whatever the file's size, and the blocks only become a blob when
+    /// <see cref="CommitAsync"/> lists them. Until then there is no blob: nothing to list, read or link to.
+    /// A write that stops halfway leaves blocks that were never committed, which storage discards by itself
+    /// after a week.
+    ///
+    /// This is used rather than the stream <c>OpenWriteAsync</c> gives, because that one makes an empty blob
+    /// under the final name as soon as it is opened and commits whatever it has when it is disposed, even
+    /// when it is disposed by an exception: a part cut short would look finished.
+    ///
+    /// It can't seek and can't be read. <see cref="System.IO.Compression.ZipArchive"/> writes its closing
+    /// directory with plain, synchronous writes, so those are supported too.
+    /// </summary>
+    public sealed class BlockBlobArchiveUpload(BlockBlobClient blob, int blockBytes) : ClientGalleryArchiveUpload
+    {
+        // Every block id of one blob must be the same length; the attempt's own prefix keeps two tries at
+        // the same part from mixing their blocks
+        private readonly string attempt = Guid.NewGuid().ToString("N");
+        private readonly List<string> blockIds = [];
+        private byte[]? buffer = new byte[blockBytes];
+        private int filled;
+        private long length;
+        private bool committed;
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => buffer != null && !committed;
+        public override long Length => length;
+        public override long Position { get => length; set => throw new NotSupportedException(); }
+
+        /// <summary>Blocks sent so far</summary>
+        public int Blocks => blockIds.Count;
+
+        public override void Write(byte[] source, int offset, int count) => Write(source.AsSpan(offset, count));
+
+        public override void Write(ReadOnlySpan<byte> source)
+        {
+            var target = Open();
+            while (source.Length > 0)
+            {
+                var take = Math.Min(source.Length, target.Length - filled);
+                source[..take].CopyTo(target.AsSpan(filled));
+                filled += take;
+                length += take;
+                source = source[take..];
+                if (filled == target.Length)
+                {
+                    using var block = new MemoryStream(target, 0, filled, writable: false);
+                    blob.StageBlock(NextId(), block);
+                    filled = 0;
+                }
+            }
+        }
+
+        public override Task WriteAsync(byte[] source, int offset, int count, CancellationToken cancellationToken) =>
+            WriteAsync(source.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> source, CancellationToken cancellationToken = default)
+        {
+            var target = Open();
+            while (source.Length > 0)
+            {
+                var take = Math.Min(source.Length, target.Length - filled);
+                source[..take].CopyTo(target.AsMemory(filled));
+                filled += take;
+                length += take;
+                source = source[take..];
+                if (filled == target.Length)
+                {
+                    await StageAsync(target, cancellationToken);
+                }
+            }
+        }
+
+        public override async Task CommitAsync(CancellationToken cancellationToken = default)
+        {
+            var target = Open();
+            if (filled > 0)
+            {
+                await StageAsync(target, cancellationToken);
+            }
+            await blob.CommitBlockListAsync(blockIds, new CommitBlockListOptions
+            {
+                HttpHeaders = new BlobHttpHeaders { ContentType = "application/zip" }
+            }, cancellationToken);
+            committed = true;
+        }
+
+        private async Task StageAsync(byte[] target, CancellationToken cancellationToken)
+        {
+            using var block = new MemoryStream(target, 0, filled, writable: false);
+            await blob.StageBlockAsync(NextId(), block, cancellationToken: cancellationToken);
+            filled = 0;
+        }
+
+        private string NextId()
+        {
+            var id = Convert.ToBase64String(Encoding.ASCII.GetBytes($"{attempt}-{blockIds.Count:D6}"));
+            blockIds.Add(id);
+            return id;
+        }
+
+        private byte[] Open() => buffer is { } open && !committed
+            ? open
+            : throw new ObjectDisposedException(nameof(BlockBlobArchiveUpload), "This file has been finished or given up.");
+
+        // Nothing to push early: a block goes when it is full, and the rest when the file is committed
+        public override void Flush()
+        {
+        }
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public override int Read(byte[] destination, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            // Without a commit this leaves nothing behind
+            buffer = null;
+            base.Dispose(disposing);
         }
     }
 
@@ -409,6 +650,9 @@ namespace Elysian.Infrastructure.Services
     {
         public const string VisitorKeyPurpose = "elysian.gallery-visitor-key.v1";
         public const string ContactCodePurpose = "elysian.gallery-contact-code.v1";
+        public const string ArchiveLinkPurpose = "elysian.gallery-archive-link.v1";
+
+        private const int ArchiveLinkBytes = 16 + sizeof(int) + 16 + sizeof(long);
 
         /// <summary>A browser's name is cut to this before it is hashed, as the host cuts it</summary>
         public const int MaxUserAgent = 256;
@@ -425,6 +669,63 @@ namespace Elysian.Infrastructure.Services
 
         public string ContactCode(string tenantIdentifier, Guid galleryId, string email, string code) =>
             Hash($"{ContactCodePurpose}\n{tenantIdentifier}\n{galleryId:D}\n{email}\n{code}");
+
+        public string ArchiveLink(string tenantIdentifier, Guid galleryId, Guid archiveId, int accessVersion, Guid visitorId, DateTimeOffset expiresAt)
+        {
+            var payload = new byte[ArchiveLinkBytes];
+            archiveId.TryWriteBytes(payload);
+            BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(16), accessVersion);
+            visitorId.TryWriteBytes(payload.AsSpan(20));
+            BinaryPrimitives.WriteInt64BigEndian(payload.AsSpan(36), expiresAt.ToUnixTimeSeconds());
+
+            return $"{Base64UrlEncoder.Encode(payload)}.{Base64UrlEncoder.Encode(SignArchiveLink(tenantIdentifier, galleryId, payload))}";
+        }
+
+        public ClientGalleryArchiveLinkClaims? ReadArchiveLink(string tenantIdentifier, Guid galleryId, string? token)
+        {
+            var parts = token?.Split('.');
+            if (parts is not { Length: 2 } || !TryDecode(parts[0], out var payload) || !TryDecode(parts[1], out var signature)
+                || payload.Length != ArchiveLinkBytes)
+            {
+                return null;
+            }
+            if (!CryptographicOperations.FixedTimeEquals(signature, SignArchiveLink(tenantIdentifier, galleryId, payload)))
+            {
+                return null;
+            }
+
+            var seconds = BinaryPrimitives.ReadInt64BigEndian(payload.AsSpan(36));
+            if (seconds < 0 || seconds > 253_402_300_799)
+            {
+                return null;
+            }
+            return new ClientGalleryArchiveLinkClaims(new Guid(payload.AsSpan(0, 16)), BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(16)),
+                new Guid(payload.AsSpan(20, 16)), DateTimeOffset.FromUnixTimeSeconds(seconds));
+        }
+
+        // A tenant identifier never contains a line break, and a gallery id is a GUID, so the lines keep the parts apart
+        private byte[] SignArchiveLink(string tenantIdentifier, Guid galleryId, byte[] payload)
+        {
+            var key = ClientGalleryKeys.Read(options.Value.VisitorTokenKey, nameof(ClientGallerySettings.VisitorTokenKey), "visitors can't be let in to client galleries");
+            using var hmac = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, key);
+            hmac.AppendData(Encoding.UTF8.GetBytes($"{ArchiveLinkPurpose}\n{tenantIdentifier}\n{galleryId:D}\n"));
+            hmac.AppendData(payload);
+            return hmac.GetHashAndReset();
+        }
+
+        private static bool TryDecode(string value, out byte[] bytes)
+        {
+            try
+            {
+                bytes = Base64UrlEncoder.DecodeBytes(value);
+                return true;
+            }
+            catch (Exception ex) when (ex is FormatException or ArgumentException)
+            {
+                bytes = [];
+                return false;
+            }
+        }
 
         private string Hash(string text)
         {
