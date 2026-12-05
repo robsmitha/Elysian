@@ -134,6 +134,12 @@ namespace Elysian.Infrastructure.Settings
         public int ArchiveLinkLifetimeHours { get; set; } = 24;
 
         /// <summary>
+        /// How long a link to preview a gallery's page inside the admin app works. The admin app asks for a
+        /// new one before it runs out. Never more than two hours, whatever is set.
+        /// </summary>
+        public int PreviewMinutes { get; set; } = 30;
+
+        /// <summary>
         /// How long a ZIP is kept, and how long its emailed link works
         /// </summary>
         public int ArchiveDays { get; set; } = 7;

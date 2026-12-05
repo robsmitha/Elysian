@@ -67,6 +67,7 @@ namespace Elysian.Tests.ClientGalleries
         public HmacClientGalleryMediaUrls Urls => new(Options);
         public HmacClientGalleryVisitorTokens Tokens => new(Options, Clock);
         public HmacClientGalleryHashes Hashes => new(Options);
+        public HmacClientGalleryPreviewTokens Previews => new(Options, Clock);
     }
 
     internal sealed class Clock : TimeProvider

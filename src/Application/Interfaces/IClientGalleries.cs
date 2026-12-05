@@ -1,4 +1,5 @@
 using Elysian.Application.Features.ClientGalleries;
+using Elysian.Domain.Constants;
 
 namespace Elysian.Application.Interfaces
 {
@@ -143,6 +144,31 @@ namespace Elysian.Application.Interfaces
 
     /// <param name="ExpiresAt">Whole seconds, UTC</param>
     public sealed record ClientGalleryArchiveLinkClaims(Guid ArchiveId, int AccessVersion, Guid VisitorId, DateTimeOffset ExpiresAt);
+
+    /// <summary>
+    /// What a preview token says, once its signature has been checked for a tenant
+    /// </summary>
+    /// <param name="Audience">Who the preview shows the gallery as</param>
+    /// <param name="ExpiresAt">Whole seconds, UTC</param>
+    public sealed record ClientGalleryPreviewClaims(Guid GalleryId, ClientGalleryAudience Audience, DateTimeOffset ExpiresAt);
+
+    /// <summary>
+    /// The token that lets the admin app show a gallery's page in a frame, whatever the gallery's status and
+    /// without its access code. Stateless and signed with the visitor-token key under a first line of its
+    /// own, so it is useless as a visitor's token and a visitor's token is useless as it. It names one
+    /// gallery of one tenant and who to show it as, and stops working after a few minutes. It reads; it
+    /// can't send, change or download anything.
+    /// </summary>
+    public interface IClientGalleryPreviewTokens
+    {
+        (string Token, DateTimeOffset ExpiresAt) Issue(string tenantIdentifier, Guid galleryId, ClientGalleryAudience audience);
+
+        /// <summary>
+        /// What a token says, or null when it is malformed, was issued for another tenant, has been altered,
+        /// or has expired. Whether it is for the gallery asked about is the caller's to check.
+        /// </summary>
+        ClientGalleryPreviewClaims? Read(string tenantIdentifier, string? token);
+    }
 
     /// <summary>
     /// Keyed hashes for what must be recognised again but never kept: a visitor's address and browser, and a
