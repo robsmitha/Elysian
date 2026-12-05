@@ -20,6 +20,7 @@ namespace Elysian.Application.Features.Contact.Commands
     /// (<see cref="ContactSpamRules"/>, <see cref="IContactSpamFilter"/>).
     /// </summary>
     /// <param name="ReferralSource">How the visitor heard about the business, e.g. "Instagram" or "Other: a wedding fair". Optional.</param>
+    /// <param name="SocialHandle">The visitor's Instagram or Facebook, e.g. "@janedoe", so the owner can see a real person sent it. Optional.</param>
     public record SendContactMessageCommand(
         string? Name,
         string? Email,
@@ -28,7 +29,8 @@ namespace Elysian.Application.Features.Contact.Commands
         string? Message,
         string? TurnstileToken,
         string? Website,
-        string? ReferralSource = null) : IRequest<bool>
+        string? ReferralSource = null,
+        string? SocialHandle = null) : IRequest<bool>
     {
         /// <summary>
         /// Caller's IP, passed to the verification provider. Set by the host, never read from the request body.
@@ -75,6 +77,9 @@ namespace Elysian.Application.Features.Contact.Commands
 
                 RuleFor(v => v.ReferralSource)
                     .MaximumLength(200).WithMessage("How you heard about us must be 200 characters or fewer.");
+
+                RuleFor(v => v.SocialHandle)
+                    .MaximumLength(SocialHandles.MaxLength).WithMessage(SocialHandles.TooLongMessage);
 
                 RuleFor(v => v.TurnstileToken)
                     .NotEmpty().WithMessage("Please complete the verification.");
@@ -126,6 +131,7 @@ namespace Elysian.Application.Features.Contact.Commands
             var phone = string.IsNullOrWhiteSpace(request.Phone) ? "Not provided" : request.Phone.Trim();
             var message = string.IsNullOrWhiteSpace(request.Message) ? "No message provided." : request.Message.Trim();
             var referral = string.IsNullOrWhiteSpace(request.ReferralSource) ? "Not provided" : request.ReferralSource.Trim();
+            var social = SocialHandles.Clean(request.SocialHandle);
 
             // Read for a sales pitch. Whatever the answer, the message is delivered: a flagged one is marked,
             // never dropped, so a wrong guess can't lose an inquiry.
@@ -142,14 +148,14 @@ namespace Elysian.Application.Features.Contact.Commands
             await emailService.SendAsync(new OutgoingEmail(
                 To: toAddress,
                 Subject: $"{(verdict.IsSpam ? SpamSubjectPrefix : "")}New inquiry from {name}: {subject}",
-                HtmlBody: BuildHtml(name, email, phone, subject, referral, message, flag),
-                TextBody: $"{(flag == null ? "" : $"{flag}\n\n")}Name: {name}\nEmail: {email}\nPhone: {phone}\nSubject: {subject}\nHeard about us: {referral}\n\n{message}",
+                HtmlBody: BuildHtml(name, email, phone, subject, referral, social, message, flag),
+                TextBody: $"{(flag == null ? "" : $"{flag}\n\n")}Name: {name}\nEmail: {email}\nPhone: {phone}\nSubject: {subject}\nHeard about us: {referral}{SocialHandles.TextLine(social)}\n\n{message}",
                 ReplyTo: email), cancellationToken);
 
             return true;
         }
 
-        private static string BuildHtml(string name, string email, string phone, string subject, string referral, string message, string? flag = null)
+        private static string BuildHtml(string name, string email, string phone, string subject, string referral, string? social, string message, string? flag = null)
         {
             static string Encode(string value) => WebUtility.HtmlEncode(value);
 
@@ -163,7 +169,7 @@ namespace Elysian.Application.Features.Contact.Commands
                     <tr><td><strong>Email</strong></td><td>{Encode(email)}</td></tr>
                     <tr><td><strong>Phone</strong></td><td>{Encode(phone)}</td></tr>
                     <tr><td><strong>Subject</strong></td><td>{Encode(subject)}</td></tr>
-                    <tr><td><strong>Heard about us</strong></td><td>{Encode(referral)}</td></tr>
+                    <tr><td><strong>Heard about us</strong></td><td>{Encode(referral)}</td></tr>{SocialHandles.HtmlRow(social)}
                 </table>
                 <p style="font-family: Arial, sans-serif; font-size: 14px; white-space: pre-wrap;">{Encode(message)}</p>
                 """;

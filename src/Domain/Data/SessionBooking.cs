@@ -55,6 +55,11 @@ namespace Elysian.Domain.Data
         public string? ReferralSource { get; set; }
 
         /// <summary>
+        /// The client's Instagram or Facebook as they typed it, when the site asks for one
+        /// </summary>
+        public string? SocialHandle { get; set; }
+
+        /// <summary>
         /// The client's IANA time zone, when their browser gave one
         /// </summary>
         public string? ClientTimeZone { get; set; }
@@ -140,6 +145,7 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.ClientPhone).HasMaxLength(30);
                 builder.Property(e => e.Message).HasMaxLength(5000);
                 builder.Property(e => e.ReferralSource).HasMaxLength(200);
+                builder.Property(e => e.SocialHandle).HasMaxLength(100);
                 builder.Property(e => e.ClientTimeZone).HasMaxLength(64);
                 // Two things can settle a payment at the same moment (Stripe's event and the client's own
                 // page). The status is checked on every update, so only one of them makes the change and
