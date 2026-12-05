@@ -100,6 +100,14 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
 
     public static class ClientGalleryDetails
     {
+
+        /// <summary>
+        /// The download settings as the admin app reads them: the stored group, the PIN from its own column
+        /// and the sets that are switched off
+        /// </summary>
+        public static ClientGalleryDownloadsModel ToDownloadsModel(this ClientGallery gallery, IEnumerable<ClientGallerySet> sets) =>
+            new(gallery.Downloads.Enabled, gallery.Downloads.Photo, gallery.Downloads.Gallery, gallery.Downloads.RequirePin, gallery.DownloadPin,
+                gallery.Downloads.ContactsOnly, gallery.Downloads.Limit, [.. sets.Where(s => !s.CanDownload).Select(s => s.SetId)]);
         public static async Task<ClientGalleryDetailModel> ToDetailAsync(this ElysianContext context, ClientGallery gallery, ClientGalleryHeads heads,
             StorageQuota? quota, CancellationToken cancellationToken)
         {
@@ -131,7 +139,8 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
                 [.. sets.Select(s => new ClientGallerySetModel(s.SetId, s.Name, s.Description, s.SortOrder, s.Visibility.ToString().ToLowerInvariant(),
                     s.CanDownload, counts.GetValueOrDefault(s.SetId)))],
                 host == null ? null : $"{TenantHosts.Url(host)}/g/{gallery.Slug}",
-                counts.Values.Sum(), gallery.StoredBytes, storage, gallery.CreatedAt, gallery.PublishedAt);
+                counts.Values.Sum(), gallery.StoredBytes, storage, gallery.CreatedAt, gallery.PublishedAt,
+                gallery.ToDownloadsModel(sets), gallery.Privacy);
         }
     }
 }
