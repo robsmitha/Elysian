@@ -84,6 +84,19 @@ namespace Elysian.Infrastructure.Identity
                 // The membership changed since they last signed in. Policies restart from the new role's defaults.
                 user.AccessControl = new AccessControl { Roles = roles, Policies = PolicyNames.GetDefaultPolicies(roles) };
             }
+            else
+            {
+                // The role is the same but has been given more since they first signed in (a new feature's
+                // policies). What is saved for a person is from that first day, so without this nobody who
+                // already had an account could use the new feature. Only ever adds: anything they hold stays.
+                var missing = PolicyNames.GetDefaultPolicies(roles)
+                    .Except(user.AccessControl.Policies ?? [], StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                if (missing.Count > 0)
+                {
+                    user.AccessControl = new AccessControl { Roles = roles, Policies = [.. user.AccessControl.Policies ?? [], .. missing] };
+                }
+            }
 
             if (isPlatformAdmin && membership == null)
             {

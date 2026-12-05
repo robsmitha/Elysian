@@ -98,6 +98,29 @@ namespace Elysian.Tests.Platforms
         }
 
         [Fact]
+        public async Task A_policy_given_to_a_role_later_reaches_people_who_already_had_an_account()
+        {
+            // Saved the day they first signed in, before client galleries existed
+            await AddMembershipAsync("person-1", "person@example.com", RoleNames.Editor);
+            host.Context.Users.Add(new User
+            {
+                ExternalUserId = "person-1",
+                UserName = "person@example.com",
+                IdentityProvider = "aad",
+                AccessControl = new AccessControl { Roles = [RoleNames.Editor], Policies = [PolicyNames.PhotoRead, "kept.extra"] }
+            });
+            await host.Context.SaveChangesAsync();
+
+            var identity = Identity();
+            var user = await identity.GetOrCreateAsync(Person("person-1", "person@example.com"));
+
+            Assert.True(await identity.AuthorizeAsync(user, PolicyNames.DeliveryRead));
+            Assert.True(await identity.AuthorizeAsync(user, "kept.extra"));
+            Assert.False(await identity.AuthorizeAsync(user, PolicyNames.MemberWrite));
+            Assert.Single(host.Context.Users);
+        }
+
+        [Fact]
         public async Task A_removed_member_is_refused()
         {
             var membership = await AddMembershipAsync("person-1", "person@example.com", RoleNames.Editor);
