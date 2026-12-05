@@ -40,6 +40,28 @@ namespace Elysian.Application.Features.ClientGalleries
         public static string Cover(string tenantIdentifier, Guid galleryId, int coverVersion, int width) =>
             $"{GalleryFolder(tenantIdentifier, galleryId)}cover-v{coverVersion}-{width}.webp";
 
+        /// <summary>In the archives container: "{tenant}/{galleryId}/{archiveId}/", one ZIP's folder</summary>
+        public static string ArchiveFolder(string tenantIdentifier, Guid galleryId, Guid archiveId) =>
+            $"{GalleryFolder(tenantIdentifier, galleryId)}{Id(archiveId)}/";
+
+        /// <summary>In the archives container: ".../{archiveId}/part-{n}.zip", n from 1</summary>
+        public static string ArchivePart(string tenantIdentifier, Guid galleryId, Guid archiveId, int part) =>
+            $"{ArchiveFolder(tenantIdentifier, galleryId, archiveId)}part-{part}.zip";
+
+        /// <summary>In the archives container: ".../{archiveId}/manifest.json", the ZIP's plan</summary>
+        public static string ArchiveManifest(string tenantIdentifier, Guid galleryId, Guid archiveId) =>
+            $"{ArchiveFolder(tenantIdentifier, galleryId, archiveId)}manifest.json";
+
+        /// <summary>The number of a part from its file's name, or null when the file is not a part</summary>
+        public static int? ArchivePartNumber(string blobName)
+        {
+            var file = blobName[(blobName.LastIndexOf('/') + 1)..];
+            return file.StartsWith("part-", StringComparison.Ordinal) && file.EndsWith(".zip", StringComparison.Ordinal)
+                && int.TryParse(file[5..^4], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n) && n > 0
+                    ? n
+                    : null;
+        }
+
         /// <summary>What every cover of a gallery starts with, whatever its version</summary>
         public static string CoverPrefix(string tenantIdentifier, Guid galleryId) => $"{GalleryFolder(tenantIdentifier, galleryId)}cover-v";
 
