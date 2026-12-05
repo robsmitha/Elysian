@@ -1,7 +1,6 @@
 using Elysian.Application.Interfaces;
 using Elysian.Infrastructure.Context;
 using Elysian.Infrastructure.Settings;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
 namespace Elysian.Application.Features.Booking
@@ -94,29 +93,15 @@ namespace Elysian.Application.Features.Booking
             }
         }
 
-        private string? OwnerAddress(string? confirmed) =>
-            BookingEmails.OwnerAddress(bookingOptions.Value, resendOptions.Value) ?? (string.IsNullOrWhiteSpace(confirmed) ? null : confirmed);
+        // The rule for the photographer's address is SiteOwnerAddress's, shared with the client galleries' daily summary
+
+        private string? OwnerAddress(string? confirmed) => SiteOwnerAddress.From(bookingOptions.Value, resendOptions.Value, confirmed);
 
         /// <summary>
         /// A site with no inbox of its own in its settings uses the address its owner confirmed in the admin
         /// app: bookings are sent there, and a client's reply goes there
         /// </summary>
-        private async Task<string?> ConfirmedAddressAsync(CancellationToken cancellationToken)
-        {
-            if (BookingEmails.OwnerAddress(bookingOptions.Value, resendOptions.Value) != null)
-            {
-                return null;
-            }
-
-            try
-            {
-                return await context.TenantContactEmails.Select(c => c.Email).FirstOrDefaultAsync(cancellationToken);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-            {
-                logger.LogError(ex, "The site's contact email couldn't be read for a booking's emails");
-                return null;
-            }
-        }
+        private Task<string?> ConfirmedAddressAsync(CancellationToken cancellationToken) =>
+            SiteOwnerAddress.ConfirmedAsync(context, bookingOptions.Value, resendOptions.Value, logger, "a booking's emails", cancellationToken);
     }
 }
