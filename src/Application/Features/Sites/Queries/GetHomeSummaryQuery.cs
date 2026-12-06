@@ -1,0 +1,324 @@
+using System.Text.Json;
+using Elysian.Application.Features.ClientGalleries.Queries;
+using Elysian.Application.Features.SiteContent;
+using Elysian.Application.Interfaces;
+using Elysian.Domain.Constants;
+using Elysian.Domain.Data;
+using Elysian.Domain.Platforms;
+using Elysian.Domain.Security;
+using Elysian.Infrastructure.Context;
+using Elysian.Infrastructure.Settings;
+using Finbuckle.MultiTenant.Abstractions;
+using MediatR;
+using Microsoft.EntityFrameworkCore;
+
+namespace Elysian.Application.Features.Sites.Queries
+{
+    /// <summary>
+    /// The figures the admin app's Home shows for one site, in one answer. A part is null when the site
+    /// doesn't have the module it is about, so the page never shows a number for something the site can't use.
+    /// </summary>
+    /// <param name="Template">The name of the template a site drawn from one is drawn with; null otherwise</param>
+    /// <param name="Checklist">The steps of getting the site ready that apply to it, in the order they are shown</param>
+    public sealed record HomeSummaryModel(string? Template, HomeWebsiteModel? Website, HomeBookingsModel? Bookings, HomeGalleriesModel? Galleries,
+        IReadOnlyList<HomeChecklistItemModel> Checklist);
+
+    /// <summary>The photos module: what visitors see</summary>
+    /// <param name="Photos">Photos in the site's collections; a story's photos are its own and aren't counted</param>
+    /// <param name="Collections">The site's collections that hold at least one of those photos</param>
+    /// <param name="Stories">Published, so listed on the site</param>
+    /// <param name="StoryDrafts">Not public yet</param>
+    public sealed record HomeWebsiteModel(int Photos, int Collections, int Stories, int StoryDrafts);
+
+    /// <summary>The booking module, from the bookings made through the site</summary>
+    /// <param name="Upcoming">Starting in the next <see cref="GetHomeSummaryQueryHandler.UpcomingDays"/> days, and not declined or let go</param>
+    /// <param name="AwaitingDeposit">
+    /// Approved and still waiting for the client's deposit, of those still to come. Null on a site that takes no
+    /// deposits and has none waiting.
+    /// </param>
+    public sealed record HomeBookingsModel(int Upcoming, int? AwaitingDeposit);
+
+    /// <summary>The delivery module: client galleries</summary>
+    /// <param name="OpenComments">Conversations on photos not marked as done, across every gallery: the sum of each gallery's own count</param>
+    /// <param name="ListsSent">Lists of favorites clients sent in the last <see cref="GetHomeSummaryQueryHandler.ListsSentDays"/> days</param>
+    /// <param name="ClosingSoon">Published galleries that close within <see cref="GetHomeSummaryQueryHandler.ClosingDays"/> days</param>
+    /// <param name="Views">In the last <see cref="GetHomeSummaryQueryHandler.ViewsDays"/> days, as the activity page counts them</param>
+    public sealed record HomeGalleriesModel(int Published, int Drafts, int OpenComments, int ListsSent, int ClosingSoon, int Views);
+
+    /// <param name="Key">One of <see cref="HomeChecklistKeys"/></param>
+    public sealed record HomeChecklistItemModel(string Key, bool Done);
+
+    /// <summary>The steps of getting a site ready. The admin app words them and links each to its page.</summary>
+    public static class HomeChecklistKeys
+    {
+        /// <summary>A site drawn from a template has one chosen</summary>
+        public const string Template = "template";
+
+        /// <summary>Every reserved image on the home page has a photo picked for it</summary>
+        public const string HomePhotos = "homePhotos";
+
+        /// <summary>The About text visitors see is the owner's own, not the template's</summary>
+        public const string About = "about";
+
+        /// <summary>Google Calendar is connected</summary>
+        public const string Calendar = "calendar";
+
+        /// <summary>The owner has saved when clients can book</summary>
+        public const string Availability = "availability";
+
+        /// <summary>A client gallery has been published and someone invited to it</summary>
+        public const string FirstGallery = "firstGallery";
+
+        public static readonly IReadOnlyList<string> All = [Template, HomePhotos, About, Calendar, Availability, FirstGallery];
+    }
+
+    /// <summary>
+    /// What the admin app's Home needs for the current site: a few counts per module the site has, and how far
+    /// its setting up has got. Any member of the site may read it. It runs on every visit to Home, so each part
+    /// is a count the database makes, never a list brought back to count, and nothing here calls an outside
+    /// service.
+    /// </summary>
+    [Authorize]
+    public record GetHomeSummaryQuery : IRequest<HomeSummaryModel>;
+
+    public class GetHomeSummaryQueryHandler(
+        ElysianContext context,
+        ITenantModuleService modules,
+        SiteManifestReader manifests,
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor,
+        TimeProvider timeProvider,
+        SiteTemplateCatalog? templates = null,
+        Payments.Deposits? deposits = null) : IRequestHandler<GetHomeSummaryQuery, HomeSummaryModel>
+    {
+        public const int UpcomingDays = 7;
+        public const int ClosingDays = 7;
+        public const int ListsSentDays = 14;
+        public const int ViewsDays = 30;
+
+        /// <summary>The key of the home page in a site's manifest, the same in every template</summary>
+        public const string HomePage = "home";
+
+        /// <summary>The template field holding the owner's About text</summary>
+        public const string AboutField = "about.body";
+
+        public async Task<HomeSummaryModel> Handle(GetHomeSummaryQuery request, CancellationToken cancellationToken)
+        {
+            var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!;
+            var active = await modules.GetActiveModulesAsync(cancellationToken);
+            bool Has(string module) => active.Contains(module, StringComparer.OrdinalIgnoreCase);
+
+            var now = timeProvider.GetUtcNow();
+            var template = templates?.Find(tenant.TemplateKey, tenant.TemplateVersion);
+            var cloud = string.Equals(tenant.Runtime, RuntimeNames.Cloud, StringComparison.OrdinalIgnoreCase);
+            var checklist = new List<HomeChecklistItemModel>();
+
+            if (cloud)
+            {
+                checklist.Add(new(HomeChecklistKeys.Template, !string.IsNullOrEmpty(tenant.TemplateKey)));
+            }
+
+            HomeWebsiteModel? website = null;
+            if (Has(ModuleNames.Photos))
+            {
+                var manifest = await ManifestAsync(cancellationToken);
+                website = await WebsiteAsync(manifest, cancellationToken);
+                if (await HomePhotosAsync(manifest, cancellationToken) is bool homePhotos)
+                {
+                    checklist.Add(new(HomeChecklistKeys.HomePhotos, homePhotos));
+                }
+            }
+
+            // The About text is only known to be the owner's own on a site whose template this host has
+            if (cloud && template?.FindField(AboutField) is { } aboutField)
+            {
+                checklist.Add(new(HomeChecklistKeys.About, await AboutWrittenAsync(aboutField, cancellationToken)));
+            }
+
+            HomeBookingsModel? bookings = null;
+            if (Has(ModuleNames.Booking))
+            {
+                bookings = await BookingsAsync(now, cancellationToken);
+                checklist.Add(new(HomeChecklistKeys.Calendar, await context.OAuthTokens.AsNoTracking()
+                    .AnyAsync(t => t.OAuthProvider == OAuthProviders.Google && t.RefreshToken != null, cancellationToken)));
+                checklist.Add(new(HomeChecklistKeys.Availability, await AvailabilitySavedAsync(cancellationToken)));
+            }
+
+            HomeGalleriesModel? galleries = null;
+            if (Has(ModuleNames.Delivery))
+            {
+                galleries = await GalleriesAsync(now, cancellationToken);
+                checklist.Add(new(HomeChecklistKeys.FirstGallery, await context.ClientGalleryActivities.AsNoTracking()
+                    .AnyAsync(a => a.Kind == ClientGalleryActivityKinds.Invited
+                        && context.ClientGalleries.Any(g => g.GalleryId == a.GalleryId && g.PublishedAt != null), cancellationToken)));
+            }
+
+            return new HomeSummaryModel(template?.Name, website, bookings, galleries, checklist);
+        }
+
+        /// <summary>The site's manifest, or none when it can't be read: Home still draws, without what needs it</summary>
+        private async Task<SiteManifestDocument?> ManifestAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                return (await manifests.GetAsync(cancellationToken))?.Document;
+            }
+            catch (InvalidOperationException)
+            {
+                return null;
+            }
+        }
+
+        private async Task<HomeWebsiteModel> WebsiteAsync(SiteManifestDocument? manifest, CancellationToken cancellationToken)
+        {
+            var byCategory = await context.Photos.AsNoTracking()
+                .Where(p => p.StoryId == null)
+                .GroupBy(p => p.Category)
+                .Select(g => new { Category = g.Key, Count = g.Count() })
+                .ToListAsync(cancellationToken);
+            var collections = (manifest?.Categories ?? []).Select(c => c.Slug).ToHashSet(StringComparer.Ordinal);
+
+            var stories = await context.Stories.AsNoTracking()
+                .GroupBy(s => s.Status)
+                .Select(g => new { Status = g.Key, Count = g.Count() })
+                .ToListAsync(cancellationToken);
+
+            return new HomeWebsiteModel(
+                byCategory.Sum(c => c.Count),
+                byCategory.Count(c => c.Count > 0 && collections.Contains(c.Category)),
+                stories.Where(s => s.Status == StoryStatus.Published).Sum(s => s.Count),
+                stories.Where(s => s.Status == StoryStatus.Draft).Sum(s => s.Count));
+        }
+
+        /// <summary>
+        /// Whether every reserved image on the home page has a photo picked for it, one that still exists. Null
+        /// when the site's home page has none, so the step doesn't apply.
+        /// </summary>
+        private async Task<bool?> HomePhotosAsync(SiteManifestDocument? manifest, CancellationToken cancellationToken)
+        {
+            if (manifest?.Placements == null)
+            {
+                return null;
+            }
+
+            var onHome = manifest.Spots.Where(s => s.Page == HomePage).Select(s => s.Key).ToHashSet(StringComparer.Ordinal);
+            var slots = manifest.Placements.Slots.Select(s => s.Key).Where(onHome.Contains).Distinct().ToList();
+            if (slots.Count == 0)
+            {
+                return null;
+            }
+
+            var filled = await context.Placements.AsNoTracking()
+                .Where(p => slots.Contains(p.Key) && context.Photos.Any(photo => photo.PhotoId == p.PhotoId))
+                .Select(p => p.Key)
+                .Distinct()
+                .CountAsync(cancellationToken);
+            return filled == slots.Count;
+        }
+
+        /// <summary>
+        /// Whether the About text visitors see is the owner's own: the published content has one, and it isn't
+        /// the template's default. Only published content counts, since a draft is on nobody's screen.
+        /// </summary>
+        private async Task<bool> AboutWrittenAsync(SiteTemplateField field, CancellationToken cancellationToken)
+        {
+            var json = await context.SiteContentVersions.AsNoTracking()
+                .OrderByDescending(v => v.Version)
+                .Select(v => v.Json)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (json == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                var text = SiteContentDocument.FromJson(json).Text.GetValueOrDefault(field.Key);
+                var written = SiteContentRules.NormalizeText(text ?? string.Empty);
+                return written.Length > 0 && written != SiteContentRules.NormalizeText(field.Default ?? string.Empty);
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+        }
+
+        private async Task<HomeBookingsModel> BookingsAsync(DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var until = now.AddDays(UpcomingDays);
+            var coming = context.SessionBookings.AsNoTracking()
+                .Where(b => b.Start >= now && b.Status != SessionBookingStatuses.Declined && b.Status != SessionBookingStatuses.Expired);
+
+            var upcoming = await coming.CountAsync(b => b.Start < until, cancellationToken);
+            var awaiting = await coming.CountAsync(b => b.Status == SessionBookingStatuses.AwaitingDeposit, cancellationToken);
+
+            // A site that stopped taking deposits still has the ones it asked for to see through
+            var takesDeposits = deposits != null && deposits.ModeFor(preview: false) != BookingDepositModes.Off;
+            return new HomeBookingsModel(upcoming, takesDeposits || awaiting > 0 ? awaiting : null);
+        }
+
+        /// <summary>
+        /// Whether the owner has saved their booking hours. Until then the site books at the host's defaults,
+        /// which nobody chose. Deposits and the time zone are kept in the same settings, so the row alone
+        /// doesn't say; the hours are always saved together, with the start times among them.
+        /// </summary>
+        private async Task<bool> AvailabilitySavedAsync(CancellationToken cancellationToken)
+        {
+            var json = await context.TenantSettings.AsNoTracking()
+                .Where(s => s.Section == BookingSettings.SectionName)
+                .Select(s => s.Json)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return false;
+            }
+
+            try
+            {
+                using var document = JsonDocument.Parse(json);
+                return document.RootElement.ValueKind == JsonValueKind.Object
+                    && document.RootElement.EnumerateObject().Any(p => string.Equals(p.Name, nameof(BookingSettings.StartWindows), StringComparison.OrdinalIgnoreCase));
+            }
+            catch (JsonException)
+            {
+                return false;
+            }
+        }
+
+        private async Task<HomeGalleriesModel> GalleriesAsync(DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var closes = now.AddDays(ClosingDays);
+            var galleries = await context.ClientGalleries.AsNoTracking()
+                .GroupBy(g => g.Status)
+                .Select(g => new
+                {
+                    Status = g.Key,
+                    Count = g.Count(),
+                    Closing = g.Count(x => x.ExpiresAt != null && x.ExpiresAt > now && x.ExpiresAt <= closes),
+                })
+                .ToListAsync(cancellationToken);
+
+            // As each gallery's own count: first comments not marked done, on a photo that is still there
+            var openComments = await context.ClientGalleryComments.AsNoTracking()
+                .OfLiveGalleries(context, c => c.GalleryId)
+                .CountAsync(c => c.ParentId == null && c.ResolvedAt == null
+                    && context.ClientGalleryMedia.Any(m => m.GalleryId == c.GalleryId && m.MediaId == c.MediaId), cancellationToken);
+
+            // Nothing records a list being opened by the photographer, so this is "sent lately", not "unread"
+            var since = now.AddDays(-ListsSentDays);
+            var listsSent = await context.ClientGalleryFavoriteLists.AsNoTracking()
+                .OfLiveGalleries(context, l => l.GalleryId)
+                .CountAsync(l => l.SubmittedAt != null && l.SubmittedAt >= since, cancellationToken);
+
+            var views = await ClientGalleryFigures.ViewsAsync(context, timeProvider, ViewsDays, cancellationToken);
+
+            var published = galleries.Where(g => g.Status == ClientGalleryStatus.Published).ToList();
+            return new HomeGalleriesModel(
+                published.Sum(g => g.Count),
+                galleries.Where(g => g.Status == ClientGalleryStatus.Draft).Sum(g => g.Count),
+                openComments,
+                listsSent,
+                published.Sum(g => g.Closing),
+                views);
+        }
+    }
+}
