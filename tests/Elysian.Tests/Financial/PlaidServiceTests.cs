@@ -18,7 +18,7 @@ namespace Elysian.Tests.Financial
 {
     public class PlaidServiceTests
     {
-        public static IMapper Mapper { get; } = new MapperConfiguration(cfg => cfg.AddMaps(typeof(BudgetModel).Assembly)).CreateMapper();
+        public static IMapper Mapper { get; } = new MapperConfiguration(cfg => cfg.AddMaps(typeof(BudgetModel).Assembly), NullLoggerFactory.Instance).CreateMapper();
 
         /// <summary>Answers Plaid calls from a function, and records each request body and header.</summary>
         private sealed class FakePlaid(Func<string, JObject, HttpResponseMessage> respond) : HttpMessageHandler
