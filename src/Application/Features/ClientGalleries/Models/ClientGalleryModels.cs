@@ -63,12 +63,32 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// <param name="Storage">The whole site's use of its client-gallery allowance</param>
     /// <param name="Starred">The site's own mark, shared by everyone who manages its galleries</param>
     /// <param name="Reminder">The email to the contacts before the gallery closes</param>
+    /// <param name="Replaced">
+    /// Only in the answer to copying settings onto the gallery: what the source named that is no longer offered,
+    /// and so took the standard choice, as "design.font". Left out of every other answer.
+    /// </param>
     public sealed record ClientGalleryDetailModel(Guid Id, string Title, string Slug, string Status, DateOnly? EventDate, DateTimeOffset? ExpiresAt,
         string? AccessCode, string Language, Guid? CoverMediaId, double CoverFocusX, double CoverFocusY, ClientGalleryCoverModel? Cover,
         ClientGalleryDesign Design, IReadOnlyList<ClientGallerySetModel> Sets, string? PublicUrl, int Photos, long StoredBytes,
         ClientGalleryStorageModel Storage, DateTimeOffset CreatedAt, DateTimeOffset? PublishedAt,
         ClientGalleryDownloadsModel Downloads, ClientGalleryPrivacy Privacy, ClientGalleryFavorites Favorites,
-        bool Starred = false, ClientGalleryReminder? Reminder = null);
+        bool Starred = false, ClientGalleryReminder? Reminder = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Replaced = null);
+
+    /// <summary>
+    /// A preset as it can be used today: values no longer offered already replaced with the standard choice
+    /// </summary>
+    /// <param name="Downloads">Without a PIN and without per-set switches: each gallery has its own</param>
+    /// <param name="ExpiryDays">A new gallery closes this many days after it is made, or never when null</param>
+    /// <param name="AccessCode">A new gallery is given an access code of its own</param>
+    /// <param name="SetNames">The sets a new gallery starts with, in order</param>
+    /// <param name="NeedsUpdating">It names something no longer offered, which is used as the standard choice</param>
+    public sealed record ClientGalleryPresetModel(Guid Id, string Name, bool IsDefault, ClientGalleryDesign Design, ClientGalleryPrivacy Privacy,
+        ClientGalleryDownloads Downloads, ClientGalleryFavorites Favorites, ClientGalleryReminder Reminder, string Language, int? ExpiryDays,
+        bool AccessCode, IReadOnlyList<string> SetNames, bool NeedsUpdating);
+
+    /// <param name="Max">The most presets the site may keep</param>
+    public sealed record ClientGalleryPresetsModel(IReadOnlyList<ClientGalleryPresetModel> Presets, int Max);
 
     /// <param name="Size">The file's measured size, or what the browser said while it is still arriving</param>
     /// <param name="Status">"uploading", "processing", "ready" or "failed"</param>

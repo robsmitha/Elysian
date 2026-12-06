@@ -222,5 +222,74 @@ namespace Elysian.Tests.ClientGalleries
             Assert.Equal(said.Count(s => !s.StartsWith("Sent 0,")),
                 Scalar("SELECT COUNT(*) FROM [ClientGalleryActivity] WHERE [Kind] = 'reminded'", "tenant-a"));
         }
+
+        // ---- Presets
+
+        [Fact]
+        public async Task The_database_holds_one_default_preset_a_site_and_a_deleted_one_is_not_it()
+        {
+            if (Server == null) return;
+
+            var first = await Kit(TenantA).CreatePreset("First", isDefault: true);
+            var planted = Kit(TenantA);
+            planted.Context.ClientGalleryPresets.Add(new ClientGalleryPreset { PresetId = Guid.NewGuid(), Name = "Second", IsDefault = true });
+            var refused = await Assert.ThrowsAsync<DbUpdateException>(() => planted.Context.SaveChangesAsync());
+            Assert.Contains(((SqlException)refused.InnerException!).Number, new[] { 2601, 2627 });
+
+            // Each site has its own; a deleted default is no default
+            await Kit(TenantB).CreatePreset("Theirs", isDefault: true);
+            await Kit(TenantA).DeletePreset(first.Id);
+            await Kit(TenantA).CreatePreset("Third", isDefault: true);
+            Assert.Equal(1, Scalar("SELECT COUNT(*) FROM [ClientGalleryPreset] WHERE [IsDefault] = 1 AND [IsDeleted] = 0", "tenant-a"));
+            Assert.Equal(1, Scalar("SELECT COUNT(*) FROM [ClientGalleryPreset] WHERE [IsDefault] = 1", "tenant-b"));
+        }
+
+        [Fact]
+        public async Task Presets_made_the_default_at_the_same_moment_leave_one_default()
+        {
+            if (Server == null) return;
+
+            var presets = new List<Guid>();
+            for (var i = 0; i < 6; i++)
+            {
+                presets.Add((await Kit(TenantA).CreatePreset($"Preset {i}")).Id);
+            }
+            var theirs = await Kit(TenantB).CreatePreset("Theirs", isDefault: true);
+
+            for (var round = 0; round < 3; round++)
+            {
+                // Each made the default by its own request, all at once; a request that keeps colliding is told to try again
+                var outcomes = await Task.WhenAll(presets.Select(id => Task.Run(async () =>
+                {
+                    try
+                    {
+                        return (await Kit(TenantA).PresetDefault(id)).IsDefault;
+                    }
+                    catch (Elysian.Application.Exceptions.ConflictException)
+                    {
+                        return false;
+                    }
+                })));
+
+                Assert.Contains(true, outcomes);
+                Assert.Equal(1, Scalar("SELECT COUNT(*) FROM [ClientGalleryPreset] WHERE [IsDefault] = 1 AND [IsDeleted] = 0", "tenant-a"));
+
+                // New ones made the default at once, too
+                await Task.WhenAll(Enumerable.Range(0, 3).Select(i => Task.Run(async () =>
+                {
+                    try
+                    {
+                        await Kit(TenantA).CreatePreset($"Round {round} new {i}", isDefault: true);
+                    }
+                    catch (Elysian.Application.Exceptions.ConflictException)
+                    {
+                    }
+                })));
+                Assert.Equal(1, Scalar("SELECT COUNT(*) FROM [ClientGalleryPreset] WHERE [IsDefault] = 1 AND [IsDeleted] = 0", "tenant-a"));
+            }
+
+            // Another site's default was never touched
+            Assert.Equal(theirs.Id, Assert.Single((await Kit(TenantB).Presets()).Presets, p => p.IsDefault).Id);
+        }
     }
 }
