@@ -42,7 +42,13 @@ namespace Elysian.Tests.ClientGalleries
         {
             var requests = typeof(CreateClientGalleryCommand).Assembly.GetTypes()
                 .Where(t => t.Namespace?.StartsWith("Elysian.Application.Features.ClientGalleries") == true && typeof(MediatR.IBaseRequest).IsAssignableFrom(t))
-                .ToDictionary(t => t.Name, t => ((AuthorizeAttribute?)t.GetCustomAttributes(typeof(AuthorizeAttribute), false).SingleOrDefault())?.Policy);
+                .ToDictionary(t => t.Name, t => t.GetCustomAttributes(typeof(AuthorizeAttribute), false).Cast<AuthorizeAttribute>().Select(a => a.Policy)
+                    .Order().Aggregate((string?)null, (all, p) => all == null ? p : $"{all}+{p}"));
+
+            // Copying to the portfolio reads the gallery and writes the website's photos: both are required
+            Assert.Equal($"{PolicyNames.DeliveryRead}+{PolicyNames.PhotoWrite}", requests["CopyClientGalleryMediaToPortfolioCommand"]);
+            requests.Remove("CopyClientGalleryMediaToPortfolioCommand");
+            Assert.DoesNotContain(requests.Values, p => p?.Contains('+') == true);
 
             var open = requests.Where(r => r.Value == null).Select(r => r.Key).Order().ToList();
             Assert.Equal(

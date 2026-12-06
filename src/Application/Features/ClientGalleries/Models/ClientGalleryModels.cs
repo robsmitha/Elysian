@@ -383,6 +383,14 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     public sealed record ClientGallerySiteActivityItemModel(string Id, DateTimeOffset At, string Kind, string? Email, JsonElement? Detail,
         Guid GalleryId, string GalleryTitle);
 
+    /// <param name="PhotoId">The new portfolio photo, when copied</param>
+    /// <param name="Status">"copied", "skipped" or "failed"</param>
+    /// <param name="Reason">Why it was skipped or failed, in the photographer's words; null when copied</param>
+    public sealed record ClientGalleryPortfolioCopyItemModel(Guid MediaId, Guid? PhotoId, string Status, string? Reason);
+
+    /// <param name="Photos">One for each photo named, in the order named</param>
+    public sealed record ClientGalleryPortfolioCopyModel(IReadOnlyList<ClientGalleryPortfolioCopyItemModel> Photos);
+
     public sealed record ClientGallerySiteActivityPageModel(IReadOnlyList<ClientGallerySiteActivityItemModel> Items, string? Next);
 
     /// <param name="Downloads">Photos downloaded that day, in ZIPs and one at a time</param>

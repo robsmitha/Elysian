@@ -136,6 +136,9 @@ namespace Elysian.Tests.ClientGalleries
         /// <summary>Makes a copy into the portfolio fail when its source's name contains this</summary>
         public string? PortfolioBrokenFor { get; set; }
 
+        /// <summary>Called with the portfolio file's name as each copy into the portfolio starts</summary>
+        public Action<string>? OnPortfolioCopy { get; set; }
+
         public Task CopyOnServerAsync(string container, string sourceBlobName, string destinationBlobName, CancellationToken cancellationToken = default)
         {
             AzureClientGalleryStorage.RequireInsideGallery(sourceBlobName);
@@ -165,6 +168,7 @@ namespace Elysian.Tests.ClientGalleries
         public Task CopyOriginalToPortfolioAsync(string sourceBlobName, string photoBlobName, CancellationToken cancellationToken = default)
         {
             AzureClientGalleryStorage.RequireInsideGallery(sourceBlobName);
+            OnPortfolioCopy?.Invoke(photoBlobName);
             if (Broken || (PortfolioBrokenFor != null && sourceBlobName.Contains(PortfolioBrokenFor)))
             {
                 throw new IOException("Storage is unreachable.");
@@ -919,6 +923,15 @@ namespace Elysian.Tests.ClientGalleries
         /// <summary>The Worker's read of a folder's page when the edge has no copy</summary>
         public Task<ClientGalleryFolderDocumentModel> FolderPage(string slug) =>
             new GetClientGalleryFolderQueryHandler(context, FolderDocuments).Handle(new GetClientGalleryFolderQuery(slug), default);
+
+        // ---- Operations: copy to portfolio
+
+        public PhotoStorageSettings PhotoSettings { get; } = new();
+
+        public Task<ClientGalleryPortfolioCopyModel> ToPortfolio(Guid id, string category, params Guid[] mediaIds) =>
+            new CopyClientGalleryMediaToPortfolioCommandHandler(context, world.Storage, world.Options, Microsoft.Extensions.Options.Options.Create(PhotoSettings), accessor,
+                NullLogger<CopyClientGalleryMediaToPortfolioCommandHandler>.Instance, Quota)
+                .Handle(new CopyClientGalleryMediaToPortfolioCommand(id, [.. mediaIds], category), default);
 
         // ---- Operations: activity, figures and CSV files
 
