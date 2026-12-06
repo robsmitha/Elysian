@@ -127,6 +127,52 @@ namespace Elysian.Tests.ClientGalleries
             return Task.CompletedTask;
         }
 
+        /// <summary>Server-side copies made, as (container, from, to)</summary>
+        public List<(string Container, string From, string To)> ServerCopies { get; } = [];
+
+        /// <summary>Copies into the website's originals, by photo blob name</summary>
+        public Dictionary<string, byte[]> Portfolio { get; } = [];
+
+        /// <summary>Makes a copy into the portfolio fail when its source's name contains this</summary>
+        public string? PortfolioBrokenFor { get; set; }
+
+        public Task CopyOnServerAsync(string container, string sourceBlobName, string destinationBlobName, CancellationToken cancellationToken = default)
+        {
+            AzureClientGalleryStorage.RequireInsideGallery(sourceBlobName);
+            AzureClientGalleryStorage.RequireInsideGallery(destinationBlobName);
+            if (Broken)
+            {
+                throw new IOException("Storage is unreachable.");
+            }
+            lock (ServerCopies)
+            {
+                ServerCopies.Add((container, sourceBlobName, destinationBlobName));
+            }
+            switch (container)
+            {
+                case ClientGalleryZip.Originals:
+                    lock (Originals) { Originals[destinationBlobName] = Originals[sourceBlobName]; }
+                    break;
+                case ClientGalleryZip.Media:
+                    lock (Media) { Media[destinationBlobName] = Media[sourceBlobName]; }
+                    break;
+                default:
+                    throw new ArgumentException("Not a container a photo is copied in.", nameof(container));
+            }
+            return Task.CompletedTask;
+        }
+
+        public Task CopyOriginalToPortfolioAsync(string sourceBlobName, string photoBlobName, CancellationToken cancellationToken = default)
+        {
+            AzureClientGalleryStorage.RequireInsideGallery(sourceBlobName);
+            if (Broken || (PortfolioBrokenFor != null && sourceBlobName.Contains(PortfolioBrokenFor)))
+            {
+                throw new IOException("Storage is unreachable.");
+            }
+            lock (Portfolio) { Portfolio[photoBlobName] = Originals[sourceBlobName]; }
+            return Task.CompletedTask;
+        }
+
         public Task<IReadOnlyList<string>> ListMediaAsync(string prefix, CancellationToken cancellationToken = default)
         {
             AzureClientGalleryStorage.RequireInsideGallery(prefix);
@@ -456,10 +502,11 @@ namespace Elysian.Tests.ClientGalleries
         {
             var sender = new Mock<MediatR.ISender>();
             sender.Setup(s => s.Send(It.IsAny<MediatR.IRequest<string>>(), It.IsAny<CancellationToken>()))
-                .Returns((MediatR.IRequest<string> request, CancellationToken _) =>
+                .Returns((MediatR.IRequest<string> request, CancellationToken _) => request switch
                 {
-                    var process = (ProcessClientGalleryMediaCommand)request;
-                    return Process(process.GalleryId, process.MediaId);
+                    ProcessClientGalleryCopyCommand copy => CopyJob(copy.GalleryId, copy.MediaId),
+                    ProcessClientGalleryMediaCommand process => Process(process.GalleryId, process.MediaId),
+                    _ => throw new InvalidOperationException($"No handler for {request}"),
                 });
             return new RunClientGalleryJobCommandHandler(context, sender.Object, world.Storage, accessor, NullLogger<RunClientGalleryJobCommandHandler>.Instance,
                 Cdn, Publisher, ArchiveJobs, FolderPublisher).Handle(new RunClientGalleryJobCommand(message, dequeueCount), default);
@@ -820,6 +867,20 @@ namespace Elysian.Tests.ClientGalleries
         }
 
         public List<UpdateClientGalleryCommand> Applied { get; } = [];
+
+        // ---- Operations: move and copy
+
+        public Task<ClientGalleryMovedModel> Move(Guid id, Guid setId, params Guid[] mediaIds) =>
+            new MoveClientGalleryMediaCommandHandler(context).Handle(new MoveClientGalleryMediaCommand(id, [.. mediaIds], setId), default);
+
+        public Task<ClientGalleryCopyQueuedModel> Copy(Guid id, Guid toGalleryId, Guid toSetId, bool move, params Guid[] mediaIds) =>
+            new CopyClientGalleryMediaCommandHandler(context, world.Queue, accessor, Quota)
+                .Handle(new CopyClientGalleryMediaCommand(id, [.. mediaIds], toGalleryId, toSetId, move), default);
+
+        /// <summary>The copy-media job for one copy</summary>
+        public Task<string> CopyJob(Guid galleryId, Guid mediaId) =>
+            new ProcessClientGalleryCopyCommandHandler(context, world.Storage, world.Options, accessor,
+                NullLogger<ProcessClientGalleryCopyCommandHandler>.Instance, world.Queue, Heads).Handle(new ProcessClientGalleryCopyCommand(galleryId, mediaId), default);
 
         // ---- Operations: bulk
 

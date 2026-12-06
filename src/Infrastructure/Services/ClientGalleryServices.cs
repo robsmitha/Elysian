@@ -30,7 +30,7 @@ namespace Elysian.Infrastructure.Services
     /// by links it signs for one blob; display files only by this backend and the images Worker.
     /// </summary>
     public class AzureClientGalleryStorage(BlobServiceClient blobServiceClient, IOptions<AzureStorageSettings> azureStorageSettings,
-        IOptions<ClientGallerySettings> gallerySettings) : IClientGalleryStorage
+        IOptions<ClientGallerySettings> gallerySettings, IOptions<PhotoStorageSettings>? photoSettings = null) : IClientGalleryStorage
     {
         /// <summary>
         /// Private: only the browser of a visitor who was let in may keep a copy. The edge has its own rule.
@@ -95,6 +95,51 @@ namespace Elysian.Infrastructure.Services
             // same on the emulator and needs no link to a private blob
             var source = await _media.GetBlobClient(sourceBlobName).DownloadContentAsync(cancellationToken);
             await UploadMediaAsync(destinationBlobName, source.Value.Content.ToArray(), source.Value.Details.ContentType ?? "image/webp", cancellationToken);
+        }
+
+        public async Task CopyOnServerAsync(string container, string sourceBlobName, string destinationBlobName, CancellationToken cancellationToken = default)
+        {
+            RequireInsideGallery(sourceBlobName);
+            RequireInsideGallery(destinationBlobName);
+            var from = container switch
+            {
+                ClientGalleryZip.Originals => _originals,
+                ClientGalleryZip.Media => _media,
+                _ => throw new ArgumentException("Not a container a photo is copied in.", nameof(container)),
+            };
+            await CopyOnServerAsync(from, sourceBlobName, from.GetBlobClient(destinationBlobName), cancellationToken);
+        }
+
+        public async Task CopyOriginalToPortfolioAsync(string sourceBlobName, string photoBlobName, CancellationToken cancellationToken = default)
+        {
+            RequireInsideGallery(sourceBlobName);
+            var portfolio = blobServiceClient.GetBlobContainerClient((photoSettings?.Value ?? new PhotoStorageSettings()).OriginalsContainer);
+            // Private, as the portfolio makes it on its first upload
+            await portfolio.CreateIfNotExistsAsync(cancellationToken: cancellationToken);
+            await CopyOnServerAsync(_originals, sourceBlobName, portfolio.GetBlobClient(photoBlobName), cancellationToken);
+        }
+
+        /// <summary>
+        /// A server-side copy inside the account, waited for. The source is read through a link that reads it
+        /// alone for a few minutes. Copy Blob keeps the source's content type and cache control.
+        /// </summary>
+        private async Task CopyOnServerAsync(BlobContainerClient from, string sourceBlobName, BlobClient destination, CancellationToken cancellationToken)
+        {
+            var source = from.GetBlobClient(sourceBlobName);
+            var now = DateTimeOffset.UtcNow;
+            var sasBuilder = new BlobSasBuilder
+            {
+                BlobContainerName = from.Name,
+                BlobName = sourceBlobName,
+                Resource = "b",
+                StartsOn = now.AddMinutes(-5),
+                ExpiresOn = now.AddMinutes(15),
+            };
+            sasBuilder.SetPermissions(BlobSasPermissions.Read);
+            var sasToken = sasBuilder.ToSasQueryParameters(new StorageSharedKeyCredential(blobServiceClient.AccountName, azureStorageSettings.Value.AccountKey));
+
+            var copy = await destination.StartCopyFromUriAsync(new BlobUriBuilder(source.Uri) { Sas = sasToken }.ToUri(), cancellationToken: cancellationToken);
+            await copy.WaitForCompletionAsync(cancellationToken);
         }
 
         public async Task<IReadOnlyList<string>> ListMediaAsync(string prefix, CancellationToken cancellationToken = default)

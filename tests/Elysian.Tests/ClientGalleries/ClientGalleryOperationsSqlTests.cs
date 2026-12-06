@@ -497,5 +497,85 @@ namespace Elysian.Tests.ClientGalleries
             again.Context.ClientGalleryFolders.Add(new ClientGalleryFolder { FolderId = Guid.NewGuid(), Name = "Again", Slug = slug });
             await again.Context.SaveChangesAsync();
         }
+
+        // ---- Cut B: move and copy
+
+        /// <summary>A published gallery with one ready photo, another gallery, and the copy (or move) of the photo saved but not made</summary>
+        private async Task<(Guid From, Guid Photo, Guid To, Guid Copy)> Copying(ElysianTenantInfo tenant, bool move)
+        {
+            var (from, photo) = await Kit(tenant).Published(title: "From");
+            var to = await Kit(tenant).Create("To");
+            await Kit(tenant).Copy(from.Id, to.Id, to.Sets[0].Id, move, photo.MediaId);
+            var copy = await Kit(tenant).Context.ClientGalleryMedia.AsNoTracking().Where(m => m.GalleryId == to.Id).Select(m => m.MediaId).SingleAsync();
+            return (from.Id, photo.MediaId, to.Id, copy);
+        }
+
+        private long Stored(Guid gallery, string tenant) =>
+            Scalar($"SELECT CAST([StoredBytes] AS int) FROM [ClientGallery] WHERE [GalleryId] = '{gallery}'", tenant);
+
+        [Fact]
+        public async Task A_move_delivered_several_times_at_once_is_made_once()
+        {
+            if (Server == null) return;
+
+            var (from, photo, to, copy) = await Copying(TenantA, move: true);
+            var (theirFrom, theirPhoto, _, _) = await Copying(TenantB, move: true);
+            var before = (Stored(from, "tenant-a"), Stored(to, "tenant-a"));
+            var bytes = await Kit(TenantA).Context.ClientGalleryMedia.AsNoTracking().Where(m => m.MediaId == photo)
+                .Select(m => m.OriginalSize + m.DerivedSize).SingleAsync();
+
+            var said = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(() => Kit(TenantA).CopyJob(to, copy))));
+
+            Assert.Equal(1, said.Count(s => s == Elysian.Application.Features.ClientGalleries.Commands.ProcessClientGalleryCopyCommandHandler.Moved));
+            Assert.All(said.Where(s => s != Elysian.Application.Features.ClientGalleries.Commands.ProcessClientGalleryCopyCommandHandler.Moved),
+                s => Assert.Equal(Elysian.Application.Features.ClientGalleries.Commands.ProcessClientGalleryCopyCommandHandler.AlreadyDone, s));
+            Assert.Equal(1, Live(to, copy, "tenant-a"));
+            Assert.Equal(0, Live(from, photo, "tenant-a"));
+            Assert.Equal(before.Item1 - bytes, Stored(from, "tenant-a"));
+            Assert.Equal(before.Item2 + bytes, Stored(to, "tenant-a"));
+
+            // The other site's photo and its own copy were never touched
+            Assert.Equal(1, Live(theirFrom, theirPhoto, "tenant-b"));
+            Assert.Equal(1, Scalar("SELECT COUNT(*) FROM [ClientGalleryMedia] WHERE [CopyOfMediaId] IS NOT NULL AND [Status] = 'Processing'", "tenant-b"));
+        }
+
+        [Fact]
+        public async Task A_move_racing_a_delete_of_its_source_never_leaves_two_photos_or_loses_the_copy_it_made()
+        {
+            if (Server == null) return;
+
+            for (var round = 0; round < 6; round++)
+            {
+                var (from, photo, to, copy) = await Copying(TenantA, move: true);
+
+                var job = Task.Run(() => Kit(TenantA).CopyJob(to, copy));
+                var delete = Task.Run(() => Kit(TenantA).DeleteMedia(from, photo));
+                await Task.WhenAll(job, delete);
+
+                // The source is gone either way; the copy is a photo, or failed because its source went first
+                Assert.Equal(0, Live(from, photo, "tenant-a"));
+                var copyLive = Live(to, copy, "tenant-a");
+                var copyFailed = Scalar($"SELECT COUNT(*) FROM [ClientGalleryMedia] WHERE [MediaId] = '{copy}' AND [Status] = 'Failed' AND [IsDeleted] = 0", "tenant-a");
+                Assert.Equal(1, copyLive + copyFailed);
+                Assert.Equal(job.Result.StartsWith("Failed"), copyFailed == 1);
+            }
+        }
+
+        [Fact]
+        public async Task A_copy_to_a_gallery_of_another_site_is_refused_by_the_database_too()
+        {
+            if (Server == null) return;
+
+            var (from, photo) = await Kit(TenantA).Published(title: "Mine");
+            var theirs = await Kit(TenantB).Create("Theirs");
+
+            await Assert.ThrowsAsync<Elysian.Application.Exceptions.NotFoundException>(
+                () => Kit(TenantA).Copy(from.Id, theirs.Id, theirs.Sets[0].Id, true, photo.MediaId));
+            await Assert.ThrowsAsync<Elysian.Application.Exceptions.NotFoundException>(
+                () => Kit(TenantB).Copy(theirs.Id, theirs.Id, theirs.Sets[0].Id, false, photo.MediaId));
+
+            Assert.Equal(0, Scalar("SELECT COUNT(*) FROM [ClientGalleryMedia] WHERE [CopyOfMediaId] IS NOT NULL", "tenant-a"));
+            Assert.Equal(0, Scalar("SELECT COUNT(*) FROM [ClientGalleryMedia]", "tenant-b"));
+        }
     }
 }

@@ -69,6 +69,21 @@ namespace Elysian.Application.Interfaces
         Task CopyMediaAsync(string sourceBlobName, string destinationBlobName, CancellationToken cancellationToken = default);
 
         /// <summary>
+        /// Copies one file to another name in the same container, inside the storage account: no byte passes
+        /// through this backend. Both names are inside a gallery ("{tenant}/{galleryId}/..."). Writing the
+        /// same copy twice is harmless.
+        /// </summary>
+        /// <param name="container">"originals" or "media" (<see cref="ClientGalleryZip"/>), never a container's real name</param>
+        Task CopyOnServerAsync(string container, string sourceBlobName, string destinationBlobName, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Copies a gallery original into the website's own originals, at <paramref name="photoBlobName"/>
+        /// (<see cref="Features.Photos.PhotoPaths.Original"/>), inside the storage account. The storage event
+        /// that follows processes it as any portfolio upload.
+        /// </summary>
+        Task CopyOriginalToPortfolioAsync(string sourceBlobName, string photoBlobName, CancellationToken cancellationToken = default);
+
+        /// <summary>
         /// Names of the display files that start with <paramref name="prefix"/>, which must reach at least
         /// into one gallery ("{tenant}/{galleryId}/...")
         /// </summary>

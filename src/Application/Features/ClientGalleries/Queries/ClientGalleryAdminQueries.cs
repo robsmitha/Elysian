@@ -100,6 +100,21 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
                 .GroupBy(m => m.ReplacesMediaId!.Value)
                 .ToDictionary(g => g.Key, g => g.OrderByDescending(m => m.CreatedAt).First());
 
+            // Photos of this gallery on their way to another: a move not yet made. Few at any time across the site.
+            var moves = await context.ClientGalleryMedia.AsNoTracking()
+                .Where(m => m.MovesSource && m.CopyOfMediaId != null)
+                .Select(m => new { Source = m.CopyOfMediaId!.Value, m.GalleryId })
+                .ToListAsync(cancellationToken);
+            var ownIds = all.Select(m => m.MediaId).ToHashSet();
+            moves = [.. moves.Where(m => ownIds.Contains(m.Source))];
+            var targets = moves.Select(m => m.GalleryId).Distinct().ToList();
+            var titles = targets.Count == 0 ? [] : await context.ClientGalleries.AsNoTracking()
+                .Where(g => targets.Contains(g.GalleryId))
+                .ToDictionaryAsync(g => g.GalleryId, g => g.Title, cancellationToken);
+            var moving = moves.Where(m => titles.ContainsKey(m.GalleryId))
+                .GroupBy(m => m.Source)
+                .ToDictionary(g => g.Key, g => titles[g.First().GalleryId]);
+
             return new ClientGalleryAdminMediaModel(
                 urls.Base(tenant, gallery.GalleryId),
                 urls.Sign(tenant, gallery.GalleryId, timeProvider.GetUtcNow()),
@@ -110,6 +125,8 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
                         Replacing = replacing.GetValueOrDefault(m.MediaId) is { } next
                             ? new ClientGalleryReplacingModel(next.Status.Name(), next.OriginalFileName, next.ProcessingError)
                             : null,
+                        Copying = m.CopyOfMediaId != null,
+                        Moving = moving.GetValueOrDefault(m.MediaId),
                     })]);
         }
     }
@@ -143,6 +160,10 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
                 .Select(d => d.Host)
                 .FirstOrDefaultAsync(cancellationToken);
 
+            // A folder deleted at the moment the gallery was put in it is no folder
+            var folder = gallery.FolderId is Guid folderId && await context.ClientGalleryFolders.AnyAsync(f => f.FolderId == folderId, cancellationToken)
+                ? gallery.FolderId : null;
+
             var cover = (await heads.CoversAsync([gallery], cancellationToken)).GetValueOrDefault(gallery.GalleryId);
             var storage = quota != null
                 ? await quota.DeliveryUsageAsync(cancellationToken)
@@ -158,7 +179,7 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
                 counts.Values.Sum(), gallery.StoredBytes, storage, gallery.CreatedAt, gallery.PublishedAt,
                 // "sharing" is always said, true or false, whatever the row holds
                 gallery.ToDownloadsModel(sets), gallery.Privacy with { Sharing = gallery.Privacy.Shares }, gallery.Favorites,
-                gallery.IsStarred, gallery.Reminder, FolderId: gallery.FolderId);
+                gallery.IsStarred, gallery.Reminder, FolderId: folder);
         }
     }
 }

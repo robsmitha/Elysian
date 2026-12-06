@@ -56,7 +56,7 @@ namespace Elysian.Tests.ClientGalleries
                 // Sent by the Worker alone, with the token from a preview's address; not in PUBLIC_API, so a browser gets 404
                 "GetClientGalleryPreviewQuery",
                 // Sent by the host's queue and timer, never from a route
-                "ProcessClientGalleryMediaCommand", "QueueClientGalleryRemindersCommand",
+                "ProcessClientGalleryCopyCommand", "ProcessClientGalleryMediaCommand", "QueueClientGalleryRemindersCommand",
                 "RegisterClientGalleryVisitorCommand", "RemoveClientGalleryCommentCommand", "RemoveClientGalleryFavoriteListCommand",
                 "RenameClientGalleryFavoriteListCommand", "RequestClientGalleryArchiveCommand", "RequestClientGalleryArchiveLinksCommand",
                 "RequestClientGalleryContactCodeCommand", "RequestClientGalleryDownloadCommand",

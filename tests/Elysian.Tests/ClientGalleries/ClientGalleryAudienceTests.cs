@@ -669,6 +669,8 @@ namespace Elysian.Tests.ClientGalleries
             [
                 // The helpers
                 "ClientGalleryLookups.cs",
+                // Copying a photo's choice to its copy in another gallery or set
+                "Commands/ClientGalleryCopyCommands.cs",
                 // Copying a photo's choice to the file that replaces it (here and in the swap, below), as it is when the swap is made
                 "Commands/ClientGalleryReplaceCommands.cs",
                 // The photographer's: making a set, choosing who sees it, and reading it back

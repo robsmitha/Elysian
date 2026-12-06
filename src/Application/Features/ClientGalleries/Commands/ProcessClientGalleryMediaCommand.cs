@@ -45,6 +45,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
         public const string Gone = "Skipped: the photo is no longer in the gallery";
         public const string AlreadyDone = "Skipped: the photo is already processed";
         public const string Swapped = "Ready, in place of the photo it replaces";
+        public const string NotAnUpload = "Skipped: the photo is a copy, made by copy-media";
 
         public async Task<string> Handle(ProcessClientGalleryMediaCommand request, CancellationToken cancellationToken)
         {
@@ -59,6 +60,11 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             if (media.Status == ClientGalleryMediaStatus.Ready)
             {
                 return AlreadyDone;
+            }
+            if (media.CopyOfMediaId != null)
+            {
+                // A copy is made from the photo it copies, by copy-media; there is no upload here to process
+                return NotAnUpload;
             }
 
             var limits = settings.Value;
@@ -493,11 +499,26 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                     removed++;
                 }
             }
+            // A copy still processing after an hour: its message was lost, or never sent
+            var stuck = await context.ClientGalleryMedia
+                .Where(m => m.CopyOfMediaId != null && m.Status == ClientGalleryMediaStatus.Processing && m.ModifiedAt < before)
+                .OrderBy(m => m.ModifiedAt)
+                .Take(BatchSize)
+                .ToListAsync(cancellationToken);
+            foreach (var copy in stuck)
+            {
+                await queue.EnqueueAsync(new ClientGalleryJobMessage(tenant, ClientGalleryJobNames.CopyMedia, copy.GalleryId, copy.MediaId), null, cancellationToken);
+                // Touched, so it waits another hour before it is queued again
+                context.Entry(copy).Property(m => m.Status).IsModified = true;
+                copy.ModifiedAt = timeProvider.GetUtcNow();
+            }
+
             await context.SaveChangesAsync(cancellationToken);
 
             var corrected = await ReconcileTotalsAsync(cancellationToken);
 
-            return $"Queued {queued}, removed {removed}, corrected {corrected}";
+            var copies = stuck.Count > 0 ? $"copies queued again {stuck.Count}, " : string.Empty;
+            return $"Queued {queued}, removed {removed}, {copies}corrected {corrected}";
         }
 
         /// <summary>

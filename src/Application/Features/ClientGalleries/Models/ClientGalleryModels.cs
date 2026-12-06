@@ -136,9 +136,19 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// own, and a visitor is listed the photo only when both say yes.
     /// </param>
     /// <param name="Replacing">The new file on its way to take this photo's place, or null when there is none</param>
+    /// <param name="Copying">A copy of a photo of this site on its way into this gallery (its status is "processing", or "failed"); left out otherwise</param>
+    /// <param name="Moving">The title of the gallery this photo is being moved to, until it leaves; left out otherwise</param>
     public sealed record ClientGalleryMediaItemModel(Guid Id, Guid SetId, string FileName, long Size, int? Width, int? Height, string? Color,
         int Version, string Status, string? Error, DateTimeOffset? CapturedAt, string Visibility = Domain.Constants.ClientGalleryMediaVisibilities.Everyone,
-        ClientGalleryReplacingModel? Replacing = null);
+        ClientGalleryReplacingModel? Replacing = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Copying = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Moving = null);
+
+    /// <param name="Moved">How many photos changed set</param>
+    public sealed record ClientGalleryMovedModel(int Moved);
+
+    /// <param name="Queued">How many copies were started</param>
+    public sealed record ClientGalleryCopyQueuedModel(int Queued);
 
     /// <summary>A replacement on its way, as the photo it replaces shows it</summary>
     /// <param name="Status">"uploading", "processing" or "failed"</param>

@@ -111,6 +111,9 @@ namespace Elysian.Tests.ClientGalleries
             var first = root.GetProperty("galleries")[0];
             Assert.Equal(newer.Slug, first.GetProperty("slug").GetString());
             Assert.Equal("2026-10-03", first.GetProperty("eventDate").GetString());
+            // With its zone, so the edge never has to guess one
+            Assert.Equal("2027-03-04T15:00:00Z", first.GetProperty("expiresAt").GetString());
+            Assert.Equal(JsonValueKind.Null, root.GetProperty("galleries")[2].GetProperty("eventDate").ValueKind);
             Assert.Equal(["cover", "eventDate", "expiresAt", "slug", "title"], first.EnumerateObject().Select(p => p.Name).Order().ToArray());
 
             // Never a code, a PIN, a gallery id, or a gallery that is not open to visitors

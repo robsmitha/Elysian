@@ -126,6 +126,9 @@ namespace Elysian.Application.Features.ClientGalleries
                 case ClientGalleryJobNames.Process when message.MediaId is Guid mediaId:
                     return await sender.Send(new ProcessClientGalleryMediaCommand(message.GalleryId, mediaId), cancellationToken);
 
+                case ClientGalleryJobNames.CopyMedia when message.MediaId is Guid copyId:
+                    return await sender.Send(new ProcessClientGalleryCopyCommand(message.GalleryId, copyId), cancellationToken);
+
                 case ClientGalleryJobNames.DeleteMedia when message.MediaId is Guid mediaId:
                     // Only what the database no longer has: a stray message can't take a live photo's files
                     if (await context.ClientGalleryMedia.AnyAsync(m => m.MediaId == mediaId, cancellationToken))

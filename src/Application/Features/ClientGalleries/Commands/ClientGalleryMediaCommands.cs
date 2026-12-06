@@ -138,10 +138,14 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             {
                 photo.Status = ClientGalleryMediaStatus.Processing;
                 photo.ProcessingError = null;
+                // Stamped even when it was already processing, so the sweep gives a copy retried now its full hour
+                context.Entry(photo).Property(m => m.Status).IsModified = true;
             }
             await context.SaveChangesAsync(cancellationToken);
 
-            await queue.EnqueueManyAsync(media.Select(m => new ClientGalleryJobMessage(tenant, ClientGalleryJobNames.Process, gallery.GalleryId, m.MediaId)),
+            // A copy is made again from the photo it copies; anything else from its upload
+            await queue.EnqueueManyAsync(media.Select(m => new ClientGalleryJobMessage(tenant,
+                m.CopyOfMediaId != null ? ClientGalleryJobNames.CopyMedia : ClientGalleryJobNames.Process, gallery.GalleryId, m.MediaId)),
                 null, cancellationToken);
             return media.Count;
         }
