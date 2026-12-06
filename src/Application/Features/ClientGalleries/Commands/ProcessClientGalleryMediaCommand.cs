@@ -26,17 +26,25 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
     /// Safe to run twice: the display sizes go to the folder of the photo's next version, and only when all
     /// are written does the row move on to it. A photo that is already ready is left alone, so a message
     /// delivered twice adds nothing to the gallery's total a second time.
+    ///
+    /// A replacement (a row with ReplacesMediaId) ends with the swap instead of only becoming ready: in one
+    /// save it takes the old photo's set, place and visibility as they are then, the old photo is deleted,
+    /// what visitors wrote and downloaded of the old photo is pointed at it, and a cover follows it. The old
+    /// photo's files go ReplacedFilesDelayMinutes later, so a viewer open on it keeps working meanwhile. If the
+    /// old photo was deleted, or replaced again, the replacement is dropped instead.
     /// </summary>
     [RequiresModule(null)]
     public record ProcessClientGalleryMediaCommand(Guid GalleryId, Guid MediaId) : IRequest<string>;
 
     public class ProcessClientGalleryMediaCommandHandler(ElysianContext context, IClientGalleryStorage storage, IPhotoRenditionProcessor processor,
         IOptions<ClientGallerySettings> settings, IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor,
-        ILogger<ProcessClientGalleryMediaCommandHandler> logger, StorageQuota? quota = null)
+        ILogger<ProcessClientGalleryMediaCommandHandler> logger, StorageQuota? quota = null, IClientGalleryQueue? queue = null,
+        ClientGalleryHeads? heads = null)
         : IRequestHandler<ProcessClientGalleryMediaCommand, string>
     {
         public const string Gone = "Skipped: the photo is no longer in the gallery";
         public const string AlreadyDone = "Skipped: the photo is already processed";
+        public const string Swapped = "Ready, in place of the photo it replaces";
 
         public async Task<string> Handle(ProcessClientGalleryMediaCommand request, CancellationToken cancellationToken)
         {
@@ -55,6 +63,13 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
 
             var limits = settings.Value;
             var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
+
+            // A replacement for a photo that has gone since is not worth making
+            if (media.ReplacesMediaId is Guid replaces
+                && !await context.ClientGalleryMedia.AnyAsync(m => m.MediaId == replaces && m.GalleryId == gallery.GalleryId, cancellationToken))
+            {
+                return await DropAsync(media, tenant, cancellationToken);
+            }
 
             try
             {
@@ -80,9 +95,11 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                     }
                 }
 
-                media.Status = ClientGalleryMediaStatus.Processing;
-                media.ProcessingError = null;
-                await context.SaveChangesAsync(cancellationToken);
+                if (!await MarkAsync(media, ClientGalleryMediaStatus.Processing, null, cancellationToken))
+                {
+                    // A replacement another run swapped in since it was read
+                    return AlreadyDone;
+                }
 
                 // Read once: the same bytes give the checksum and feed the image pipeline
                 using var bytes = new MemoryStream(original.Size <= int.MaxValue ? (int)original.Size : 0);
@@ -124,8 +141,13 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 media.CapturedAt = rendered.CapturedAt;
                 media.Color = rendered.Color;
                 media.Version = version;
-                media.Status = ClientGalleryMediaStatus.Ready;
                 media.ProcessingError = null;
+                if (media.ReplacesMediaId is Guid oldId)
+                {
+                    // A replacement holds nothing in the gallery's total until it is swapped in
+                    return await SwapAsync(gallery, media, oldId, tenant, cancellationToken);
+                }
+                media.Status = ClientGalleryMediaStatus.Ready;
                 await context.SaveWithGalleryTotalsAsync(gallery, change, contentChanged: true, cancellationToken);
 
                 return "Ready";
@@ -140,11 +162,270 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             {
                 // Storage or the network: record it, then throw so the queue retries
                 logger.LogError(ex, "Processing photo {MediaId} of {Tenant} failed", media.MediaId, tenant);
-                media.Status = ClientGalleryMediaStatus.Failed;
-                media.ProcessingError = "Processing failed unexpectedly. It will be tried again automatically; use Retry if it stays failed.";
-                await context.SaveChangesAsync(CancellationToken.None);
+                await MarkAsync(media, ClientGalleryMediaStatus.Failed,
+                    "Processing failed unexpectedly. It will be tried again automatically; use Retry if it stays failed.", CancellationToken.None);
                 throw;
             }
+        }
+
+        /// <summary>
+        /// Puts a replacement whose display sizes are written in the old photo's place, in this order: the
+        /// cover's files when the old photo is the cover (not served until the save), the old photo's removal
+        /// (queued before the save, and refused while the old row exists, so a save that fails costs nothing),
+        /// then one save. A second run, or a second instance, finds the replacement already taken and does nothing.
+        /// </summary>
+        private async Task<string> SwapAsync(ClientGallery gallery, ClientGalleryMedia media, Guid oldId, string tenant, CancellationToken cancellationToken)
+        {
+            if (queue == null)
+            {
+                throw new InvalidOperationException("Replacing a photo needs the gallery queue, to remove the old photo's files.");
+            }
+            var old = await context.ClientGalleryMedia.AsNoTracking()
+                .FirstOrDefaultAsync(m => m.MediaId == oldId && m.GalleryId == gallery.GalleryId, cancellationToken);
+            if (old == null)
+            {
+                return await DropAsync(media, tenant, cancellationToken);
+            }
+
+            // 1. The cover's next address, when the old photo is the cover, as choosing a cover does
+            var coverVersion = gallery.CoverVersion;
+            var wasCover = gallery.CoverMediaId == oldId;
+            if (wasCover)
+            {
+                foreach (var width in ClientGalleryHeads.CoverWidths(settings.Value, media.Width!.Value))
+                {
+                    await storage.CopyMediaAsync(ClientGalleryPaths.Variant(tenant, gallery.GalleryId, media.MediaId, media.Version, width),
+                        ClientGalleryPaths.Cover(tenant, gallery.GalleryId, coverVersion + 1, width), cancellationToken);
+                }
+            }
+
+            // 2. The old photo's files, kept a while for anyone looking at it now
+            await queue.EnqueueAsync(new ClientGalleryJobMessage(tenant, ClientGalleryJobNames.DeleteMedia, gallery.GalleryId, oldId),
+                TimeSpan.FromMinutes(Math.Max(0, settings.Value.ReplacedFilesDelayMinutes)), cancellationToken);
+
+            // 3. One save
+            var coverMoved = context.Database.IsRelational()
+                ? await SwapOnServerAsync(gallery, media, oldId, coverVersion, cancellationToken)
+                : await SwapInMemoryAsync(gallery, media, oldId, coverVersion, cancellationToken);
+            if (coverMoved == null)
+            {
+                // Nothing was swapped: what was read before is behind the database now
+                context.ChangeTracker.Clear();
+                if (wasCover && heads != null)
+                {
+                    await heads.QueueCoverCleanupAsync(gallery.GalleryId, cancellationToken);
+                }
+                var row = await context.ClientGalleryMedia.FirstOrDefaultAsync(m => m.MediaId == media.MediaId, cancellationToken);
+                if (row == null)
+                {
+                    // Dropped by a newer replacement while this one was made: the files written since go too
+                    await queue.EnqueueAsync(new ClientGalleryJobMessage(tenant, ClientGalleryJobNames.DeleteMedia, gallery.GalleryId, media.MediaId),
+                        DeleteClientGalleryCommandHandler.RemovalDelay, cancellationToken);
+                    return Gone;
+                }
+                if (row.ReplacesMediaId == oldId && !await context.ClientGalleryMedia.AnyAsync(m => m.MediaId == oldId, cancellationToken))
+                {
+                    // The old photo was deleted at the last moment
+                    return await DropAsync(row, tenant, cancellationToken);
+                }
+                // Another run swapped it
+                return AlreadyDone;
+            }
+
+            // 4. After the save, for a cover: the head says so, and the old cover's files go
+            if (wasCover && heads != null)
+            {
+                if (coverMoved == true && gallery.Status != ClientGalleryStatus.Draft)
+                {
+                    await heads.SyncAsync(gallery, cancellationToken);
+                }
+                await heads.QueueCoverCleanupAsync(gallery.GalleryId, cancellationToken);
+            }
+            logger.LogInformation("Photo {OldId} of {Tenant} was replaced by {MediaId}", oldId, tenant, media.MediaId);
+            return Swapped;
+        }
+
+        /// <returns>Whether the cover moved to the new photo, or null when nothing was swapped</returns>
+        private async Task<bool?> SwapOnServerAsync(ClientGallery gallery, ClientGalleryMedia media, Guid oldId, int coverVersion, CancellationToken cancellationToken)
+        {
+            var tenantId = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Id!;
+            var (galleryId, newId) = (gallery.GalleryId, media.MediaId);
+            bool? coverMoved = null;
+
+            var strategy = context.Database.CreateExecutionStrategy();
+            await strategy.ExecuteAsync(async () =>
+            {
+                coverMoved = null;
+                await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+
+                // The replacement is taken: it is still waiting, and still for this photo. Its row stays locked
+                // until the end, so a second run waits here and then finds it done.
+                var taken = await context.ClientGalleryMedia
+                    .Where(m => m.MediaId == newId && m.ReplacesMediaId == oldId && m.Status != ClientGalleryMediaStatus.Ready)
+                    .ExecuteUpdateAsync(set => set.SetProperty(m => m.Status, ClientGalleryMediaStatus.Processing), cancellationToken);
+                if (taken == 0)
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                    return;
+                }
+
+                // The old photo goes, unless a delete got there first
+                var deleted = await context.ClientGalleryMedia
+                    .Where(m => m.MediaId == oldId && m.GalleryId == galleryId)
+                    .ExecuteUpdateAsync(set => set.SetProperty(m => m.IsDeleted, true), cancellationToken);
+                if (deleted == 0)
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                    return;
+                }
+
+                // Its place as it is now, not when the replace began
+                var old = await context.ClientGalleryMedia.IgnoreQueryFilters().AsNoTracking()
+                    .Where(m => EF.Property<string>(m, "TenantId") == tenantId && m.MediaId == oldId)
+                    .Select(m => new { m.SetId, m.SortOrder, m.IsClientPrivate, m.IsHidden, Bytes = m.OriginalSize + m.DerivedSize })
+                    .SingleAsync(cancellationToken);
+                media.SetId = old.SetId;
+                media.SortOrder = old.SortOrder;
+                media.IsClientPrivate = old.IsClientPrivate;
+                media.IsHidden = old.IsHidden;
+                media.ReplacesMediaId = null;
+                media.Status = ClientGalleryMediaStatus.Ready;
+                await context.SaveChangesAsync(cancellationToken);
+
+                // What visitors chose, wrote and downloaded of the old photo is of the new one, within this gallery only
+                await context.ClientGalleryFavorites.IgnoreQueryFilters()
+                    .Where(f => EF.Property<string>(f, "TenantId") == tenantId && f.GalleryId == galleryId && f.MediaId == oldId)
+                    .ExecuteUpdateAsync(set => set.SetProperty(f => f.MediaId, newId), cancellationToken);
+                await context.ClientGalleryComments.IgnoreQueryFilters()
+                    .Where(c => EF.Property<string>(c, "TenantId") == tenantId && c.GalleryId == galleryId && c.MediaId == oldId)
+                    .ExecuteUpdateAsync(set => set.SetProperty(c => c.MediaId, newId), cancellationToken);
+                await context.ClientGalleryDownloads.IgnoreQueryFilters()
+                    .Where(d => EF.Property<string>(d, "TenantId") == tenantId && d.GalleryId == galleryId && d.MediaId == oldId)
+                    .ExecuteUpdateAsync(set => set.SetProperty(d => d.MediaId, newId), cancellationToken);
+
+                // The total gains the new photo and loses the old; the content changes once
+                var bytes = media.OriginalSize + media.DerivedSize - old.Bytes;
+                await context.ClientGalleries.Where(g => g.GalleryId == galleryId).ExecuteUpdateAsync(set => set
+                    .SetProperty(g => g.StoredBytes, g => g.StoredBytes + bytes < 0 ? 0 : g.StoredBytes + bytes)
+                    .SetProperty(g => g.ContentVersion, g => g.ContentVersion + 1), cancellationToken);
+
+                // The cover follows, unless it was changed meanwhile; its focal point is kept
+                coverMoved = await context.ClientGalleries
+                    .Where(g => g.GalleryId == galleryId && g.CoverMediaId == oldId && g.CoverVersion == coverVersion)
+                    .ExecuteUpdateAsync(set => set
+                        .SetProperty(g => g.CoverMediaId, newId)
+                        .SetProperty(g => g.CoverVersion, coverVersion + 1)
+                        .SetProperty(g => g.HeadVersion, g => g.HeadVersion + 1), cancellationToken) > 0;
+
+                await transaction.CommitAsync(cancellationToken);
+            });
+
+            if (coverMoved != null)
+            {
+                await context.Entry(gallery).ReloadAsync(cancellationToken);
+            }
+            return coverMoved;
+        }
+
+        /// <summary>The same save on the in-memory database tests run on, which has no set-based update; nothing is concurrent there</summary>
+        private async Task<bool?> SwapInMemoryAsync(ClientGallery gallery, ClientGalleryMedia media, Guid oldId, int coverVersion, CancellationToken cancellationToken)
+        {
+            var tenantId = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Id!;
+            var old = await context.ClientGalleryMedia.FirstOrDefaultAsync(m => m.MediaId == oldId && m.GalleryId == gallery.GalleryId, cancellationToken);
+            if (old == null || media.ReplacesMediaId != oldId)
+            {
+                return null;
+            }
+
+            media.SetId = old.SetId;
+            media.SortOrder = old.SortOrder;
+            media.IsClientPrivate = old.IsClientPrivate;
+            media.IsHidden = old.IsHidden;
+            media.ReplacesMediaId = null;
+            media.Status = ClientGalleryMediaStatus.Ready;
+            old.IsDeleted = true;
+
+            foreach (var favorite in await context.ClientGalleryFavorites.IgnoreQueryFilters()
+                .Where(f => EF.Property<string>(f, "TenantId") == tenantId && f.GalleryId == gallery.GalleryId && f.MediaId == oldId).ToListAsync(cancellationToken))
+            {
+                favorite.MediaId = media.MediaId;
+            }
+            foreach (var comment in await context.ClientGalleryComments.IgnoreQueryFilters()
+                .Where(c => EF.Property<string>(c, "TenantId") == tenantId && c.GalleryId == gallery.GalleryId && c.MediaId == oldId).ToListAsync(cancellationToken))
+            {
+                comment.MediaId = media.MediaId;
+            }
+            foreach (var download in await context.ClientGalleryDownloads.IgnoreQueryFilters()
+                .Where(d => EF.Property<string>(d, "TenantId") == tenantId && d.GalleryId == gallery.GalleryId && d.MediaId == oldId).ToListAsync(cancellationToken))
+            {
+                download.MediaId = media.MediaId;
+            }
+
+            gallery.StoredBytes = Math.Max(0, gallery.StoredBytes + media.OriginalSize + media.DerivedSize - old.OriginalSize - old.DerivedSize);
+            gallery.ContentVersion++;
+            var coverMoved = gallery.CoverMediaId == oldId && gallery.CoverVersion == coverVersion;
+            if (coverMoved)
+            {
+                gallery.CoverMediaId = media.MediaId;
+                gallery.CoverVersion = coverVersion + 1;
+                gallery.HeadVersion++;
+            }
+            await context.SaveChangesAsync(cancellationToken);
+            return coverMoved;
+        }
+
+        /// <summary>
+        /// Drops a replacement whose photo has gone: its row is deleted and its files' removal queued first
+        /// </summary>
+        private async Task<string> DropAsync(ClientGalleryMedia media, string tenant, CancellationToken cancellationToken)
+        {
+            // Queued first: the removal refuses while the row is there, so a drop refused below costs nothing
+            if (queue != null)
+            {
+                await queue.EnqueueAsync(new ClientGalleryJobMessage(tenant, ClientGalleryJobNames.DeleteMedia, media.GalleryId, media.MediaId),
+                    DeleteClientGalleryCommandHandler.RemovalDelay, cancellationToken);
+            }
+            if (context.Database.IsRelational())
+            {
+                // Only while it is still a replacement: one another run has swapped in is a photo now, and stays
+                var dropped = await context.ClientGalleryMedia
+                    .Where(m => m.MediaId == media.MediaId && m.ReplacesMediaId != null && m.Status != ClientGalleryMediaStatus.Ready)
+                    .ExecuteUpdateAsync(set => set
+                        .SetProperty(m => m.Status, ClientGalleryMediaStatus.Failed)
+                        .SetProperty(m => m.ProcessingError, ClientGalleryReplacements.OldGone)
+                        .SetProperty(m => m.IsDeleted, true), cancellationToken);
+                context.ChangeTracker.Clear();
+                return dropped == 0 ? AlreadyDone : $"Dropped: {ClientGalleryReplacements.OldGone}";
+            }
+            media.Status = ClientGalleryMediaStatus.Failed;
+            media.ProcessingError = ClientGalleryReplacements.OldGone;
+            media.IsDeleted = true;
+            await context.SaveChangesAsync(cancellationToken);
+            return $"Dropped: {ClientGalleryReplacements.OldGone}";
+        }
+
+        /// <summary>
+        /// Records a photo's status. A replacement's is written only while it is still a replacement that isn't
+        /// ready, so a run that read it before another run swapped it in can't undo the swap.
+        /// </summary>
+        /// <returns>Whether it was written</returns>
+        private async Task<bool> MarkAsync(ClientGalleryMedia media, ClientGalleryMediaStatus status, string? error, CancellationToken cancellationToken)
+        {
+            if (media.ReplacesMediaId == null || !context.Database.IsRelational())
+            {
+                media.Status = status;
+                media.ProcessingError = error;
+                await context.SaveChangesAsync(cancellationToken);
+                return true;
+            }
+            var marked = await context.ClientGalleryMedia
+                .Where(m => m.MediaId == media.MediaId && m.ReplacesMediaId != null && m.Status != ClientGalleryMediaStatus.Ready)
+                .ExecuteUpdateAsync(set => set
+                    .SetProperty(m => m.Status, status)
+                    .SetProperty(m => m.ProcessingError, error), cancellationToken);
+            // What the database now holds, so a later save writes only what changes after this
+            await context.Entry(media).ReloadAsync(cancellationToken);
+            return marked > 0 && media.ReplacesMediaId != null;
         }
 
         /// <summary>

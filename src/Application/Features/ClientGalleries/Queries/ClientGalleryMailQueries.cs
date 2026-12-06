@@ -20,7 +20,7 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
     /// </summary>
     public static partial class ClientGalleryMail
     {
-        public const string NoKind = "Choose invitation, verification or download-ready.";
+        public const string NoKind = "Choose invitation, verification, download-ready or reminder.";
         public const string NoEmail = "No matching email found in this gallery. The ID may be incorrect.";
 
         public static string Kind(string? kind) => (kind ?? string.Empty).Trim().ToLowerInvariant();
@@ -92,7 +92,7 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
     /// An email as it would arrive, with its tags filled: from a gallery and one of its contacts when they are
     /// given, else from sample values. Wording left out is the site's own. Nothing is sent and nothing is kept.
     /// </summary>
-    /// <param name="Kind">"invitation", "verification" or "download-ready"</param>
+    /// <param name="Kind">"invitation", "verification", "download-ready" or "reminder"</param>
     [Authorize(Policy = PolicyNames.DeliveryRead)]
     public record GetClientGalleryMailPreviewQuery(string? Kind, string? Subject = null, string? Message = null, Guid? GalleryId = null, Guid? ContactId = null)
         : IRequest<ClientGalleryMailPreviewModel>;
@@ -140,7 +140,7 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
             // The real button of a "download ready" email carries a link made for one person; a preview's just opens the gallery
             var button = kind switch
             {
-                ClientGalleryEmailKinds.Invitation => ClientGalleryMailer.InvitationButton(site, gallery),
+                ClientGalleryEmailKinds.Invitation or ClientGalleryEmailKinds.Reminder => ClientGalleryMailer.InvitationButton(site, gallery),
                 ClientGalleryEmailKinds.DownloadReady when ClientGalleryMailer.GalleryUrl(site, gallery) is { } url =>
                     new ClientGalleryEmailButton(ClientGalleryEmails.ButtonLabel(kind)!, url),
                 _ => null,

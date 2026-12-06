@@ -95,6 +95,14 @@ namespace Elysian.Domain.Data
         /// </summary>
         public bool IsHidden { get; set; }
 
+        /// <summary>
+        /// Set while this row is a new file on its way to take another photo's place: the photo it replaces.
+        /// Such a row is listed to nobody, not even the photographer as a photo of its own; when its display
+        /// sizes are made it takes the other's place in one save and this goes back to null. Deliberately not a
+        /// foreign key, for the reason <see cref="ClientGallery.CoverMediaId"/> is not.
+        /// </summary>
+        public Guid? ReplacesMediaId { get; set; }
+
         public class Configuration : AuditableEntityConfiguration<ClientGalleryMedia>
         {
             public override void Configure(EntityTypeBuilder<ClientGalleryMedia> builder)

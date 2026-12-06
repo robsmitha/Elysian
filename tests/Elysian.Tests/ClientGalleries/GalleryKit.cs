@@ -111,33 +111,33 @@ namespace Elysian.Tests.ClientGalleries
 
         public Task DeleteOriginalAsync(string blobName, CancellationToken cancellationToken = default)
         {
-            Originals.Remove(blobName);
+            lock (Originals) { Originals.Remove(blobName); }
             return Task.CompletedTask;
         }
 
         public Task UploadMediaAsync(string blobName, byte[] content, string contentType, CancellationToken cancellationToken = default)
         {
-            Media[blobName] = (content, contentType);
+            lock (Media) { Media[blobName] = (content, contentType); }
             return Task.CompletedTask;
         }
 
         public Task CopyMediaAsync(string sourceBlobName, string destinationBlobName, CancellationToken cancellationToken = default)
         {
-            Media[destinationBlobName] = Media[sourceBlobName];
+            lock (Media) { Media[destinationBlobName] = Media[sourceBlobName]; }
             return Task.CompletedTask;
         }
 
         public Task<IReadOnlyList<string>> ListMediaAsync(string prefix, CancellationToken cancellationToken = default)
         {
             AzureClientGalleryStorage.RequireInsideGallery(prefix);
-            return Task.FromResult<IReadOnlyList<string>>([.. Media.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).Order()]);
+            lock (Media) { return Task.FromResult<IReadOnlyList<string>>([.. Media.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).Order()]); }
         }
 
         public Task DeleteMediaAsync(IReadOnlyCollection<string> blobNames, CancellationToken cancellationToken = default)
         {
             foreach (var name in blobNames)
             {
-                Media.Remove(name);
+                lock (Media) { Media.Remove(name); }
             }
             return Task.CompletedTask;
         }
@@ -389,8 +389,8 @@ namespace Elysian.Tests.ClientGalleries
         public Task<ClientGalleryAdminMediaModel> AdminMedia(Guid id) =>
             new GetClientGalleryAdminMediaQueryHandler(context, world.Urls, world.Options, accessor, world.Clock).Handle(new GetClientGalleryAdminMediaQuery(id), default);
 
-        public Task<ClientGalleryDetailModel> Create(string title = "Smith Wedding", DateOnly? eventDate = null) =>
-            new CreateClientGalleryCommandHandler(context, world.Options, world.Clock, Heads, Quota).Handle(new CreateClientGalleryCommand(title, eventDate), default);
+        public Task<ClientGalleryDetailModel> Create(string title = "Smith Wedding", DateOnly? eventDate = null, string? preset = null, Guid? copyFrom = null) =>
+            new CreateClientGalleryCommandHandler(context, world.Options, world.Clock, Heads, Quota).Handle(new CreateClientGalleryCommand(title, eventDate, preset, copyFrom), default);
 
         public Task<ClientGalleryDetailModel> Update(UpdateClientGalleryCommand command) =>
             new UpdateClientGalleryCommandHandler(context, world.Storage, world.Options, accessor, Heads, Quota).Handle(command, default);
@@ -399,7 +399,7 @@ namespace Elysian.Tests.ClientGalleries
         public async Task<UpdateClientGalleryCommand> Current(Guid id)
         {
             var g = await Get(id);
-            return new UpdateClientGalleryCommand(id, g.Title, g.Slug, g.EventDate, g.ExpiresAt, g.AccessCode, g.Language, g.CoverMediaId, g.CoverFocusX, g.CoverFocusY, g.Design, g.Downloads, g.Privacy, g.Favorites);
+            return new UpdateClientGalleryCommand(id, g.Title, g.Slug, g.EventDate, g.ExpiresAt, g.AccessCode, g.Language, g.CoverMediaId, g.CoverFocusX, g.CoverFocusY, g.Design, g.Downloads, g.Privacy, g.Favorites, g.Reminder);
         }
 
         public Task<ClientGalleryDetailModel> SetStatus(Guid id, string status) =>
@@ -435,11 +435,19 @@ namespace Elysian.Tests.ClientGalleries
         public Task<int> Reprocess(Guid id, params Guid[] mediaIds) =>
             new ReprocessClientGalleryMediaCommandHandler(context, world.Queue, accessor).Handle(new ReprocessClientGalleryMediaCommand(id, [.. mediaIds]), default);
 
+        public Task<ClientGalleryReplaceUploadsModel> Replace(Guid id, params ClientGalleryReplaceFile[] files) =>
+            new ReplaceClientGalleryMediaCommandHandler(context, world.Storage, world.Queue, accessor, Quota)
+                .Handle(new ReplaceClientGalleryMediaCommand(id, [.. files]), default);
+
+        public Task<ClientGalleryReplaceCancelModel> CancelReplace(Guid id, params Guid[] mediaIds) =>
+            new CancelClientGalleryMediaReplaceCommandHandler(context, world.Queue, accessor)
+                .Handle(new CancelClientGalleryMediaReplaceCommand(id, [.. mediaIds]), default);
+
         // ---- Background
 
         public Task<string> Process(Guid id, Guid mediaId) =>
             new ProcessClientGalleryMediaCommandHandler(context, world.Storage, processor ?? RealProcessor, world.Options, accessor,
-                NullLogger<ProcessClientGalleryMediaCommandHandler>.Instance, Quota).Handle(new ProcessClientGalleryMediaCommand(id, mediaId), default);
+                NullLogger<ProcessClientGalleryMediaCommandHandler>.Instance, Quota, world.Queue, Heads).Handle(new ProcessClientGalleryMediaCommand(id, mediaId), default);
 
         public Task<string> Run(ClientGalleryJobMessage message, int? dequeueCount = null)
         {
@@ -746,6 +754,69 @@ namespace Elysian.Tests.ClientGalleries
 
         public Task<ClientGalleryPreviewModel> PreviewHead(string? token) =>
             new GetClientGalleryPreviewQueryHandler(context, world.Previews, Heads, accessor).Handle(new GetClientGalleryPreviewQuery(token), default);
+
+        // ---- Operations: stars
+
+        public Task<ClientGalleryStarModel> Star(Guid id, bool starred = true) =>
+            new StarClientGalleryCommandHandler(context).Handle(new StarClientGalleryCommand(id, starred), default);
+
+        // ---- Operations: reminders
+
+        public Task<string> Reminders() =>
+            new QueueClientGalleryRemindersCommandHandler(context, Mailer, world.Options, world.Clock, NullLogger<QueueClientGalleryRemindersCommandHandler>.Instance)
+                .Handle(new QueueClientGalleryRemindersCommand(), default);
+
+        public async Task<ClientGalleryDetailModel> SetReminder(Guid id, bool enabled, int daysBefore = 7) =>
+            await Update(await Current(id) with { Reminder = new ClientGalleryReminder { Enabled = enabled, DaysBefore = daysBefore } });
+
+        // ---- Operations: presets
+
+        public Task<ClientGalleryPresetsModel> Presets() =>
+            new GetClientGalleryPresetsQueryHandler(context, world.Options).Handle(new GetClientGalleryPresetsQuery(), default);
+
+        public Task<ClientGalleryPresetModel> CreatePreset(string name, Guid? fromGalleryId = null, int? expiryDays = 90, bool accessCode = true,
+            List<string>? setNames = null, bool isDefault = false) =>
+            new CreateClientGalleryPresetCommandHandler(context, world.Options)
+                .Handle(new CreateClientGalleryPresetCommand(name, fromGalleryId, expiryDays, accessCode, setNames ?? ["Highlights"], isDefault), default);
+
+        public Task<ClientGalleryPresetModel> UpdatePreset(Guid presetId, string name, int? expiryDays = 90, bool accessCode = true, List<string>? setNames = null) =>
+            new UpdateClientGalleryPresetCommandHandler(context, world.Options)
+                .Handle(new UpdateClientGalleryPresetCommand(presetId, name, expiryDays, accessCode, setNames ?? ["Highlights"]), default);
+
+        public Task<ClientGalleryPresetModel> PresetFromGallery(Guid presetId, Guid galleryId) =>
+            new UpdateClientGalleryPresetFromGalleryCommandHandler(context, world.Options)
+                .Handle(new UpdateClientGalleryPresetFromGalleryCommand(presetId, galleryId), default);
+
+        public Task<ClientGalleryPresetModel> PresetDefault(Guid presetId, bool isDefault = true) =>
+            new SetClientGalleryPresetDefaultCommandHandler(context, world.Options).Handle(new SetClientGalleryPresetDefaultCommand(presetId, isDefault), default);
+
+        public Task<bool> DeletePreset(Guid presetId) =>
+            new DeleteClientGalleryPresetCommandHandler(context).Handle(new DeleteClientGalleryPresetCommand(presetId), default);
+
+        /// <summary>
+        /// Copies settings onto a gallery. The save it builds goes through the update's validator and handler,
+        /// as the pipeline sends it, and is kept in <see cref="Applied"/>.
+        /// </summary>
+        public Task<ClientGalleryDetailModel> Apply(Guid id, Guid? presetId = null, Guid? fromGalleryId = null, params string[] parts)
+        {
+            var sender = new Mock<MediatR.ISender>();
+            sender.Setup(s => s.Send(It.IsAny<MediatR.IRequest<ClientGalleryDetailModel>>(), It.IsAny<CancellationToken>()))
+                .Returns(async (MediatR.IRequest<ClientGalleryDetailModel> request, CancellationToken _) =>
+                {
+                    var update = (UpdateClientGalleryCommand)request;
+                    Applied.Add(update);
+                    var result = new UpdateClientGalleryCommandValidator().Validate(update);
+                    if (!result.IsValid)
+                    {
+                        throw new Elysian.Application.Exceptions.CustomValidationException(result.Errors);
+                    }
+                    return await Update(update);
+                });
+            return new ApplyClientGallerySettingsCommandHandler(context, sender.Object, world.Options)
+                .Handle(new ApplyClientGallerySettingsCommand(id, presetId, fromGalleryId, parts.Length == 0 ? null : parts), default);
+        }
+
+        public List<UpdateClientGalleryCommand> Applied { get; } = [];
 
         // ---- Shortcuts
 

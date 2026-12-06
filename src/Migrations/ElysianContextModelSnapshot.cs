@@ -1316,6 +1316,11 @@ namespace Elysian.Migrations
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("IsStarred")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
+
                     b.Property<string>("Language")
                         .IsRequired()
                         .HasMaxLength(16)
@@ -1337,6 +1342,13 @@ namespace Elysian.Migrations
 
                     b.Property<DateTimeOffset?>("PublishedAt")
                         .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Reminder")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)")
+                        .HasDefaultValueSql("N'{}'");
 
                     b.Property<string>("Slug")
                         .IsRequired()
@@ -1959,6 +1971,9 @@ namespace Elysian.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
 
+                    b.Property<DateTimeOffset?>("ReminderFor")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<DateTimeOffset?>("SentAt")
                         .HasColumnType("datetimeoffset");
 
@@ -1999,6 +2014,11 @@ namespace Elysian.Migrations
 
                     b.HasIndex("TenantId", "SentAt")
                         .HasDatabaseName("IX_ClientGalleryEmail_Tenant_SentAt");
+
+                    b.HasIndex("GalleryId", "ContactId", "ReminderFor")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ClientGalleryEmail_Reminder")
+                        .HasFilter("[Kind] = 'reminder' AND [ReminderFor] IS NOT NULL");
 
                     b.HasIndex("TenantId", "Status", "DueAt")
                         .HasDatabaseName("IX_ClientGalleryEmail_Tenant_Status_DueAt");
@@ -2266,6 +2286,9 @@ namespace Elysian.Migrations
                         .HasMaxLength(2048)
                         .HasColumnType("nvarchar(2048)");
 
+                    b.Property<Guid?>("ReplacesMediaId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<Guid>("SetId")
                         .HasColumnType("uniqueidentifier");
 
@@ -2299,6 +2322,94 @@ namespace Elysian.Migrations
                         .HasDatabaseName("IX_ClientGalleryMedia_GalleryId_SetId_SortOrder");
 
                     b.ToTable("ClientGalleryMedia", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ClientGalleryPreset", b =>
+                {
+                    b.Property<Guid>("PresetId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("AccessCode")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Design")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
+
+                    b.Property<string>("Downloads")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
+
+                    b.Property<int?>("ExpiryDays")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Favorites")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
+
+                    b.Property<bool>("IsDefault")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Language")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<DateTimeOffset>("ModifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ModifiedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
+                    b.Property<string>("Privacy")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
+
+                    b.Property<string>("Reminder")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
+
+                    b.Property<string>("SetNames")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("PresetId");
+
+                    b.HasIndex("TenantId")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ClientGalleryPreset_Default")
+                        .HasFilter("[IsDefault] = 1 AND [IsDeleted] = 0");
+
+                    b.ToTable("ClientGalleryPreset", (string)null);
 
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });

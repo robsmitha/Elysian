@@ -191,7 +191,10 @@ namespace Elysian.Application.Features.ClientGalleries
             return new ClientGalleryEmailCover($"{cover.Base}-{width}.webp", cover.Color, cover.Width, cover.Height);
         }
 
-        /// <summary>The address the invitation's button opens: the gallery, with its access code after the "#" when it has one</summary>
+        /// <summary>
+        /// The address the button of an invitation or a reminder opens: the gallery, with its access code after
+        /// the "#" when it has one
+        /// </summary>
         public static ClientGalleryEmailButton? InvitationButton(ClientGalleryMailSite site, ClientGallery gallery) =>
             GalleryUrl(site, gallery) is not { } url
                 ? null
@@ -245,6 +248,21 @@ namespace Elysian.Application.Features.ClientGalleries
         {
             var from = await SiteAsync(cancellationToken);
             var parts = await ComposeAsync(ClientGalleryEmailKinds.Invitation, new ClientGalleryEmailWording(row.Subject, row.Message ?? string.Empty), gallery,
+                Values(from, gallery, name), InvitationButton(from, gallery), cancellationToken);
+            Keep(row, parts);
+            return await SendAsync(row, await OutgoingAsync(row.ToEmail, parts, cancellationToken), cancellationToken);
+        }
+
+        /// <summary>
+        /// Sends a reminder that the gallery closes, for a row the reminder job wrote with its wording as
+        /// written. Its button opens the gallery as an invitation's does. The row then keeps the subject and
+        /// message as sent. The day's share is the caller's to check first.
+        /// </summary>
+        /// <param name="name">The contact's name</param>
+        public async Task<ClientGalleryMailResult> SendReminderAsync(ClientGalleryEmail row, ClientGallery gallery, string? name, CancellationToken cancellationToken = default)
+        {
+            var from = await SiteAsync(cancellationToken);
+            var parts = await ComposeAsync(ClientGalleryEmailKinds.Reminder, new ClientGalleryEmailWording(row.Subject, row.Message ?? string.Empty), gallery,
                 Values(from, gallery, name), InvitationButton(from, gallery), cancellationToken);
             Keep(row, parts);
             return await SendAsync(row, await OutgoingAsync(row.ToEmail, parts, cancellationToken), cancellationToken);

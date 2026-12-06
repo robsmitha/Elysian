@@ -164,17 +164,18 @@ namespace Elysian.Tests.ClientGalleries
         {
             var all = await kit.Templates();
 
-            Assert.Equal(["invitation", "verification", "download-ready"], all.Templates.Select(t => t.Kind));
+            Assert.Equal(["invitation", "verification", "download-ready", "reminder"], all.Templates.Select(t => t.Kind));
             Assert.All(all.Templates, t => Assert.True(t.IsDefault));
             Assert.All(all.Templates, t => Assert.Equal((t.DefaultSubject, t.DefaultMessage), (t.Subject, t.Message)));
-            Assert.Equal(["View gallery", null, "Download photos"], all.Templates.Select(t => t.Button));
+            Assert.Equal(["View gallery", null, "Download photos", "View gallery"], all.Templates.Select(t => t.Button));
             Assert.Equal("Your photos are ready: {{gallery_title}}", all.Templates[0].Subject);
 
             Assert.Equal(["client_name", "gallery_title", "site_name", "event_date", "expiry_date", "gallery_link", "access_code", "download_pin", "code", "minutes", "download_expiry"],
                 all.Tags.Select(t => t.Tag));
             Assert.Equal(["verification"], all.Tags.Single(t => t.Tag == "code").Kinds);
-            Assert.Equal(["invitation"], all.Tags.Single(t => t.Tag == "access_code").Kinds);
-            Assert.Equal(["invitation", "download-ready"], all.Tags.Single(t => t.Tag == "gallery_link").Kinds);
+            Assert.Equal(["invitation", "reminder"], all.Tags.Single(t => t.Tag == "access_code").Kinds);
+            Assert.Equal(["invitation", "reminder"], all.Tags.Single(t => t.Tag == "download_pin").Kinds);
+            Assert.Equal(["invitation", "download-ready", "reminder"], all.Tags.Single(t => t.Tag == "gallery_link").Kinds);
             // The standard wording passes its own rules
             Assert.All(ClientGalleryEmails.Kinds, kind => Assert.Empty(ClientGalleryEmails.Problems(kind, ClientGalleryEmails.Default(kind).Subject, ClientGalleryEmails.Default(kind).Message)));
         }
@@ -190,7 +191,7 @@ namespace Elysian.Tests.ClientGalleries
             await kit.SaveTemplate("invitation", "Second thoughts", "Hello");
             var row = Assert.Single(host.Context.ClientGalleryEmailTemplates);
             Assert.Equal(("invitation", "Second thoughts", "Hello"), (row.Kind, row.Subject, row.Message));
-            Assert.Equal([false, true, true], (await kit.Templates()).Templates.Select(t => t.IsDefault));
+            Assert.Equal([false, true, true, true], (await kit.Templates()).Templates.Select(t => t.IsDefault));
 
             var reset = await kit.ResetTemplate("invitation");
 

@@ -166,4 +166,42 @@ namespace Elysian.Domain.Data
         public static ClientGalleryFavorites FromJson(string? json) =>
             string.IsNullOrWhiteSpace(json) ? Off : JsonSerializer.Deserialize<ClientGalleryFavorites>(json, JsonOptions) ?? Off;
     }
+
+    /// <summary>
+    /// Whether a client gallery's contacts are emailed before it closes, and how many days before. Kept as one
+    /// JSON value so a preset can copy it whole. A value missing from what was stored takes its default here,
+    /// so "{}" is a gallery with no reminder: that is what every gallery made before reminders existed holds.
+    /// </summary>
+    public sealed record ClientGalleryReminder
+    {
+        private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+        /// <summary>The fewest days before closing a reminder may go</summary>
+        public const int MinDaysBefore = 1;
+
+        /// <summary>The most days before closing a reminder may go. The host's ReminderDaysMax can only lower it.</summary>
+        public const int MaxDaysBefore = 30;
+
+        /// <summary>No reminder: what "{}" reads as</summary>
+        public static readonly ClientGalleryReminder Off = new();
+
+        /// <summary>What a gallery made now starts with, unless its preset says otherwise: a reminder a week before it closes</summary>
+        public static readonly ClientGalleryReminder ForNewGallery = new() { Enabled = true };
+
+        public bool Enabled { get; init; }
+
+        /// <summary>How many days before the gallery closes the reminder goes, <see cref="MinDaysBefore"/> to <see cref="MaxDaysBefore"/></summary>
+        public int DaysBefore { get; init; } = 7;
+
+        /// <summary>
+        /// When the reminder's window opens for a gallery that closes at <paramref name="expiresAt"/>: from then
+        /// until it closes, its contacts are due a reminder
+        /// </summary>
+        public DateTimeOffset OpensAt(DateTimeOffset expiresAt) => expiresAt.AddDays(-DaysBefore);
+
+        public string ToJson() => JsonSerializer.Serialize(this, JsonOptions);
+
+        public static ClientGalleryReminder FromJson(string? json) =>
+            string.IsNullOrWhiteSpace(json) ? Off : JsonSerializer.Deserialize<ClientGalleryReminder>(json, JsonOptions) ?? Off;
+    }
 }

@@ -44,8 +44,12 @@ namespace Elysian.Application.Features.ClientGalleries.Models
             Spacing ?? Domain.Constants.ClientGalleryDesigns.Spacing, Nav ?? Domain.Constants.ClientGalleryDesigns.Nav);
     }
 
+    /// <param name="Starred">The site's own mark, shared by everyone who manages its galleries</param>
     public sealed record ClientGalleryListItemModel(Guid Id, string Title, string Slug, string Status, DateOnly? EventDate, DateTimeOffset? ExpiresAt,
-        ClientGalleryCoverModel? Cover, int Photos, long StoredBytes, DateTimeOffset CreatedAt);
+        ClientGalleryCoverModel? Cover, int Photos, long StoredBytes, DateTimeOffset CreatedAt, bool Starred = false);
+
+    /// <summary>The answer to starring a gallery or taking its star off</summary>
+    public sealed record ClientGalleryStarModel(bool Starred);
 
     /// <param name="Photos">Photos in the set, whatever state they are in</param>
     public sealed record ClientGallerySetModel(Guid Id, string Name, string? Description, int SortOrder, string Visibility, bool CanDownload, int Photos);
@@ -57,11 +61,34 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// <param name="AccessCode">What a visitor types to get in, shown so it can be copied; null when the link alone is enough</param>
     /// <param name="PublicUrl">Where the gallery is on the site, or null while the site has no address</param>
     /// <param name="Storage">The whole site's use of its client-gallery allowance</param>
+    /// <param name="Starred">The site's own mark, shared by everyone who manages its galleries</param>
+    /// <param name="Reminder">The email to the contacts before the gallery closes</param>
+    /// <param name="Replaced">
+    /// Only in the answer to copying settings onto the gallery: what the source named that is no longer offered,
+    /// and so took the standard choice, as "design.font". Left out of every other answer.
+    /// </param>
     public sealed record ClientGalleryDetailModel(Guid Id, string Title, string Slug, string Status, DateOnly? EventDate, DateTimeOffset? ExpiresAt,
         string? AccessCode, string Language, Guid? CoverMediaId, double CoverFocusX, double CoverFocusY, ClientGalleryCoverModel? Cover,
         ClientGalleryDesign Design, IReadOnlyList<ClientGallerySetModel> Sets, string? PublicUrl, int Photos, long StoredBytes,
         ClientGalleryStorageModel Storage, DateTimeOffset CreatedAt, DateTimeOffset? PublishedAt,
-        ClientGalleryDownloadsModel Downloads, ClientGalleryPrivacy Privacy, ClientGalleryFavorites Favorites);
+        ClientGalleryDownloadsModel Downloads, ClientGalleryPrivacy Privacy, ClientGalleryFavorites Favorites,
+        bool Starred = false, ClientGalleryReminder? Reminder = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Replaced = null);
+
+    /// <summary>
+    /// A preset as it can be used today: values no longer offered already replaced with the standard choice
+    /// </summary>
+    /// <param name="Downloads">Without a PIN and without per-set switches: each gallery has its own</param>
+    /// <param name="ExpiryDays">A new gallery closes this many days after it is made, or never when null</param>
+    /// <param name="AccessCode">A new gallery is given an access code of its own</param>
+    /// <param name="SetNames">The sets a new gallery starts with, in order</param>
+    /// <param name="NeedsUpdating">It names something no longer offered, which is used as the standard choice</param>
+    public sealed record ClientGalleryPresetModel(Guid Id, string Name, bool IsDefault, ClientGalleryDesign Design, ClientGalleryPrivacy Privacy,
+        ClientGalleryDownloads Downloads, ClientGalleryFavorites Favorites, ClientGalleryReminder Reminder, string Language, int? ExpiryDays,
+        bool AccessCode, IReadOnlyList<string> SetNames, bool NeedsUpdating);
+
+    /// <param name="Max">The most presets the site may keep</param>
+    public sealed record ClientGalleryPresetsModel(IReadOnlyList<ClientGalleryPresetModel> Presets, int Max);
 
     /// <param name="Size">The file's measured size, or what the browser said while it is still arriving</param>
     /// <param name="Status">"uploading", "processing", "ready" or "failed"</param>
@@ -69,8 +96,25 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// Who the photo itself is shown to: "everyone", "contacts" or "hidden". Its set has a visibility of its
     /// own, and a visitor is listed the photo only when both say yes.
     /// </param>
+    /// <param name="Replacing">The new file on its way to take this photo's place, or null when there is none</param>
     public sealed record ClientGalleryMediaItemModel(Guid Id, Guid SetId, string FileName, long Size, int? Width, int? Height, string? Color,
-        int Version, string Status, string? Error, DateTimeOffset? CapturedAt, string Visibility = Domain.Constants.ClientGalleryMediaVisibilities.Everyone);
+        int Version, string Status, string? Error, DateTimeOffset? CapturedAt, string Visibility = Domain.Constants.ClientGalleryMediaVisibilities.Everyone,
+        ClientGalleryReplacingModel? Replacing = null);
+
+    /// <summary>A replacement on its way, as the photo it replaces shows it</summary>
+    /// <param name="Status">"uploading", "processing" or "failed"</param>
+    /// <param name="FileName">The new file's name, which the photo takes when the replacement is done</param>
+    /// <param name="Error">Why the new file couldn't be used, when it failed</param>
+    public sealed record ClientGalleryReplacingModel(string Status, string FileName, string? Error);
+
+    /// <param name="Replaces">The photo it replaces</param>
+    /// <param name="UploadUrl">Where the browser writes the file, then reports it finished as for any upload</param>
+    public sealed record ClientGalleryReplaceUploadModel(Guid MediaId, Guid Replaces, string UploadUrl);
+
+    public sealed record ClientGalleryReplaceUploadsModel(IReadOnlyList<ClientGalleryReplaceUploadModel> Uploads);
+
+    /// <param name="Cancelled">How many replacements on their way were dropped</param>
+    public sealed record ClientGalleryReplaceCancelModel(int Cancelled);
 
     /// <summary>
     /// The answer to changing who some photos are shown to
