@@ -7,6 +7,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     environment: Production
+    env:
+      # Six Labors (ImageSharp 3.2+) refuses a Release build without it. Build time only; MSBuild reads it as a property.
+      SixLaborsLicenseKey: ${{ secrets.SIXLABORS_LICENSE_KEY }}
     steps:
     - name: 'Checkout GitHub Action'
       uses: actions/checkout@v4
