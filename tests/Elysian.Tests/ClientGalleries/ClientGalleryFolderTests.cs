@@ -358,5 +358,36 @@ namespace Elysian.Tests.ClientGalleries
             Assert.DoesNotContain("Their Wedding", world.Edge.Values[folderKeys[0]]);
             Assert.Contains("\"tenant\":\"other\"", world.Edge.Values[folderKeys[0]]);
         }
+
+        // ---- The site's export
+
+        [Fact]
+        public async Task The_sites_export_has_its_folders_with_their_links_and_galleries_each_gallerys_folder_and_no_copy_on_its_way()
+        {
+            host.Context.TenantDomains.Add(new TenantDomain { Host = "smith.framenice.com", Kind = TenantDomainKinds.Subdomain, Status = TenantDomainStatuses.Active, IsPrimary = true });
+            await host.Context.SaveChangesAsync();
+            var shared = await Shared("Weddings 2026");
+            await kit.CreateFolder("Archive");
+            var (smith, photo) = await kit.Published(title: "Smith Wedding");
+            var jones = await kit.Create("Jones Album");
+            var loose = await kit.Create("Loose");
+            await Into(smith.Id, shared.Id);
+            await Into(jones.Id, shared.Id);
+            // A copy saved but not yet made is not a photo of the gallery it goes to
+            await kit.Copy(smith.Id, loose.Id, loose.Sets[0].Id, false, photo.MediaId);
+            var other = GalleryKit.For(host, world, Other);
+            await other.CreateFolder("Not ours");
+
+            var export = await new Elysian.Application.Features.Sites.ExportSiteQueryHandler(host.Context, host.TenantAccessor, world.Clock, null, world.Storage)
+                .Handle(new Elysian.Application.Features.Sites.ExportSiteQuery(), default);
+
+            Assert.Equal([("Archive", false, (string?)null, Array.Empty<string>()), ("Weddings 2026", true, $"https://smith.framenice.com/g/f/{SlugOf(shared.Id)}",
+                new[] { "Smith Wedding", "Jones Album" })],
+                export.ClientGalleryFolders!.Select(f => (f.Name, f.Shared, f.Link, f.Galleries.ToArray())));
+            Assert.Equal([("Smith Wedding", "Weddings 2026"), ("Jones Album", "Weddings 2026"), ("Loose", (string?)null)],
+                export.ClientGalleries!.Select(g => (g.Title, g.Folder)));
+            Assert.Empty(export.ClientGalleries!.Single(g => g.Title == "Loose").Sets.SelectMany(s => s.Photos));
+            Assert.Equal([photo.MediaId], export.ClientGalleries!.Single(g => g.Title == "Smith Wedding").Sets.SelectMany(s => s.Photos).Select(p => p.Id));
+        }
     }
 }
