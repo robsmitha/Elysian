@@ -362,3 +362,6 @@ MigrationBackup/
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
 /local.settings.json
+
+# A Six Labors licence file is a secret: the build finds one anywhere in the repo, so none may be committed
+sixlabors.lic
