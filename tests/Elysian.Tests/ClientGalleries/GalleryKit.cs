@@ -747,6 +747,11 @@ namespace Elysian.Tests.ClientGalleries
         public Task<ClientGalleryPreviewModel> PreviewHead(string? token) =>
             new GetClientGalleryPreviewQueryHandler(context, world.Previews, Heads, accessor).Handle(new GetClientGalleryPreviewQuery(token), default);
 
+        // ---- Operations: stars
+
+        public Task<ClientGalleryStarModel> Star(Guid id, bool starred = true) =>
+            new StarClientGalleryCommandHandler(context).Handle(new StarClientGalleryCommand(id, starred), default);
+
         // ---- Shortcuts
 
         /// <summary>

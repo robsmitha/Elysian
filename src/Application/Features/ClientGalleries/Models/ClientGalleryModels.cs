@@ -44,8 +44,12 @@ namespace Elysian.Application.Features.ClientGalleries.Models
             Spacing ?? Domain.Constants.ClientGalleryDesigns.Spacing, Nav ?? Domain.Constants.ClientGalleryDesigns.Nav);
     }
 
+    /// <param name="Starred">The site's own mark, shared by everyone who manages its galleries</param>
     public sealed record ClientGalleryListItemModel(Guid Id, string Title, string Slug, string Status, DateOnly? EventDate, DateTimeOffset? ExpiresAt,
-        ClientGalleryCoverModel? Cover, int Photos, long StoredBytes, DateTimeOffset CreatedAt);
+        ClientGalleryCoverModel? Cover, int Photos, long StoredBytes, DateTimeOffset CreatedAt, bool Starred = false);
+
+    /// <summary>The answer to starring a gallery or taking its star off</summary>
+    public sealed record ClientGalleryStarModel(bool Starred);
 
     /// <param name="Photos">Photos in the set, whatever state they are in</param>
     public sealed record ClientGallerySetModel(Guid Id, string Name, string? Description, int SortOrder, string Visibility, bool CanDownload, int Photos);
@@ -57,11 +61,13 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// <param name="AccessCode">What a visitor types to get in, shown so it can be copied; null when the link alone is enough</param>
     /// <param name="PublicUrl">Where the gallery is on the site, or null while the site has no address</param>
     /// <param name="Storage">The whole site's use of its client-gallery allowance</param>
+    /// <param name="Starred">The site's own mark, shared by everyone who manages its galleries</param>
     public sealed record ClientGalleryDetailModel(Guid Id, string Title, string Slug, string Status, DateOnly? EventDate, DateTimeOffset? ExpiresAt,
         string? AccessCode, string Language, Guid? CoverMediaId, double CoverFocusX, double CoverFocusY, ClientGalleryCoverModel? Cover,
         ClientGalleryDesign Design, IReadOnlyList<ClientGallerySetModel> Sets, string? PublicUrl, int Photos, long StoredBytes,
         ClientGalleryStorageModel Storage, DateTimeOffset CreatedAt, DateTimeOffset? PublishedAt,
-        ClientGalleryDownloadsModel Downloads, ClientGalleryPrivacy Privacy, ClientGalleryFavorites Favorites);
+        ClientGalleryDownloadsModel Downloads, ClientGalleryPrivacy Privacy, ClientGalleryFavorites Favorites,
+        bool Starred = false);
 
     /// <param name="Size">The file's measured size, or what the browser said while it is still arriving</param>
     /// <param name="Status">"uploading", "processing", "ready" or "failed"</param>

@@ -714,7 +714,7 @@ namespace Elysian.Tests.ClientGalleries
 
             // camelCase, as the admin app reads it
             var json = JsonSerializer.Serialize(list[1], new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-            Assert.Equal(["id", "title", "slug", "status", "eventDate", "expiresAt", "cover", "photos", "storedBytes", "createdAt"],
+            Assert.Equal(["id", "title", "slug", "status", "eventDate", "expiresAt", "cover", "photos", "storedBytes", "createdAt", "starred"],
                 JsonDocument.Parse(json).RootElement.EnumerateObject().Select(p => p.Name));
         }
 

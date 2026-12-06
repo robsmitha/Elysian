@@ -34,7 +34,7 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
                 .ToDictionaryAsync(g => g.GalleryId, g => g.Count, cancellationToken);
 
             return [.. galleries.Select(g => new ClientGalleryListItemModel(g.GalleryId, g.Title, g.Slug, ClientGalleryHeads.StatusName(g.Status),
-                g.EventDate, g.ExpiresAt, covers.GetValueOrDefault(g.GalleryId), photos.GetValueOrDefault(g.GalleryId), g.StoredBytes, g.CreatedAt))];
+                g.EventDate, g.ExpiresAt, covers.GetValueOrDefault(g.GalleryId), photos.GetValueOrDefault(g.GalleryId), g.StoredBytes, g.CreatedAt, g.IsStarred))];
         }
     }
 
@@ -141,7 +141,8 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
                 host == null ? null : $"{TenantHosts.Url(host)}/g/{gallery.Slug}",
                 counts.Values.Sum(), gallery.StoredBytes, storage, gallery.CreatedAt, gallery.PublishedAt,
                 // "sharing" is always said, true or false, whatever the row holds
-                gallery.ToDownloadsModel(sets), gallery.Privacy with { Sharing = gallery.Privacy.Shares }, gallery.Favorites);
+                gallery.ToDownloadsModel(sets), gallery.Privacy with { Sharing = gallery.Privacy.Shares }, gallery.Favorites,
+                gallery.IsStarred);
         }
     }
 }
