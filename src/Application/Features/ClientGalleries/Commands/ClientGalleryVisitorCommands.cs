@@ -547,7 +547,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             var isWeb = size == ClientGalleryDownloadSizes.Web;
             var fileName = ClientGalleryFileNames.Safe(photo.OriginalFileName, extension: isWeb ? ".jpg" : null);
             var url = isWeb
-                ? await storage.CreateMediaDownloadUriAsync(ClientGalleryPaths.WebJpeg(visit.Tenant, gallery.GalleryId, photo.MediaId, photo.Version), lifetime,
+                ? await storage.CreateMediaDownloadUriAsync(ClientGalleryMarks.WebJpeg(visit.Tenant, gallery, photo.MediaId, photo.Version), lifetime,
                     fileName, "image/jpeg", cancellationToken)
                 : await storage.CreateOriginalDownloadUriAsync(photo.OriginalBlobName, lifetime, fileName, photo.MimeType ?? "application/octet-stream", cancellationToken);
 

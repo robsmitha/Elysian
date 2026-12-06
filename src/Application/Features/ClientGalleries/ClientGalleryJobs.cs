@@ -45,7 +45,14 @@ namespace Elysian.Application.Features.ClientGalleries
         /// <summary>Write a folder's shared page to the edge, or remove it when the folder is not shared</summary>
         public const string PublishFolder = "publish-folder";
 
-        public static readonly IReadOnlyList<string> All = [Process, DeleteMedia, DeleteGallery, PublishHead, DeleteCovers, ZipPart, ZipFinish, CopyMedia, PublishFolder];
+        /// <summary>Draw one batch of a gallery's photos with its watermark, and switch it over once all have it</summary>
+        public const string MarkGallery = "mark-gallery";
+
+        /// <summary>Remove a gallery's watermarked files of versions it no longer shows or draws</summary>
+        public const string DeleteMarks = "delete-marks";
+
+        public static readonly IReadOnlyList<string> All = [Process, DeleteMedia, DeleteGallery, PublishHead, DeleteCovers, ZipPart, ZipFinish, CopyMedia, PublishFolder,
+            MarkGallery, DeleteMarks];
     }
 
     /// <summary>
@@ -99,7 +106,7 @@ namespace Elysian.Application.Features.ClientGalleries
     public class RunClientGalleryJobCommandHandler(ElysianContext context, ISender sender, IClientGalleryStorage storage,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, ILogger<RunClientGalleryJobCommandHandler> logger,
         ClientGalleryCdn? cdn = null, IClientGalleryHeadPublisher? heads = null, ClientGalleryArchiveJobs? archives = null,
-        IClientGalleryFolderPublisher? folders = null)
+        IClientGalleryFolderPublisher? folders = null, ClientGalleryMarks? marks = null)
         : IRequestHandler<RunClientGalleryJobCommand, string>
     {
         /// <summary>The queue trigger's last delivery of a message before it goes to the poison queue (the Functions default)</summary>
@@ -108,6 +115,24 @@ namespace Elysian.Application.Features.ClientGalleries
         public const string NoArchives = "Skipped: this host makes no ZIPs";
 
         public const string StillInUse = "Skipped: it has not been deleted";
+
+        public const string NoMarks = "Skipped: this host draws no watermarks";
+
+        /// <summary>
+        /// The watermark versions a deleted photo may have files for: its own newest set, and the set its gallery
+        /// shows, read from the rows as they were left (both may be deleted)
+        /// </summary>
+        private async Task<IReadOnlyList<int>> MarkedVersionsAsync(Guid galleryId, Guid mediaId, CancellationToken cancellationToken)
+        {
+            var tenantId = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Id!;
+            var marked = await context.ClientGalleryMedia.IgnoreQueryFilters().AsNoTracking()
+                .Where(m => EF.Property<string>(m, "TenantId") == tenantId && m.MediaId == mediaId && m.GalleryId == galleryId)
+                .Select(m => m.MarkedVersion).FirstOrDefaultAsync(cancellationToken);
+            var shown = await context.ClientGalleries.IgnoreQueryFilters().AsNoTracking()
+                .Where(g => EF.Property<string>(g, "TenantId") == tenantId && g.GalleryId == galleryId)
+                .Select(g => g.MarkVersion).FirstOrDefaultAsync(cancellationToken);
+            return ClientGalleryMarks.InUse(marked, shown);
+        }
 
         public async Task<string> Handle(RunClientGalleryJobCommand request, CancellationToken cancellationToken)
         {
@@ -137,6 +162,12 @@ namespace Elysian.Application.Features.ClientGalleries
                         return StillInUse;
                     }
                     var files = await RemoveAsync(ClientGalleryPaths.MediaFolder(tenant, message.GalleryId, mediaId), cancellationToken);
+
+                    // Its watermarked sets live under the gallery: the one it has and the one the gallery shows
+                    foreach (var version in await MarkedVersionsAsync(message.GalleryId, mediaId, cancellationToken))
+                    {
+                        await RemoveAsync(ClientGalleryPaths.MarkedMediaFolder(tenant, message.GalleryId, version, mediaId), cancellationToken);
+                    }
 
                     // After the files: the photo's place in visitors' lists and what was written about it.
                     // Until now they were only left out of every answer and every count.
@@ -196,6 +227,12 @@ namespace Elysian.Application.Features.ClientGalleries
                     // What the database says now, so a second run, or a late one, leaves the edge agreeing with it
                     await folders.PublishAsync(folderId, cancellationToken);
                     return "Published";
+
+                case ClientGalleryJobNames.MarkGallery:
+                    return marks == null ? NoMarks : await marks.MarkGalleryAsync(message.GalleryId, cancellationToken);
+
+                case ClientGalleryJobNames.DeleteMarks:
+                    return marks == null ? NoMarks : await marks.DeleteMarksAsync(message.GalleryId, cancellationToken);
 
                 default:
                     // Retrying won't make it a job; let it fall to the poison queue where it will be seen

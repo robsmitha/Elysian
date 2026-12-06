@@ -258,6 +258,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
         /// </summary>
         private static ClientGalleryDownloadsModel Downloads(ClientGalleryDownloads downloads, string? pin) =>
             new(downloads.Enabled, downloads.Photo, downloads.Gallery, downloads.RequirePin,
-                pin ?? (downloads.RequirePin ? ClientGalleryPins.Generate() : null), downloads.ContactsOnly, downloads.Limit, SetsOff: null);
+                pin ?? (downloads.RequirePin ? ClientGalleryPins.Generate() : null), downloads.ContactsOnly, downloads.Limit, SetsOff: null,
+                Watermark: downloads.Marks);
     }
 }

@@ -105,6 +105,10 @@ namespace Elysian.Application.Features.Photos
             }
         }
 
+        /// <summary>Whether these bytes still fit in the site's client-gallery allowance, for a caller with its own words when they don't</summary>
+        public async Task<bool> HasDeliveryRoomAsync(long bytes, CancellationToken cancellationToken) =>
+            DeliveryLimitBytes() is not { } limit || await DeliveryUsedAsync(cancellationToken) + bytes <= limit;
+
         private async Task<long> DeliveryUsedAsync(CancellationToken cancellationToken)
         {
             var stored = await context.ClientGalleries.SumAsync(g => (long?)g.StoredBytes, cancellationToken) ?? 0;

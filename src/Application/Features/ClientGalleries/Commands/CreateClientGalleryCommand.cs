@@ -50,7 +50,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
     }
 
     public class CreateClientGalleryCommandHandler(ElysianContext context, IOptions<ClientGallerySettings> settings, TimeProvider timeProvider,
-        ClientGalleryHeads heads, StorageQuota? quota = null) : IRequestHandler<CreateClientGalleryCommand, ClientGalleryDetailModel>
+        ClientGalleryHeads heads, StorageQuota? quota = null, ClientGalleryMarks? marks = null) : IRequestHandler<CreateClientGalleryCommand, ClientGalleryDetailModel>
     {
         public const string FirstSetName = "Highlights";
 
@@ -60,7 +60,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             var gallery = Add(request.Title, request.EventDate, start, await NewSlugAsync([], cancellationToken));
             await context.SaveChangesAsync(cancellationToken);
 
-            return await context.ToDetailAsync(gallery, heads, quota, cancellationToken);
+            return await context.ToDetailAsync(gallery, heads, quota, cancellationToken, marks);
         }
 
         /// <summary>
@@ -101,6 +101,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             // told it; favorites on and comments off, which ask for replies; a Share button that passes on the
             // link and never the code; and a reminder a week before it closes
             start.Parts.CopyTo(gallery);
+            // With "Show my watermark" on it shows the site's watermark from the start: it has no photo to draw
+            gallery.MarkVersion = gallery.Privacy.Marks ? start.Mark : null;
             context.ClientGalleries.Add(gallery);
             for (var i = 0; i < start.SetNames.Count; i++)
             {
@@ -116,10 +118,17 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             return gallery;
         }
 
-        internal sealed record Start(ClientGallerySettingsParts Parts, int? ExpiryDays, bool AccessCode, IReadOnlyList<string> SetNames);
+        /// <param name="Mark">The site's watermark version, for a gallery that starts with the switch on</param>
+        internal sealed record Start(ClientGallerySettingsParts Parts, int? ExpiryDays, bool AccessCode, IReadOnlyList<string> SetNames, int? Mark = null);
 
         /// <summary>What the new gallery starts with: a gallery's, a preset's, or the standard settings</summary>
         internal async Task<Start> StartAsync(string? presetKey, Guid? copyFrom, CancellationToken cancellationToken)
+        {
+            var start = await PartsAsync(presetKey, copyFrom, cancellationToken);
+            return marks == null ? start : start with { Mark = ClientGalleryMarks.TargetOf(true, await marks.CurrentAsync(cancellationToken)) };
+        }
+
+        private async Task<Start> PartsAsync(string? presetKey, Guid? copyFrom, CancellationToken cancellationToken)
         {
             var ceiling = ClientGalleryPresets.ReminderCeiling(settings.Value);
             var standardDays = settings.Value.DefaultExpiryDays > 0 ? settings.Value.DefaultExpiryDays : (int?)null;

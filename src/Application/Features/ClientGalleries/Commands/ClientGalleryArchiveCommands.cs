@@ -136,7 +136,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             // alone, so a part written again is the same part whatever has changed since.
             var files = ClientGalleryZip.Name([.. photos.Select(p => new ClientGalleryZipSource(p.MediaId, folders?.GetValueOrDefault(p.SetId), p.SetId, p.OriginalFileName,
                 isWeb ? ClientGalleryZip.Media : ClientGalleryZip.Originals,
-                isWeb ? ClientGalleryPaths.WebJpeg(tenant, gallery.GalleryId, p.MediaId, p.Version) : p.OriginalBlobName,
+                isWeb ? (forOwner ? ClientGalleryPaths.WebJpeg(tenant, gallery.GalleryId, p.MediaId, p.Version) : ClientGalleryMarks.WebJpeg(tenant, gallery, p.MediaId, p.Version))
+                    : p.OriginalBlobName,
                 isWeb ? 0 : p.OriginalSize, isWeb ? null : p.OriginalCrc32, p.CapturedAt ?? p.CreatedAt))], isWeb ? ".jpg" : null);
             var parts = ClientGalleryZip.Plan(files, settings.ArchivePartMaxBytes, settings.ArchivePartMaxFiles);
 
@@ -656,8 +657,18 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
     /// </summary>
     public record RunClientGalleryNightlyCommand : IRequest<string>;
 
-    public class RunClientGalleryNightlyCommandHandler(ClientGalleryArchiveJobs archives) : IRequestHandler<RunClientGalleryNightlyCommand, string>
+    public class RunClientGalleryNightlyCommandHandler(ClientGalleryArchiveJobs archives, ClientGalleryMarks? marks = null) : IRequestHandler<RunClientGalleryNightlyCommand, string>
     {
-        public Task<string> Handle(RunClientGalleryNightlyCommand request, CancellationToken cancellationToken) => archives.CleanUpAsync(cancellationToken);
+        public async Task<string> Handle(RunClientGalleryNightlyCommand request, CancellationToken cancellationToken)
+        {
+            var done = await archives.CleanUpAsync(cancellationToken);
+            if (marks == null)
+            {
+                return done;
+            }
+            // Watermark images no version in use names
+            var removed = await marks.RemoveUnusedImagesAsync(cancellationToken);
+            return removed > 0 ? $"{done} Removed {removed} unused watermark images." : done;
+        }
     }
 }

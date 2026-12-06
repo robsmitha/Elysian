@@ -50,13 +50,13 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
     [Authorize(Policy = PolicyNames.DeliveryRead)]
     public record GetClientGalleryQuery(Guid GalleryId) : IRequest<ClientGalleryDetailModel>;
 
-    public class GetClientGalleryQueryHandler(ElysianContext context, ClientGalleryHeads heads, StorageQuota? quota = null)
+    public class GetClientGalleryQueryHandler(ElysianContext context, ClientGalleryHeads heads, StorageQuota? quota = null, ClientGalleryMarks? marks = null)
         : IRequestHandler<GetClientGalleryQuery, ClientGalleryDetailModel>
     {
         public async Task<ClientGalleryDetailModel> Handle(GetClientGalleryQuery request, CancellationToken cancellationToken)
         {
             var gallery = await context.RequireGalleryAsync(request.GalleryId, cancellationToken);
-            return await context.ToDetailAsync(gallery, heads, quota, cancellationToken);
+            return await context.ToDetailAsync(gallery, heads, quota, cancellationToken, marks);
         }
     }
 
@@ -140,10 +140,17 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
         /// </summary>
         public static ClientGalleryDownloadsModel ToDownloadsModel(this ClientGallery gallery, IEnumerable<ClientGallerySet> sets) =>
             new(gallery.Downloads.Enabled, gallery.Downloads.Photo, gallery.Downloads.Gallery, gallery.Downloads.RequirePin, gallery.DownloadPin,
-                gallery.Downloads.ContactsOnly, gallery.Downloads.Limit, [.. sets.Where(s => !s.CanDownload).Select(s => s.SetId)]);
+                gallery.Downloads.ContactsOnly, gallery.Downloads.Limit, [.. sets.Where(s => !s.CanDownload).Select(s => s.SetId)],
+                // Always said, true or false, whatever the row holds
+                gallery.Downloads.Marks);
+
         public static async Task<ClientGalleryDetailModel> ToDetailAsync(this ElysianContext context, ClientGallery gallery, ClientGalleryHeads heads,
-            StorageQuota? quota, CancellationToken cancellationToken)
+            StorageQuota? quota, CancellationToken cancellationToken, ClientGalleryMarks? marks = null)
         {
+            var watermark = marks == null
+                ? null
+                : (await marks.StatesAsync([gallery], await marks.CurrentAsync(cancellationToken), cancellationToken))[gallery.GalleryId];
+
             var sets = await context.ClientGallerySets.AsNoTracking()
                 .Where(s => s.GalleryId == gallery.GalleryId)
                 .OrderBy(s => s.SortOrder).ThenBy(s => s.CreatedAt)
@@ -177,9 +184,9 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
                     s.CanDownload, counts.GetValueOrDefault(s.SetId)))],
                 host == null ? null : $"{TenantHosts.Url(host)}/g/{gallery.Slug}",
                 counts.Values.Sum(), gallery.StoredBytes, storage, gallery.CreatedAt, gallery.PublishedAt,
-                // "sharing" is always said, true or false, whatever the row holds
-                gallery.ToDownloadsModel(sets), gallery.Privacy with { Sharing = gallery.Privacy.Shares }, gallery.Favorites,
-                gallery.IsStarred, gallery.Reminder, FolderId: folder);
+                // "sharing" and "watermark" are always said, true or false, whatever the row holds
+                gallery.ToDownloadsModel(sets), gallery.Privacy with { Sharing = gallery.Privacy.Shares, Watermark = gallery.Privacy.Marks }, gallery.Favorites,
+                gallery.IsStarred, gallery.Reminder, FolderId: folder, Watermark: watermark);
         }
     }
 }
