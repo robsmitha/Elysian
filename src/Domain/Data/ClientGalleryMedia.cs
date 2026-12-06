@@ -103,6 +103,20 @@ namespace Elysian.Domain.Data
         /// </summary>
         public Guid? ReplacesMediaId { get; set; }
 
+        /// <summary>
+        /// Set while this row is a copy on its way from another photo of the site (in this gallery or another):
+        /// the photo it is copied from. The copy job writes the files under this row's own id and then, in one
+        /// save, makes it ready and sets this back to null. Not a foreign key, for the reason
+        /// <see cref="ClientGallery.CoverMediaId"/> is not.
+        /// </summary>
+        public Guid? CopyOfMediaId { get; set; }
+
+        /// <summary>
+        /// With <see cref="CopyOfMediaId"/>: the copy is a move, so the photo it is copied from is deleted in the
+        /// same save that makes this one ready
+        /// </summary>
+        public bool MovesSource { get; set; }
+
         public class Configuration : AuditableEntityConfiguration<ClientGalleryMedia>
         {
             public override void Configure(EntityTypeBuilder<ClientGalleryMedia> builder)
@@ -125,6 +139,8 @@ namespace Elysian.Domain.Data
                 builder.HasIndex(["GalleryId", "SetId", "SortOrder"]).HasDatabaseName("IX_ClientGalleryMedia_GalleryId_SetId_SortOrder");
                 // The allowance sums what is still arriving across a site, and the sweep looks for uploads left behind
                 builder.HasIndex(["TenantId", "Status"]).HasDatabaseName("IX_ClientGalleryMedia_Tenant_Status");
+
+                builder.Property(e => e.MovesSource).HasDefaultValue(false);
 
                 // Every side is soft-deleted, so neither key cascades
                 builder.HasOne(b => b.Gallery)

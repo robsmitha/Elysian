@@ -1310,6 +1310,9 @@ namespace Elysian.Migrations
                         .HasColumnType("nvarchar(2000)")
                         .HasDefaultValueSql("N'{}'");
 
+                    b.Property<Guid?>("FolderId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<int>("HeadVersion")
                         .HasColumnType("int");
 
@@ -1397,6 +1400,9 @@ namespace Elysian.Migrations
                     b.HasIndex("TenantId", "CreatedAt")
                         .HasDatabaseName("IX_ClientGallery_Tenant_CreatedAt");
 
+                    b.HasIndex("TenantId", "FolderId")
+                        .HasDatabaseName("IX_ClientGallery_Tenant_FolderId");
+
                     b.ToTable("ClientGallery", (string)null);
 
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
@@ -1458,6 +1464,9 @@ namespace Elysian.Migrations
 
                     b.HasIndex("GalleryId", "ActivityId")
                         .HasDatabaseName("IX_ClientGalleryActivity_Gallery_ActivityId");
+
+                    b.HasIndex("TenantId", "ActivityId")
+                        .HasDatabaseName("IX_ClientGalleryActivity_Tenant_Activity");
 
                     b.ToTable("ClientGalleryActivity", (string)null);
 
@@ -2210,6 +2219,65 @@ namespace Elysian.Migrations
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.ClientGalleryFolder", b =>
+                {
+                    b.Property<Guid>("FolderId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("HeadVersion")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(0);
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsShared")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
+
+                    b.Property<DateTimeOffset>("ModifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ModifiedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<string>("Slug")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("FolderId");
+
+                    b.HasIndex("Slug", "TenantId")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ClientGalleryFolder_Slug")
+                        .HasFilter("[IsDeleted] = 0");
+
+                    b.ToTable("ClientGalleryFolder", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.ClientGalleryMedia", b =>
                 {
                     b.Property<Guid>("MediaId")
@@ -2221,6 +2289,9 @@ namespace Elysian.Migrations
                     b.Property<string>("Color")
                         .HasMaxLength(7)
                         .HasColumnType("nvarchar(7)");
+
+                    b.Property<Guid?>("CopyOfMediaId")
+                        .HasColumnType("uniqueidentifier");
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("datetimeoffset");
@@ -2265,6 +2336,11 @@ namespace Elysian.Migrations
                     b.Property<string>("ModifiedByUserId")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<bool>("MovesSource")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
 
                     b.Property<string>("OriginalBlobName")
                         .IsRequired()

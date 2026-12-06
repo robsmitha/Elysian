@@ -47,6 +47,7 @@ namespace Elysian.Infrastructure.Context
         public DbSet<ClientGalleryFavorite> ClientGalleryFavorites { get; set; }
         public DbSet<ClientGalleryComment> ClientGalleryComments { get; set; }
         public DbSet<ClientGalleryPreset> ClientGalleryPresets { get; set; }
+        public DbSet<ClientGalleryFolder> ClientGalleryFolders { get; set; }
         public DbSet<FinancialAccount> FinancialAccounts { get; set; }
         public DbSet<FinancialCategory> FinancialCategories { get; set; }
         public DbSet<IncomeSource> IncomeSources { get; set; }

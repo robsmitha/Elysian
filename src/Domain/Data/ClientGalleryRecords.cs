@@ -47,6 +47,8 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.Detail).HasMaxLength(400);
 
                 builder.HasIndex(["GalleryId", "ActivityId"]).HasDatabaseName("IX_ClientGalleryActivity_Gallery_ActivityId");
+                // The feed across every gallery of a site
+                builder.HasIndex(["TenantId", "ActivityId"]).HasDatabaseName("IX_ClientGalleryActivity_Tenant_Activity");
 
                 builder.HasOne(b => b.Gallery)
                     .WithMany()

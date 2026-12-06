@@ -40,6 +40,14 @@ namespace Elysian.Infrastructure.Services
         /// code or the download PIN.
         /// </summary>
         public static string Gallery(string tenantIdentifier, string slug) => $"gallery:{tenantIdentifier}:{slug}";
+
+        /// <summary>
+        /// "gallery-folder:{tenant}:{slug}": one shared folder of client galleries, which the Worker draws the
+        /// folder's page from. JSON: <c>{ tenant, slug, folderId, version, name, galleries: [ { slug, title,
+        /// eventDate, expiresAt, cover } ] }</c> (ClientGalleryFolderDocumentModel), built from the galleries'
+        /// own heads, published ones only. Written only while the folder is shared.
+        /// </summary>
+        public static string GalleryFolder(string tenantIdentifier, string slug) => $"gallery-folder:{tenantIdentifier}:{slug}";
     }
 
     /// <summary>
