@@ -62,6 +62,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 Favorites = ClientGalleryFavorites.ForNewGallery,
                 // A Share button that passes on the link and never the access code
                 Privacy = ClientGalleryPrivacy.ForNewGallery,
+                // A week before it closes, its contacts are reminded; a gallery that existed before keeps none
+                Reminder = ClientGalleryReminder.ForNewGallery,
                 ExpiresAt = days > 0 ? timeProvider.GetUtcNow().AddDays(days) : null,
                 HeadVersion = 1,
                 AccessVersion = 1,

@@ -19,7 +19,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
     /// Saves the site's own wording for one kind of client-gallery email. Every gallery of the site uses it
     /// from then on; emails already scheduled keep the wording they were written with.
     /// </summary>
-    /// <param name="Kind">"invitation", "verification" or "download-ready"</param>
+    /// <param name="Kind">"invitation", "verification", "download-ready" or "reminder"</param>
     [Authorize(Policy = PolicyNames.DeliveryWrite)]
     public record SaveClientGalleryMailTemplateCommand(string? Kind, string? Subject, string? Message) : IRequest<ClientGalleryMailTemplateModel>;
 
@@ -301,12 +301,15 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
 
     /// <summary>
     /// Sends the client-gallery emails of the current site whose time has come: invitations scheduled for
-    /// now or earlier, oldest first, a few at a time. Run every quarter of an hour for each site with the
-    /// module (<see cref="Platform.TenantJobCatalog.DeliveryMail"/>). Safe to run twice: a row is taken before
-    /// it is sent, and only one run can take it.
+    /// now or earlier, and the reminders the reminder job wrote, oldest first, a few at a time. Run every
+    /// quarter of an hour for each site with the module (<see cref="Platform.TenantJobCatalog.DeliveryMail"/>).
+    /// Safe to run twice: a row is taken before it is sent, and only one run can take it. A run that stops
+    /// after taking a row leaves it "failed", and it is never sent again: at most once, on purpose.
     ///
-    /// An invitation the day's share has no room for waits for the next UTC day, and after three such days
-    /// is given up as refused. One whose gallery is no longer open, or whose contact is gone, is cancelled.
+    /// An invitation or a reminder the day's share has no room for waits for the next UTC day, and after three
+    /// such days is given up as refused. One whose gallery is no longer open, or whose contact is gone, is
+    /// cancelled; so is a reminder whose gallery now closes on another date (that date gets its own) or has
+    /// reminders switched off.
     ///
     /// It also sends any "your download is ready" email whose ZIP is finished but whose own message never
     /// arrived, so a lost queue message costs a few minutes, not the email.
@@ -324,6 +327,11 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
         public const int MaxDaysRefused = 3;
 
         public const string GaveUp = "Today's email limit was reached three days running, so this was not sent.";
+
+        public const string ContactGone = "The contact was removed before this was due.";
+        public const string NotOpen = "The gallery was no longer open when this was due.";
+        public const string DateChanged = "The gallery's closing date changed.";
+        public const string RemindersOff = "Reminders were switched off for this gallery.";
 
         public async Task<string> Handle(SendDueClientGalleryEmailsCommand request, CancellationToken cancellationToken)
         {
@@ -344,7 +352,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 : await context.ClientGalleryContacts.AsNoTracking().Where(c => contactIds.Contains(c.ContactId)).ToDictionaryAsync(c => c.ContactId, cancellationToken);
 
             var (sent, waiting, cancelled, failed) = (0, 0, 0, 0);
-            var reached = new Dictionary<Guid, int>();
+            var invited = new Dictionary<Guid, int>();
+            var reminded = new Dictionary<Guid, int>();
             var full = false;
             foreach (var row in due)
             {
@@ -358,11 +367,9 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 }
                 var written = new ClientGalleryEmailWording(row.Subject, row.Message ?? string.Empty);
 
-                if (row.Kind != ClientGalleryEmailKinds.Invitation || gallery == null || contact == null || contact.GalleryId != gallery.GalleryId
-                    || gallery.Status != ClientGalleryStatus.Published || ClientGalleryAccess.IsExpired(gallery, now))
+                if (WhyNot(row, gallery, contact, now) is { } why)
                 {
-                    await mailer.CloseAsync(row, ClientGalleryEmailStatuses.Cancelled, null,
-                        contact == null ? "The contact was removed before this was due." : "The gallery was no longer open when this was due.", cancellationToken);
+                    await mailer.CloseAsync(row, ClientGalleryEmailStatuses.Cancelled, null, why, cancellationToken);
                     cancelled++;
                     continue;
                 }
@@ -380,9 +387,12 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                     await mailer.Wait(ClientGalleryMailer.Pace, cancellationToken);
                 }
                 // To the contact as they are now: an address corrected since it was scheduled is the one used
-                row.ToEmail = contact.Email;
+                row.ToEmail = contact!.Email;
                 row.ToName = contact.Name;
-                var result = await mailer.SendInvitationAsync(row, gallery, contact.Name, cancellationToken);
+                var reminder = row.Kind == ClientGalleryEmailKinds.Reminder;
+                var result = reminder
+                    ? await mailer.SendReminderAsync(row, gallery!, contact.Name, cancellationToken)
+                    : await mailer.SendInvitationAsync(row, gallery!, contact.Name, cancellationToken);
                 if (result.Status == ClientGalleryEmailStatuses.Refused)
                 {
                     // The site's own limit, or the provider's: everything else due today would meet the same
@@ -393,7 +403,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 else if (result.Sent)
                 {
                     sent++;
-                    reached[gallery.GalleryId] = reached.GetValueOrDefault(gallery.GalleryId) + 1;
+                    var reached = reminder ? reminded : invited;
+                    reached[gallery!.GalleryId] = reached.GetValueOrDefault(gallery.GalleryId) + 1;
                 }
                 else
                 {
@@ -401,9 +412,14 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 }
             }
 
-            foreach (var (galleryId, count) in reached)
+            // One line in each gallery's feed per run and kind, with how many people it reached
+            foreach (var (galleryId, count) in invited)
             {
                 visitors.AddActivity(galleryId, ClientGalleryActivityKinds.Invited, null, null, new { count }, now);
+            }
+            foreach (var (galleryId, count) in reminded)
+            {
+                visitors.AddActivity(galleryId, ClientGalleryActivityKinds.Reminded, null, null, new { count }, now);
             }
             await context.SaveChangesAsync(cancellationToken);
 
@@ -417,8 +433,38 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
         }
 
         /// <summary>
-        /// Puts an invitation back to wait for the next UTC day, as it was written, or gives it up when this
-        /// was its third day without room
+        /// Why a scheduled email whose time has come must not go, in the words the email log shows; null when it
+        /// may. Only invitations and reminders are ever scheduled; anything else is cancelled.
+        /// </summary>
+        public static string? WhyNot(ClientGalleryEmail row, ClientGallery? gallery, ClientGalleryContact? contact, DateTimeOffset now)
+        {
+            if (contact == null)
+            {
+                return ContactGone;
+            }
+            if (row.Kind is not (ClientGalleryEmailKinds.Invitation or ClientGalleryEmailKinds.Reminder) || gallery == null
+                || contact.GalleryId != gallery.GalleryId || gallery.Status != ClientGalleryStatus.Published || ClientGalleryAccess.IsExpired(gallery, now))
+            {
+                return NotOpen;
+            }
+            if (row.Kind == ClientGalleryEmailKinds.Reminder)
+            {
+                // A date that was moved has its own reminder, in its own window
+                if (row.ReminderFor == null || gallery.ExpiresAt != row.ReminderFor)
+                {
+                    return DateChanged;
+                }
+                if (!gallery.Reminder.Enabled)
+                {
+                    return RemindersOff;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Puts an invitation or a reminder back to wait for the next UTC day, as it was written, or gives it up
+        /// when this was its third day without room
         /// </summary>
         /// <returns>1 when it waits, 0 when it was given up</returns>
         private async Task<int> WaitOrGiveUpAsync(ClientGalleryEmail row, ClientGalleryEmailWording written, DateTimeOffset now, CancellationToken cancellationToken)

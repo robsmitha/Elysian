@@ -142,7 +142,7 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
                 counts.Values.Sum(), gallery.StoredBytes, storage, gallery.CreatedAt, gallery.PublishedAt,
                 // "sharing" is always said, true or false, whatever the row holds
                 gallery.ToDownloadsModel(sets), gallery.Privacy with { Sharing = gallery.Privacy.Shares }, gallery.Favorites,
-                gallery.IsStarred);
+                gallery.IsStarred, gallery.Reminder);
         }
     }
 }

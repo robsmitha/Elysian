@@ -203,7 +203,8 @@ namespace Elysian.Infrastructure.Settings
         public int MaxPresets { get; set; } = 20;
 
         /// <summary>
-        /// The most days before a gallery closes that its reminder may go
+        /// The most days before a gallery closes that its reminder may go. It can lower the standard ceiling of
+        /// 30 (ClientGalleryReminder.MaxDaysBefore), never raise it.
         /// </summary>
         public int ReminderDaysMax { get; set; } = 30;
 

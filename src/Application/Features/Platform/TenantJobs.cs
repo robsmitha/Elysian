@@ -78,6 +78,15 @@ namespace Elysian.Application.Features.Platform
         /// <summary>The host's timer for <see cref="DeliveryDigest"/>, as an NCRONTAB expression in UTC</summary>
         public const string DeliveryDigestCron = "0 20 23 * * *";
 
+        /// <summary>
+        /// Client galleries: writes the day's reminders to the contacts of galleries that close soon. Once a day at
+        /// 21:50 UTC (<see cref="DeliveryRemindersCron"/>); <see cref="DeliveryMail"/> sends them at its next run.
+        /// </summary>
+        public const string DeliveryReminders = "delivery-reminders";
+
+        /// <summary>The host's timer for <see cref="DeliveryReminders"/>, as an NCRONTAB expression in UTC</summary>
+        public const string DeliveryRemindersCron = "0 50 21 * * *";
+
         public static readonly IReadOnlyList<TenantJobDefinition> All =
         [
             new(InstagramSync, ModuleNames.Instagram, () => new SyncInstagramPostsCommand()),
@@ -97,6 +106,7 @@ namespace Elysian.Application.Features.Platform
             new(DeliveryMail, ModuleNames.Delivery, () => new ClientGalleries.Commands.SendDueClientGalleryEmailsCommand()),
             new(DeliveryNightly, ModuleNames.Delivery, () => new ClientGalleries.Commands.RunClientGalleryNightlyCommand()),
             new(DeliveryDigest, ModuleNames.Delivery, () => new ClientGalleries.Commands.SendClientGalleryDigestCommand()),
+            new(DeliveryReminders, ModuleNames.Delivery, () => new ClientGalleries.Commands.QueueClientGalleryRemindersCommand()),
         ];
 
         public static TenantJobDefinition? Find(string? key) =>

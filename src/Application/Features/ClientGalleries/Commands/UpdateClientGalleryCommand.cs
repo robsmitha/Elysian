@@ -35,11 +35,15 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
     /// <param name="Downloads">What may be downloaded, with the PIN and the sets that are switched off, or null to leave all of it as it is</param>
     /// <param name="Privacy">Whether visitors are asked for an email address and offered a Share button, or null to leave both as they are</param>
     /// <param name="Favorites">Favorites and comments, or null to leave them as they are: an admin app from before they existed changes nothing</param>
+    /// <param name="Reminder">
+    /// The email to the contacts before the gallery closes, or null to leave it as it is. Nothing a visitor sees:
+    /// no version moves and nothing is published.
+    /// </param>
     [Authorize(Policy = PolicyNames.DeliveryWrite)]
     public record UpdateClientGalleryCommand(Guid GalleryId, string Title, string Slug, DateOnly? EventDate, DateTimeOffset? ExpiresAt,
         string? AccessCode, string Language = "en", Guid? CoverMediaId = null, double CoverFocusX = 0.5, double CoverFocusY = 0.5,
         ClientGalleryDesign? Design = null, ClientGalleryDownloadsModel? Downloads = null, ClientGalleryPrivacy? Privacy = null,
-        ClientGalleryFavorites? Favorites = null)
+        ClientGalleryFavorites? Favorites = null, ClientGalleryReminder? Reminder = null)
         : IRequest<ClientGalleryDetailModel>
     {
         // Keeps the access code and the PIN out of request logging
@@ -94,6 +98,23 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
         }
     }
 
+    /// <summary>
+    /// The rule for a gallery's reminder, with the message the photographer reads. The admin app checks the
+    /// same rule with the same words before it saves.
+    /// </summary>
+    public static class ClientGalleryReminderRules
+    {
+        public static string DaysBefore(int max) => $"Choose from {ClientGalleryReminder.MinDaysBefore} to {max} days before the gallery closes.";
+
+        /// <summary>The ceiling the host allows: its setting, never above the standard one</summary>
+        public static int Ceiling(ClientGallerySettings settings) =>
+            Math.Clamp(settings.ReminderDaysMax, ClientGalleryReminder.MinDaysBefore, ClientGalleryReminder.MaxDaysBefore);
+
+        /// <summary>What is wrong with a reminder, or null when it can be saved</summary>
+        public static string? Check(ClientGalleryReminder reminder, int max = ClientGalleryReminder.MaxDaysBefore) =>
+            reminder.DaysBefore < ClientGalleryReminder.MinDaysBefore || reminder.DaysBefore > max ? DaysBefore(max) : null;
+    }
+
     public class UpdateClientGalleryCommandValidator : AbstractValidator<UpdateClientGalleryCommand>
     {
         public UpdateClientGalleryCommandValidator()
@@ -139,6 +160,12 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 .Must(favorites => ClientGalleryFavoriteRules.Check(favorites) == null)
                 .When(v => v.Favorites != null)
                 .WithMessage(v => ClientGalleryFavoriteRules.Check(v.Favorites!));
+
+            // The standard ceiling here; the host's own, which can only be lower, is checked when it is saved
+            RuleFor(v => v.Reminder!)
+                .Must(reminder => ClientGalleryReminderRules.Check(reminder) == null)
+                .When(v => v.Reminder != null)
+                .WithMessage(v => ClientGalleryReminderRules.Check(v.Reminder!));
         }
 
         private static bool In(IReadOnlyList<string> allowed, string? value) => value != null && allowed.Contains(value, StringComparer.Ordinal);
@@ -152,6 +179,13 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
         {
             var gallery = await context.RequireGalleryAsync(request.GalleryId, cancellationToken);
             var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
+
+            // The host's own ceiling, before anything is copied or changed
+            if (request.Reminder is { } sentReminder
+                && ClientGalleryReminderRules.Check(sentReminder, ClientGalleryReminderRules.Ceiling(settings.Value)) is { } wrongReminder)
+            {
+                throw new CustomValidationException([new ValidationFailure(nameof(request.Reminder), wrongReminder)]);
+            }
 
             var slug = ClientGallerySlugs.Normalize(request.Slug);
             var code = string.IsNullOrWhiteSpace(request.AccessCode) ? null : ClientGalleryCodes.Normalize(request.AccessCode);
@@ -245,6 +279,11 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             {
                 // Checked on every call, and nothing the edge draws: nobody is signed out, no version moves
                 gallery.Favorites = favorites;
+            }
+            if (request.Reminder is { } reminder)
+            {
+                // Read by the reminder job alone: nothing the edge draws, no version moves
+                gallery.Reminder = new ClientGalleryReminder { Enabled = reminder.Enabled, DaysBefore = reminder.DaysBefore };
             }
 
             gallery.Title = title;

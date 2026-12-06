@@ -49,11 +49,13 @@ namespace Elysian.Application.Features.ClientGalleries
 
         /// <summary>The kinds a photographer can word, in the order the admin app shows them</summary>
         public static readonly IReadOnlyList<string> Kinds =
-            [ClientGalleryEmailKinds.Invitation, ClientGalleryEmailKinds.Verification, ClientGalleryEmailKinds.DownloadReady];
+            [ClientGalleryEmailKinds.Invitation, ClientGalleryEmailKinds.Verification, ClientGalleryEmailKinds.DownloadReady, ClientGalleryEmailKinds.Reminder];
 
         private static readonly string[] All = [.. Kinds];
-        private static readonly string[] WithLink = [ClientGalleryEmailKinds.Invitation, ClientGalleryEmailKinds.DownloadReady];
-        private static readonly string[] InvitationOnly = [ClientGalleryEmailKinds.Invitation];
+        private static readonly string[] WithLink = [ClientGalleryEmailKinds.Invitation, ClientGalleryEmailKinds.DownloadReady, ClientGalleryEmailKinds.Reminder];
+
+        // A reminder goes to the same people as an invitation and opens the gallery the same way, so it has its tags
+        private static readonly string[] InvitationOnly = [ClientGalleryEmailKinds.Invitation, ClientGalleryEmailKinds.Reminder];
         private static readonly string[] VerificationOnly = [ClientGalleryEmailKinds.Verification];
         private static readonly string[] ReadyOnly = [ClientGalleryEmailKinds.DownloadReady];
 
@@ -108,13 +110,17 @@ namespace Elysian.Application.Features.ClientGalleries
                 "Your download is ready: {{gallery_title}}",
                 "Hi {{client_name}},\n\nThe photos you asked for from \"{{gallery_title}}\" are ready to download.\n\n"
                 + "The link works until {{download_expiry}}.\n\n{{site_name}}"),
+            ClientGalleryEmailKinds.Reminder => new(
+                "{{gallery_title}} closes on {{expiry_date}}",
+                "Hi {{client_name}},\n\nA reminder that your gallery \"{{gallery_title}}\" closes on {{expiry_date}}. After that it can no longer be opened, "
+                + "so please take a last look before then.\n\nAccess code: {{access_code}}\nDownload PIN: {{download_pin}}\n\n{{site_name}}"),
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Not a kind of client-gallery email that has wording."),
         };
 
         /// <summary>The words on a kind's button, which are fixed; null when it has none</summary>
         public static string? ButtonLabel(string kind) => kind switch
         {
-            ClientGalleryEmailKinds.Invitation => "View gallery",
+            ClientGalleryEmailKinds.Invitation or ClientGalleryEmailKinds.Reminder => "View gallery",
             ClientGalleryEmailKinds.DownloadReady => "Download photos",
             _ => null,
         };

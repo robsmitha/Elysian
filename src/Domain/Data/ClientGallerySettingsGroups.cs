@@ -179,6 +179,9 @@ namespace Elysian.Domain.Data
         /// <summary>The fewest days before closing a reminder may go</summary>
         public const int MinDaysBefore = 1;
 
+        /// <summary>The most days before closing a reminder may go. The host's ReminderDaysMax can only lower it.</summary>
+        public const int MaxDaysBefore = 30;
+
         /// <summary>No reminder: what "{}" reads as</summary>
         public static readonly ClientGalleryReminder Off = new();
 
@@ -187,7 +190,7 @@ namespace Elysian.Domain.Data
 
         public bool Enabled { get; init; }
 
-        /// <summary>How many days before the gallery closes the reminder goes, 1 to the host's ceiling (30)</summary>
+        /// <summary>How many days before the gallery closes the reminder goes, <see cref="MinDaysBefore"/> to <see cref="MaxDaysBefore"/></summary>
         public int DaysBefore { get; init; } = 7;
 
         /// <summary>

@@ -62,12 +62,13 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// <param name="PublicUrl">Where the gallery is on the site, or null while the site has no address</param>
     /// <param name="Storage">The whole site's use of its client-gallery allowance</param>
     /// <param name="Starred">The site's own mark, shared by everyone who manages its galleries</param>
+    /// <param name="Reminder">The email to the contacts before the gallery closes</param>
     public sealed record ClientGalleryDetailModel(Guid Id, string Title, string Slug, string Status, DateOnly? EventDate, DateTimeOffset? ExpiresAt,
         string? AccessCode, string Language, Guid? CoverMediaId, double CoverFocusX, double CoverFocusY, ClientGalleryCoverModel? Cover,
         ClientGalleryDesign Design, IReadOnlyList<ClientGallerySetModel> Sets, string? PublicUrl, int Photos, long StoredBytes,
         ClientGalleryStorageModel Storage, DateTimeOffset CreatedAt, DateTimeOffset? PublishedAt,
         ClientGalleryDownloadsModel Downloads, ClientGalleryPrivacy Privacy, ClientGalleryFavorites Favorites,
-        bool Starred = false);
+        bool Starred = false, ClientGalleryReminder? Reminder = null);
 
     /// <param name="Size">The file's measured size, or what the browser said while it is still arriving</param>
     /// <param name="Status">"uploading", "processing", "ready" or "failed"</param>

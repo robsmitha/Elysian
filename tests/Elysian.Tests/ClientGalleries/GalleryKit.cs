@@ -399,7 +399,7 @@ namespace Elysian.Tests.ClientGalleries
         public async Task<UpdateClientGalleryCommand> Current(Guid id)
         {
             var g = await Get(id);
-            return new UpdateClientGalleryCommand(id, g.Title, g.Slug, g.EventDate, g.ExpiresAt, g.AccessCode, g.Language, g.CoverMediaId, g.CoverFocusX, g.CoverFocusY, g.Design, g.Downloads, g.Privacy, g.Favorites);
+            return new UpdateClientGalleryCommand(id, g.Title, g.Slug, g.EventDate, g.ExpiresAt, g.AccessCode, g.Language, g.CoverMediaId, g.CoverFocusX, g.CoverFocusY, g.Design, g.Downloads, g.Privacy, g.Favorites, g.Reminder);
         }
 
         public Task<ClientGalleryDetailModel> SetStatus(Guid id, string status) =>
@@ -751,6 +751,15 @@ namespace Elysian.Tests.ClientGalleries
 
         public Task<ClientGalleryStarModel> Star(Guid id, bool starred = true) =>
             new StarClientGalleryCommandHandler(context).Handle(new StarClientGalleryCommand(id, starred), default);
+
+        // ---- Operations: reminders
+
+        public Task<string> Reminders() =>
+            new QueueClientGalleryRemindersCommandHandler(context, Mailer, world.Options, world.Clock, NullLogger<QueueClientGalleryRemindersCommandHandler>.Instance)
+                .Handle(new QueueClientGalleryRemindersCommand(), default);
+
+        public async Task<ClientGalleryDetailModel> SetReminder(Guid id, bool enabled, int daysBefore = 7) =>
+            await Update(await Current(id) with { Reminder = new ClientGalleryReminder { Enabled = enabled, DaysBefore = daysBefore } });
 
         // ---- Shortcuts
 
