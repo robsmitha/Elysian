@@ -192,6 +192,67 @@ namespace Elysian.Infrastructure.Services
             return names;
         }
 
+        // ---- The site's watermark images
+
+        public async Task WriteWatermarkImageAsync(string blobName, byte[] content, CancellationToken cancellationToken = default)
+        {
+            RequireWatermarkImage(blobName);
+            await EnsureContainersAsync(cancellationToken);
+            await _originals.GetBlobClient(blobName).UploadAsync(new BinaryData(content), new BlobUploadOptions
+            {
+                HttpHeaders = new BlobHttpHeaders { ContentType = "image/png" },
+                // Each image has a name of its own and is never written over
+                Conditions = new BlobRequestConditions { IfNoneMatch = ETag.All },
+            }, cancellationToken);
+        }
+
+        public async Task<byte[]?> ReadWatermarkImageAsync(string blobName, CancellationToken cancellationToken = default)
+        {
+            RequireWatermarkImage(blobName);
+            try
+            {
+                return (await _originals.GetBlobClient(blobName).DownloadContentAsync(cancellationToken)).Value.Content.ToArray();
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404)
+            {
+                return null;
+            }
+        }
+
+        public async Task<IReadOnlyList<string>> ListWatermarkImagesAsync(string tenantIdentifier, CancellationToken cancellationToken = default)
+        {
+            var folder = ClientGalleryPaths.WatermarkFolder(tenantIdentifier);
+            RequireWatermarkImage(folder + "x.png");
+            var names = new List<string>();
+            try
+            {
+                await foreach (var blob in _originals.GetBlobsAsync(prefix: folder, cancellationToken: cancellationToken))
+                {
+                    names.Add(blob.Name);
+                }
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404 && ex.ErrorCode == "ContainerNotFound")
+            {
+            }
+            return names;
+        }
+
+        public async Task DeleteWatermarkImageAsync(string blobName, CancellationToken cancellationToken = default)
+        {
+            RequireWatermarkImage(blobName);
+            await _originals.DeleteBlobIfExistsAsync(blobName, cancellationToken: cancellationToken);
+        }
+
+        /// <summary>A watermark image is "{tenant}/watermarks/{name}.png", and nothing else is reached through these</summary>
+        public static void RequireWatermarkImage(string blobName)
+        {
+            var parts = (blobName ?? string.Empty).Split('/');
+            if (parts.Length != 3 || parts[0].Trim().Length == 0 || parts[1] != "watermarks" || !parts[2].EndsWith(".png", StringComparison.Ordinal))
+            {
+                throw new ArgumentException("A watermark image is \"{tenant}/watermarks/{name}.png\".", nameof(blobName));
+            }
+        }
+
         // ---- ZIPs
 
         public async Task<Stream?> OpenForArchiveAsync(string container, string blobName, CancellationToken cancellationToken = default)

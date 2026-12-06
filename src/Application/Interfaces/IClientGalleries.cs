@@ -97,6 +97,19 @@ namespace Elysian.Application.Interfaces
         /// </summary>
         Task<ClientGalleryDeletedFiles> DeleteFolderAsync(string folder, CancellationToken cancellationToken = default);
 
+        // ---- The site's watermark images, in the originals container under "{tenant}/watermarks/"
+
+        /// <summary>Writes a watermark image the server made. Never over one that exists: each has a new name.</summary>
+        Task WriteWatermarkImageAsync(string blobName, byte[] content, CancellationToken cancellationToken = default);
+
+        /// <summary>A watermark image, or null when it isn't there</summary>
+        Task<byte[]?> ReadWatermarkImageAsync(string blobName, CancellationToken cancellationToken = default);
+
+        /// <summary>The names of a site's watermark images</summary>
+        Task<IReadOnlyList<string>> ListWatermarkImagesAsync(string tenantIdentifier, CancellationToken cancellationToken = default);
+
+        Task DeleteWatermarkImageAsync(string blobName, CancellationToken cancellationToken = default);
+
         // ---- ZIPs
 
         /// <summary>
@@ -310,14 +323,53 @@ namespace Elysian.Application.Interfaces
 
     /// <param name="Widths">WebP widths wanted; each is capped at the image's own width and repeats are dropped</param>
     /// <param name="JpegWidth">The width of one JPEG to make as well, capped the same way, or null for none</param>
-    public sealed record PhotoRenditionRequest(IReadOnlyCollection<int> Widths, int? JpegWidth = null, int JpegQuality = 90);
+    public sealed record PhotoRenditionRequest(IReadOnlyCollection<int> Widths, int? JpegWidth = null, int JpegQuality = 90)
+    {
+        /// <summary>
+        /// Watermarks to draw: for each, a copy of every size (and of the JPEG) with the mark on it, drawn at
+        /// that size's own scale (<see cref="ClientGalleryWatermarkLayout"/>)
+        /// </summary>
+        public IReadOnlyList<PhotoMark> Marks { get; init; } = [];
+
+        /// <summary>Whether the clean sizes and JPEG are made too. False for a redraw, which makes marked files only.</summary>
+        public bool Clean { get; init; } = true;
+    }
+
+    /// <summary>A watermark version to draw on a photo</summary>
+    /// <param name="Png">The site's watermark image, a PNG the server made itself</param>
+    /// <param name="Position">One of <see cref="ClientGalleryWatermarkPositions"/></param>
+    public sealed record PhotoMark(int Version, byte[] Png, string Position, int SizePercent, int OpacityPercent);
+
+    /// <summary>The marked copies of one photo for one watermark version: the same widths as the clean ones</summary>
+    public sealed record PhotoMarkedSet(int Version, IReadOnlyList<PhotoVariant> Variants, PhotoVariant? Jpeg)
+    {
+        public long Size => Variants.Sum(v => (long)v.Content.Length) + (Jpeg?.Content.Length ?? 0);
+    }
 
     /// <param name="Width">Oriented pixel width of the original</param>
     /// <param name="MimeType">What the file really is, from its contents</param>
     /// <param name="CapturedAt">When the camera says it was taken, read before metadata is stripped; null when it doesn't say</param>
     /// <param name="Color">The image's average color as "#rrggbb"</param>
     public sealed record PhotoRenditions(int Width, int Height, string? MimeType, IReadOnlyList<PhotoVariant> Variants, PhotoVariant? Jpeg,
-        DateTimeOffset? CapturedAt, string Color);
+        DateTimeOffset? CapturedAt, string Color)
+    {
+        /// <summary>One set per mark asked for, in the order asked</summary>
+        public IReadOnlyList<PhotoMarkedSet> Marked { get; init; } = [];
+    }
+
+    /// <summary>The PNG the server keeps for a site's watermark: made by it, never the upload itself</summary>
+    /// <param name="Opaque">No pixel is transparent, so the mark is drawn as a box</param>
+    public sealed record ClientGalleryWatermarkImage(byte[] Png, int Width, int Height, bool Opaque);
+
+    /// <summary>
+    /// Makes the watermark image the server keeps from what a photographer uploaded: a PNG or WebP of a sane
+    /// size, decoded, its metadata dropped, scaled down (never up) and written again as PNG
+    /// </summary>
+    public interface IClientGalleryWatermarkImages
+    {
+        /// <summary>The image to keep, or the words that say why the upload can't be used</summary>
+        Task<(ClientGalleryWatermarkImage? Image, string? Refusal)> PrepareAsync(byte[] upload, CancellationToken cancellationToken = default);
+    }
 
     /// <summary>
     /// The wider call into the one image pipeline: display sizes in WebP, optionally a JPEG, and what the

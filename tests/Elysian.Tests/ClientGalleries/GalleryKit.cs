@@ -204,6 +204,44 @@ namespace Elysian.Tests.ClientGalleries
             return Task.FromResult(new ClientGalleryDeletedFiles(originals.Count, media, archives.Count));
         }
 
+        // ---- Watermark images, in the originals container as the real ones are
+
+        public Task WriteWatermarkImageAsync(string blobName, byte[] content, CancellationToken cancellationToken = default)
+        {
+            AzureClientGalleryStorage.RequireWatermarkImage(blobName);
+            lock (Originals)
+            {
+                if (!Originals.TryAdd(blobName, content))
+                {
+                    throw new InvalidOperationException("A watermark image is never written over.");
+                }
+            }
+            return Task.CompletedTask;
+        }
+
+        public Task<byte[]?> ReadWatermarkImageAsync(string blobName, CancellationToken cancellationToken = default)
+        {
+            AzureClientGalleryStorage.RequireWatermarkImage(blobName);
+            if (Broken)
+            {
+                throw new IOException("Storage is unreachable.");
+            }
+            lock (Originals) { return Task.FromResult(Originals.TryGetValue(blobName, out var bytes) ? bytes : null); }
+        }
+
+        public Task<IReadOnlyList<string>> ListWatermarkImagesAsync(string tenantIdentifier, CancellationToken cancellationToken = default)
+        {
+            var folder = ClientGalleryPaths.WatermarkFolder(tenantIdentifier);
+            lock (Originals) { return Task.FromResult<IReadOnlyList<string>>([.. Originals.Keys.Where(k => k.StartsWith(folder, StringComparison.Ordinal)).Order()]); }
+        }
+
+        public Task DeleteWatermarkImageAsync(string blobName, CancellationToken cancellationToken = default)
+        {
+            AzureClientGalleryStorage.RequireWatermarkImage(blobName);
+            lock (Originals) { Originals.Remove(blobName); }
+            return Task.CompletedTask;
+        }
+
         // ---- ZIPs
 
         public Dictionary<string, (byte[] Content, string ContentType)> Archives { get; } = [];

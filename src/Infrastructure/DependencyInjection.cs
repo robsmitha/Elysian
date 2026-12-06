@@ -331,6 +331,7 @@ namespace Elysian.Infrastructure
             services.TryAddSingleton<IClientGalleryHashes, HmacClientGalleryHashes>();
             services.TryAddSingleton<IClientGalleryPreviewTokens, HmacClientGalleryPreviewTokens>();
             services.TryAddSingleton<IPhotoRenditionProcessor, ImageSharpPhotoProcessor>();
+            services.TryAddSingleton<IClientGalleryWatermarkImages, ImageSharpPhotoProcessor>();
 
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryHeadBuilder>();
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryHeads>();
