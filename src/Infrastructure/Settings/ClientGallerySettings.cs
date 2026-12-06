@@ -213,6 +213,36 @@ namespace Elysian.Infrastructure.Settings
         /// and a ZIP being made from it can finish
         /// </summary>
         public int ReplacedFilesDelayMinutes { get; set; } = 10;
+
+        /// <summary>
+        /// Folders one site may keep
+        /// </summary>
+        public int MaxFolders { get; set; } = 200;
+
+        /// <summary>
+        /// The most galleries one folder's shared page lists, newest event first
+        /// </summary>
+        public int FolderPageMaxGalleries { get; set; } = 200;
+
+        /// <summary>
+        /// Galleries one bulk action may name
+        /// </summary>
+        public int MaxBulkGalleries { get; set; } = 100;
+
+        /// <summary>
+        /// Galleries one bulk create may make
+        /// </summary>
+        public int MaxBulkCreate { get; set; } = 50;
+
+        /// <summary>
+        /// Photos one copy to the portfolio may take
+        /// </summary>
+        public int MaxPortfolioCopy { get; set; } = 20;
+
+        /// <summary>
+        /// Rows in one CSV export, the newest first
+        /// </summary>
+        public int CsvMaxRows { get; set; } = 50000;
     }
 
     /// <summary>

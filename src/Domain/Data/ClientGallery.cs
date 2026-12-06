@@ -149,6 +149,12 @@ namespace Elysian.Domain.Data
         /// <summary>The email to the contacts before the gallery closes. Off ("{}") for every gallery made before it existed.</summary>
         public ClientGalleryReminder Reminder { get; set; } = ClientGalleryReminder.Off;
 
+        /// <summary>
+        /// The folder the photographer put the gallery in, or null for none. Deliberately not a foreign key, for
+        /// the reason <see cref="CoverMediaId"/> is not; deleting a folder clears it on its galleries in the same save.
+        /// </summary>
+        public Guid? FolderId { get; set; }
+
         public List<ClientGallerySet> Sets { get; set; } = [];
 
         public class Configuration : AuditableEntityConfiguration<ClientGallery>
@@ -210,6 +216,9 @@ namespace Elysian.Domain.Data
                     .IsRequired()
                     .HasMaxLength(2000)
                     .HasDefaultValueSql("N'{}'");
+
+                // The galleries list by folder, and the folder's shared page
+                builder.HasIndex(["TenantId", "FolderId"]).HasDatabaseName("IX_ClientGallery_Tenant_FolderId");
 
                 builder.ToTable("ClientGallery");
             }

@@ -127,6 +127,56 @@ namespace Elysian.Tests.ClientGalleries
             return Task.CompletedTask;
         }
 
+        /// <summary>Server-side copies made, as (container, from, to)</summary>
+        public List<(string Container, string From, string To)> ServerCopies { get; } = [];
+
+        /// <summary>Copies into the website's originals, by photo blob name</summary>
+        public Dictionary<string, byte[]> Portfolio { get; } = [];
+
+        /// <summary>Makes a copy into the portfolio fail when its source's name contains this</summary>
+        public string? PortfolioBrokenFor { get; set; }
+
+        /// <summary>Called with the portfolio file's name as each copy into the portfolio starts</summary>
+        public Action<string>? OnPortfolioCopy { get; set; }
+
+        public Task CopyOnServerAsync(string container, string sourceBlobName, string destinationBlobName, CancellationToken cancellationToken = default)
+        {
+            AzureClientGalleryStorage.RequireInsideGallery(sourceBlobName);
+            AzureClientGalleryStorage.RequireInsideGallery(destinationBlobName);
+            if (Broken)
+            {
+                throw new IOException("Storage is unreachable.");
+            }
+            lock (ServerCopies)
+            {
+                ServerCopies.Add((container, sourceBlobName, destinationBlobName));
+            }
+            switch (container)
+            {
+                case ClientGalleryZip.Originals:
+                    lock (Originals) { Originals[destinationBlobName] = Originals[sourceBlobName]; }
+                    break;
+                case ClientGalleryZip.Media:
+                    lock (Media) { Media[destinationBlobName] = Media[sourceBlobName]; }
+                    break;
+                default:
+                    throw new ArgumentException("Not a container a photo is copied in.", nameof(container));
+            }
+            return Task.CompletedTask;
+        }
+
+        public Task CopyOriginalToPortfolioAsync(string sourceBlobName, string photoBlobName, CancellationToken cancellationToken = default)
+        {
+            AzureClientGalleryStorage.RequireInsideGallery(sourceBlobName);
+            OnPortfolioCopy?.Invoke(photoBlobName);
+            if (Broken || (PortfolioBrokenFor != null && sourceBlobName.Contains(PortfolioBrokenFor)))
+            {
+                throw new IOException("Storage is unreachable.");
+            }
+            lock (Portfolio) { Portfolio[photoBlobName] = Originals[sourceBlobName]; }
+            return Task.CompletedTask;
+        }
+
         public Task<IReadOnlyList<string>> ListMediaAsync(string prefix, CancellationToken cancellationToken = default)
         {
             AzureClientGalleryStorage.RequireInsideGallery(prefix);
@@ -296,23 +346,26 @@ namespace Elysian.Tests.ClientGalleries
         public bool IsConfigured { get; set; } = true;
         public bool Broken { get; set; }
 
+        /// <summary>Keys the store can't be reached for, while others still work</summary>
+        public HashSet<string> BrokenKeys { get; } = [];
+
         public Task PutAsync(string key, string json, CancellationToken cancellationToken)
         {
-            if (Broken)
+            if (Broken || BrokenKeys.Contains(key))
             {
                 throw new InvalidOperationException("The edge store could not be reached.");
             }
-            Values[key] = json;
+            lock (Values) { Values[key] = json; }
             return Task.CompletedTask;
         }
 
         public Task DeleteAsync(string key, CancellationToken cancellationToken)
         {
-            if (Broken)
+            if (Broken || BrokenKeys.Contains(key))
             {
                 throw new InvalidOperationException("The edge store could not be reached.");
             }
-            Values.Remove(key);
+            lock (Values) { Values.Remove(key); }
             return Task.CompletedTask;
         }
     }
@@ -453,13 +506,14 @@ namespace Elysian.Tests.ClientGalleries
         {
             var sender = new Mock<MediatR.ISender>();
             sender.Setup(s => s.Send(It.IsAny<MediatR.IRequest<string>>(), It.IsAny<CancellationToken>()))
-                .Returns((MediatR.IRequest<string> request, CancellationToken _) =>
+                .Returns((MediatR.IRequest<string> request, CancellationToken _) => request switch
                 {
-                    var process = (ProcessClientGalleryMediaCommand)request;
-                    return Process(process.GalleryId, process.MediaId);
+                    ProcessClientGalleryCopyCommand copy => CopyJob(copy.GalleryId, copy.MediaId),
+                    ProcessClientGalleryMediaCommand process => Process(process.GalleryId, process.MediaId),
+                    _ => throw new InvalidOperationException($"No handler for {request}"),
                 });
             return new RunClientGalleryJobCommandHandler(context, sender.Object, world.Storage, accessor, NullLogger<RunClientGalleryJobCommandHandler>.Instance,
-                Cdn, Publisher, ArchiveJobs).Handle(new RunClientGalleryJobCommand(message, dequeueCount), default);
+                Cdn, Publisher, ArchiveJobs, FolderPublisher).Handle(new RunClientGalleryJobCommand(message, dequeueCount), default);
         }
 
         public Task<string> Sweep() =>
@@ -817,6 +871,100 @@ namespace Elysian.Tests.ClientGalleries
         }
 
         public List<UpdateClientGalleryCommand> Applied { get; } = [];
+
+        // ---- Operations: move and copy
+
+        public Task<ClientGalleryMovedModel> Move(Guid id, Guid setId, params Guid[] mediaIds) =>
+            new MoveClientGalleryMediaCommandHandler(context).Handle(new MoveClientGalleryMediaCommand(id, [.. mediaIds], setId), default);
+
+        public Task<ClientGalleryCopyQueuedModel> Copy(Guid id, Guid toGalleryId, Guid toSetId, bool move, params Guid[] mediaIds) =>
+            new CopyClientGalleryMediaCommandHandler(context, world.Queue, accessor, Quota)
+                .Handle(new CopyClientGalleryMediaCommand(id, [.. mediaIds], toGalleryId, toSetId, move), default);
+
+        /// <summary>The copy-media job for one copy</summary>
+        public Task<string> CopyJob(Guid galleryId, Guid mediaId) =>
+            new ProcessClientGalleryCopyCommandHandler(context, world.Storage, world.Options, accessor,
+                NullLogger<ProcessClientGalleryCopyCommandHandler>.Instance, world.Queue, Heads).Handle(new ProcessClientGalleryCopyCommand(galleryId, mediaId), default);
+
+        // ---- Operations: bulk
+
+        public Task<ClientGalleryBulkResultModel> Bulk(IEnumerable<Guid> ids, string action, bool? starred = null, Guid? folderId = null, DateTimeOffset? expiresAt = null) =>
+            new BulkClientGalleriesCommandHandler(context, world.Options, world.Clock, Heads, NullLogger<BulkClientGalleriesCommandHandler>.Instance, Quota)
+                .Handle(new BulkClientGalleriesCommand([.. ids], action, starred, folderId, expiresAt), default);
+
+        public Task<ClientGalleryBulkResultModel> BulkDelete(IEnumerable<Guid> ids) =>
+            new DeleteClientGalleriesCommandHandler(context, world.Options, world.Queue, accessor, Heads, NullLogger<DeleteClientGalleriesCommandHandler>.Instance)
+                .Handle(new DeleteClientGalleriesCommand([.. ids]), default);
+
+        public Task<ClientGalleryBulkCreatedModel> BulkCreate(IEnumerable<ClientGalleryBulkLine> lines, string? preset = null, Guid? folderId = null) =>
+            new BulkCreateClientGalleriesCommandHandler(context, world.Options, world.Clock, Heads, Quota)
+                .Handle(new BulkCreateClientGalleriesCommand([.. lines], preset, folderId), default);
+
+        // ---- Operations: folders
+
+        public ClientGalleryFolderDocuments FolderDocuments => new(context, HeadBuilder, world.Options, accessor, world.Clock);
+        public EdgeClientGalleryFolders FolderPublisher => new(context, FolderDocuments, accessor, world.Edge);
+
+        public Task<ClientGalleryFoldersModel> Folders() =>
+            new GetClientGalleryFoldersQueryHandler(context).Handle(new GetClientGalleryFoldersQuery(), default);
+
+        public Task<ClientGalleryFolderModel> CreateFolder(string name = "Weddings 2026") =>
+            new CreateClientGalleryFolderCommandHandler(context, world.Options).Handle(new CreateClientGalleryFolderCommand(name), default);
+
+        public Task<ClientGalleryFolderModel> UpdateFolder(Guid folderId, string name, bool shared) =>
+            new UpdateClientGalleryFolderCommandHandler(context, Heads, accessor, FolderPublisher).Handle(new UpdateClientGalleryFolderCommand(folderId, name, shared), default);
+
+        public Task<ClientGalleryFolderModel> NewFolderLink(Guid folderId) =>
+            new NewClientGalleryFolderLinkCommandHandler(context, Heads, accessor, FolderPublisher).Handle(new NewClientGalleryFolderLinkCommand(folderId), default);
+
+        public Task<bool> DeleteFolder(Guid folderId) =>
+            new DeleteClientGalleryFolderCommandHandler(context, accessor, FolderPublisher).Handle(new DeleteClientGalleryFolderCommand(folderId), default);
+
+        /// <summary>The Worker's read of a folder's page when the edge has no copy</summary>
+        public Task<ClientGalleryFolderDocumentModel> FolderPage(string slug) =>
+            new GetClientGalleryFolderQueryHandler(context, FolderDocuments).Handle(new GetClientGalleryFolderQuery(slug), default);
+
+        // ---- Operations: copy to portfolio
+
+        public PhotoStorageSettings PhotoSettings { get; } = new();
+
+        public Task<ClientGalleryPortfolioCopyModel> ToPortfolio(Guid id, string category, params Guid[] mediaIds) =>
+            new CopyClientGalleryMediaToPortfolioCommandHandler(context, world.Storage, world.Options, Microsoft.Extensions.Options.Options.Create(PhotoSettings), accessor,
+                NullLogger<CopyClientGalleryMediaToPortfolioCommandHandler>.Instance, Quota)
+                .Handle(new CopyClientGalleryMediaToPortfolioCommand(id, [.. mediaIds], category), default);
+
+        // ---- Operations: activity, figures and CSV files
+
+        public Task<ClientGallerySiteActivityPageModel> SiteActivity(string? kinds = null, string? before = null, int? take = null) =>
+            new GetClientGalleriesActivityQueryHandler(context).Handle(new GetClientGalleriesActivityQuery(kinds, before, take), default);
+
+        public Task<ClientGalleryStatsModel> SiteStats(int? days = null) =>
+            new GetClientGalleriesStatsQueryHandler(context, world.Clock).Handle(new GetClientGalleriesStatsQuery(days), default);
+
+        public Task<ClientGalleryFileModel> ActivityExport(Guid id) =>
+            new GetClientGalleryActivityExportQueryHandler(context, world.Options).Handle(new GetClientGalleryActivityExportQuery(id), default);
+
+        public Task<ClientGalleryFileModel> DownloadsExport(Guid id) =>
+            new GetClientGalleryDownloadsExportQueryHandler(context, world.Options).Handle(new GetClientGalleryDownloadsExportQuery(id), default);
+
+        public Task<ClientGalleryFileModel> ListsExport(Guid id) =>
+            new GetClientGalleryListsExportQueryHandler(context, world.Options).Handle(new GetClientGalleryListsExportQuery(id), default);
+
+        public Task<ClientGalleryFileModel> StatsExport(Guid id, int? days = null) =>
+            new GetClientGalleryStatsExportQueryHandler(context, world.Clock).Handle(new GetClientGalleryStatsExportQuery(id, days), default);
+
+        public Task<ClientGalleryFileModel> SiteActivityExport() =>
+            new GetClientGalleriesActivityExportQueryHandler(context, world.Options).Handle(new GetClientGalleriesActivityExportQuery(), default);
+
+        public Task<ClientGalleryFileModel> GalleriesExport() =>
+            new GetClientGalleriesExportQueryHandler(context, world.Options).Handle(new GetClientGalleriesExportQuery(), default);
+
+        /// <summary>An event in a gallery's feed, as the visitor requests write one</summary>
+        public async Task AddActivity(Guid galleryId, string kind, string? email = null, object? detail = null, DateTimeOffset? at = null)
+        {
+            Visitors.AddActivity(galleryId, kind, null, email, detail, at ?? world.Clock.GetUtcNow());
+            await context.SaveChangesAsync();
+        }
 
         // ---- Shortcuts
 

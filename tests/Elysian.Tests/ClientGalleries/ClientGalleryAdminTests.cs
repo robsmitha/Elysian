@@ -42,18 +42,27 @@ namespace Elysian.Tests.ClientGalleries
         {
             var requests = typeof(CreateClientGalleryCommand).Assembly.GetTypes()
                 .Where(t => t.Namespace?.StartsWith("Elysian.Application.Features.ClientGalleries") == true && typeof(MediatR.IBaseRequest).IsAssignableFrom(t))
-                .ToDictionary(t => t.Name, t => ((AuthorizeAttribute?)t.GetCustomAttributes(typeof(AuthorizeAttribute), false).SingleOrDefault())?.Policy);
+                .ToDictionary(t => t.Name, t => t.GetCustomAttributes(typeof(AuthorizeAttribute), false).Cast<AuthorizeAttribute>().Select(a => a.Policy)
+                    .Order().Aggregate((string?)null, (all, p) => all == null ? p : $"{all}+{p}"));
+
+            // Copying to the portfolio reads the gallery and writes the website's photos: both are required
+            Assert.Equal($"{PolicyNames.DeliveryRead}+{PolicyNames.PhotoWrite}", requests["CopyClientGalleryMediaToPortfolioCommand"]);
+            requests.Remove("CopyClientGalleryMediaToPortfolioCommand");
+            Assert.DoesNotContain(requests.Values, p => p?.Contains('+') == true);
 
             var open = requests.Where(r => r.Value == null).Select(r => r.Key).Order().ToList();
             Assert.Equal(
             [
                 "AddClientGalleryCommentCommand", "ChangeClientGalleryFavoritesCommand", "CreateClientGalleryFavoriteListCommand", "EditClientGalleryCommentCommand",
                 "EnterClientGalleryCommand", "EnterClientGalleryPinCommand", "GetClientGalleryArchiveQuery", "GetClientGalleryCommentsQuery",
-                "GetClientGalleryFavoritesQuery", "GetClientGalleryHeadQuery", "GetClientGalleryMediaQuery",
+                "GetClientGalleryFavoritesQuery",
+                // The Worker's read of a shared folder's page when the edge has no copy
+                "GetClientGalleryFolderQuery",
+                "GetClientGalleryHeadQuery", "GetClientGalleryMediaQuery",
                 // Sent by the Worker alone, with the token from a preview's address; not in PUBLIC_API, so a browser gets 404
                 "GetClientGalleryPreviewQuery",
                 // Sent by the host's queue and timer, never from a route
-                "ProcessClientGalleryMediaCommand", "QueueClientGalleryRemindersCommand",
+                "ProcessClientGalleryCopyCommand", "ProcessClientGalleryMediaCommand", "QueueClientGalleryRemindersCommand",
                 "RegisterClientGalleryVisitorCommand", "RemoveClientGalleryCommentCommand", "RemoveClientGalleryFavoriteListCommand",
                 "RenameClientGalleryFavoriteListCommand", "RequestClientGalleryArchiveCommand", "RequestClientGalleryArchiveLinksCommand",
                 "RequestClientGalleryContactCodeCommand", "RequestClientGalleryDownloadCommand",
@@ -714,7 +723,7 @@ namespace Elysian.Tests.ClientGalleries
 
             // camelCase, as the admin app reads it
             var json = JsonSerializer.Serialize(list[1], new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-            Assert.Equal(["id", "title", "slug", "status", "eventDate", "expiresAt", "cover", "photos", "storedBytes", "createdAt", "starred"],
+            Assert.Equal(["id", "title", "slug", "status", "eventDate", "expiresAt", "cover", "photos", "storedBytes", "createdAt", "starred", "folderId"],
                 JsonDocument.Parse(json).RootElement.EnumerateObject().Select(p => p.Name));
         }
 

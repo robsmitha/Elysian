@@ -30,7 +30,7 @@ namespace Elysian.Infrastructure.Services
     /// by links it signs for one blob; display files only by this backend and the images Worker.
     /// </summary>
     public class AzureClientGalleryStorage(BlobServiceClient blobServiceClient, IOptions<AzureStorageSettings> azureStorageSettings,
-        IOptions<ClientGallerySettings> gallerySettings) : IClientGalleryStorage
+        IOptions<ClientGallerySettings> gallerySettings, IOptions<PhotoStorageSettings>? photoSettings = null) : IClientGalleryStorage
     {
         /// <summary>
         /// Private: only the browser of a visitor who was let in may keep a copy. The edge has its own rule.
@@ -95,6 +95,51 @@ namespace Elysian.Infrastructure.Services
             // same on the emulator and needs no link to a private blob
             var source = await _media.GetBlobClient(sourceBlobName).DownloadContentAsync(cancellationToken);
             await UploadMediaAsync(destinationBlobName, source.Value.Content.ToArray(), source.Value.Details.ContentType ?? "image/webp", cancellationToken);
+        }
+
+        public async Task CopyOnServerAsync(string container, string sourceBlobName, string destinationBlobName, CancellationToken cancellationToken = default)
+        {
+            RequireInsideGallery(sourceBlobName);
+            RequireInsideGallery(destinationBlobName);
+            var from = container switch
+            {
+                ClientGalleryZip.Originals => _originals,
+                ClientGalleryZip.Media => _media,
+                _ => throw new ArgumentException("Not a container a photo is copied in.", nameof(container)),
+            };
+            await CopyOnServerAsync(from, sourceBlobName, from.GetBlobClient(destinationBlobName), cancellationToken);
+        }
+
+        public async Task CopyOriginalToPortfolioAsync(string sourceBlobName, string photoBlobName, CancellationToken cancellationToken = default)
+        {
+            RequireInsideGallery(sourceBlobName);
+            var portfolio = blobServiceClient.GetBlobContainerClient((photoSettings?.Value ?? new PhotoStorageSettings()).OriginalsContainer);
+            // Private, as the portfolio makes it on its first upload
+            await portfolio.CreateIfNotExistsAsync(cancellationToken: cancellationToken);
+            await CopyOnServerAsync(_originals, sourceBlobName, portfolio.GetBlobClient(photoBlobName), cancellationToken);
+        }
+
+        /// <summary>
+        /// A server-side copy inside the account, waited for. The source is read through a link that reads it
+        /// alone for a few minutes. Copy Blob keeps the source's content type and cache control.
+        /// </summary>
+        private async Task CopyOnServerAsync(BlobContainerClient from, string sourceBlobName, BlobClient destination, CancellationToken cancellationToken)
+        {
+            var source = from.GetBlobClient(sourceBlobName);
+            var now = DateTimeOffset.UtcNow;
+            var sasBuilder = new BlobSasBuilder
+            {
+                BlobContainerName = from.Name,
+                BlobName = sourceBlobName,
+                Resource = "b",
+                StartsOn = now.AddMinutes(-5),
+                ExpiresOn = now.AddMinutes(15),
+            };
+            sasBuilder.SetPermissions(BlobSasPermissions.Read);
+            var sasToken = sasBuilder.ToSasQueryParameters(new StorageSharedKeyCredential(blobServiceClient.AccountName, azureStorageSettings.Value.AccountKey));
+
+            var copy = await destination.StartCopyFromUriAsync(new BlobUriBuilder(source.Uri) { Sas = sasToken }.ToUri(), cancellationToken: cancellationToken);
+            await copy.WaitForCompletionAsync(cancellationToken);
         }
 
         public async Task<IReadOnlyList<string>> ListMediaAsync(string prefix, CancellationToken cancellationToken = default)
@@ -898,6 +943,55 @@ namespace Elysian.Infrastructure.Services
                 return;
             }
             await store.DeleteAsync(EdgeKeys.Gallery(tenantIdentifier, slug), cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// A shared folder's page in the edge store, under <see cref="EdgeKeys.GalleryFolder"/>. Reads the folder
+    /// and its galleries as they are now, so writing it twice, or late, always leaves the edge agreeing with the
+    /// database. Only ever writes under the current tenant's own prefix, built from the current tenant's rows.
+    /// </summary>
+    public class EdgeClientGalleryFolders(ElysianContext context, ClientGalleryFolderDocuments documents,
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, IEdgeConfigStore? store = null) : IClientGalleryFolderPublisher
+    {
+        private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+        public async Task PublishAsync(Guid folderId, CancellationToken cancellationToken = default)
+        {
+            if (store is not { IsConfigured: true })
+            {
+                return;
+            }
+
+            var folder = await context.ClientGalleryFolders.FirstOrDefaultAsync(f => f.FolderId == folderId, cancellationToken);
+            if (folder == null)
+            {
+                // Deleted since this was asked for; the delete took its page down
+                return;
+            }
+
+            var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
+            if (!folder.IsShared)
+            {
+                await store.DeleteAsync(EdgeKeys.GalleryFolder(tenant, folder.Slug), cancellationToken);
+                return;
+            }
+
+            // Every write names a new version, so the edge can tell a newer page from one it remembers
+            folder.HeadVersion++;
+            await context.SaveChangesAsync(cancellationToken);
+
+            var document = await documents.BuildAsync(folder, cancellationToken);
+            await store.PutAsync(EdgeKeys.GalleryFolder(tenant, folder.Slug), JsonSerializer.Serialize(document, JsonOptions), cancellationToken);
+        }
+
+        public async Task RemoveAsync(string tenantIdentifier, string slug, CancellationToken cancellationToken = default)
+        {
+            if (store is not { IsConfigured: true })
+            {
+                return;
+            }
+            await store.DeleteAsync(EdgeKeys.GalleryFolder(tenantIdentifier, slug), cancellationToken);
         }
     }
 }

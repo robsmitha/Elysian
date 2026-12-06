@@ -45,8 +45,45 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     }
 
     /// <param name="Starred">The site's own mark, shared by everyone who manages its galleries</param>
+    /// <param name="FolderId">The folder the gallery is in, or null for none</param>
     public sealed record ClientGalleryListItemModel(Guid Id, string Title, string Slug, string Status, DateOnly? EventDate, DateTimeOffset? ExpiresAt,
-        ClientGalleryCoverModel? Cover, int Photos, long StoredBytes, DateTimeOffset CreatedAt, bool Starred = false);
+        ClientGalleryCoverModel? Cover, int Photos, long StoredBytes, DateTimeOffset CreatedAt, bool Starred = false, Guid? FolderId = null);
+
+    // ---- Bulk
+
+    /// <param name="Changed">How many galleries the action changed; after a bulk that stopped part way, how many it did</param>
+    public sealed record ClientGalleryBulkResultModel(int Changed);
+
+    public sealed record ClientGalleryBulkCreatedItemModel(Guid Id, string Title, string Slug);
+
+    public sealed record ClientGalleryBulkCreatedModel(IReadOnlyList<ClientGalleryBulkCreatedItemModel> Galleries);
+
+    // ---- Folders
+
+    /// <summary>A folder as the admin app shows it</summary>
+    /// <param name="Shared">The folder's page answers at its link</param>
+    /// <param name="Link">The page's address while it is shared and the site has an address; otherwise null</param>
+    /// <param name="Galleries">How many galleries are in it, whatever their state</param>
+    public sealed record ClientGalleryFolderModel(Guid Id, string Name, bool Shared, string? Link, int Galleries);
+
+    public sealed record ClientGalleryFoldersModel(IReadOnlyList<ClientGalleryFolderModel> Folders);
+
+    /// <summary>
+    /// One gallery on a folder's shared page: what its own link shows before its code, and nothing more
+    /// </summary>
+    /// <param name="ExpiresAt">UTC, or null for never. The edge drops a gallery from the page once this has passed.</param>
+    /// <param name="Cover">The gallery head's cover, or null</param>
+    public sealed record ClientGalleryFolderEntryModel(string Slug, string Title, DateOnly? EventDate, DateTime? ExpiresAt, ClientGalleryCoverModel? Cover);
+
+    /// <summary>
+    /// What the edge draws a shared folder's page from. Kept in the edge store under
+    /// "gallery-folder:{tenant}:{slug}" and answered by the public folder route, so the Worker reads one shape.
+    /// It lists only published galleries that had not closed when it was written, newest event first, and
+    /// holds no code, no PIN and no gallery id.
+    /// </summary>
+    /// <param name="Version">The folder's version, raised every time the document is written</param>
+    public sealed record ClientGalleryFolderDocumentModel(string Tenant, string Slug, Guid FolderId, int Version, string Name,
+        IReadOnlyList<ClientGalleryFolderEntryModel> Galleries);
 
     /// <summary>The answer to starring a gallery or taking its star off</summary>
     public sealed record ClientGalleryStarModel(bool Starred);
@@ -67,13 +104,15 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// Only in the answer to copying settings onto the gallery: what the source named that is no longer offered,
     /// and so took the standard choice, as "design.font". Left out of every other answer.
     /// </param>
+    /// <param name="FolderId">The folder the gallery is in, or null for none</param>
     public sealed record ClientGalleryDetailModel(Guid Id, string Title, string Slug, string Status, DateOnly? EventDate, DateTimeOffset? ExpiresAt,
         string? AccessCode, string Language, Guid? CoverMediaId, double CoverFocusX, double CoverFocusY, ClientGalleryCoverModel? Cover,
         ClientGalleryDesign Design, IReadOnlyList<ClientGallerySetModel> Sets, string? PublicUrl, int Photos, long StoredBytes,
         ClientGalleryStorageModel Storage, DateTimeOffset CreatedAt, DateTimeOffset? PublishedAt,
         ClientGalleryDownloadsModel Downloads, ClientGalleryPrivacy Privacy, ClientGalleryFavorites Favorites,
         bool Starred = false, ClientGalleryReminder? Reminder = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Replaced = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Replaced = null,
+        Guid? FolderId = null);
 
     /// <summary>
     /// A preset as it can be used today: values no longer offered already replaced with the standard choice
@@ -97,9 +136,19 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// own, and a visitor is listed the photo only when both say yes.
     /// </param>
     /// <param name="Replacing">The new file on its way to take this photo's place, or null when there is none</param>
+    /// <param name="Copying">A copy of a photo of this site on its way into this gallery (its status is "processing", or "failed"); left out otherwise</param>
+    /// <param name="Moving">The title of the gallery this photo is being moved to, until it leaves; left out otherwise</param>
     public sealed record ClientGalleryMediaItemModel(Guid Id, Guid SetId, string FileName, long Size, int? Width, int? Height, string? Color,
         int Version, string Status, string? Error, DateTimeOffset? CapturedAt, string Visibility = Domain.Constants.ClientGalleryMediaVisibilities.Everyone,
-        ClientGalleryReplacingModel? Replacing = null);
+        ClientGalleryReplacingModel? Replacing = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Copying = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Moving = null);
+
+    /// <param name="Moved">How many photos changed set</param>
+    public sealed record ClientGalleryMovedModel(int Moved);
+
+    /// <param name="Queued">How many copies were started</param>
+    public sealed record ClientGalleryCopyQueuedModel(int Queued);
 
     /// <summary>A replacement on its way, as the photo it replaces shows it</summary>
     /// <param name="Status">"uploading", "processing" or "failed"</param>
@@ -329,6 +378,20 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     public sealed record ClientGalleryActivityItemModel(string Id, DateTimeOffset At, string Kind, string? Email, JsonElement? Detail);
 
     public sealed record ClientGalleryActivityPageModel(IReadOnlyList<ClientGalleryActivityItemModel> Items, string? Next);
+
+    /// <summary>One event in the feed across the site's galleries, naming its gallery</summary>
+    public sealed record ClientGallerySiteActivityItemModel(string Id, DateTimeOffset At, string Kind, string? Email, JsonElement? Detail,
+        Guid GalleryId, string GalleryTitle);
+
+    /// <param name="PhotoId">The new portfolio photo, when copied</param>
+    /// <param name="Status">"copied", "skipped" or "failed"</param>
+    /// <param name="Reason">Why it was skipped or failed, in the photographer's words; null when copied</param>
+    public sealed record ClientGalleryPortfolioCopyItemModel(Guid MediaId, Guid? PhotoId, string Status, string? Reason);
+
+    /// <param name="Photos">One for each photo named, in the order named</param>
+    public sealed record ClientGalleryPortfolioCopyModel(IReadOnlyList<ClientGalleryPortfolioCopyItemModel> Photos);
+
+    public sealed record ClientGallerySiteActivityPageModel(IReadOnlyList<ClientGallerySiteActivityItemModel> Items, string? Next);
 
     /// <param name="Downloads">Photos downloaded that day, in ZIPs and one at a time</param>
     public sealed record ClientGalleryStatsDayModel(DateOnly Day, int Views, int Visitors, int Downloads);

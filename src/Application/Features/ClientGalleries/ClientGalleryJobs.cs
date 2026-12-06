@@ -39,7 +39,13 @@ namespace Elysian.Application.Features.ClientGalleries
         /// <summary>Send the "your download is ready" emails that were waiting on a ZIP</summary>
         public const string ZipFinish = "zip-finish";
 
-        public static readonly IReadOnlyList<string> All = [Process, DeleteMedia, DeleteGallery, PublishHead, DeleteCovers, ZipPart, ZipFinish];
+        /// <summary>Copy a photo into its new row, in this gallery or another, and for a move delete the one it came from</summary>
+        public const string CopyMedia = "copy-media";
+
+        /// <summary>Write a folder's shared page to the edge, or remove it when the folder is not shared</summary>
+        public const string PublishFolder = "publish-folder";
+
+        public static readonly IReadOnlyList<string> All = [Process, DeleteMedia, DeleteGallery, PublishHead, DeleteCovers, ZipPart, ZipFinish, CopyMedia, PublishFolder];
     }
 
     /// <summary>
@@ -47,22 +53,29 @@ namespace Elysian.Application.Features.ClientGalleries
     /// message's properties as binding data, and hosts resolve the tenant from the one named "tenant".
     /// </summary>
     /// <param name="Job">One of <see cref="ClientGalleryJobNames"/></param>
+    /// <param name="GalleryId">The gallery the job is about; for "copy-media" the gallery the copy goes to. Not written for "publish-folder", which names no gallery.</param>
     /// <param name="ArchiveId">The ZIP, for "zip-part" and "zip-finish"</param>
     /// <param name="Part">Which part to write, from 1, for "zip-part"</param>
+    /// <param name="FolderId">The folder, for "publish-folder"</param>
     public record ClientGalleryJobMessage(
         [property: JsonPropertyName("tenant")] string Tenant,
         [property: JsonPropertyName("job")] string Job,
-        [property: JsonPropertyName("galleryId")] Guid GalleryId,
+        [property: JsonPropertyName("galleryId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid GalleryId,
         [property: JsonPropertyName("mediaId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? MediaId = null,
         [property: JsonPropertyName("archiveId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? ArchiveId = null,
-        [property: JsonPropertyName("part"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Part = null)
+        [property: JsonPropertyName("part"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Part = null,
+        [property: JsonPropertyName("folderId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FolderId = null)
     {
         public const string QueueName = "gallery-media";
 
         public string Serialize() => JsonSerializer.Serialize(this);
 
+        /// <summary>A folder's page, which names no gallery</summary>
+        public static ClientGalleryJobMessage ForFolder(string tenant, Guid folderId) => new(tenant, ClientGalleryJobNames.PublishFolder, Guid.Empty, FolderId: folderId);
+
         public static ClientGalleryJobMessage Deserialize(string body) =>
-            JsonSerializer.Deserialize<ClientGalleryJobMessage>(body) is { Tenant.Length: > 0, Job.Length: > 0 } message && message.GalleryId != Guid.Empty
+            JsonSerializer.Deserialize<ClientGalleryJobMessage>(body) is { Tenant.Length: > 0, Job.Length: > 0 } message
+                && (message.GalleryId != Guid.Empty || (message.Job == ClientGalleryJobNames.PublishFolder && message.FolderId is Guid folder && folder != Guid.Empty))
                 ? message
                 : throw new InvalidOperationException("The client gallery job message has no tenant, job or gallery.");
     }
@@ -85,7 +98,8 @@ namespace Elysian.Application.Features.ClientGalleries
 
     public class RunClientGalleryJobCommandHandler(ElysianContext context, ISender sender, IClientGalleryStorage storage,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, ILogger<RunClientGalleryJobCommandHandler> logger,
-        ClientGalleryCdn? cdn = null, IClientGalleryHeadPublisher? heads = null, ClientGalleryArchiveJobs? archives = null)
+        ClientGalleryCdn? cdn = null, IClientGalleryHeadPublisher? heads = null, ClientGalleryArchiveJobs? archives = null,
+        IClientGalleryFolderPublisher? folders = null)
         : IRequestHandler<RunClientGalleryJobCommand, string>
     {
         /// <summary>The queue trigger's last delivery of a message before it goes to the poison queue (the Functions default)</summary>
@@ -111,6 +125,9 @@ namespace Elysian.Application.Features.ClientGalleries
             {
                 case ClientGalleryJobNames.Process when message.MediaId is Guid mediaId:
                     return await sender.Send(new ProcessClientGalleryMediaCommand(message.GalleryId, mediaId), cancellationToken);
+
+                case ClientGalleryJobNames.CopyMedia when message.MediaId is Guid copyId:
+                    return await sender.Send(new ProcessClientGalleryCopyCommand(message.GalleryId, copyId), cancellationToken);
 
                 case ClientGalleryJobNames.DeleteMedia when message.MediaId is Guid mediaId:
                     // Only what the database no longer has: a stray message can't take a live photo's files
@@ -170,6 +187,15 @@ namespace Elysian.Application.Features.ClientGalleries
 
                 case ClientGalleryJobNames.ZipFinish when message.ArchiveId is Guid archiveId:
                     return archives == null ? NoArchives : await archives.FinishAsync(message.GalleryId, archiveId, cancellationToken);
+
+                case ClientGalleryJobNames.PublishFolder when message.FolderId is Guid folderId:
+                    if (folders == null)
+                    {
+                        return "Skipped: this host has no edge";
+                    }
+                    // What the database says now, so a second run, or a late one, leaves the edge agreeing with it
+                    await folders.PublishAsync(folderId, cancellationToken);
+                    return "Published";
 
                 default:
                     // Retrying won't make it a job; let it fall to the poison queue where it will be seen
@@ -392,6 +418,9 @@ namespace Elysian.Application.Features.ClientGalleries
         /// </summary>
         public async Task SyncAsync(ClientGallery gallery, CancellationToken cancellationToken)
         {
+            // A gallery in a folder is on that folder's page, whatever the edge says about its own head
+            await QueueFolderAsync(gallery.FolderId, cancellationToken);
+
             if (publisher == null)
             {
                 return;
@@ -421,6 +450,36 @@ namespace Elysian.Application.Features.ClientGalleries
             if (publisher != null)
             {
                 await publisher.RemoveAsync(Tenant, slug, cancellationToken);
+            }
+        }
+
+        /// <summary>
+        /// Queues the writing of a folder's shared page, after a change to the folder or to one of its galleries
+        /// has been saved. The job writes what the database says when it runs, so it is queued after the save,
+        /// and as often as it is wanted. One that can't be queued leaves the page as it was until the next
+        /// change; the edge drops a closed gallery from it by itself.
+        /// </summary>
+        public async Task QueueFolderAsync(Guid? folderId, CancellationToken cancellationToken)
+        {
+            if (folderId is not Guid id || queue == null)
+            {
+                return;
+            }
+            try
+            {
+                await queue.EnqueueAsync(ClientGalleryJobMessage.ForFolder(Tenant, id), null, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError(ex, "Could not queue the page of folder {FolderId} of {Tenant}; it is written at the next change", id, Tenant);
+            }
+        }
+
+        public async Task QueueFoldersAsync(IEnumerable<Guid?> folderIds, CancellationToken cancellationToken)
+        {
+            foreach (var folderId in folderIds.Where(f => f != null).Distinct())
+            {
+                await QueueFolderAsync(folderId, cancellationToken);
             }
         }
 

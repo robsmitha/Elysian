@@ -69,6 +69,21 @@ namespace Elysian.Application.Interfaces
         Task CopyMediaAsync(string sourceBlobName, string destinationBlobName, CancellationToken cancellationToken = default);
 
         /// <summary>
+        /// Copies one file to another name in the same container, inside the storage account: no byte passes
+        /// through this backend. Both names are inside a gallery ("{tenant}/{galleryId}/..."). Writing the
+        /// same copy twice is harmless.
+        /// </summary>
+        /// <param name="container">"originals" or "media" (<see cref="ClientGalleryZip"/>), never a container's real name</param>
+        Task CopyOnServerAsync(string container, string sourceBlobName, string destinationBlobName, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Copies a gallery original into the website's own originals, at <paramref name="photoBlobName"/>
+        /// (<see cref="Features.Photos.PhotoPaths.Original"/>), inside the storage account. The storage event
+        /// that follows processes it as any portfolio upload.
+        /// </summary>
+        Task CopyOriginalToPortfolioAsync(string sourceBlobName, string photoBlobName, CancellationToken cancellationToken = default);
+
+        /// <summary>
         /// Names of the display files that start with <paramref name="prefix"/>, which must reach at least
         /// into one gallery ("{tenant}/{galleryId}/...")
         /// </summary>
@@ -274,6 +289,21 @@ namespace Elysian.Application.Interfaces
         /// Writes the head of a published or archived gallery; removes it for a draft. Safe to repeat.
         /// </summary>
         Task PublishAsync(Guid galleryId, CancellationToken cancellationToken = default);
+
+        Task RemoveAsync(string tenantIdentifier, string slug, CancellationToken cancellationToken = default);
+    }
+
+    /// <summary>
+    /// Keeps the edge's copy of a shared folder's page level with the database, so the page is drawn without
+    /// waiting on this backend. On a host with no edge store it does nothing.
+    /// </summary>
+    public interface IClientGalleryFolderPublisher
+    {
+        /// <summary>
+        /// Writes the document of a shared folder, raising its version; removes it for a folder that is not
+        /// shared. A folder that has been deleted is left alone: its delete removed its document. Safe to repeat.
+        /// </summary>
+        Task PublishAsync(Guid folderId, CancellationToken cancellationToken = default);
 
         Task RemoveAsync(string tenantIdentifier, string slug, CancellationToken cancellationToken = default);
     }

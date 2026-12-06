@@ -422,6 +422,24 @@ namespace Elysian.Tests.Platforms
         }
 
         [Fact]
+        public async Task The_edge_loses_every_client_gallery_head_and_every_folder_page_shared_or_not()
+        {
+            host.Context.ClientGalleries.Add(new ClientGallery { GalleryId = Guid.NewGuid(), Title = "Smith Wedding", Slug = "k3n8vq2m7x" });
+            host.Context.ClientGalleryFolders.Add(new ClientGalleryFolder { FolderId = Guid.NewGuid(), Name = "Weddings", Slug = "q7m2x9kd4t", IsShared = true });
+            host.Context.ClientGalleryFolders.Add(new ClientGalleryFolder { FolderId = Guid.NewGuid(), Name = "Private", Slug = "b4c6d8f2h3" });
+            await host.Context.SaveChangesAsync();
+            await SetAsync(t => t.Status = TenantStatusNames.Deleting);
+
+            await Purge().Handle(new PurgeSiteCommand(), default);
+
+            Assert.Contains("edge gallery:test:k3n8vq2m7x", steps);
+            Assert.Contains("edge gallery-folder:test:q7m2x9kd4t", steps);
+            Assert.Contains("edge gallery-folder:test:b4c6d8f2h3", steps);
+            // Before any row goes
+            Assert.True(steps.IndexOf("edge gallery-folder:test:b4c6d8f2h3") < steps.IndexOf("rows tenant-1 test"));
+        }
+
+        [Fact]
         public async Task A_cdn_that_cannot_be_purged_does_not_keep_the_rows()
         {
             await SetAsync(t => t.Status = TenantStatusNames.Deleting);

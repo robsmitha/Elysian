@@ -59,7 +59,7 @@ namespace Elysian.Tests.ClientGalleries
 
             Assert.Throws<InvalidOperationException>(() => ClientGalleryJobMessage.Deserialize("""{"job":"process","galleryId":"11111111-2222-3333-4444-555555555555"}"""));
             Assert.Throws<InvalidOperationException>(() => ClientGalleryJobMessage.Deserialize("""{"tenant":"test","job":"process"}"""));
-            Assert.Equal(["process", "delete-media", "delete-gallery", "publish-head", "delete-covers", "zip-part", "zip-finish"], ClientGalleryJobNames.All);
+            Assert.Equal(["process", "delete-media", "delete-gallery", "publish-head", "delete-covers", "zip-part", "zip-finish", "copy-media", "publish-folder"], ClientGalleryJobNames.All);
         }
 
         [Fact]

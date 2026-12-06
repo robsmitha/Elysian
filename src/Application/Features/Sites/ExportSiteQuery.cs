@@ -50,7 +50,10 @@ namespace Elysian.Application.Features.Sites
         IReadOnlyList<SiteExportClientGallerySet> Sets, IReadOnlyList<SiteExportClientGalleryContact>? Contacts = null,
         IReadOnlyList<SiteExportClientGalleryVisitor>? Visitors = null, IReadOnlyList<SiteExportClientGalleryGift>? Gifts = null,
         IReadOnlyList<SiteExportClientGalleryList>? Lists = null, IReadOnlyList<SiteExportClientGalleryComment>? Comments = null,
-        bool Starred = false, ClientGalleryReminder? Reminder = null);
+        bool Starred = false, ClientGalleryReminder? Reminder = null, string? Folder = null);
+
+    /// <summary>A folder of galleries: its name, whether its page is shared and at what address, and the titles of the galleries in it</summary>
+    public sealed record SiteExportClientGalleryFolder(string Name, bool Shared, string? Link, IReadOnlyList<string> Galleries);
 
     /// <summary>A preset: the settings it starts a gallery with, by name</summary>
     public sealed record SiteExportClientGalleryPreset(string Name, bool IsDefault, ClientGalleryDesign Design, ClientGalleryPrivacy Privacy,
@@ -64,9 +67,10 @@ namespace Elysian.Application.Features.Sites
     ///
     /// Client galleries come with their sets and every photo's file name and a link to the file as uploaded;
     /// with each gallery come its contact list, the visitors who gave an email address, the extra downloads
-    /// that were given, visitors' lists of favorites with their notes, and the comments on its photos, its star
-    /// and its reminder. The site's presets come with their settings. Access codes, download PINs, replacements
-    /// still on their way, and visitors who gave no address do not.
+    /// that were given, visitors' lists of favorites with their notes, and the comments on its photos, its star,
+    /// its reminder and its folder. The site's presets come with their settings, and its folders with their links
+    /// and galleries. Access codes, download PINs, replacements and copies still on their way, and visitors who
+    /// gave no address do not.
     ///
     /// Left out on purpose: bookings and messages from visitors (they are in the owner's calendar and inbox,
     /// not here), connected accounts' tokens, and who has access.
@@ -75,7 +79,7 @@ namespace Elysian.Application.Features.Sites
         DateTimeOffset? LinksExpireAt, IReadOnlyList<string> Addresses, SiteContentDocument? Draft, IReadOnlyList<SiteExportVersion> Published,
         IReadOnlyList<SiteExportStory> Stories, IReadOnlyList<SiteExportSession> Sessions, IReadOnlyDictionary<string, Guid> Placements,
         IReadOnlyList<SiteExportPhoto> Photos, IReadOnlyList<SiteExportClientGallery>? ClientGalleries = null,
-        IReadOnlyList<SiteExportClientGalleryPreset>? ClientGalleryPresets = null);
+        IReadOnlyList<SiteExportClientGalleryPreset>? ClientGalleryPresets = null, IReadOnlyList<SiteExportClientGalleryFolder>? ClientGalleryFolders = null);
 
     /// <summary>
     /// The current tenant's export. For an owner taking a copy, and for the platform before a site is deleted.
@@ -130,7 +134,8 @@ namespace Elysian.Application.Features.Sites
                 placements.GroupBy(p => p.Key).ToDictionary(g => g.Key, g => g.First().PhotoId),
                 exported,
                 galleries,
-                await ExportPresetsAsync(cancellationToken));
+                await ExportPresetsAsync(cancellationToken),
+                await ExportFoldersAsync(cancellationToken));
         }
 
         private async Task<IReadOnlyList<SiteExportClientGalleryPreset>> ExportPresetsAsync(CancellationToken cancellationToken)
@@ -150,8 +155,10 @@ namespace Elysian.Application.Features.Sites
                 return [];
             }
             var sets = await context.ClientGallerySets.AsNoTracking().OrderBy(s => s.SortOrder).ToListAsync(cancellationToken);
-            // A replacement on its way is not a photo yet
-            var media = await context.ClientGalleryMedia.AsNoTracking().Where(m => m.ReplacesMediaId == null).OrderBy(m => m.SortOrder).ToListAsync(cancellationToken);
+            // A replacement or a copy on its way is not a photo yet (a finished copy has no CopyOfMediaId)
+            var media = await context.ClientGalleryMedia.AsNoTracking().Where(m => m.ReplacesMediaId == null && m.CopyOfMediaId == null)
+                .OrderBy(m => m.SortOrder).ToListAsync(cancellationToken);
+            var folders = await context.ClientGalleryFolders.AsNoTracking().ToDictionaryAsync(f => f.FolderId, f => f.Name, cancellationToken);
 
             var contacts = await context.ClientGalleryContacts.AsNoTracking().OrderBy(c => c.Name).ToListAsync(cancellationToken);
             var visitors = await context.ClientGalleryVisitors.AsNoTracking().Where(v => v.Email != null).OrderBy(v => v.FirstSeenAt).ToListAsync(cancellationToken);
@@ -191,7 +198,21 @@ namespace Elysian.Application.Features.Sites
                     [.. favorites[l.ListId].Where(f => fileNames.ContainsKey(f.MediaId)).Select(f => new SiteExportClientGalleryFavorite(fileNames[f.MediaId], f.Note))]))],
                 [.. comments.Where(c => c.GalleryId == g.GalleryId && fileNames.ContainsKey(c.MediaId)).Select(c => new SiteExportClientGalleryComment(
                     fileNames[c.MediaId], c.ByOwner ? "owner" : c.Email, c.CreatedAt, c.Text))],
-                g.IsStarred, g.Reminder))];
+                g.IsStarred, g.Reminder, g.FolderId is Guid folderId ? folders.GetValueOrDefault(folderId) : null))];
+        }
+
+        private async Task<IReadOnlyList<SiteExportClientGalleryFolder>> ExportFoldersAsync(CancellationToken cancellationToken)
+        {
+            var folders = await context.ClientGalleryFolders.AsNoTracking().OrderBy(f => f.Name).ToListAsync(cancellationToken);
+            if (folders.Count == 0)
+            {
+                return [];
+            }
+            var host = await context.SiteHostAsync(cancellationToken);
+            var titles = (await context.ClientGalleries.AsNoTracking().Where(g => g.FolderId != null)
+                    .OrderBy(g => g.CreatedAt).Select(g => new { g.FolderId, g.Title }).ToListAsync(cancellationToken))
+                .ToLookup(g => g.FolderId!.Value, g => g.Title);
+            return [.. folders.Select(f => new SiteExportClientGalleryFolder(f.Name, f.IsShared, ClientGalleryFolderLookups.Link(f, host), [.. titles[f.FolderId]]))];
         }
     }
 }

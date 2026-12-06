@@ -56,22 +56,39 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
 
         public async Task<ClientGalleryDetailModel> Handle(CreateClientGalleryCommand request, CancellationToken cancellationToken)
         {
-            var start = await StartAsync(request, cancellationToken);
+            var start = await StartAsync(request.Preset, request.CopyFrom, cancellationToken);
+            var gallery = Add(request.Title, request.EventDate, start, await NewSlugAsync([], cancellationToken));
+            await context.SaveChangesAsync(cancellationToken);
 
-            // Ten random characters won't collide in practice; looking costs one small query and makes it certain
+            return await context.ToDetailAsync(gallery, heads, quota, cancellationToken);
+        }
+
+        /// <summary>
+        /// A slug no gallery of the site has, nor any in <paramref name="taken"/> (galleries being made in the
+        /// same save). Ten random characters won't collide in practice; looking costs one small query and
+        /// makes it certain.
+        /// </summary>
+        internal async Task<string> NewSlugAsync(ICollection<string> taken, CancellationToken cancellationToken)
+        {
             string slug;
             do
             {
                 slug = ClientGallerySlugs.Generate();
             }
-            while (await context.ClientGalleries.AnyAsync(g => g.Slug == slug, cancellationToken));
+            while (taken.Contains(slug) || await context.ClientGalleries.AnyAsync(g => g.Slug == slug, cancellationToken));
+            taken.Add(slug);
+            return slug;
+        }
 
+        /// <summary>A new draft and its sets, added to the context for the caller to save</summary>
+        internal ClientGallery Add(string title, DateOnly? eventDate, Start start, string slug)
+        {
             var gallery = new ClientGallery
             {
                 GalleryId = Guid.NewGuid(),
-                Title = request.Title.Trim(),
+                Title = title.Trim(),
                 Slug = slug,
-                EventDate = request.EventDate,
+                EventDate = eventDate,
                 Status = ClientGalleryStatus.Draft,
                 AccessCode = start.AccessCode ? ClientGalleryCodes.Generate() : null,
                 // A PIN of its own whatever downloads ask for, so switching the PIN on later needs no new one
@@ -96,20 +113,18 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                     Visibility = ClientGallerySetVisibility.Public,
                 });
             }
-            await context.SaveChangesAsync(cancellationToken);
-
-            return await context.ToDetailAsync(gallery, heads, quota, cancellationToken);
+            return gallery;
         }
 
-        private sealed record Start(ClientGallerySettingsParts Parts, int? ExpiryDays, bool AccessCode, IReadOnlyList<string> SetNames);
+        internal sealed record Start(ClientGallerySettingsParts Parts, int? ExpiryDays, bool AccessCode, IReadOnlyList<string> SetNames);
 
         /// <summary>What the new gallery starts with: a gallery's, a preset's, or the standard settings</summary>
-        private async Task<Start> StartAsync(CreateClientGalleryCommand request, CancellationToken cancellationToken)
+        internal async Task<Start> StartAsync(string? presetKey, Guid? copyFrom, CancellationToken cancellationToken)
         {
             var ceiling = ClientGalleryPresets.ReminderCeiling(settings.Value);
             var standardDays = settings.Value.DefaultExpiryDays > 0 ? settings.Value.DefaultExpiryDays : (int?)null;
 
-            if (request.CopyFrom is Guid sourceId)
+            if (copyFrom is Guid sourceId)
             {
                 var source = await context.ClientGalleries.AsNoTracking().FirstOrDefaultAsync(g => g.GalleryId == sourceId, cancellationToken)
                     ?? throw new NotFoundException(ClientGalleryLookups.NoGallery);
@@ -125,17 +140,17 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             }
 
             ClientGalleryPreset? preset;
-            if (string.IsNullOrWhiteSpace(request.Preset))
+            if (string.IsNullOrWhiteSpace(presetKey))
             {
                 preset = await context.ClientGalleryPresets.AsNoTracking().FirstOrDefaultAsync(p => p.IsDefault, cancellationToken);
             }
-            else if (string.Equals(request.Preset.Trim(), ClientGalleryPresets.StandardKey, StringComparison.OrdinalIgnoreCase))
+            else if (string.Equals(presetKey.Trim(), ClientGalleryPresets.StandardKey, StringComparison.OrdinalIgnoreCase))
             {
                 preset = null;
             }
             else
             {
-                preset = Guid.TryParse(request.Preset.Trim(), out var presetId)
+                preset = Guid.TryParse(presetKey.Trim(), out var presetId)
                     ? await context.ClientGalleryPresets.AsNoTracking().FirstOrDefaultAsync(p => p.PresetId == presetId, cancellationToken)
                     : null;
                 if (preset == null)
