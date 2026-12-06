@@ -196,6 +196,22 @@ namespace Elysian.Infrastructure.Settings
         /// Lines of detail in one daily summary; the rest is "and {n} more"
         /// </summary>
         public int DigestMaxLines { get; set; } = 40;
+
+        /// <summary>
+        /// Presets one site may keep
+        /// </summary>
+        public int MaxPresets { get; set; } = 20;
+
+        /// <summary>
+        /// The most days before a gallery closes that its reminder may go
+        /// </summary>
+        public int ReminderDaysMax { get; set; } = 30;
+
+        /// <summary>
+        /// How long a replaced photo's files are kept after the new one takes its place, so a viewer open on it
+        /// and a ZIP being made from it can finish
+        /// </summary>
+        public int ReplacedFilesDelayMinutes { get; set; } = 10;
     }
 
     /// <summary>

@@ -140,6 +140,15 @@ namespace Elysian.Domain.Data
         public int WrongPinCount { get; set; }
         public DateTimeOffset? WrongPinWindowStart { get; set; }
 
+        /// <summary>
+        /// A mark the photographer gives a gallery to find it again. It belongs to the site: everyone who manages
+        /// the galleries sees the same stars. Nothing a visitor sees depends on it.
+        /// </summary>
+        public bool IsStarred { get; set; }
+
+        /// <summary>The email to the contacts before the gallery closes. Off ("{}") for every gallery made before it existed.</summary>
+        public ClientGalleryReminder Reminder { get; set; } = ClientGalleryReminder.Off;
+
         public List<ClientGallerySet> Sets { get; set; } = [];
 
         public class Configuration : AuditableEntityConfiguration<ClientGallery>
@@ -189,6 +198,15 @@ namespace Elysian.Domain.Data
                 // The column default is what a gallery made before favorites existed reads: both off
                 builder.Property(e => e.Favorites)
                     .HasConversion(favorites => favorites.ToJson(), json => ClientGalleryFavorites.FromJson(json))
+                    .IsRequired()
+                    .HasMaxLength(2000)
+                    .HasDefaultValueSql("N'{}'");
+
+                builder.Property(e => e.IsStarred).HasDefaultValue(false);
+
+                // The column default is what a gallery made before reminders existed reads: no reminder
+                builder.Property(e => e.Reminder)
+                    .HasConversion(reminder => reminder.ToJson(), json => ClientGalleryReminder.FromJson(json))
                     .IsRequired()
                     .HasMaxLength(2000)
                     .HasDefaultValueSql("N'{}'");

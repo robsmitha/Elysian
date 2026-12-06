@@ -54,6 +54,12 @@ namespace Elysian.Domain.Data
         public int Attempts { get; set; }
         public string? Error { get; set; }
 
+        /// <summary>
+        /// On a reminder: the closing date it is about. One reminder per contact per date, held by a unique index,
+        /// so a job that runs twice writes one row, and a date that is moved gets a reminder of its own.
+        /// </summary>
+        public DateTimeOffset? ReminderFor { get; set; }
+
         public class Configuration : AuditableEntityConfiguration<ClientGalleryEmail>
         {
             public override void Configure(EntityTypeBuilder<ClientGalleryEmail> builder)
@@ -78,6 +84,12 @@ namespace Elysian.Domain.Data
                 // The scheduled emails that are due, and how many a site has sent today
                 builder.HasIndex(["TenantId", "Status", "DueAt"]).HasDatabaseName("IX_ClientGalleryEmail_Tenant_Status_DueAt");
                 builder.HasIndex(["TenantId", "SentAt"]).HasDatabaseName("IX_ClientGalleryEmail_Tenant_SentAt");
+                // A reminder is written once for each contact and closing date, whoever writes it and however often.
+                // Per gallery, and a gallery's id is never another site's, so no two sites' rows can meet here.
+                builder.HasIndex(["GalleryId", "ContactId", "ReminderFor"])
+                    .IsUnique()
+                    .HasDatabaseName("AK_ClientGalleryEmail_Reminder")
+                    .HasFilter($"[{nameof(Kind)}] = '{ClientGalleryEmailKinds.Reminder}' AND [{nameof(ReminderFor)}] IS NOT NULL");
 
                 builder.HasOne(b => b.Gallery)
                     .WithMany()

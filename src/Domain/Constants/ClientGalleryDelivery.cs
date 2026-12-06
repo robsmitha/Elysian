@@ -81,7 +81,7 @@ namespace Elysian.Domain.Constants
         public const string Verification = "verification";
         public const string DownloadReady = "download-ready";
 
-        /// <summary>Reserved: not sent yet</summary>
+        /// <summary>To each contact, some days before the gallery closes</summary>
         public const string Reminder = "reminder";
 
         /// <summary>The day's summary to the photographer. About the whole site: its row names no gallery.</summary>
@@ -111,6 +111,9 @@ namespace Elysian.Domain.Constants
         public const string WrongCode = "wrong-code";
         public const string WrongPin = "wrong-pin";
         public const string Invited = "invited";
+
+        /// <summary>Reminders went to contacts before the gallery closes: one row per gallery per run, with how many</summary>
+        public const string Reminded = "reminded";
         public const string Gift = "gift";
 
         /// <summary>A list of favorites got its first photo. Once per list, not once per photo.</summary>
