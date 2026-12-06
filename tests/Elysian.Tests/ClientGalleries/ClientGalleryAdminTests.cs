@@ -733,7 +733,7 @@ namespace Elysian.Tests.ClientGalleries
             var json = JsonSerializer.Serialize(media, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
             using var document = JsonDocument.Parse(json);
             Assert.Equal(["base", "sign", "widths", "media"], document.RootElement.EnumerateObject().Select(p => p.Name));
-            Assert.Equal(["id", "setId", "fileName", "size", "width", "height", "color", "version", "status", "error", "capturedAt", "visibility"],
+            Assert.Equal(["id", "setId", "fileName", "size", "width", "height", "color", "version", "status", "error", "capturedAt", "visibility", "replacing"],
                 document.RootElement.GetProperty("media")[0].EnumerateObject().Select(p => p.Name));
             Assert.Equal((photo.MediaId, 5000L, "ready", 1), (media.Media[0].Id, media.Media[0].Size, media.Media[0].Status, media.Media[0].Version));
         }

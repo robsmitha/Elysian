@@ -31,24 +31,32 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
 
         public CreateClientGalleryUploadsCommandValidator(IOptions<ClientGallerySettings> settings)
         {
-            var megabytes = settings.Value.MaxUploadBytes / 1024 / 1024;
-
             RuleFor(v => v.Files)
                 .NotEmpty().WithMessage("Choose at least one photo to upload.")
                 .Must(files => files == null || files.Count <= MaxFiles).WithMessage($"Up to {MaxFiles} photos can be started at a time.");
 
-            RuleForEach(v => v.Files).ChildRules(file =>
-            {
-                file.RuleFor(f => f.FileName)
-                    .NotEmpty().WithMessage("Every file needs a name.")
-                    .MaximumLength(256).WithMessage("A file's name can be up to 256 characters.")
-                    .Must(name => ClientGalleryPaths.AllowedExtensions.Contains(Path.GetExtension(name ?? string.Empty).ToLowerInvariant()))
-                    .WithMessage(f => $"{Path.GetFileName(f.FileName)} can't be uploaded. Photos must be {string.Join(", ", ClientGalleryPaths.AllowedExtensions)} files.");
+            RuleForEach(v => v.Files).ChildRules(file => FileRules(file, f => f.FileName, f => f.FileSize, settings.Value));
+        }
 
-                file.RuleFor(f => f.FileSize)
-                    .GreaterThan(0).WithMessage(f => $"{Path.GetFileName(f.FileName)} is empty.")
-                    .LessThanOrEqualTo(settings.Value.MaxUploadBytes).WithMessage(f => $"{Path.GetFileName(f.FileName)} is larger than {megabytes} MB.");
-            });
+        /// <summary>
+        /// The rules for one file, with the messages the photographer reads: every way of sending a file into a
+        /// gallery (an upload, a replacement) holds it to the same
+        /// </summary>
+        public static void FileRules<T>(AbstractValidator<T> file, System.Linq.Expressions.Expression<Func<T, string>> name,
+            System.Linq.Expressions.Expression<Func<T, long>> size, ClientGallerySettings settings)
+        {
+            var megabytes = settings.MaxUploadBytes / 1024 / 1024;
+            var nameOf = name.Compile();
+
+            file.RuleFor(name)
+                .NotEmpty().WithMessage("Every file needs a name.")
+                .MaximumLength(256).WithMessage("A file's name can be up to 256 characters.")
+                .Must(n => ClientGalleryPaths.AllowedExtensions.Contains(Path.GetExtension(n ?? string.Empty).ToLowerInvariant()))
+                .WithMessage(f => $"{Path.GetFileName(nameOf(f))} can't be uploaded. Photos must be {string.Join(", ", ClientGalleryPaths.AllowedExtensions)} files.");
+
+            file.RuleFor(size)
+                .GreaterThan(0).WithMessage(f => $"{Path.GetFileName(nameOf(f))} is empty.")
+                .LessThanOrEqualTo(settings.MaxUploadBytes).WithMessage(f => $"{Path.GetFileName(nameOf(f))} is larger than {megabytes} MB.");
         }
     }
 

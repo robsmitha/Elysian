@@ -96,8 +96,25 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// Who the photo itself is shown to: "everyone", "contacts" or "hidden". Its set has a visibility of its
     /// own, and a visitor is listed the photo only when both say yes.
     /// </param>
+    /// <param name="Replacing">The new file on its way to take this photo's place, or null when there is none</param>
     public sealed record ClientGalleryMediaItemModel(Guid Id, Guid SetId, string FileName, long Size, int? Width, int? Height, string? Color,
-        int Version, string Status, string? Error, DateTimeOffset? CapturedAt, string Visibility = Domain.Constants.ClientGalleryMediaVisibilities.Everyone);
+        int Version, string Status, string? Error, DateTimeOffset? CapturedAt, string Visibility = Domain.Constants.ClientGalleryMediaVisibilities.Everyone,
+        ClientGalleryReplacingModel? Replacing = null);
+
+    /// <summary>A replacement on its way, as the photo it replaces shows it</summary>
+    /// <param name="Status">"uploading", "processing" or "failed"</param>
+    /// <param name="FileName">The new file's name, which the photo takes when the replacement is done</param>
+    /// <param name="Error">Why the new file couldn't be used, when it failed</param>
+    public sealed record ClientGalleryReplacingModel(string Status, string FileName, string? Error);
+
+    /// <param name="Replaces">The photo it replaces</param>
+    /// <param name="UploadUrl">Where the browser writes the file, then reports it finished as for any upload</param>
+    public sealed record ClientGalleryReplaceUploadModel(Guid MediaId, Guid Replaces, string UploadUrl);
+
+    public sealed record ClientGalleryReplaceUploadsModel(IReadOnlyList<ClientGalleryReplaceUploadModel> Uploads);
+
+    /// <param name="Cancelled">How many replacements on their way were dropped</param>
+    public sealed record ClientGalleryReplaceCancelModel(int Cancelled);
 
     /// <summary>
     /// The answer to changing who some photos are shown to

@@ -111,33 +111,33 @@ namespace Elysian.Tests.ClientGalleries
 
         public Task DeleteOriginalAsync(string blobName, CancellationToken cancellationToken = default)
         {
-            Originals.Remove(blobName);
+            lock (Originals) { Originals.Remove(blobName); }
             return Task.CompletedTask;
         }
 
         public Task UploadMediaAsync(string blobName, byte[] content, string contentType, CancellationToken cancellationToken = default)
         {
-            Media[blobName] = (content, contentType);
+            lock (Media) { Media[blobName] = (content, contentType); }
             return Task.CompletedTask;
         }
 
         public Task CopyMediaAsync(string sourceBlobName, string destinationBlobName, CancellationToken cancellationToken = default)
         {
-            Media[destinationBlobName] = Media[sourceBlobName];
+            lock (Media) { Media[destinationBlobName] = Media[sourceBlobName]; }
             return Task.CompletedTask;
         }
 
         public Task<IReadOnlyList<string>> ListMediaAsync(string prefix, CancellationToken cancellationToken = default)
         {
             AzureClientGalleryStorage.RequireInsideGallery(prefix);
-            return Task.FromResult<IReadOnlyList<string>>([.. Media.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).Order()]);
+            lock (Media) { return Task.FromResult<IReadOnlyList<string>>([.. Media.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).Order()]); }
         }
 
         public Task DeleteMediaAsync(IReadOnlyCollection<string> blobNames, CancellationToken cancellationToken = default)
         {
             foreach (var name in blobNames)
             {
-                Media.Remove(name);
+                lock (Media) { Media.Remove(name); }
             }
             return Task.CompletedTask;
         }
@@ -435,11 +435,19 @@ namespace Elysian.Tests.ClientGalleries
         public Task<int> Reprocess(Guid id, params Guid[] mediaIds) =>
             new ReprocessClientGalleryMediaCommandHandler(context, world.Queue, accessor).Handle(new ReprocessClientGalleryMediaCommand(id, [.. mediaIds]), default);
 
+        public Task<ClientGalleryReplaceUploadsModel> Replace(Guid id, params ClientGalleryReplaceFile[] files) =>
+            new ReplaceClientGalleryMediaCommandHandler(context, world.Storage, world.Queue, accessor, Quota)
+                .Handle(new ReplaceClientGalleryMediaCommand(id, [.. files]), default);
+
+        public Task<ClientGalleryReplaceCancelModel> CancelReplace(Guid id, params Guid[] mediaIds) =>
+            new CancelClientGalleryMediaReplaceCommandHandler(context, world.Queue, accessor)
+                .Handle(new CancelClientGalleryMediaReplaceCommand(id, [.. mediaIds]), default);
+
         // ---- Background
 
         public Task<string> Process(Guid id, Guid mediaId) =>
             new ProcessClientGalleryMediaCommandHandler(context, world.Storage, processor ?? RealProcessor, world.Options, accessor,
-                NullLogger<ProcessClientGalleryMediaCommandHandler>.Instance, Quota).Handle(new ProcessClientGalleryMediaCommand(id, mediaId), default);
+                NullLogger<ProcessClientGalleryMediaCommandHandler>.Instance, Quota, world.Queue, Heads).Handle(new ProcessClientGalleryMediaCommand(id, mediaId), default);
 
         public Task<string> Run(ClientGalleryJobMessage message, int? dequeueCount = null)
         {

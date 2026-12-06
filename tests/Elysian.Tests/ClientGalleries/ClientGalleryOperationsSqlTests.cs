@@ -8,6 +8,7 @@ using Finbuckle.MultiTenant;
 using Finbuckle.MultiTenant.Abstractions;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using SixLabors.ImageSharp;
 
 namespace Elysian.Tests.ClientGalleries
 {
@@ -290,6 +291,127 @@ namespace Elysian.Tests.ClientGalleries
 
             // Another site's default was never touched
             Assert.Equal(theirs.Id, Assert.Single((await Kit(TenantB).Presets()).Presets, p => p.IsDefault).Id);
+        }
+
+        // ---- Replacing a photo
+
+        private static byte[] Jpeg()
+        {
+            using var image = new SixLabors.ImageSharp.Image<SixLabors.ImageSharp.PixelFormats.Rgb24>(900, 600);
+            using var stream = new MemoryStream();
+            image.Save(stream, new SixLabors.ImageSharp.Formats.Jpeg.JpegEncoder());
+            return stream.ToArray();
+        }
+
+        /// <summary>A published gallery's photo with a replacement uploaded and waiting to be processed</summary>
+        private async Task<(Guid Gallery, Guid Old, Guid New)> Replacement(ElysianTenantInfo tenant)
+        {
+            var (gallery, photo) = await Kit(tenant).Published();
+            var file = Jpeg();
+            var upload = Assert.Single((await Kit(tenant).Replace(gallery.Id,
+                new Elysian.Application.Features.ClientGalleries.Commands.ClientGalleryReplaceFile(photo.MediaId, "DSC_0042-edit.jpg", file.LongLength))).Uploads);
+            var blob = await Kit(tenant).Context.ClientGalleryMedia.AsNoTracking().Where(m => m.MediaId == upload.MediaId).Select(m => m.OriginalBlobName).SingleAsync();
+            lock (world.Storage.Originals)
+            {
+                world.Storage.Originals[blob] = file;
+            }
+            return (gallery.Id, photo.MediaId, upload.MediaId);
+        }
+
+        /// <summary>The photos a gallery shows, as the database has them: live, ready, and not a replacement</summary>
+        private int Live(Guid gallery, Guid media, string tenant) => Scalar(
+            $"SELECT COUNT(*) FROM [ClientGalleryMedia] WHERE [GalleryId] = '{gallery}' AND [MediaId] = '{media}' AND [IsDeleted] = 0 AND [Status] = 'Ready' AND [ReplacesMediaId] IS NULL", tenant);
+
+        [Fact]
+        public async Task A_replacement_processed_by_several_runs_at_once_is_swapped_in_once()
+        {
+            if (Server == null) return;
+
+            var (gallery, old, replacement) = await Replacement(TenantA);
+            var (theirs, theirOld, _) = await Replacement(TenantB);
+            var before = await Kit(TenantA).Context.ClientGalleries.AsNoTracking().SingleAsync(g => g.GalleryId == gallery);
+            var oldBytes = await Kit(TenantA).Context.ClientGalleryMedia.AsNoTracking().Where(m => m.MediaId == old).Select(m => m.OriginalSize + m.DerivedSize).SingleAsync();
+
+            // The queue's message delivered four times at once, on as many instances
+            var said = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(() => Kit(TenantA).Process(gallery, replacement))));
+
+            Assert.Equal(1, said.Count(s => s == Elysian.Application.Features.ClientGalleries.Commands.ProcessClientGalleryMediaCommandHandler.Swapped));
+            Assert.All(said.Where(s => s != Elysian.Application.Features.ClientGalleries.Commands.ProcessClientGalleryMediaCommandHandler.Swapped),
+                s => Assert.Equal(Elysian.Application.Features.ClientGalleries.Commands.ProcessClientGalleryMediaCommandHandler.AlreadyDone, s));
+            Assert.Equal(1, Live(gallery, replacement, "tenant-a"));
+            Assert.Equal(0, Live(gallery, old, "tenant-a"));
+
+            var after = await Kit(TenantA).Context.ClientGalleries.AsNoTracking().SingleAsync(g => g.GalleryId == gallery);
+            var newBytes = await Kit(TenantA).Context.ClientGalleryMedia.AsNoTracking().Where(m => m.MediaId == replacement).Select(m => m.OriginalSize + m.DerivedSize).SingleAsync();
+            Assert.Equal(before.StoredBytes - oldBytes + newBytes, after.StoredBytes);
+            Assert.Equal(before.ContentVersion + 1, after.ContentVersion);
+
+            // Their photo and its replacement were never touched
+            Assert.Equal(1, Live(theirs, theirOld, "tenant-b"));
+            Assert.Equal(1, Scalar("SELECT COUNT(*) FROM [ClientGalleryMedia] WHERE [ReplacesMediaId] IS NOT NULL AND [IsDeleted] = 0", "tenant-b"));
+        }
+
+        [Fact]
+        public async Task A_swap_racing_a_delete_of_the_old_photo_leaves_the_new_photo_or_nothing_and_never_both()
+        {
+            if (Server == null) return;
+
+            for (var round = 0; round < 6; round++)
+            {
+                var (gallery, old, replacement) = await Replacement(TenantA);
+
+                var swap = Task.Run(() => Kit(TenantA).Process(gallery, replacement));
+                var delete = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await Kit(TenantA).DeleteMedia(gallery, old);
+                    }
+                    catch (Elysian.Application.Exceptions.NotFoundException)
+                    {
+                        // The swap got there first: the photo the delete named is no longer in the gallery
+                    }
+                });
+                await Task.WhenAll(swap, delete);
+
+                // Either the new photo took the old one's place, or the delete won and the replacement went with it
+                Assert.Equal(0, Live(gallery, old, "tenant-a"));
+                var newLive = Live(gallery, replacement, "tenant-a");
+                var newDropped = Scalar($"SELECT COUNT(*) FROM [ClientGalleryMedia] WHERE [MediaId] = '{replacement}' AND [IsDeleted] = 1", "tenant-a");
+                Assert.Equal(1, newLive + newDropped);
+                Assert.Equal(swap.Result == Elysian.Application.Features.ClientGalleries.Commands.ProcessClientGalleryMediaCommandHandler.Swapped, newLive == 1);
+                Assert.Equal(0, Scalar($"SELECT COUNT(*) FROM [ClientGalleryMedia] WHERE [GalleryId] = '{gallery}' AND [ReplacesMediaId] IS NOT NULL AND [IsDeleted] = 0", "tenant-a"));
+            }
+        }
+
+        [Fact]
+        public async Task A_second_replace_racing_the_swap_never_loses_the_photo()
+        {
+            if (Server == null) return;
+
+            for (var round = 0; round < 6; round++)
+            {
+                var (gallery, old, replacement) = await Replacement(TenantA);
+
+                var swap = Task.Run(() => Kit(TenantA).Process(gallery, replacement));
+                var again = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await Kit(TenantA).Replace(gallery, new Elysian.Application.Features.ClientGalleries.Commands.ClientGalleryReplaceFile(old, "second.jpg", 1000));
+                    }
+                    catch (Elysian.Application.Exceptions.NotFoundException)
+                    {
+                        // The swap got there first: the photo named has been replaced
+                    }
+                });
+                await Task.WhenAll(swap, again);
+
+                // One photo is shown in that place, whichever won: the old one, or the first replacement
+                Assert.Equal(1, Live(gallery, old, "tenant-a") + Live(gallery, replacement, "tenant-a"));
+                Assert.Equal(swap.Result == Elysian.Application.Features.ClientGalleries.Commands.ProcessClientGalleryMediaCommandHandler.Swapped,
+                    Live(gallery, replacement, "tenant-a") == 1);
+            }
         }
     }
 }

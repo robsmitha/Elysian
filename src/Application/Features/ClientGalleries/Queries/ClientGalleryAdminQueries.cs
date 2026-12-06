@@ -27,8 +27,9 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
             var galleries = await context.ClientGalleries.AsNoTracking().OrderByDescending(g => g.CreatedAt).ToListAsync(cancellationToken);
             var covers = await heads.CoversAsync(galleries, cancellationToken);
 
-            // One grouped count for the whole list, not a query per gallery
+            // One grouped count for the whole list, not a query per gallery. A replacement on its way is not a photo yet.
             var photos = await context.ClientGalleryMedia
+                .Where(m => m.ReplacesMediaId == null)
                 .GroupBy(m => m.GalleryId)
                 .Select(g => new { GalleryId = g.Key, Count = g.Count() })
                 .ToDictionaryAsync(g => g.GalleryId, g => g.Count, cancellationToken);
@@ -68,7 +69,8 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
     }
 
     /// <summary>
-    /// A gallery's photos for the admin app, in every state, set by set in their order
+    /// A gallery's photos for the admin app, in every state, set by set in their order. A replacement on its
+    /// way is not listed as a photo: the photo it replaces carries it as "replacing".
     /// </summary>
     [Authorize(Policy = PolicyNames.DeliveryRead)]
     public record GetClientGalleryAdminMediaQuery(Guid GalleryId) : IRequest<ClientGalleryAdminMediaModel>;
@@ -85,16 +87,26 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
             var setOrder = await context.ClientGallerySets.AsNoTracking()
                 .Where(s => s.GalleryId == gallery.GalleryId)
                 .ToDictionaryAsync(s => s.SetId, s => s.SortOrder, cancellationToken);
-            var media = await context.ClientGalleryMedia.AsNoTracking()
+            var all = await context.ClientGalleryMedia.AsNoTracking()
                 .Where(m => m.GalleryId == gallery.GalleryId)
                 .ToListAsync(cancellationToken);
+            var media = all.Where(m => m.ReplacesMediaId == null);
+            // At most one on its way for each photo; should two ever be, the newest is the one that counts
+            var replacing = all.Where(m => m.ReplacesMediaId != null)
+                .GroupBy(m => m.ReplacesMediaId!.Value)
+                .ToDictionary(g => g.Key, g => g.OrderByDescending(m => m.CreatedAt).First());
 
             return new ClientGalleryAdminMediaModel(
                 urls.Base(tenant, gallery.GalleryId),
                 urls.Sign(tenant, gallery.GalleryId, timeProvider.GetUtcNow()),
                 [.. settings.Value.VariantWidths.Order()],
                 [.. media.OrderBy(m => setOrder.GetValueOrDefault(m.SetId)).ThenBy(m => m.SetId).ThenBy(m => m.SortOrder).ThenBy(m => m.CreatedAt)
-                    .Select(m => m.ToModel())]);
+                    .Select(m => m.ToModel() with
+                    {
+                        Replacing = replacing.GetValueOrDefault(m.MediaId) is { } next
+                            ? new ClientGalleryReplacingModel(next.Status.Name(), next.OriginalFileName, next.ProcessingError)
+                            : null,
+                    })]);
         }
     }
 
@@ -116,7 +128,7 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
                 .OrderBy(s => s.SortOrder).ThenBy(s => s.CreatedAt)
                 .ToListAsync(cancellationToken);
             var counts = await context.ClientGalleryMedia
-                .Where(m => m.GalleryId == gallery.GalleryId)
+                .Where(m => m.GalleryId == gallery.GalleryId && m.ReplacesMediaId == null)
                 .GroupBy(m => m.SetId)
                 .Select(g => new { SetId = g.Key, Count = g.Count() })
                 .ToDictionaryAsync(g => g.SetId, g => g.Count, cancellationToken);
