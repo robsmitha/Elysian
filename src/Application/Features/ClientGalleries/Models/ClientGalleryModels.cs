@@ -49,6 +49,15 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     public sealed record ClientGalleryListItemModel(Guid Id, string Title, string Slug, string Status, DateOnly? EventDate, DateTimeOffset? ExpiresAt,
         ClientGalleryCoverModel? Cover, int Photos, long StoredBytes, DateTimeOffset CreatedAt, bool Starred = false, Guid? FolderId = null);
 
+    // ---- Bulk
+
+    /// <param name="Changed">How many galleries the action changed; after a bulk that stopped part way, how many it did</param>
+    public sealed record ClientGalleryBulkResultModel(int Changed);
+
+    public sealed record ClientGalleryBulkCreatedItemModel(Guid Id, string Title, string Slug);
+
+    public sealed record ClientGalleryBulkCreatedModel(IReadOnlyList<ClientGalleryBulkCreatedItemModel> Galleries);
+
     // ---- Folders
 
     /// <summary>A folder as the admin app shows it</summary>

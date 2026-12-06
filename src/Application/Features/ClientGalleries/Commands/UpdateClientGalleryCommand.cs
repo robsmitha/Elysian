@@ -369,8 +369,13 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
         public async Task<ClientGalleryDetailModel> Handle(SetClientGalleryStatusCommand request, CancellationToken cancellationToken)
         {
             var gallery = await context.RequireGalleryAsync(request.GalleryId, cancellationToken);
-            var status = Parse(request.Status)!.Value;
+            await ApplyAsync(gallery, Parse(request.Status)!.Value, cancellationToken);
+            return await context.ToDetailAsync(gallery, heads, quota, cancellationToken);
+        }
 
+        /// <summary>One press of the status buttons, for this request and for a bulk archive. False when it was already so.</summary>
+        internal async Task<bool> ApplyAsync(ClientGallery gallery, ClientGalleryStatus status, CancellationToken cancellationToken)
+        {
             if (status != gallery.Status)
             {
                 // Off the public site first: if the edge can't be told, nothing changes
@@ -396,9 +401,9 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                     // Off its folder's page too
                     await heads.QueueFolderAsync(gallery.FolderId, cancellationToken);
                 }
+                return true;
             }
-
-            return await context.ToDetailAsync(gallery, heads, quota, cancellationToken);
+            return false;
         }
     }
 

@@ -296,23 +296,26 @@ namespace Elysian.Tests.ClientGalleries
         public bool IsConfigured { get; set; } = true;
         public bool Broken { get; set; }
 
+        /// <summary>Keys the store can't be reached for, while others still work</summary>
+        public HashSet<string> BrokenKeys { get; } = [];
+
         public Task PutAsync(string key, string json, CancellationToken cancellationToken)
         {
-            if (Broken)
+            if (Broken || BrokenKeys.Contains(key))
             {
                 throw new InvalidOperationException("The edge store could not be reached.");
             }
-            Values[key] = json;
+            lock (Values) { Values[key] = json; }
             return Task.CompletedTask;
         }
 
         public Task DeleteAsync(string key, CancellationToken cancellationToken)
         {
-            if (Broken)
+            if (Broken || BrokenKeys.Contains(key))
             {
                 throw new InvalidOperationException("The edge store could not be reached.");
             }
-            Values.Remove(key);
+            lock (Values) { Values.Remove(key); }
             return Task.CompletedTask;
         }
     }
@@ -817,6 +820,20 @@ namespace Elysian.Tests.ClientGalleries
         }
 
         public List<UpdateClientGalleryCommand> Applied { get; } = [];
+
+        // ---- Operations: bulk
+
+        public Task<ClientGalleryBulkResultModel> Bulk(IEnumerable<Guid> ids, string action, bool? starred = null, Guid? folderId = null, DateTimeOffset? expiresAt = null) =>
+            new BulkClientGalleriesCommandHandler(context, world.Options, world.Clock, Heads, NullLogger<BulkClientGalleriesCommandHandler>.Instance, Quota)
+                .Handle(new BulkClientGalleriesCommand([.. ids], action, starred, folderId, expiresAt), default);
+
+        public Task<ClientGalleryBulkResultModel> BulkDelete(IEnumerable<Guid> ids) =>
+            new DeleteClientGalleriesCommandHandler(context, world.Options, world.Queue, accessor, Heads, NullLogger<DeleteClientGalleriesCommandHandler>.Instance)
+                .Handle(new DeleteClientGalleriesCommand([.. ids]), default);
+
+        public Task<ClientGalleryBulkCreatedModel> BulkCreate(IEnumerable<ClientGalleryBulkLine> lines, string? preset = null, Guid? folderId = null) =>
+            new BulkCreateClientGalleriesCommandHandler(context, world.Options, world.Clock, Heads, Quota)
+                .Handle(new BulkCreateClientGalleriesCommand([.. lines], preset, folderId), default);
 
         // ---- Operations: folders
 

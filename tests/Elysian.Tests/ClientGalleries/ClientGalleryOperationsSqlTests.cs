@@ -413,5 +413,89 @@ namespace Elysian.Tests.ClientGalleries
                     Live(gallery, replacement, "tenant-a") == 1);
             }
         }
+
+        // ---- Cut B: folders and bulk
+
+        [Fact]
+        public async Task Two_bulk_deletes_of_the_same_galleries_at_once_delete_each_and_touch_nothing_of_another_site()
+        {
+            if (Server == null) return;
+
+            for (var round = 0; round < 4; round++)
+            {
+                var ids = new List<Guid>();
+                for (var i = 0; i < 4; i++)
+                {
+                    ids.Add((await Kit(TenantA).Published(title: $"Gallery {i}")).Gallery.Id);
+                }
+                var (theirs, _) = await Kit(TenantB).Published(title: "Theirs");
+
+                var outcomes = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => Task.Run(async () =>
+                {
+                    try
+                    {
+                        return (await Kit(TenantA).BulkDelete(ids)).Changed;
+                    }
+                    catch (Elysian.Application.Exceptions.NotFoundException)
+                    {
+                        // The other got to some of them first: the ids are checked all or nothing
+                        return -1;
+                    }
+                })));
+
+                Assert.Contains(outcomes, o => o > 0);
+                foreach (var id in ids)
+                {
+                    Assert.Equal(0, Scalar($"SELECT COUNT(*) FROM [ClientGallery] WHERE [GalleryId] = '{id}' AND [IsDeleted] = 0", "tenant-a"));
+                    Assert.Equal(0, Scalar($"SELECT COUNT(*) FROM [ClientGalleryMedia] WHERE [GalleryId] = '{id}' AND [IsDeleted] = 0", "tenant-a"));
+                    Assert.Contains(world.Queue.Of(Elysian.Application.Features.ClientGalleries.ClientGalleryJobNames.DeleteGallery), m => m.GalleryId == id && m.Tenant == "a");
+                }
+                Assert.Equal(1, Scalar($"SELECT COUNT(*) FROM [ClientGallery] WHERE [GalleryId] = '{theirs.Id}' AND [IsDeleted] = 0", "tenant-b"));
+                Assert.Equal(1, Scalar($"SELECT COUNT(*) FROM [ClientGalleryMedia] WHERE [GalleryId] = '{theirs.Id}' AND [IsDeleted] = 0", "tenant-b"));
+            }
+        }
+
+        [Fact]
+        public async Task A_bulk_naming_a_gallery_of_another_site_is_refused_whole_by_the_database_too()
+        {
+            if (Server == null) return;
+
+            var (mine, _) = await Kit(TenantA).Published(title: "Mine");
+            var (theirs, _) = await Kit(TenantB).Published(title: "Theirs");
+
+            await Assert.ThrowsAsync<Elysian.Application.Exceptions.NotFoundException>(() => Kit(TenantA).BulkDelete([mine.Id, theirs.Id]));
+            await Assert.ThrowsAsync<Elysian.Application.Exceptions.NotFoundException>(() => Kit(TenantA).Bulk([mine.Id, theirs.Id], "star", starred: true));
+
+            Assert.Equal(1, Scalar($"SELECT COUNT(*) FROM [ClientGallery] WHERE [GalleryId] = '{mine.Id}' AND [IsDeleted] = 0 AND [IsStarred] = 0", "tenant-a"));
+            Assert.Equal(1, Scalar($"SELECT COUNT(*) FROM [ClientGallery] WHERE [GalleryId] = '{theirs.Id}' AND [IsDeleted] = 0 AND [IsStarred] = 0", "tenant-b"));
+        }
+
+        [Fact]
+        public async Task Folders_are_kept_apart_by_the_database_and_deleting_one_leaves_its_galleries_in_none()
+        {
+            if (Server == null) return;
+
+            var folder = await Kit(TenantA).CreateFolder("Weddings");
+            var (gallery, _) = await Kit(TenantA).Published();
+            await Kit(TenantA).Bulk([gallery.Id], "folder", folderId: folder.Id);
+            await Kit(TenantB).CreateFolder("Theirs");
+
+            // Row-level security alone, under another tenant's session
+            Assert.Equal(1, Scalar("SELECT COUNT(*) FROM [ClientGalleryFolder]", "tenant-a"));
+            Assert.Equal(1, Scalar("SELECT COUNT(*) FROM [ClientGalleryFolder]", "tenant-b"));
+            Assert.Equal(0, Scalar($"SELECT COUNT(*) FROM [ClientGalleryFolder] WHERE [FolderId] = '{folder.Id}'", "tenant-b"));
+            Assert.Equal(1, Scalar($"SELECT COUNT(*) FROM [ClientGallery] WHERE [FolderId] = '{folder.Id}'", "tenant-a"));
+
+            var slug = await Kit(TenantA).Context.ClientGalleryFolders.Where(f => f.FolderId == folder.Id).Select(f => f.Slug).SingleAsync();
+            await Assert.ThrowsAsync<Elysian.Application.Exceptions.NotFoundException>(() => Kit(TenantB).DeleteFolder(folder.Id));
+            Assert.True(await Kit(TenantA).DeleteFolder(folder.Id));
+            Assert.Equal(0, Scalar($"SELECT COUNT(*) FROM [ClientGallery] WHERE [FolderId] = '{folder.Id}'", "tenant-a"));
+            Assert.Equal(0, Scalar("SELECT COUNT(*) FROM [ClientGalleryFolder] WHERE [IsDeleted] = 0", "tenant-a"));
+
+            // Its slug is free again for a new folder: the unique index skips deleted rows
+            var again = Kit(TenantA);
+            again.Context.ClientGalleryFolders.Add(new ClientGalleryFolder { FolderId = Guid.NewGuid(), Name = "Again", Slug = slug });
+            await again.Context.SaveChangesAsync();
+        }
     }
 }
