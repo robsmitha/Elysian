@@ -453,6 +453,34 @@ namespace Elysian.Tests.ClientGalleries
             Assert.DoesNotContain("Replaced", json);
         }
 
+        // ---- The site's export
+
+        [Fact]
+        public async Task The_export_holds_the_sites_presets_and_each_gallerys_star_and_reminder_and_no_replacement_on_its_way()
+        {
+            var source = await Customised();
+            await kit.CreatePreset("Weddings", source.Id, expiryDays: 30, setNames: ["Ceremony", "Party"], isDefault: true);
+            await kit.CreatePreset("Portraits", accessCode: false);
+            await kit.Star(source.Id);
+            var photo = await kit.AddReadyPhoto(source.Id, source.Sets[0].Id);
+            await kit.Replace(source.Id, new ClientGalleryReplaceFile(photo.MediaId, "DSC_0042-edit.jpg", 100));
+            var other = GalleryKit.For(host, world, Other);
+            await other.CreatePreset("Not ours");
+
+            var export = await new Elysian.Application.Features.Sites.ExportSiteQueryHandler(host.Context, host.TenantAccessor, world.Clock, null, world.Storage)
+                .Handle(new Elysian.Application.Features.Sites.ExportSiteQuery(), default);
+
+            Assert.Equal([("Weddings", true), ("Portraits", false)], export.ClientGalleryPresets!.Select(p => (p.Name, p.IsDefault)));
+            var weddings = export.ClientGalleryPresets![0];
+            Assert.Equal((Styled, "fr", 30, true), (weddings.Design, weddings.Language, weddings.ExpiryDays, weddings.AccessCode));
+            Assert.Equal(["Ceremony", "Party"], weddings.SetNames);
+
+            var gallery = Assert.Single(export.ClientGalleries!);
+            Assert.True(gallery.Starred);
+            Assert.Equal(new ClientGalleryReminder { Enabled = false, DaysBefore = 3 }, gallery.Reminder);
+            Assert.Equal([photo.MediaId], gallery.Sets.SelectMany(s => s.Photos).Select(p => p.Id));
+        }
+
         // ---- One site's presets
 
         [Fact]
