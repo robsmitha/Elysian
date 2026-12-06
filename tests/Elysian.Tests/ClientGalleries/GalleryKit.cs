@@ -920,6 +920,39 @@ namespace Elysian.Tests.ClientGalleries
         public Task<ClientGalleryFolderDocumentModel> FolderPage(string slug) =>
             new GetClientGalleryFolderQueryHandler(context, FolderDocuments).Handle(new GetClientGalleryFolderQuery(slug), default);
 
+        // ---- Operations: activity, figures and CSV files
+
+        public Task<ClientGallerySiteActivityPageModel> SiteActivity(string? kinds = null, string? before = null, int? take = null) =>
+            new GetClientGalleriesActivityQueryHandler(context).Handle(new GetClientGalleriesActivityQuery(kinds, before, take), default);
+
+        public Task<ClientGalleryStatsModel> SiteStats(int? days = null) =>
+            new GetClientGalleriesStatsQueryHandler(context, world.Clock).Handle(new GetClientGalleriesStatsQuery(days), default);
+
+        public Task<ClientGalleryFileModel> ActivityExport(Guid id) =>
+            new GetClientGalleryActivityExportQueryHandler(context, world.Options).Handle(new GetClientGalleryActivityExportQuery(id), default);
+
+        public Task<ClientGalleryFileModel> DownloadsExport(Guid id) =>
+            new GetClientGalleryDownloadsExportQueryHandler(context, world.Options).Handle(new GetClientGalleryDownloadsExportQuery(id), default);
+
+        public Task<ClientGalleryFileModel> ListsExport(Guid id) =>
+            new GetClientGalleryListsExportQueryHandler(context, world.Options).Handle(new GetClientGalleryListsExportQuery(id), default);
+
+        public Task<ClientGalleryFileModel> StatsExport(Guid id, int? days = null) =>
+            new GetClientGalleryStatsExportQueryHandler(context, world.Clock).Handle(new GetClientGalleryStatsExportQuery(id, days), default);
+
+        public Task<ClientGalleryFileModel> SiteActivityExport() =>
+            new GetClientGalleriesActivityExportQueryHandler(context, world.Options).Handle(new GetClientGalleriesActivityExportQuery(), default);
+
+        public Task<ClientGalleryFileModel> GalleriesExport() =>
+            new GetClientGalleriesExportQueryHandler(context, world.Options).Handle(new GetClientGalleriesExportQuery(), default);
+
+        /// <summary>An event in a gallery's feed, as the visitor requests write one</summary>
+        public async Task AddActivity(Guid galleryId, string kind, string? email = null, object? detail = null, DateTimeOffset? at = null)
+        {
+            Visitors.AddActivity(galleryId, kind, null, email, detail, at ?? world.Clock.GetUtcNow());
+            await context.SaveChangesAsync();
+        }
+
         // ---- Shortcuts
 
         /// <summary>

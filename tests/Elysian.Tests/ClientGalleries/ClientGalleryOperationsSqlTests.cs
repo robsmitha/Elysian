@@ -577,5 +577,37 @@ namespace Elysian.Tests.ClientGalleries
             Assert.Equal(0, Scalar("SELECT COUNT(*) FROM [ClientGalleryMedia] WHERE [CopyOfMediaId] IS NOT NULL", "tenant-a"));
             Assert.Equal(0, Scalar("SELECT COUNT(*) FROM [ClientGalleryMedia]", "tenant-b"));
         }
+
+        // ---- Cut B: activity, figures and files across the site
+
+        [Fact]
+        public async Task The_sites_feed_figures_and_files_are_read_by_the_database_with_only_its_own_live_galleries()
+        {
+            if (Server == null) return;
+
+            var mine = await Kit(TenantA).Create("Mine");
+            var gone = await Kit(TenantA).Create("Gone");
+            var theirs = await Kit(TenantB).Create("Theirs");
+            await Kit(TenantA).AddActivity(mine.Id, ClientGalleryActivityKinds.Registered, "ann@example.com");
+            await Kit(TenantA).AddActivity(gone.Id, ClientGalleryActivityKinds.Invited, "gone@example.com");
+            await Kit(TenantB).AddActivity(theirs.Id, ClientGalleryActivityKinds.Invited, "them@example.com");
+            await Kit(TenantA).Delete(gone.Id);
+
+            var feed = await Kit(TenantA).SiteActivity(kinds: "registered,invited");
+            Assert.Equal([(mine.Id, "Mine")], feed.Items.Select(i => (i.GalleryId, i.GalleryTitle)));
+            Assert.Equal([theirs.Id], (await Kit(TenantB).SiteActivity()).Items.Select(i => i.GalleryId));
+            Assert.Equal(30, (await Kit(TenantA).SiteStats()).Days.Count);
+
+            var activity = System.Text.Encoding.UTF8.GetString((await Kit(TenantA).SiteActivityExport()).Content);
+            Assert.Contains("ann@example.com", activity);
+            Assert.DoesNotContain("gone@example.com", activity);
+            Assert.DoesNotContain("them@example.com", activity);
+            var galleries = System.Text.Encoding.UTF8.GetString((await Kit(TenantA).GalleriesExport()).Content);
+            Assert.Contains("Mine", galleries);
+            Assert.DoesNotContain("Theirs", galleries);
+
+            await Assert.ThrowsAsync<Elysian.Application.Exceptions.NotFoundException>(() => Kit(TenantB).ActivityExport(mine.Id));
+            await Assert.ThrowsAsync<Elysian.Application.Exceptions.NotFoundException>(() => Kit(TenantB).ListsExport(mine.Id));
+        }
     }
 }

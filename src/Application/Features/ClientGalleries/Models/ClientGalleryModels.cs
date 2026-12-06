@@ -379,6 +379,12 @@ namespace Elysian.Application.Features.ClientGalleries.Models
 
     public sealed record ClientGalleryActivityPageModel(IReadOnlyList<ClientGalleryActivityItemModel> Items, string? Next);
 
+    /// <summary>One event in the feed across the site's galleries, naming its gallery</summary>
+    public sealed record ClientGallerySiteActivityItemModel(string Id, DateTimeOffset At, string Kind, string? Email, JsonElement? Detail,
+        Guid GalleryId, string GalleryTitle);
+
+    public sealed record ClientGallerySiteActivityPageModel(IReadOnlyList<ClientGallerySiteActivityItemModel> Items, string? Next);
+
     /// <param name="Downloads">Photos downloaded that day, in ZIPs and one at a time</param>
     public sealed record ClientGalleryStatsDayModel(DateOnly Day, int Views, int Visitors, int Downloads);
 
