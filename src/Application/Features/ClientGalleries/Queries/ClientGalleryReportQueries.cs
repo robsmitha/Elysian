@@ -163,13 +163,31 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
     /// <summary>The daily figures of one gallery, or of all of them</summary>
     public static class ClientGalleryFigures
     {
+        /// <summary>The UTC days the figures cover, ending today: how many, the first, and the moment it starts</summary>
+        private static (int Count, DateOnly First, DateTimeOffset From) Window(TimeProvider timeProvider, int? days)
+        {
+            var count = Math.Clamp(days ?? GetClientGalleryStatsQueryHandler.DefaultDays, 1, 365);
+            var first = ClientGalleryVisitors.Day(timeProvider.GetUtcNow()).AddDays(1 - count);
+            return (count, first, new DateTimeOffset(first.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero));
+        }
+
+        /// <summary>
+        /// The views of every live gallery of the site over the same days as <see cref="ForAsync"/>, in one
+        /// read: the number the activity page shows as its total, for a page that needs nothing else
+        /// </summary>
+        public static async Task<int> ViewsAsync(ElysianContext context, TimeProvider timeProvider, int? days, CancellationToken cancellationToken)
+        {
+            var (_, first, _) = Window(timeProvider, days);
+            return await context.ClientGalleryDailyStats.AsNoTracking()
+                .OfLiveGalleries(context, s => s.GalleryId)
+                .Where(s => s.Day >= first)
+                .SumAsync(s => (int?)s.Views, cancellationToken) ?? 0;
+        }
+
         public static async Task<ClientGalleryStatsModel> ForAsync(ElysianContext context, TimeProvider timeProvider, Guid? galleryId, int? days,
             CancellationToken cancellationToken)
         {
-            var count = Math.Clamp(days ?? GetClientGalleryStatsQueryHandler.DefaultDays, 1, 365);
-            var today = ClientGalleryVisitors.Day(timeProvider.GetUtcNow());
-            var first = today.AddDays(1 - count);
-            var from = new DateTimeOffset(first.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
+            var (count, first, from) = Window(timeProvider, days);
 
             var stats = (await context.ClientGalleryDailyStats.AsNoTracking()
                     .OfLiveGalleries(context, s => s.GalleryId)
