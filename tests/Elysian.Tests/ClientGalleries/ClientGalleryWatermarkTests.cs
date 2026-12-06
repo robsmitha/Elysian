@@ -400,6 +400,88 @@ namespace Elysian.Tests.ClientGalleries
             await Assert.ThrowsAsync<NotFoundException>(() => kit.WatermarkImage(1));
         }
 
+        [Fact]
+        public async Task A_photo_whose_original_is_missing_is_failed_and_hidden_and_the_rest_of_the_gallery_switches_over()
+        {
+            await SaveLogo(0);
+            var (gallery, photos) = await Open(2);
+            world.Storage.Originals.Remove(photos[0].OriginalBlobName);
+
+            await Switch(gallery.Id);
+            await kit.Drain(ClientGalleryJobNames.MarkGallery);
+
+            Assert.Equal((ClientGalleryMediaStatus.Failed, ClientGalleryMarks.PhotoProblem), (Row(photos[0].MediaId).Status, Row(photos[0].MediaId).ProcessingError));
+            Assert.Equal(1, Row(photos[1].MediaId).MarkedVersion);
+            Assert.Equal(1, Gallery(gallery.Id).MarkVersion);
+            Assert.Equal([photos[1].MediaId], (await kit.Media(gallery.Slug)).List!.Media.Select(m => m.Id));
+        }
+
+        [Fact]
+        public async Task The_sweep_queues_a_stalled_gallery_again_and_leaves_one_queued_lately()
+        {
+            await SaveLogo(0);
+            var (gallery, _) = await Open(1);
+            await Switch(gallery.Id);
+            Forget();
+
+            await kit.Sweep();
+            Assert.Empty(world.Queue.Of(ClientGalleryJobNames.MarkGallery));
+
+            // The message was lost: half an hour on, the sweep queues it again
+            world.Clock.Now = world.Clock.Now.AddMinutes(31);
+            await kit.Sweep();
+            Assert.Equal(gallery.Id, world.Queue.Of(ClientGalleryJobNames.MarkGallery).Single().GalleryId);
+            await kit.Drain(ClientGalleryJobNames.MarkGallery);
+            Assert.Equal(1, Gallery(gallery.Id).MarkVersion);
+
+            // Up to date: nothing more to queue
+            Forget();
+            world.Clock.Now = world.Clock.Now.AddHours(1);
+            await kit.Sweep();
+            Assert.Empty(world.Queue.Of(ClientGalleryJobNames.MarkGallery));
+        }
+
+        [Fact]
+        public async Task Jobs_say_why_they_did_nothing_and_delete_marks_run_twice_keeps_what_is_shown()
+        {
+            await SaveLogo(0);
+            var (gallery, _) = await Open(1);
+            var message = new ClientGalleryJobMessage("test", ClientGalleryJobNames.MarkGallery, gallery.Id);
+            var cleanup = new ClientGalleryJobMessage("test", ClientGalleryJobNames.DeleteMarks, gallery.Id);
+
+            Assert.Equal(ClientGalleryMarks.NotWanted, await kit.Run(message));
+
+            await Switch(gallery.Id);
+            await kit.Drain(ClientGalleryJobNames.MarkGallery);
+            var shown = MarkedFiles(gallery.Id, 1);
+            await kit.Run(cleanup);
+            await kit.Run(cleanup);
+            Assert.Equal(shown, MarkedFiles(gallery.Id, 1));
+            Assert.Equal(1, Gallery(gallery.Id).MarkVersion);
+
+            await kit.SetStatus(gallery.Id, "archived");
+            await SaveLogo(1);
+            Assert.Equal(ClientGalleryMarks.Paused, await kit.Run(message));
+        }
+
+        [Fact]
+        public async Task A_job_naming_another_sites_gallery_finds_nothing_and_touches_no_file()
+        {
+            await SaveLogo(0);
+            var (gallery, _) = await Open(1);
+            await Switch(gallery.Id);
+            await kit.Drain(ClientGalleryJobNames.MarkGallery);
+            var other = GalleryKit.For(host, world, Other);
+            await SaveLogo(0, of: other);
+            var files = world.Storage.Media.Keys.Order().ToList();
+
+            Assert.Equal(ClientGalleryMarks.Gone, await other.Run(new ClientGalleryJobMessage("other", ClientGalleryJobNames.MarkGallery, gallery.Id)));
+            Assert.Equal(ClientGalleryMarks.Gone, await other.Run(new ClientGalleryJobMessage("other", ClientGalleryJobNames.DeleteMarks, gallery.Id)));
+
+            Assert.Equal(files, world.Storage.Media.Keys.Order().ToList());
+            Assert.Equal(1, Gallery(gallery.Id).MarkVersion);
+        }
+
         // ---- What visitors are handed
 
         [Fact]
