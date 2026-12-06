@@ -461,6 +461,8 @@ namespace Elysian.Tests.ClientGalleries
         public EdgeClientGalleryHeads Publisher => new(context, HeadBuilder, accessor, world.Edge);
         public ClientGalleryHeads Heads => new(HeadBuilder, accessor, NullLogger<ClientGalleryHeads>.Instance, world.Queue, Publisher);
         public ClientGalleryCdn Cdn => new(world.Urls, NullLogger<ClientGalleryCdn>.Instance, world.Purger);
+        public ClientGalleryMarks Marks => new(context, world.Storage, world.Options, accessor, world.Clock, NullLogger<ClientGalleryMarks>.Instance, world.Queue,
+            processor ?? RealProcessor, Cdn);
         public ClientGalleryVisitors Visitors => new(context, world.Tokens, world.Hashes, world.Options, accessor, world.Clock);
         public ClientGalleryMailer Mailer => new(context, world.Options, accessor, world.Clock, NullLogger<ClientGalleryMailer>.Instance, world.Email,
             HeadBuilder, world.Hashes) { Wait = world.Wait };
@@ -472,7 +474,7 @@ namespace Elysian.Tests.ClientGalleries
             new GetClientGalleriesQueryHandler(context, Heads).Handle(new GetClientGalleriesQuery(), default);
 
         public Task<ClientGalleryDetailModel> Get(Guid id) =>
-            new GetClientGalleryQueryHandler(context, Heads, Quota).Handle(new GetClientGalleryQuery(id), default);
+            new GetClientGalleryQueryHandler(context, Heads, Quota, Marks).Handle(new GetClientGalleryQuery(id), default);
 
         public Task<ClientGalleryStorageModel> Storage() =>
             new GetClientGalleryStorageQueryHandler(Quota).Handle(new GetClientGalleryStorageQuery(), default);
@@ -481,10 +483,10 @@ namespace Elysian.Tests.ClientGalleries
             new GetClientGalleryAdminMediaQueryHandler(context, world.Urls, world.Options, accessor, world.Clock).Handle(new GetClientGalleryAdminMediaQuery(id), default);
 
         public Task<ClientGalleryDetailModel> Create(string title = "Smith Wedding", DateOnly? eventDate = null, string? preset = null, Guid? copyFrom = null) =>
-            new CreateClientGalleryCommandHandler(context, world.Options, world.Clock, Heads, Quota).Handle(new CreateClientGalleryCommand(title, eventDate, preset, copyFrom), default);
+            new CreateClientGalleryCommandHandler(context, world.Options, world.Clock, Heads, Quota, Marks).Handle(new CreateClientGalleryCommand(title, eventDate, preset, copyFrom), default);
 
         public Task<ClientGalleryDetailModel> Update(UpdateClientGalleryCommand command) =>
-            new UpdateClientGalleryCommandHandler(context, world.Storage, world.Options, accessor, Heads, Quota).Handle(command, default);
+            new UpdateClientGalleryCommandHandler(context, world.Storage, world.Options, accessor, Heads, Quota, Marks).Handle(command, default);
 
         /// <summary>The gallery as it is, for changing one thing with a <c>with</c></summary>
         public async Task<UpdateClientGalleryCommand> Current(Guid id)
@@ -494,7 +496,7 @@ namespace Elysian.Tests.ClientGalleries
         }
 
         public Task<ClientGalleryDetailModel> SetStatus(Guid id, string status) =>
-            new SetClientGalleryStatusCommandHandler(context, world.Clock, Heads, Quota).Handle(new SetClientGalleryStatusCommand(id, status), default);
+            new SetClientGalleryStatusCommandHandler(context, world.Clock, Heads, Quota, Marks).Handle(new SetClientGalleryStatusCommand(id, status), default);
 
         public Task<bool> Delete(Guid id) =>
             new DeleteClientGalleryCommandHandler(context, world.Queue, accessor, Heads).Handle(new DeleteClientGalleryCommand(id), default);
@@ -538,7 +540,7 @@ namespace Elysian.Tests.ClientGalleries
 
         public Task<string> Process(Guid id, Guid mediaId) =>
             new ProcessClientGalleryMediaCommandHandler(context, world.Storage, processor ?? RealProcessor, world.Options, accessor,
-                NullLogger<ProcessClientGalleryMediaCommandHandler>.Instance, Quota, world.Queue, Heads).Handle(new ProcessClientGalleryMediaCommand(id, mediaId), default);
+                NullLogger<ProcessClientGalleryMediaCommandHandler>.Instance, Quota, world.Queue, Heads, marks: Marks).Handle(new ProcessClientGalleryMediaCommand(id, mediaId), default);
 
         public Task<string> Run(ClientGalleryJobMessage message, int? dequeueCount = null)
         {
@@ -551,11 +553,11 @@ namespace Elysian.Tests.ClientGalleries
                     _ => throw new InvalidOperationException($"No handler for {request}"),
                 });
             return new RunClientGalleryJobCommandHandler(context, sender.Object, world.Storage, accessor, NullLogger<RunClientGalleryJobCommandHandler>.Instance,
-                Cdn, Publisher, ArchiveJobs, FolderPublisher).Handle(new RunClientGalleryJobCommand(message, dequeueCount), default);
+                Cdn, Publisher, ArchiveJobs, FolderPublisher, marks: Marks).Handle(new RunClientGalleryJobCommand(message, dequeueCount), default);
         }
 
         public Task<string> Sweep() =>
-            new SweepClientGalleryUploadsCommandHandler(context, world.Storage, world.Queue, accessor, world.Clock).Handle(new SweepClientGalleryUploadsCommand(), default);
+            new SweepClientGalleryUploadsCommandHandler(context, world.Storage, world.Queue, accessor, world.Clock, marks: Marks).Handle(new SweepClientGalleryUploadsCommand(), default);
 
         public static readonly ImageSharpPhotoProcessor RealProcessor = new(Microsoft.Extensions.Options.Options.Create(new PhotoStorageSettings()));
 
@@ -665,7 +667,32 @@ namespace Elysian.Tests.ClientGalleries
             new SendDueClientGalleryEmailsCommandHandler(context, Mailer, Visitors, world.Clock, NullLogger<SendDueClientGalleryEmailsCommandHandler>.Instance, ArchiveJobs)
                 .Handle(new SendDueClientGalleryEmailsCommand(), default);
 
-        public Task<string> Nightly() => new RunClientGalleryNightlyCommandHandler(ArchiveJobs).Handle(new RunClientGalleryNightlyCommand(), default);
+        public Task<string> Nightly() => new RunClientGalleryNightlyCommandHandler(ArchiveJobs, Marks).Handle(new RunClientGalleryNightlyCommand(), default);
+
+        // ---- Watermark
+
+        public ClientGalleryWatermarkPage WatermarkPage => new(context, Marks);
+
+        public Task<ClientGalleryWatermarkPageModel> Watermark() =>
+            new GetClientGalleryWatermarkQueryHandler(WatermarkPage).Handle(new GetClientGalleryWatermarkQuery(), default);
+
+        public Task<byte[]> WatermarkImage(int version) =>
+            new GetClientGalleryWatermarkImageQueryHandler(context, world.Storage).Handle(new GetClientGalleryWatermarkImageQuery(version), default);
+
+        /// <summary>A save as the host makes it: the validator first, then the handler</summary>
+        public async Task<ClientGalleryWatermarkPageModel> SaveWatermark(SaveClientGalleryWatermarkCommand command)
+        {
+            var result = new SaveClientGalleryWatermarkCommandValidator().Validate(command);
+            if (!result.IsValid)
+            {
+                throw new Elysian.Application.Exceptions.CustomValidationException(result.Errors);
+            }
+            return await new SaveClientGalleryWatermarkCommandHandler(context, world.Storage, RealProcessor, Marks, WatermarkPage, accessor,
+                NullLogger<SaveClientGalleryWatermarkCommandHandler>.Instance).Handle(command, default);
+        }
+
+        public Task<ClientGalleryWatermarkPageModel> RemoveWatermark(int? baseVersion) =>
+            new RemoveClientGalleryWatermarkCommandHandler(context, Marks, WatermarkPage).Handle(new RemoveClientGalleryWatermarkCommand(baseVersion), default);
 
         // ---- Public: ZIPs
 
@@ -922,12 +949,12 @@ namespace Elysian.Tests.ClientGalleries
         /// <summary>The copy-media job for one copy</summary>
         public Task<string> CopyJob(Guid galleryId, Guid mediaId) =>
             new ProcessClientGalleryCopyCommandHandler(context, world.Storage, world.Options, accessor,
-                NullLogger<ProcessClientGalleryCopyCommandHandler>.Instance, world.Queue, Heads).Handle(new ProcessClientGalleryCopyCommand(galleryId, mediaId), default);
+                NullLogger<ProcessClientGalleryCopyCommandHandler>.Instance, world.Queue, Heads, Marks).Handle(new ProcessClientGalleryCopyCommand(galleryId, mediaId), default);
 
         // ---- Operations: bulk
 
         public Task<ClientGalleryBulkResultModel> Bulk(IEnumerable<Guid> ids, string action, bool? starred = null, Guid? folderId = null, DateTimeOffset? expiresAt = null) =>
-            new BulkClientGalleriesCommandHandler(context, world.Options, world.Clock, Heads, NullLogger<BulkClientGalleriesCommandHandler>.Instance, Quota)
+            new BulkClientGalleriesCommandHandler(context, world.Options, world.Clock, Heads, NullLogger<BulkClientGalleriesCommandHandler>.Instance, Quota, Marks)
                 .Handle(new BulkClientGalleriesCommand([.. ids], action, starred, folderId, expiresAt), default);
 
         public Task<ClientGalleryBulkResultModel> BulkDelete(IEnumerable<Guid> ids) =>
@@ -935,7 +962,7 @@ namespace Elysian.Tests.ClientGalleries
                 .Handle(new DeleteClientGalleriesCommand([.. ids]), default);
 
         public Task<ClientGalleryBulkCreatedModel> BulkCreate(IEnumerable<ClientGalleryBulkLine> lines, string? preset = null, Guid? folderId = null) =>
-            new BulkCreateClientGalleriesCommandHandler(context, world.Options, world.Clock, Heads, Quota)
+            new BulkCreateClientGalleriesCommandHandler(context, world.Options, world.Clock, Heads, Quota, Marks)
                 .Handle(new BulkCreateClientGalleriesCommand([.. lines], preset, folderId), default);
 
         // ---- Operations: folders
