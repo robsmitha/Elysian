@@ -45,8 +45,36 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     }
 
     /// <param name="Starred">The site's own mark, shared by everyone who manages its galleries</param>
+    /// <param name="FolderId">The folder the gallery is in, or null for none</param>
     public sealed record ClientGalleryListItemModel(Guid Id, string Title, string Slug, string Status, DateOnly? EventDate, DateTimeOffset? ExpiresAt,
-        ClientGalleryCoverModel? Cover, int Photos, long StoredBytes, DateTimeOffset CreatedAt, bool Starred = false);
+        ClientGalleryCoverModel? Cover, int Photos, long StoredBytes, DateTimeOffset CreatedAt, bool Starred = false, Guid? FolderId = null);
+
+    // ---- Folders
+
+    /// <summary>A folder as the admin app shows it</summary>
+    /// <param name="Shared">The folder's page answers at its link</param>
+    /// <param name="Link">The page's address while it is shared and the site has an address; otherwise null</param>
+    /// <param name="Galleries">How many galleries are in it, whatever their state</param>
+    public sealed record ClientGalleryFolderModel(Guid Id, string Name, bool Shared, string? Link, int Galleries);
+
+    public sealed record ClientGalleryFoldersModel(IReadOnlyList<ClientGalleryFolderModel> Folders);
+
+    /// <summary>
+    /// One gallery on a folder's shared page: what its own link shows before its code, and nothing more
+    /// </summary>
+    /// <param name="ExpiresAt">UTC, or null for never. The edge drops a gallery from the page once this has passed.</param>
+    /// <param name="Cover">The gallery head's cover, or null</param>
+    public sealed record ClientGalleryFolderEntryModel(string Slug, string Title, DateOnly? EventDate, DateTime? ExpiresAt, ClientGalleryCoverModel? Cover);
+
+    /// <summary>
+    /// What the edge draws a shared folder's page from. Kept in the edge store under
+    /// "gallery-folder:{tenant}:{slug}" and answered by the public folder route, so the Worker reads one shape.
+    /// It lists only published galleries that had not closed when it was written, newest event first, and
+    /// holds no code, no PIN and no gallery id.
+    /// </summary>
+    /// <param name="Version">The folder's version, raised every time the document is written</param>
+    public sealed record ClientGalleryFolderDocumentModel(string Tenant, string Slug, Guid FolderId, int Version, string Name,
+        IReadOnlyList<ClientGalleryFolderEntryModel> Galleries);
 
     /// <summary>The answer to starring a gallery or taking its star off</summary>
     public sealed record ClientGalleryStarModel(bool Starred);
@@ -67,13 +95,15 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// Only in the answer to copying settings onto the gallery: what the source named that is no longer offered,
     /// and so took the standard choice, as "design.font". Left out of every other answer.
     /// </param>
+    /// <param name="FolderId">The folder the gallery is in, or null for none</param>
     public sealed record ClientGalleryDetailModel(Guid Id, string Title, string Slug, string Status, DateOnly? EventDate, DateTimeOffset? ExpiresAt,
         string? AccessCode, string Language, Guid? CoverMediaId, double CoverFocusX, double CoverFocusY, ClientGalleryCoverModel? Cover,
         ClientGalleryDesign Design, IReadOnlyList<ClientGallerySetModel> Sets, string? PublicUrl, int Photos, long StoredBytes,
         ClientGalleryStorageModel Storage, DateTimeOffset CreatedAt, DateTimeOffset? PublishedAt,
         ClientGalleryDownloadsModel Downloads, ClientGalleryPrivacy Privacy, ClientGalleryFavorites Favorites,
         bool Starred = false, ClientGalleryReminder? Reminder = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Replaced = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Replaced = null,
+        Guid? FolderId = null);
 
     /// <summary>
     /// A preset as it can be used today: values no longer offered already replaced with the standard choice

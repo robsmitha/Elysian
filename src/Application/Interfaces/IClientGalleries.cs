@@ -278,6 +278,21 @@ namespace Elysian.Application.Interfaces
         Task RemoveAsync(string tenantIdentifier, string slug, CancellationToken cancellationToken = default);
     }
 
+    /// <summary>
+    /// Keeps the edge's copy of a shared folder's page level with the database, so the page is drawn without
+    /// waiting on this backend. On a host with no edge store it does nothing.
+    /// </summary>
+    public interface IClientGalleryFolderPublisher
+    {
+        /// <summary>
+        /// Writes the document of a shared folder, raising its version; removes it for a folder that is not
+        /// shared. A folder that has been deleted is left alone: its delete removed its document. Safe to repeat.
+        /// </summary>
+        Task PublishAsync(Guid folderId, CancellationToken cancellationToken = default);
+
+        Task RemoveAsync(string tenantIdentifier, string slug, CancellationToken cancellationToken = default);
+    }
+
     /// <param name="Widths">WebP widths wanted; each is capped at the image's own width and repeats are dropped</param>
     /// <param name="JpegWidth">The width of one JPEG to make as well, capped the same way, or null for none</param>
     public sealed record PhotoRenditionRequest(IReadOnlyCollection<int> Widths, int? JpegWidth = null, int JpegQuality = 90);

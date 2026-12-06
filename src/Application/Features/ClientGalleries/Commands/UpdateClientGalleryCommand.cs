@@ -391,6 +391,11 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 {
                     await heads.SyncAsync(gallery, cancellationToken);
                 }
+                else
+                {
+                    // Off its folder's page too
+                    await heads.QueueFolderAsync(gallery.FolderId, cancellationToken);
+                }
             }
 
             return await context.ToDetailAsync(gallery, heads, quota, cancellationToken);
@@ -433,6 +438,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             gallery.IsDeleted = true;
             await context.SaveChangesAsync(cancellationToken);
 
+            // Off its folder's page too
+            await heads.QueueFolderAsync(gallery.FolderId, cancellationToken);
             return true;
         }
     }

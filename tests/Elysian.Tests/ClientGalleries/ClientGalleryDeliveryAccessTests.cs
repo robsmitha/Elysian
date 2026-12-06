@@ -463,6 +463,8 @@ namespace Elysian.Tests.ClientGalleries
             typeof(EditClientGalleryCommentCommand), typeof(RemoveClientGalleryCommentCommand),
             // The Worker's preview of a gallery's page
             typeof(GetClientGalleryPreviewQuery),
+            // The Worker's read of a shared folder's page
+            typeof(GetClientGalleryFolderQuery),
         ];
 
         [Fact]
@@ -522,6 +524,7 @@ namespace Elysian.Tests.ClientGalleries
                 new VisitClientGalleryCommand("smith", secret, secret, secret),
                 new VisitClientGalleryCommand("smith", secret, secret, secret, secret),
                 new GetClientGalleryPreviewQuery(secret),
+                new GetClientGalleryFolderQuery(secret),
                 new ClientGalleryPreviewLinkModel(secret, DateTimeOffset.UnixEpoch),
                 new RegisterClientGalleryVisitorCommand("smith", secret, secret, secret, secret, secret),
                 new RequestClientGalleryContactCodeCommand("smith", secret, secret, secret, secret),

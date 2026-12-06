@@ -34,8 +34,12 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
                 .Select(g => new { GalleryId = g.Key, Count = g.Count() })
                 .ToDictionaryAsync(g => g.GalleryId, g => g.Count, cancellationToken);
 
+            // A gallery moved into a folder at the moment the folder was deleted is in no folder
+            var folders = (await context.ClientGalleryFolders.Select(f => f.FolderId).ToListAsync(cancellationToken)).ToHashSet();
+
             return [.. galleries.Select(g => new ClientGalleryListItemModel(g.GalleryId, g.Title, g.Slug, ClientGalleryHeads.StatusName(g.Status),
-                g.EventDate, g.ExpiresAt, covers.GetValueOrDefault(g.GalleryId), photos.GetValueOrDefault(g.GalleryId), g.StoredBytes, g.CreatedAt, g.IsStarred))];
+                g.EventDate, g.ExpiresAt, covers.GetValueOrDefault(g.GalleryId), photos.GetValueOrDefault(g.GalleryId), g.StoredBytes, g.CreatedAt, g.IsStarred,
+                g.FolderId is Guid folderId && folders.Contains(folderId) ? folderId : null))];
         }
     }
 
@@ -154,7 +158,7 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
                 counts.Values.Sum(), gallery.StoredBytes, storage, gallery.CreatedAt, gallery.PublishedAt,
                 // "sharing" is always said, true or false, whatever the row holds
                 gallery.ToDownloadsModel(sets), gallery.Privacy with { Sharing = gallery.Privacy.Shares }, gallery.Favorites,
-                gallery.IsStarred, gallery.Reminder);
+                gallery.IsStarred, gallery.Reminder, FolderId: gallery.FolderId);
         }
     }
 }

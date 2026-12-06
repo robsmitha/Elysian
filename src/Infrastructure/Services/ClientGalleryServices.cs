@@ -900,4 +900,53 @@ namespace Elysian.Infrastructure.Services
             await store.DeleteAsync(EdgeKeys.Gallery(tenantIdentifier, slug), cancellationToken);
         }
     }
+
+    /// <summary>
+    /// A shared folder's page in the edge store, under <see cref="EdgeKeys.GalleryFolder"/>. Reads the folder
+    /// and its galleries as they are now, so writing it twice, or late, always leaves the edge agreeing with the
+    /// database. Only ever writes under the current tenant's own prefix, built from the current tenant's rows.
+    /// </summary>
+    public class EdgeClientGalleryFolders(ElysianContext context, ClientGalleryFolderDocuments documents,
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, IEdgeConfigStore? store = null) : IClientGalleryFolderPublisher
+    {
+        private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+        public async Task PublishAsync(Guid folderId, CancellationToken cancellationToken = default)
+        {
+            if (store is not { IsConfigured: true })
+            {
+                return;
+            }
+
+            var folder = await context.ClientGalleryFolders.FirstOrDefaultAsync(f => f.FolderId == folderId, cancellationToken);
+            if (folder == null)
+            {
+                // Deleted since this was asked for; the delete took its page down
+                return;
+            }
+
+            var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
+            if (!folder.IsShared)
+            {
+                await store.DeleteAsync(EdgeKeys.GalleryFolder(tenant, folder.Slug), cancellationToken);
+                return;
+            }
+
+            // Every write names a new version, so the edge can tell a newer page from one it remembers
+            folder.HeadVersion++;
+            await context.SaveChangesAsync(cancellationToken);
+
+            var document = await documents.BuildAsync(folder, cancellationToken);
+            await store.PutAsync(EdgeKeys.GalleryFolder(tenant, folder.Slug), JsonSerializer.Serialize(document, JsonOptions), cancellationToken);
+        }
+
+        public async Task RemoveAsync(string tenantIdentifier, string slug, CancellationToken cancellationToken = default)
+        {
+            if (store is not { IsConfigured: true })
+            {
+                return;
+            }
+            await store.DeleteAsync(EdgeKeys.GalleryFolder(tenantIdentifier, slug), cancellationToken);
+        }
+    }
 }

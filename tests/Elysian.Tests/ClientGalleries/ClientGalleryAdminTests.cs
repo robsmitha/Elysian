@@ -49,7 +49,10 @@ namespace Elysian.Tests.ClientGalleries
             [
                 "AddClientGalleryCommentCommand", "ChangeClientGalleryFavoritesCommand", "CreateClientGalleryFavoriteListCommand", "EditClientGalleryCommentCommand",
                 "EnterClientGalleryCommand", "EnterClientGalleryPinCommand", "GetClientGalleryArchiveQuery", "GetClientGalleryCommentsQuery",
-                "GetClientGalleryFavoritesQuery", "GetClientGalleryHeadQuery", "GetClientGalleryMediaQuery",
+                "GetClientGalleryFavoritesQuery",
+                // The Worker's read of a shared folder's page when the edge has no copy
+                "GetClientGalleryFolderQuery",
+                "GetClientGalleryHeadQuery", "GetClientGalleryMediaQuery",
                 // Sent by the Worker alone, with the token from a preview's address; not in PUBLIC_API, so a browser gets 404
                 "GetClientGalleryPreviewQuery",
                 // Sent by the host's queue and timer, never from a route
@@ -714,7 +717,7 @@ namespace Elysian.Tests.ClientGalleries
 
             // camelCase, as the admin app reads it
             var json = JsonSerializer.Serialize(list[1], new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-            Assert.Equal(["id", "title", "slug", "status", "eventDate", "expiresAt", "cover", "photos", "storedBytes", "createdAt", "starred"],
+            Assert.Equal(["id", "title", "slug", "status", "eventDate", "expiresAt", "cover", "photos", "storedBytes", "createdAt", "starred", "folderId"],
                 JsonDocument.Parse(json).RootElement.EnumerateObject().Select(p => p.Name));
         }
 

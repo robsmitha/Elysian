@@ -257,6 +257,11 @@ namespace Elysian.Application.Features.Platform.Commands
                 {
                     await edge.DeleteAsync(EdgeKeys.Gallery(identifier, slug), cancellationToken);
                 }
+                // And the pages of its folders, shared or not: a delete that missed one would leave its galleries listed
+                foreach (var slug in await context.ClientGalleryFolders.AsNoTracking().Select(f => f.Slug).ToListAsync(cancellationToken))
+                {
+                    await edge.DeleteAsync(EdgeKeys.GalleryFolder(identifier, slug), cancellationToken);
+                }
             }
 
             // 2. Files. Their public addresses are noted first, so the copies the CDN holds can be purged:

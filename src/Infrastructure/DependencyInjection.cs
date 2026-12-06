@@ -336,6 +336,8 @@ namespace Elysian.Infrastructure
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryHeads>();
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryCdn>();
             services.TryAddScoped<IClientGalleryHeadPublisher, EdgeClientGalleryHeads>();
+            services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryFolderDocuments>();
+            services.TryAddScoped<IClientGalleryFolderPublisher, EdgeClientGalleryFolders>();
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryVisitors>();
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryProofing>();
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryMailer>();

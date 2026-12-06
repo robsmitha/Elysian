@@ -459,7 +459,7 @@ namespace Elysian.Tests.ClientGalleries
                     return Process(process.GalleryId, process.MediaId);
                 });
             return new RunClientGalleryJobCommandHandler(context, sender.Object, world.Storage, accessor, NullLogger<RunClientGalleryJobCommandHandler>.Instance,
-                Cdn, Publisher, ArchiveJobs).Handle(new RunClientGalleryJobCommand(message, dequeueCount), default);
+                Cdn, Publisher, ArchiveJobs, FolderPublisher).Handle(new RunClientGalleryJobCommand(message, dequeueCount), default);
         }
 
         public Task<string> Sweep() =>
@@ -817,6 +817,30 @@ namespace Elysian.Tests.ClientGalleries
         }
 
         public List<UpdateClientGalleryCommand> Applied { get; } = [];
+
+        // ---- Operations: folders
+
+        public ClientGalleryFolderDocuments FolderDocuments => new(context, HeadBuilder, world.Options, accessor, world.Clock);
+        public EdgeClientGalleryFolders FolderPublisher => new(context, FolderDocuments, accessor, world.Edge);
+
+        public Task<ClientGalleryFoldersModel> Folders() =>
+            new GetClientGalleryFoldersQueryHandler(context).Handle(new GetClientGalleryFoldersQuery(), default);
+
+        public Task<ClientGalleryFolderModel> CreateFolder(string name = "Weddings 2026") =>
+            new CreateClientGalleryFolderCommandHandler(context, world.Options).Handle(new CreateClientGalleryFolderCommand(name), default);
+
+        public Task<ClientGalleryFolderModel> UpdateFolder(Guid folderId, string name, bool shared) =>
+            new UpdateClientGalleryFolderCommandHandler(context, Heads, accessor, FolderPublisher).Handle(new UpdateClientGalleryFolderCommand(folderId, name, shared), default);
+
+        public Task<ClientGalleryFolderModel> NewFolderLink(Guid folderId) =>
+            new NewClientGalleryFolderLinkCommandHandler(context, Heads, accessor, FolderPublisher).Handle(new NewClientGalleryFolderLinkCommand(folderId), default);
+
+        public Task<bool> DeleteFolder(Guid folderId) =>
+            new DeleteClientGalleryFolderCommandHandler(context, accessor, FolderPublisher).Handle(new DeleteClientGalleryFolderCommand(folderId), default);
+
+        /// <summary>The Worker's read of a folder's page when the edge has no copy</summary>
+        public Task<ClientGalleryFolderDocumentModel> FolderPage(string slug) =>
+            new GetClientGalleryFolderQueryHandler(context, FolderDocuments).Handle(new GetClientGalleryFolderQuery(slug), default);
 
         // ---- Shortcuts
 
