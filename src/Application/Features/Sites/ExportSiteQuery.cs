@@ -55,6 +55,12 @@ namespace Elysian.Application.Features.Sites
     /// <summary>A folder of galleries: its name, whether its page is shared and at what address, and the titles of the galleries in it</summary>
     public sealed record SiteExportClientGalleryFolder(string Name, bool Shared, string? Link, IReadOnlyList<string> Galleries);
 
+    /// <summary>
+    /// The site's current watermark for its client galleries: its settings, not its image (the photographer has
+    /// their own logo). Null when there is none, or it was removed.
+    /// </summary>
+    public sealed record SiteExportClientGalleryWatermark(int Version, string Kind, string? Text, string? TextColor, string Position, int Size, int Opacity);
+
     /// <summary>A preset: the settings it starts a gallery with, by name</summary>
     public sealed record SiteExportClientGalleryPreset(string Name, bool IsDefault, ClientGalleryDesign Design, ClientGalleryPrivacy Privacy,
         ClientGalleryDownloads Downloads, ClientGalleryFavorites Favorites, ClientGalleryReminder Reminder, string Language, int? ExpiryDays,
@@ -79,7 +85,8 @@ namespace Elysian.Application.Features.Sites
         DateTimeOffset? LinksExpireAt, IReadOnlyList<string> Addresses, SiteContentDocument? Draft, IReadOnlyList<SiteExportVersion> Published,
         IReadOnlyList<SiteExportStory> Stories, IReadOnlyList<SiteExportSession> Sessions, IReadOnlyDictionary<string, Guid> Placements,
         IReadOnlyList<SiteExportPhoto> Photos, IReadOnlyList<SiteExportClientGallery>? ClientGalleries = null,
-        IReadOnlyList<SiteExportClientGalleryPreset>? ClientGalleryPresets = null, IReadOnlyList<SiteExportClientGalleryFolder>? ClientGalleryFolders = null);
+        IReadOnlyList<SiteExportClientGalleryPreset>? ClientGalleryPresets = null, IReadOnlyList<SiteExportClientGalleryFolder>? ClientGalleryFolders = null,
+        SiteExportClientGalleryWatermark? ClientGalleryWatermark = null);
 
     /// <summary>
     /// The current tenant's export. For an owner taking a copy, and for the platform before a site is deleted.
@@ -135,7 +142,17 @@ namespace Elysian.Application.Features.Sites
                 exported,
                 galleries,
                 await ExportPresetsAsync(cancellationToken),
-                await ExportFoldersAsync(cancellationToken));
+                await ExportFoldersAsync(cancellationToken),
+                await ExportWatermarkAsync(cancellationToken));
+        }
+
+        private async Task<SiteExportClientGalleryWatermark?> ExportWatermarkAsync(CancellationToken cancellationToken)
+        {
+            var current = await context.ClientGalleryWatermarks.AsNoTracking().OrderByDescending(w => w.Version).FirstOrDefaultAsync(cancellationToken);
+            return current == null || current.Kind == ClientGalleryWatermarkKinds.None
+                ? null
+                : new SiteExportClientGalleryWatermark(current.Version, current.Kind, current.Text, current.TextColor, current.Position,
+                    current.SizePercent, current.OpacityPercent);
         }
 
         private async Task<IReadOnlyList<SiteExportClientGalleryPreset>> ExportPresetsAsync(CancellationToken cancellationToken)

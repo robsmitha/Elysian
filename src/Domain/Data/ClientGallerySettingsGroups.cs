@@ -56,6 +56,19 @@ namespace Elysian.Domain.Data
         /// </summary>
         public int? Limit { get; init; }
 
+        /// <summary>
+        /// Web-size downloads carry the watermark too, while the gallery shows it; originals never do. Null is
+        /// "not said", as <see cref="ClientGalleryPrivacy.Sharing"/> is: stored it means off, sent it leaves
+        /// the gallery's choice as it is. Not written when null, so JSON stored before watermarks reads and
+        /// writes byte for byte as it did.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public bool? Watermark { get; init; }
+
+        /// <summary>Whether a visitor's web-size downloads are the marked ones, while the gallery shows a watermark</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool Marks => Watermark == true;
+
         /// <summary>The settings for a kind from <see cref="ClientGalleryDownloadKinds"/>: a set's ZIP follows the gallery's</summary>
         public ClientGalleryDownloadKind For(string kind) => kind == ClientGalleryDownloadKinds.Photo ? Photo : Gallery;
 
@@ -91,9 +104,18 @@ namespace Elysian.Domain.Data
     /// is "not said": stored, it means off; sent by the admin app, it leaves the gallery's choice as it is,
     /// so a save from an admin app that has never heard of sharing can't switch it off.
     /// </param>
+    /// <param name="Watermark">
+    /// "Show my watermark" on the photos clients see. Null is "not said", in the same way as
+    /// <paramref name="Sharing"/>.
+    /// </param>
     public sealed record ClientGalleryPrivacy(bool RequireEmail = false,
-        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? Sharing = null)
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? Sharing = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? Watermark = null)
     {
+        /// <summary>Whether the gallery wants its photos marked</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool Marks => Watermark == true;
+
         private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
         public static readonly ClientGalleryPrivacy Default = new();

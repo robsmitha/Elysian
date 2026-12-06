@@ -36,6 +36,52 @@ namespace Elysian.Application.Features.ClientGalleries
         public static string WebJpeg(string tenantIdentifier, Guid galleryId, Guid mediaId, int version) =>
             $"{MediaFolder(tenantIdentifier, galleryId, mediaId)}v{version}/{WebJpegName}";
 
+        /// <summary>
+        /// In the media container: "{tenant}/{galleryId}/m{k}/", every photo's files marked with watermark
+        /// version k. "m" is not a hex digit, so it is never read as a photo's folder.
+        /// </summary>
+        public static string MarkFolder(string tenantIdentifier, Guid galleryId, int markVersion) =>
+            $"{GalleryFolder(tenantIdentifier, galleryId)}m{markVersion}/";
+
+        /// <summary>What every marked folder of a gallery starts with, whatever its version: "{tenant}/{galleryId}/m"</summary>
+        public static string MarkPrefix(string tenantIdentifier, Guid galleryId) => $"{GalleryFolder(tenantIdentifier, galleryId)}m";
+
+        /// <summary>In the media container: "{tenant}/{galleryId}/m{k}/{mediaId}/", one photo's marked files</summary>
+        public static string MarkedMediaFolder(string tenantIdentifier, Guid galleryId, int markVersion, Guid mediaId) =>
+            $"{MarkFolder(tenantIdentifier, galleryId, markVersion)}{Id(mediaId)}/";
+
+        /// <summary>In the media container: "{tenant}/{galleryId}/m{k}/{mediaId}/v{n}/{width}.webp"</summary>
+        public static string MarkedVariant(string tenantIdentifier, Guid galleryId, int markVersion, Guid mediaId, int version, int width) =>
+            $"{MarkedMediaFolder(tenantIdentifier, galleryId, markVersion, mediaId)}v{version}/{width}.webp";
+
+        /// <summary>In the media container: "{tenant}/{galleryId}/m{k}/{mediaId}/v{n}/web.jpg"</summary>
+        public static string MarkedWebJpeg(string tenantIdentifier, Guid galleryId, int markVersion, Guid mediaId, int version) =>
+            $"{MarkedMediaFolder(tenantIdentifier, galleryId, markVersion, mediaId)}v{version}/{WebJpegName}";
+
+        /// <summary>
+        /// The watermark version a marked file's name is under ("{tenant}/{galleryId}/m{k}/..."), or null when
+        /// the name is not one of the gallery's marked files
+        /// </summary>
+        public static int? MarkVersionOf(string tenantIdentifier, Guid galleryId, string blobName)
+        {
+            var prefix = MarkPrefix(tenantIdentifier, galleryId);
+            if (!blobName.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                return null;
+            }
+            var slash = blobName.IndexOf('/', prefix.Length);
+            return slash > prefix.Length
+                && int.TryParse(blobName[prefix.Length..slash], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var k) && k > 0
+                    ? k
+                    : null;
+        }
+
+        /// <summary>In the originals container: "{tenant}/watermarks/", the site's watermark images</summary>
+        public static string WatermarkFolder(string tenantIdentifier) => $"{tenantIdentifier}/watermarks/";
+
+        /// <summary>In the originals container: "{tenant}/watermarks/{imageId}.png", a PNG the server made itself</summary>
+        public static string WatermarkImage(string tenantIdentifier, Guid imageId) => $"{WatermarkFolder(tenantIdentifier)}{Id(imageId)}.png";
+
         /// <summary>In the media container: "{tenant}/{galleryId}/cover-v{n}-{width}.webp"</summary>
         public static string Cover(string tenantIdentifier, Guid galleryId, int coverVersion, int width) =>
             $"{GalleryFolder(tenantIdentifier, galleryId)}cover-v{coverVersion}-{width}.webp";
