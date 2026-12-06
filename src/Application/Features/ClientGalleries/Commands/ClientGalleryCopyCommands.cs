@@ -307,6 +307,15 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 outcome = new Outcome(false, sourceGalleryId, false, false);
                 await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
 
+                // Galleries before photos, as a save of tracked rows writes them (a delete of the source or of
+                // this copy at the same moment), and the galleries in one order, so two moves each way at once
+                // wait for each other instead of deadlocking. Rolled back with the rest when nothing is taken.
+                foreach (var id in (move ? new[] { galleryId, sourceGalleryId } : [galleryId]).Distinct().Order())
+                {
+                    await context.ClientGalleries.Where(g => g.GalleryId == id)
+                        .ExecuteUpdateAsync(set => set.SetProperty(g => g.ContentVersion, g => g.ContentVersion + 1), cancellationToken);
+                }
+
                 // The copy is taken: still a copy of this photo, not yet ready. Its row stays locked to the end,
                 // so a second run waits here and then finds it done.
                 var taken = await context.ClientGalleryMedia
@@ -331,8 +340,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                     return;
                 }
                 await context.ClientGalleries.Where(g => g.GalleryId == galleryId).ExecuteUpdateAsync(set => set
-                    .SetProperty(g => g.StoredBytes, g => g.StoredBytes + bytes)
-                    .SetProperty(g => g.ContentVersion, g => g.ContentVersion + 1), cancellationToken);
+                    .SetProperty(g => g.StoredBytes, g => g.StoredBytes + bytes), cancellationToken);
 
                 var removed = false;
                 var lostCover = false;
@@ -345,8 +353,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                     if (removed)
                     {
                         await context.ClientGalleries.Where(g => g.GalleryId == sourceGalleryId).ExecuteUpdateAsync(set => set
-                            .SetProperty(g => g.StoredBytes, g => g.StoredBytes - bytes < 0 ? 0 : g.StoredBytes - bytes)
-                            .SetProperty(g => g.ContentVersion, g => g.ContentVersion + 1), cancellationToken);
+                            .SetProperty(g => g.StoredBytes, g => g.StoredBytes - bytes < 0 ? 0 : g.StoredBytes - bytes), cancellationToken);
                         // As a delete clears a cover
                         lostCover = await context.ClientGalleries
                             .Where(g => g.GalleryId == sourceGalleryId && g.CoverMediaId == sourceId)
