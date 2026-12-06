@@ -195,8 +195,11 @@ namespace Elysian.Tests.ClientGalleries
 
             using var json = JsonDocument.Parse(JsonSerializer.Serialize(detail, Web));
             Assert.Equal(["cover", "palette", "font", "grid", "size", "spacing", "nav"], json.RootElement.GetProperty("design").EnumerateObject().Select(p => p.Name));
-            Assert.Equal(["requireEmail", "sharing"], json.RootElement.GetProperty("privacy").EnumerateObject().Select(p => p.Name));
+            Assert.Equal(["requireEmail", "sharing", "watermark"], json.RootElement.GetProperty("privacy").EnumerateObject().Select(p => p.Name));
             Assert.False(json.RootElement.GetProperty("privacy").GetProperty("sharing").GetBoolean());
+            Assert.False(json.RootElement.GetProperty("privacy").GetProperty("watermark").GetBoolean());
+            Assert.False(json.RootElement.GetProperty("downloads").GetProperty("watermark").GetBoolean());
+            Assert.Equal("""{"state":"off","done":0,"total":3}""", json.RootElement.GetProperty("watermark").GetRawText());
         }
 
         // ---- Sharing

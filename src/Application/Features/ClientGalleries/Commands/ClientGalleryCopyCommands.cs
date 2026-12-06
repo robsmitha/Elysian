@@ -201,7 +201,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
 
     public class ProcessClientGalleryCopyCommandHandler(ElysianContext context, IClientGalleryStorage storage, IOptions<ClientGallerySettings> settings,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, ILogger<ProcessClientGalleryCopyCommandHandler> logger,
-        IClientGalleryQueue? queue = null, ClientGalleryHeads? heads = null)
+        IClientGalleryQueue? queue = null, ClientGalleryHeads? heads = null, ClientGalleryMarks? marks = null)
         : IRequestHandler<ProcessClientGalleryCopyCommand, string>
     {
         public const string Gone = "Skipped: the copy is no longer in the gallery";
@@ -211,7 +211,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
         public const string Moved = "Moved";
         public const string SourceDeletedMeanwhile = "Copied: the photo it came from was deleted meanwhile";
 
-        private sealed record Outcome(bool Taken, Guid SourceGalleryId, bool SourceRemoved, bool LostCover);
+        /// <param name="Missing">Nothing was saved because the gallery shows a watermark version the copy has no set for</param>
+        private sealed record Outcome(bool Taken, Guid SourceGalleryId, bool SourceRemoved, bool LostCover, int? Missing = null);
 
         public async Task<string> Handle(ProcessClientGalleryCopyCommand request, CancellationToken cancellationToken)
         {
@@ -263,16 +264,40 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                         TimeSpan.FromMinutes(Math.Max(0, settings.Value.ReplacedFilesDelayMinutes)), cancellationToken);
                 }
 
-                // 3. One save
-                var outcome = context.Database.IsRelational()
-                    ? await SaveOnServerAsync(gallery, copy, source, cancellationToken)
-                    : await SaveInMemoryAsync(gallery, copy, source, cancellationToken);
+                // 3. The watermarked sets this gallery shows and wants, drawn from the original: the source's
+                // gallery may show another watermark, or none
+                var drawn = new List<int>();
+                (int? Version, long Size) marked = (null, 0);
+                if (marks != null)
+                {
+                    var target = ClientGalleryMarks.TargetOf(gallery, await marks.CurrentAsync(cancellationToken));
+                    marked = await DrawAsync(copy, gallery.GalleryId, source.Version, ClientGalleryMarks.InUse(gallery.MarkVersion, target), gallery.MarkVersion,
+                        drawn, marked, cancellationToken);
+                }
+
+                // 4. One save, under the gallery's lock, with the set it shows drawn
+                Outcome outcome;
+                for (var attempt = 1; ; attempt++)
+                {
+                    outcome = context.Database.IsRelational()
+                        ? await SaveOnServerAsync(gallery, copy, source, marked, drawn, cancellationToken)
+                        : await SaveInMemoryAsync(gallery, copy, source, marked, drawn, cancellationToken);
+                    if (outcome.Missing is not int missing)
+                    {
+                        break;
+                    }
+                    if (attempt > 3)
+                    {
+                        throw new InvalidOperationException($"The watermark of gallery {gallery.GalleryId} kept changing while photo {copy.MediaId} was copied into it.");
+                    }
+                    marked = await DrawAsync(copy, gallery.GalleryId, source.Version, [missing], missing, drawn, marked, cancellationToken);
+                }
                 if (!outcome.Taken)
                 {
                     return AlreadyDone;
                 }
 
-                // 4. A source gallery whose cover went with the photo
+                // 5. A source gallery whose cover went with the photo
                 if (outcome.LostCover && heads != null)
                 {
                     var fromGallery = await context.ClientGalleries.AsNoTracking().FirstOrDefaultAsync(g => g.GalleryId == outcome.SourceGalleryId, cancellationToken);
@@ -295,10 +320,30 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             }
         }
 
-        private async Task<Outcome> SaveOnServerAsync(ClientGallery gallery, ClientGalleryMedia copy, ClientGalleryMedia source, CancellationToken cancellationToken)
+        /// <summary>
+        /// Draws the copy's watermarked sets for <paramref name="versions"/> from its original (already copied)
+        /// and says which set is now its newest
+        /// </summary>
+        private async Task<(int? Version, long Size)> DrawAsync(ClientGalleryMedia copy, Guid galleryId, int version, IReadOnlyList<int> versions, int? required,
+            List<int> drawn, (int? Version, long Size) marked, CancellationToken cancellationToken)
+        {
+            if (versions.Count == 0)
+            {
+                return marked;
+            }
+            var wanted = await marks!.LoadAsync(versions, required, cancellationToken);
+            var written = await marks.DrawFromOriginalAsync(copy, galleryId, version, copy.OriginalBlobName, wanted, cancellationToken)
+                ?? throw new InvalidOperationException($"The copy {copy.MediaId} has no original to draw its watermark on.");
+            drawn.AddRange(wanted.Select(m => m.Version));
+            return written.Version is int newest && (marked.Version == null || newest > marked.Version) ? written : marked;
+        }
+
+        private async Task<Outcome> SaveOnServerAsync(ClientGallery gallery, ClientGalleryMedia copy, ClientGalleryMedia source, (int? Version, long Size) marked,
+            IReadOnlyCollection<int> drawn, CancellationToken cancellationToken)
         {
             var (copyId, galleryId, sourceId, sourceGalleryId, move) = (copy.MediaId, gallery.GalleryId, source.MediaId, source.GalleryId, copy.MovesSource);
-            var bytes = source.OriginalSize + source.DerivedSize;
+            var bytes = source.OriginalSize + source.DerivedSize + marked.Size;
+            var sourceBytes = source.OriginalSize + source.DerivedSize + source.MarkedSize;
             var outcome = new Outcome(false, sourceGalleryId, false, false);
 
             var strategy = context.Database.CreateExecutionStrategy();
@@ -314,6 +359,14 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 {
                     await context.ClientGalleries.Where(g => g.GalleryId == id)
                         .ExecuteUpdateAsync(set => set.SetProperty(g => g.ContentVersion, g => g.ContentVersion + 1), cancellationToken);
+                }
+
+                // Ready only with the set the gallery shows, read under its lock
+                if (marks != null && await marks.LockAsync(galleryId, cancellationToken) is int shown && !drawn.Contains(shown))
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                    outcome = new Outcome(false, sourceGalleryId, false, false, shown);
+                    return;
                 }
 
                 // The copy is taken: still a copy of this photo, not yet ready. Its row stays locked to the end,
@@ -333,7 +386,9 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                         .SetProperty(m => m.Height, source.Height)
                         .SetProperty(m => m.CapturedAt, source.CapturedAt)
                         .SetProperty(m => m.Color, source.Color)
-                        .SetProperty(m => m.Version, source.Version), cancellationToken);
+                        .SetProperty(m => m.Version, source.Version)
+                        .SetProperty(m => m.MarkedVersion, marked.Version)
+                        .SetProperty(m => m.MarkedSize, marked.Size), cancellationToken);
                 if (taken == 0)
                 {
                     await transaction.RollbackAsync(cancellationToken);
@@ -353,7 +408,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                     if (removed)
                     {
                         await context.ClientGalleries.Where(g => g.GalleryId == sourceGalleryId).ExecuteUpdateAsync(set => set
-                            .SetProperty(g => g.StoredBytes, g => g.StoredBytes - bytes < 0 ? 0 : g.StoredBytes - bytes), cancellationToken);
+                            .SetProperty(g => g.StoredBytes, g => g.StoredBytes - sourceBytes < 0 ? 0 : g.StoredBytes - sourceBytes), cancellationToken);
                         // As a delete clears a cover
                         lostCover = await context.ClientGalleries
                             .Where(g => g.GalleryId == sourceGalleryId && g.CoverMediaId == sourceId)
@@ -373,12 +428,19 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
         }
 
         /// <summary>The same save on the in-memory database tests run on, which has no set-based update; nothing is concurrent there</summary>
-        private async Task<Outcome> SaveInMemoryAsync(ClientGallery gallery, ClientGalleryMedia copy, ClientGalleryMedia source, CancellationToken cancellationToken)
+        private async Task<Outcome> SaveInMemoryAsync(ClientGallery gallery, ClientGalleryMedia copy, ClientGalleryMedia source, (int? Version, long Size) marked,
+            IReadOnlyCollection<int> drawn, CancellationToken cancellationToken)
         {
             if (copy.Status == ClientGalleryMediaStatus.Ready || copy.CopyOfMediaId != source.MediaId)
             {
                 return new Outcome(false, source.GalleryId, false, false);
             }
+            if (marks != null && await marks.LockAsync(gallery.GalleryId, cancellationToken) is int shown && !drawn.Contains(shown))
+            {
+                return new Outcome(false, source.GalleryId, false, false, shown);
+            }
+            copy.MarkedVersion = marked.Version;
+            copy.MarkedSize = marked.Size;
             var move = copy.MovesSource;
             copy.Status = ClientGalleryMediaStatus.Ready;
             copy.ProcessingError = null;
@@ -393,7 +455,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             copy.CapturedAt = source.CapturedAt;
             copy.Color = source.Color;
             copy.Version = source.Version;
-            gallery.StoredBytes += source.OriginalSize + source.DerivedSize;
+            gallery.StoredBytes += source.OriginalSize + source.DerivedSize + marked.Size;
             gallery.ContentVersion++;
 
             var removed = false;

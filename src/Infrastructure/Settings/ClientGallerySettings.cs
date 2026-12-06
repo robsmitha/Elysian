@@ -243,6 +243,18 @@ namespace Elysian.Infrastructure.Settings
         /// Rows in one CSV export, the newest first
         /// </summary>
         public int CsvMaxRows { get; set; } = 50000;
+
+        /// <summary>
+        /// Photos one run of the watermark job draws before it queues itself again, so an upload or a ZIP
+        /// queued meanwhile is not stuck behind a whole gallery
+        /// </summary>
+        public int WatermarkBatchSize { get; set; } = 10;
+
+        /// <summary>
+        /// How long a gallery's old watermarked files are kept after it stops showing them, so pages open in a
+        /// browser and ZIPs being made keep working, and turning the watermark back on the same day is instant
+        /// </summary>
+        public int OldWatermarkFilesHours { get; set; } = 24;
     }
 
     /// <summary>

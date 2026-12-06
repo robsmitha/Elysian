@@ -94,7 +94,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
     }
 
     public class BulkClientGalleriesCommandHandler(ElysianContext context, IOptions<ClientGallerySettings> settings, TimeProvider timeProvider,
-        ClientGalleryHeads heads, ILogger<BulkClientGalleriesCommandHandler> logger, StorageQuota? quota = null)
+        ClientGalleryHeads heads, ILogger<BulkClientGalleriesCommandHandler> logger, StorageQuota? quota = null, ClientGalleryMarks? marks = null)
         : IRequestHandler<BulkClientGalleriesCommand, ClientGalleryBulkResultModel>
     {
         public async Task<ClientGalleryBulkResultModel> Handle(BulkClientGalleriesCommand request, CancellationToken cancellationToken)
@@ -136,6 +136,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                     // As a save of each gallery's details that changes only its date: the head moves on and is
                     // published again, and the reminder follows the new date
                     var changed = galleries.Where(g => g.ExpiresAt != request.ExpiresAt).ToList();
+                    var paused = marks == null ? [] : changed.Where(g => ClientGalleryMarks.IsPaused(g, marks.Now)).Select(g => g.GalleryId).ToHashSet();
                     foreach (var gallery in changed)
                     {
                         gallery.ExpiresAt = request.ExpiresAt;
@@ -146,12 +147,17 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                     {
                         await heads.SyncAsync(gallery, cancellationToken);
                     }
+                    // Reopened: a watermark that changed while they were closed is drawn now
+                    foreach (var gallery in changed.Where(g => paused.Contains(g.GalleryId) && !ClientGalleryMarks.IsPaused(g, marks!.Now)))
+                    {
+                        await marks!.QueueIfBehindAsync(gallery, cancellationToken);
+                    }
                     return new ClientGalleryBulkResultModel(changed.Count);
                 }
 
                 default:
                 {
-                    var status = new SetClientGalleryStatusCommandHandler(context, timeProvider, heads, quota);
+                    var status = new SetClientGalleryStatusCommandHandler(context, timeProvider, heads, quota, marks);
                     return new ClientGalleryBulkResultModel(await ClientGalleryBulk.OneByOneAsync(galleries, logger, "archive",
                         gallery => status.ApplyAsync(gallery, ClientGalleryStatus.Archived, cancellationToken)));
                 }
@@ -306,7 +312,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
     }
 
     public class BulkCreateClientGalleriesCommandHandler(ElysianContext context, IOptions<ClientGallerySettings> settings, TimeProvider timeProvider,
-        ClientGalleryHeads heads, StorageQuota? quota = null) : IRequestHandler<BulkCreateClientGalleriesCommand, ClientGalleryBulkCreatedModel>
+        ClientGalleryHeads heads, StorageQuota? quota = null, ClientGalleryMarks? marks = null) : IRequestHandler<BulkCreateClientGalleriesCommand, ClientGalleryBulkCreatedModel>
     {
         public static string TooMany(int max) => $"Make up to {max} galleries at a time.";
 
@@ -322,7 +328,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 await context.RequireFolderAsync(folderId, cancellationToken);
             }
 
-            var create = new CreateClientGalleryCommandHandler(context, settings, timeProvider, heads, quota);
+            var create = new CreateClientGalleryCommandHandler(context, settings, timeProvider, heads, quota, marks);
             var start = await create.StartAsync(request.Preset, null, cancellationToken);
 
             var slugs = new HashSet<string>(StringComparer.Ordinal);

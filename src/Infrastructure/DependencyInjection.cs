@@ -331,6 +331,7 @@ namespace Elysian.Infrastructure
             services.TryAddSingleton<IClientGalleryHashes, HmacClientGalleryHashes>();
             services.TryAddSingleton<IClientGalleryPreviewTokens, HmacClientGalleryPreviewTokens>();
             services.TryAddSingleton<IPhotoRenditionProcessor, ImageSharpPhotoProcessor>();
+            services.TryAddSingleton<IClientGalleryWatermarkImages, ImageSharpPhotoProcessor>();
 
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryHeadBuilder>();
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryHeads>();
@@ -343,6 +344,8 @@ namespace Elysian.Infrastructure
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryMailer>();
             services.TryAddScoped<IClientGalleryMailer>(provider => provider.GetRequiredService<Elysian.Application.Features.ClientGalleries.ClientGalleryMailer>());
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryArchiveJobs>();
+            services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryMarks>();
+            services.TryAddScoped<Elysian.Application.Features.ClientGalleries.Commands.ClientGalleryWatermarkPage>();
             return services;
         }
 

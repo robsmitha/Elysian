@@ -117,6 +117,15 @@ namespace Elysian.Domain.Data
         /// </summary>
         public bool MovesSource { get; set; }
 
+        /// <summary>
+        /// The newest watermark version whose marked files exist for this photo's current <see cref="Version"/>,
+        /// under "{galleryId}/m{MarkedVersion}/{mediaId}/v{Version}/"; null when none do
+        /// </summary>
+        public int? MarkedVersion { get; set; }
+
+        /// <summary>Bytes of that marked set. Counted in the gallery's StoredBytes.</summary>
+        public long MarkedSize { get; set; }
+
         public class Configuration : AuditableEntityConfiguration<ClientGalleryMedia>
         {
             public override void Configure(EntityTypeBuilder<ClientGalleryMedia> builder)
@@ -141,6 +150,7 @@ namespace Elysian.Domain.Data
                 builder.HasIndex(["TenantId", "Status"]).HasDatabaseName("IX_ClientGalleryMedia_Tenant_Status");
 
                 builder.Property(e => e.MovesSource).HasDefaultValue(false);
+                builder.Property(e => e.MarkedSize).HasDefaultValue(0L);
 
                 // Every side is soft-deleted, so neither key cascades
                 builder.HasOne(b => b.Gallery)

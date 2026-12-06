@@ -39,7 +39,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
     public class ProcessClientGalleryMediaCommandHandler(ElysianContext context, IClientGalleryStorage storage, IPhotoRenditionProcessor processor,
         IOptions<ClientGallerySettings> settings, IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor,
         ILogger<ProcessClientGalleryMediaCommandHandler> logger, StorageQuota? quota = null, IClientGalleryQueue? queue = null,
-        ClientGalleryHeads? heads = null)
+        ClientGalleryHeads? heads = null, ClientGalleryMarks? marks = null)
         : IRequestHandler<ProcessClientGalleryMediaCommand, string>
     {
         public const string Gone = "Skipped: the photo is no longer in the gallery";
@@ -116,8 +116,17 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 var crc = Crc32.Compute(bytes.GetBuffer().AsSpan(0, (int)bytes.Length));
                 bytes.Position = 0;
 
+                // The watermarked sets the gallery shows and wants are drawn from the same decode
+                IReadOnlyList<PhotoMark> wanted = [];
+                if (marks != null)
+                {
+                    var target = ClientGalleryMarks.TargetOf(gallery, await marks.CurrentAsync(cancellationToken));
+                    wanted = await marks.LoadAsync(ClientGalleryMarks.InUse(gallery.MarkVersion, target), gallery.MarkVersion, cancellationToken);
+                }
+
                 var rendered = await processor.RenderAsync(bytes,
-                    new PhotoRenditionRequest(limits.VariantWidths, limits.WebJpegWidth > 0 ? limits.WebJpegWidth : null, limits.WebJpegQuality), cancellationToken);
+                    new PhotoRenditionRequest(limits.VariantWidths, limits.WebJpegWidth > 0 ? limits.WebJpegWidth : null, limits.WebJpegQuality) { Marks = wanted },
+                    cancellationToken);
 
                 // A new version folder every run, so nothing a browser or the edge has cached is overwritten
                 var version = media.Version + 1;
@@ -135,9 +144,16 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                     derived += rendered.Jpeg.Content.LongLength;
                 }
 
-                // What the photo holds replaces what it held before, so the total is right however often this runs
-                var change = bytes.Length + derived - media.OriginalSize - media.DerivedSize;
+                var (markedVersion, markedSize) = marks == null
+                    ? (null, 0)
+                    : await marks.UploadAsync(gallery.GalleryId, media.MediaId, version, rendered.Marked, cancellationToken);
+                var drawn = rendered.Marked.Select(m => m.Version).ToList();
 
+                // What the photo holds replaces what it held before, so the total is right however often this runs
+                var change = bytes.Length + derived + markedSize - media.OriginalSize - media.DerivedSize - media.MarkedSize;
+
+                media.MarkedVersion = markedVersion;
+                media.MarkedSize = markedSize;
                 media.OriginalSize = bytes.Length;
                 media.DerivedSize = derived;
                 media.OriginalCrc32 = crc;
@@ -151,12 +167,24 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 if (media.ReplacesMediaId is Guid oldId)
                 {
                     // A replacement holds nothing in the gallery's total until it is swapped in
-                    return await SwapAsync(gallery, media, oldId, tenant, cancellationToken);
+                    return await SwapAsync(gallery, media, oldId, tenant, drawn, bytes, cancellationToken);
                 }
                 media.Status = ClientGalleryMediaStatus.Ready;
-                await context.SaveWithGalleryTotalsAsync(gallery, change, contentChanged: true, cancellationToken);
+                if (marks == null)
+                {
+                    await context.SaveWithGalleryTotalsAsync(gallery, change, contentChanged: true, cancellationToken);
+                    return "Ready";
+                }
 
-                return "Ready";
+                // Ready only with the set the gallery shows, which may have changed while this was drawn
+                for (var attempt = 1; ; attempt++)
+                {
+                    if (await marks.SaveReadyAsync(gallery, change, drawn, cancellationToken) is not int missing)
+                    {
+                        return "Ready";
+                    }
+                    change += await DrawMissingAsync(media, gallery.GalleryId, version, missing, drawn, bytes, attempt, cancellationToken);
+                }
             }
             catch (PhotoProcessingException ex)
             {
@@ -175,12 +203,39 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
         }
 
         /// <summary>
+        /// Draws the set a gallery switched over to while the photo was being made, and makes it the photo's
+        /// newest set. A gallery that keeps changing under it is left to the queue's next try.
+        /// </summary>
+        /// <returns>What the photo's total changes by</returns>
+        private async Task<long> DrawMissingAsync(ClientGalleryMedia media, Guid galleryId, int version, int missing, List<int> drawn, MemoryStream original,
+            int attempt, CancellationToken cancellationToken)
+        {
+            if (attempt > 3 || drawn.Contains(missing))
+            {
+                throw new InvalidOperationException($"The watermark of gallery {galleryId} kept changing while photo {media.MediaId} was made ready.");
+            }
+            original.Position = 0;
+            var sets = await marks!.DrawAsync(original, await marks.LoadAsync([missing], missing, cancellationToken), cancellationToken);
+            var (newest, size) = await marks.UploadAsync(galleryId, media.MediaId, version, sets, cancellationToken);
+            drawn.Add(missing);
+            if (newest is int added && (media.MarkedVersion == null || added > media.MarkedVersion))
+            {
+                var change = size - media.MarkedSize;
+                media.MarkedVersion = added;
+                media.MarkedSize = size;
+                return change;
+            }
+            return 0;
+        }
+
+        /// <summary>
         /// Puts a replacement whose display sizes are written in the old photo's place, in this order: the
         /// cover's files when the old photo is the cover (not served until the save), the old photo's removal
         /// (queued before the save, and refused while the old row exists, so a save that fails costs nothing),
         /// then one save. A second run, or a second instance, finds the replacement already taken and does nothing.
         /// </summary>
-        private async Task<string> SwapAsync(ClientGallery gallery, ClientGalleryMedia media, Guid oldId, string tenant, CancellationToken cancellationToken)
+        private async Task<string> SwapAsync(ClientGallery gallery, ClientGalleryMedia media, Guid oldId, string tenant, List<int> drawn, MemoryStream original,
+            CancellationToken cancellationToken)
         {
             if (queue == null)
             {
@@ -209,10 +264,20 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             await queue.EnqueueAsync(new ClientGalleryJobMessage(tenant, ClientGalleryJobNames.DeleteMedia, gallery.GalleryId, oldId),
                 TimeSpan.FromMinutes(Math.Max(0, settings.Value.ReplacedFilesDelayMinutes)), cancellationToken);
 
-            // 3. One save
-            var coverMoved = context.Database.IsRelational()
-                ? await SwapOnServerAsync(gallery, media, oldId, coverVersion, cancellationToken)
-                : await SwapInMemoryAsync(gallery, media, oldId, coverVersion, cancellationToken);
+            // 3. One save, with the set the gallery shows drawn
+            bool? coverMoved;
+            for (var attempt = 1; ; attempt++)
+            {
+                var (moved, missing) = context.Database.IsRelational()
+                    ? await SwapOnServerAsync(gallery, media, oldId, coverVersion, drawn, cancellationToken)
+                    : await SwapInMemoryAsync(gallery, media, oldId, coverVersion, drawn, cancellationToken);
+                if (missing is not int version)
+                {
+                    coverMoved = moved;
+                    break;
+                }
+                await DrawMissingAsync(media, gallery.GalleryId, media.Version, version, drawn, original, attempt, cancellationToken);
+            }
             if (coverMoved == null)
             {
                 // Nothing was swapped: what was read before is behind the database now
@@ -251,18 +316,32 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             return Swapped;
         }
 
-        /// <returns>Whether the cover moved to the new photo, or null when nothing was swapped</returns>
-        private async Task<bool?> SwapOnServerAsync(ClientGallery gallery, ClientGalleryMedia media, Guid oldId, int coverVersion, CancellationToken cancellationToken)
+        /// <returns>
+        /// Whether the cover moved to the new photo, or null when nothing was swapped; and the watermark version
+        /// the gallery switched to that the photo has no set for, when nothing was saved for that reason
+        /// </returns>
+        private async Task<(bool? CoverMoved, int? Missing)> SwapOnServerAsync(ClientGallery gallery, ClientGalleryMedia media, Guid oldId, int coverVersion,
+            IReadOnlyCollection<int> drawn, CancellationToken cancellationToken)
         {
             var tenantId = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Id!;
             var (galleryId, newId) = (gallery.GalleryId, media.MediaId);
             bool? coverMoved = null;
+            int? missing = null;
 
             var strategy = context.Database.CreateExecutionStrategy();
             await strategy.ExecuteAsync(async () =>
             {
                 coverMoved = null;
+                missing = null;
                 await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+
+                // The gallery's lock first, as every save that makes a photo ready takes it
+                if (marks != null && await marks.LockAsync(galleryId, cancellationToken) is int shown && !drawn.Contains(shown))
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                    missing = shown;
+                    return;
+                }
 
                 // The replacement is taken: it is still waiting, and still for this photo. Its row stays locked
                 // until the end, so a second run waits here and then finds it done.
@@ -288,7 +367,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 // Its place as it is now, not when the replace began
                 var old = await context.ClientGalleryMedia.IgnoreQueryFilters().AsNoTracking()
                     .Where(m => EF.Property<string>(m, "TenantId") == tenantId && m.MediaId == oldId)
-                    .Select(m => new { m.SetId, m.SortOrder, m.IsClientPrivate, m.IsHidden, Bytes = m.OriginalSize + m.DerivedSize })
+                    .Select(m => new { m.SetId, m.SortOrder, m.IsClientPrivate, m.IsHidden, Bytes = m.OriginalSize + m.DerivedSize + m.MarkedSize })
                     .SingleAsync(cancellationToken);
                 media.SetId = old.SetId;
                 media.SortOrder = old.SortOrder;
@@ -310,7 +389,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                     .ExecuteUpdateAsync(set => set.SetProperty(d => d.MediaId, newId), cancellationToken);
 
                 // The total gains the new photo and loses the old; the content changes once
-                var bytes = media.OriginalSize + media.DerivedSize - old.Bytes;
+                var bytes = media.OriginalSize + media.DerivedSize + media.MarkedSize - old.Bytes;
                 await context.ClientGalleries.Where(g => g.GalleryId == galleryId).ExecuteUpdateAsync(set => set
                     .SetProperty(g => g.StoredBytes, g => g.StoredBytes + bytes < 0 ? 0 : g.StoredBytes + bytes)
                     .SetProperty(g => g.ContentVersion, g => g.ContentVersion + 1), cancellationToken);
@@ -330,17 +409,22 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             {
                 await context.Entry(gallery).ReloadAsync(cancellationToken);
             }
-            return coverMoved;
+            return (coverMoved, missing);
         }
 
         /// <summary>The same save on the in-memory database tests run on, which has no set-based update; nothing is concurrent there</summary>
-        private async Task<bool?> SwapInMemoryAsync(ClientGallery gallery, ClientGalleryMedia media, Guid oldId, int coverVersion, CancellationToken cancellationToken)
+        private async Task<(bool? CoverMoved, int? Missing)> SwapInMemoryAsync(ClientGallery gallery, ClientGalleryMedia media, Guid oldId, int coverVersion,
+            IReadOnlyCollection<int> drawn, CancellationToken cancellationToken)
         {
             var tenantId = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Id!;
             var old = await context.ClientGalleryMedia.FirstOrDefaultAsync(m => m.MediaId == oldId && m.GalleryId == gallery.GalleryId, cancellationToken);
             if (old == null || media.ReplacesMediaId != oldId)
             {
-                return null;
+                return (null, null);
+            }
+            if (marks != null && await marks.LockAsync(gallery.GalleryId, cancellationToken) is int shown && !drawn.Contains(shown))
+            {
+                return (null, shown);
             }
 
             media.SetId = old.SetId;
@@ -367,7 +451,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 download.MediaId = media.MediaId;
             }
 
-            gallery.StoredBytes = Math.Max(0, gallery.StoredBytes + media.OriginalSize + media.DerivedSize - old.OriginalSize - old.DerivedSize);
+            gallery.StoredBytes = Math.Max(0, gallery.StoredBytes + media.OriginalSize + media.DerivedSize + media.MarkedSize
+                - old.OriginalSize - old.DerivedSize - old.MarkedSize);
             gallery.ContentVersion++;
             var coverMoved = gallery.CoverMediaId == oldId && gallery.CoverVersion == coverVersion;
             if (coverMoved)
@@ -377,7 +462,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 gallery.HeadVersion++;
             }
             await context.SaveChangesAsync(cancellationToken);
-            return coverMoved;
+            return (coverMoved, null);
         }
 
         /// <summary>
@@ -464,7 +549,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
     public record SweepClientGalleryUploadsCommand : IRequest<string>;
 
     public class SweepClientGalleryUploadsCommandHandler(ElysianContext context, IClientGalleryStorage storage, IClientGalleryQueue queue,
-        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, TimeProvider timeProvider)
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, TimeProvider timeProvider, ClientGalleryMarks? marks = null)
         : IRequestHandler<SweepClientGalleryUploadsCommand, string>
     {
         /// <summary>The life of an upload link: after this, nothing more can arrive</summary>
@@ -517,8 +602,12 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
 
             var corrected = await ReconcileTotalsAsync(cancellationToken);
 
+            // A watermark drawing that was lost or stalled carries on from the photos left
+            var marking = marks == null ? 0 : await marks.RequeueStalledAsync(await context.ClientGalleries.AsNoTracking().ToListAsync(cancellationToken), cancellationToken);
+
             var copies = stuck.Count > 0 ? $"copies queued again {stuck.Count}, " : string.Empty;
-            return $"Queued {queued}, removed {removed}, {copies}corrected {corrected}";
+            var drawing = marking > 0 ? $", watermarks queued again {marking}" : string.Empty;
+            return $"Queued {queued}, removed {removed}, {copies}corrected {corrected}{drawing}";
         }
 
         /// <summary>
@@ -530,7 +619,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
         {
             var held = (await context.ClientGalleryMedia
                     .GroupBy(m => m.GalleryId)
-                    .Select(g => new { GalleryId = g.Key, Bytes = g.Sum(m => m.OriginalSize + m.DerivedSize) })
+                    .Select(g => new { GalleryId = g.Key, Bytes = g.Sum(m => m.OriginalSize + m.DerivedSize + m.MarkedSize) })
                     .ToListAsync(cancellationToken))
                 .ToDictionary(x => x.GalleryId, x => x.Bytes);
 

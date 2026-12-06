@@ -18,12 +18,14 @@ namespace Elysian.Application.Features.ClientGalleries
     public sealed record ClientGallerySettingsParts(ClientGalleryDesign Design, ClientGalleryPrivacy Privacy, ClientGalleryDownloads Downloads,
         ClientGalleryFavorites Favorites, ClientGalleryReminder Reminder, string Language)
     {
-        /// <summary>What a gallery holds of them. Sharing is said outright, so copying it never leaves it "not said".</summary>
+        /// <summary>What a gallery holds of them. Sharing and the two watermark switches are said outright, so copying them never leaves them "not said".</summary>
         public static ClientGallerySettingsParts Of(ClientGallery gallery) =>
-            new(gallery.Design, gallery.Privacy with { Sharing = gallery.Privacy.Shares }, gallery.Downloads, gallery.Favorites, gallery.Reminder, gallery.Language);
+            new(gallery.Design, gallery.Privacy with { Sharing = gallery.Privacy.Shares, Watermark = gallery.Privacy.Marks },
+                gallery.Downloads with { Watermark = gallery.Downloads.Marks }, gallery.Favorites, gallery.Reminder, gallery.Language);
 
         public static ClientGallerySettingsParts Of(ClientGalleryPreset preset) =>
-            new(preset.Design, preset.Privacy with { Sharing = preset.Privacy.Shares }, preset.Downloads, preset.Favorites, preset.Reminder, preset.Language);
+            new(preset.Design, preset.Privacy with { Sharing = preset.Privacy.Shares, Watermark = preset.Privacy.Marks },
+                preset.Downloads with { Watermark = preset.Downloads.Marks }, preset.Favorites, preset.Reminder, preset.Language);
 
         /// <summary>What a gallery made with no preset starts with</summary>
         public static readonly ClientGallerySettingsParts Standard = new(ClientGalleryDesign.Default, ClientGalleryPrivacy.ForNewGallery,
@@ -149,6 +151,8 @@ namespace Elysian.Application.Features.ClientGalleries
             {
                 Photo = Kind("downloads.photo", parts.Downloads.Photo),
                 Gallery = Kind("downloads.gallery", parts.Downloads.Gallery),
+                // Null is written as false, as for sharing
+                Watermark = parts.Downloads.Marks,
             };
             if (downloads.Limit is < 1 or > ClientGalleryDownloads.MaxLimit)
             {
@@ -175,7 +179,7 @@ namespace Elysian.Application.Features.ClientGalleries
                 reminder = reminder with { DaysBefore = Math.Min(ClientGalleryReminder.Off.DaysBefore, reminderCeiling) };
             }
 
-            return (new ClientGallerySettingsParts(design, parts.Privacy with { Sharing = parts.Privacy.Shares }, downloads, favorites, reminder, language), replaced);
+            return (new ClientGallerySettingsParts(design, parts.Privacy with { Sharing = parts.Privacy.Shares, Watermark = parts.Privacy.Marks }, downloads, favorites, reminder, language), replaced);
         }
 
         /// <summary>The part a replaced key belongs to: "design.font" is part of "design"</summary>

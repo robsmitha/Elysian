@@ -77,7 +77,7 @@ namespace Elysian.Tests.ClientGalleries
             Assert.Equal(("Weddings", false, 30, false, false), (preset.Name, preset.IsDefault, preset.ExpiryDays, preset.AccessCode, preset.NeedsUpdating));
             Assert.Equal(["Ceremony", "Party"], preset.SetNames);
             Assert.Equal((Styled, "fr"), (preset.Design, preset.Language));
-            Assert.Equal(new ClientGalleryPrivacy(true, false), preset.Privacy);
+            Assert.Equal(new ClientGalleryPrivacy(true, false, false), preset.Privacy);
             Assert.Equal(gallery.Favorites, preset.Favorites);
             Assert.Equal(gallery.Reminder, preset.Reminder);
             Assert.Equal((true, false, true, 25, false), (preset.Downloads.Enabled, preset.Downloads.RequirePin, preset.Downloads.ContactsOnly, preset.Downloads.Limit, preset.Downloads.Gallery.Enabled));
@@ -98,7 +98,7 @@ namespace Elysian.Tests.ClientGalleries
             var preset = await kit.CreatePreset("Plain");
 
             Assert.Equal(ClientGalleryDesign.Default, preset.Design);
-            Assert.Equal(ClientGalleryPrivacy.ForNewGallery, preset.Privacy);
+            Assert.Equal(ClientGalleryPrivacy.ForNewGallery with { Watermark = false }, preset.Privacy);
             Assert.Equal(ClientGalleryFavorites.ForNewGallery, preset.Favorites);
             Assert.Equal(ClientGalleryReminder.ForNewGallery, preset.Reminder);
             Assert.Equal((true, true), (preset.Downloads.Enabled, preset.Downloads.RequirePin));
@@ -412,7 +412,7 @@ namespace Elysian.Tests.ClientGalleries
             Assert.Equal((null, 5, true), (clean.Favorites.MaxPerList, clean.Favorites.MaxLists, clean.Favorites.Enabled));
             Assert.Equal(new ClientGalleryReminder { Enabled = true, DaysBefore = 7 }, clean.Reminder);
             // Sharing is said outright
-            Assert.Equal(new ClientGalleryPrivacy(true, false), clean.Privacy);
+            Assert.Equal(new ClientGalleryPrivacy(true, false, false), clean.Privacy);
 
             // What is offered is kept as it is, and a lower ceiling is the host's
             var (kept, none) = ClientGalleryPresets.Clean(ClientGallerySettingsParts.Standard);

@@ -165,7 +165,7 @@ namespace Elysian.Application.Features.ClientGalleries
             foreach (var photo in media)
             {
                 photo.IsDeleted = true;
-                gallery.StoredBytes = Math.Max(0, gallery.StoredBytes - photo.OriginalSize - photo.DerivedSize);
+                gallery.StoredBytes = Math.Max(0, gallery.StoredBytes - photo.OriginalSize - photo.DerivedSize - photo.MarkedSize);
                 if (gallery.CoverMediaId == photo.MediaId)
                 {
                     gallery.CoverMediaId = null;

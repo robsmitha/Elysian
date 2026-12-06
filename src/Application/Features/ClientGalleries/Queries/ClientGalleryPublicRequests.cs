@@ -300,7 +300,10 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
 
             return new ClientGalleryMediaListModel(
                 gallery.ContentVersion,
-                urls.Base(tenant, gallery.GalleryId),
+                // The watermarked set the gallery shows, every photo of which has been drawn: a different base, nothing else
+                gallery.MarkVersion is int shown
+                    ? $"{urls.Base(tenant, gallery.GalleryId)}/m{shown}"
+                    : urls.Base(tenant, gallery.GalleryId),
                 urls.Sign(tenant, gallery.GalleryId, now),
                 [.. settings.Value.VariantWidths.Order()],
                 [.. sets.Select(s => new ClientGalleryPublicSetModel(s.SetId, s.Name, s.Description, contactsOnly.Contains(s.SetId)))],

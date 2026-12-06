@@ -105,6 +105,7 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// and so took the standard choice, as "design.font". Left out of every other answer.
     /// </param>
     /// <param name="FolderId">The folder the gallery is in, or null for none</param>
+    /// <param name="Watermark">Whether visitors see the site's watermark on this gallery's photos, and how far its drawing has got</param>
     public sealed record ClientGalleryDetailModel(Guid Id, string Title, string Slug, string Status, DateOnly? EventDate, DateTimeOffset? ExpiresAt,
         string? AccessCode, string Language, Guid? CoverMediaId, double CoverFocusX, double CoverFocusY, ClientGalleryCoverModel? Cover,
         ClientGalleryDesign Design, IReadOnlyList<ClientGallerySetModel> Sets, string? PublicUrl, int Photos, long StoredBytes,
@@ -112,7 +113,49 @@ namespace Elysian.Application.Features.ClientGalleries.Models
         ClientGalleryDownloadsModel Downloads, ClientGalleryPrivacy Privacy, ClientGalleryFavorites Favorites,
         bool Starred = false, ClientGalleryReminder? Reminder = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Replaced = null,
-        Guid? FolderId = null);
+        Guid? FolderId = null, ClientGalleryWatermarkStateModel? Watermark = null);
+
+    /// <summary>A gallery's watermark as the admin app shows it</summary>
+    /// <param name="State">One of <see cref="ClientGalleryWatermarkStates"/></param>
+    /// <param name="Done">Its ready photos that have the watermark it should show</param>
+    /// <param name="Total">All its ready photos</param>
+    public sealed record ClientGalleryWatermarkStateModel(string State, int Done, int Total);
+
+    public static class ClientGalleryWatermarkStates
+    {
+        /// <summary>"Show my watermark" is off</summary>
+        public const string Off = "off";
+
+        /// <summary>On, but the site has no watermark</summary>
+        public const string Waiting = "waiting";
+
+        /// <summary>The first watermarked set is being drawn; visitors see the photos clean meanwhile</summary>
+        public const string Adding = "adding";
+
+        /// <summary>A newer watermark is being drawn; visitors see the previous one meanwhile</summary>
+        public const string Updating = "updating";
+
+        public const string On = "on";
+
+        /// <summary>Archived or expired, and not up to date: drawn again when it is reopened</summary>
+        public const string Paused = "paused";
+    }
+
+    /// <summary>The Watermark page: the site's watermark, and every gallery with "Show my watermark" on</summary>
+    /// <param name="Watermark">The current version, "none" included once one has been made; null when none ever was</param>
+    public sealed record ClientGalleryWatermarkPageModel(ClientGalleryWatermarkModel? Watermark, IReadOnlyList<ClientGalleryWatermarkGalleryModel> Galleries);
+
+    /// <param name="Size">The mark's longer side as a share of the photo's shorter side, 5 to 80</param>
+    /// <param name="Opacity">10 to 100</param>
+    /// <param name="Image">Of the stored image; null for "none"</param>
+    /// <param name="Problem">Set when a job could not read the image</param>
+    public sealed record ClientGalleryWatermarkModel(int Version, string Kind, string? Text, string? TextColor, string Position, int Size, int Opacity,
+        ClientGalleryWatermarkImageModel? Image, string? Problem);
+
+    /// <param name="Opaque">No pixel is transparent, so the mark is drawn as a box</param>
+    public sealed record ClientGalleryWatermarkImageModel(int Width, int Height, bool Opaque);
+
+    public sealed record ClientGalleryWatermarkGalleryModel(Guid Id, string Title, string Status, string State, int Done, int Total);
 
     /// <summary>
     /// A preset as it can be used today: values no longer offered already replaced with the standard choice
@@ -335,8 +378,10 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// <param name="Pin">4 to 8 digits; needed when <paramref name="RequirePin"/> is on. Null with it off clears the PIN.</param>
     /// <param name="Limit">Photos each person may download one at a time, 1 to 10000, or null for no limit</param>
     /// <param name="SetsOff">Sets of this gallery that can't be downloaded. Null when saving leaves the sets as they are.</param>
+    /// <param name="Watermark">Web-size downloads carry the watermark while the gallery shows it. Null when saving leaves it as it is.</param>
     public sealed record ClientGalleryDownloadsModel(bool Enabled, ClientGalleryDownloadKind Photo, ClientGalleryDownloadKind Gallery, bool RequirePin,
-        string? Pin, bool ContactsOnly, int? Limit, IReadOnlyList<Guid>? SetsOff);
+        string? Pin, bool ContactsOnly, int? Limit, IReadOnlyList<Guid>? SetsOff,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Watermark = null);
 
     /// <param name="InvitedAt">When the newest invitation to them was sent</param>
     /// <param name="VerifiedAt">When a visitor last proved this address with an emailed code</param>

@@ -172,13 +172,24 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
     }
 
     public class UpdateClientGalleryCommandHandler(ElysianContext context, IClientGalleryStorage storage, IOptions<ClientGallerySettings> settings,
-        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, ClientGalleryHeads heads, StorageQuota? quota = null)
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, ClientGalleryHeads heads, StorageQuota? quota = null,
+        ClientGalleryMarks? marks = null)
         : IRequestHandler<UpdateClientGalleryCommand, ClientGalleryDetailModel>
     {
         public async Task<ClientGalleryDetailModel> Handle(UpdateClientGalleryCommand request, CancellationToken cancellationToken)
         {
             var gallery = await context.RequireGalleryAsync(request.GalleryId, cancellationToken);
             var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
+
+            // "Show my watermark": left as it is when not said. Switched on, there must be room for the set,
+            // checked before anything is copied or changed.
+            var wasMarked = gallery.Privacy.Marks;
+            var marked = request.Privacy?.Watermark ?? gallery.Privacy.Watermark ?? false;
+            var wasPaused = marks != null && ClientGalleryMarks.IsPaused(gallery, marks.Now);
+            if (marked && !wasMarked && marks != null)
+            {
+                await marks.EnsureRoomAsync(gallery, quota, cancellationToken);
+            }
 
             // The host's own ceiling, before anything is copied or changed
             if (request.Reminder is { } sentReminder
@@ -257,7 +268,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                     gallery.WrongPinWindowStart = null;
                 }
 
-                gallery.Downloads = new ClientGalleryDownloads
+                var downloads = new ClientGalleryDownloads
                 {
                     Enabled = sent.Enabled,
                     Photo = Kind(sent.Photo),
@@ -265,16 +276,28 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                     RequirePin = sent.RequirePin,
                     ContactsOnly = sent.ContactsOnly,
                     Limit = sent.Limit,
+                    // Left out, left as it is
+                    Watermark = sent.Watermark ?? gallery.Downloads.Watermark,
                 };
+                // Which web-size file a download hands out: a ZIP made before must not be handed out again
+                setsChanged |= downloads.Marks != gallery.Downloads.Marks;
+                gallery.Downloads = downloads;
             }
             if (request.Privacy is { } privacy)
             {
                 // Checked on every call, so nobody needs signing out; the edge draws the form, so it is told
-                // Sharing left out of what was sent is left as it is: an admin app from before it existed changes nothing
-                var kept = privacy with { Sharing = privacy.Sharing ?? gallery.Privacy.Sharing };
+                // Sharing and the watermark left out of what was sent are left as they are: an admin app from
+                // before they existed changes nothing
+                var kept = privacy with
+                {
+                    Sharing = privacy.Sharing ?? gallery.Privacy.Sharing,
+                    Watermark = privacy.Watermark ?? gallery.Privacy.Watermark,
+                };
                 headChanged |= kept.RequireEmail != gallery.Privacy.RequireEmail || kept.Shares != gallery.Privacy.Shares;
                 gallery.Privacy = kept;
             }
+            // Switched off: the clean set at once, and the marked sets go a day later
+            var shownClean = !gallery.Privacy.Marks && ClientGalleryMarks.ShowClean(gallery);
             if (request.Favorites is { } favorites)
             {
                 // Checked on every call, and nothing the edge draws: nobody is signed out, no version moves
@@ -332,8 +355,20 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             {
                 await heads.QueueCoverCleanupAsync(gallery.GalleryId, cancellationToken);
             }
+            if (marks != null)
+            {
+                if (shownClean)
+                {
+                    await marks.QueueCleanupAsync(gallery.GalleryId, cancellationToken);
+                }
+                // Switched on, or reopened by a closing date moved on: drawn, unless it is up to date
+                if ((gallery.Privacy.Marks && !wasMarked) || (wasPaused && !ClientGalleryMarks.IsPaused(gallery, marks.Now)))
+                {
+                    await marks.QueueIfBehindAsync(gallery, cancellationToken);
+                }
+            }
 
-            return await context.ToDetailAsync(gallery, heads, quota, cancellationToken);
+            return await context.ToDetailAsync(gallery, heads, quota, cancellationToken, marks);
         }
 
         /// <summary>A kind as it is kept: each size once, in the order the page offers them</summary>
@@ -359,7 +394,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
         }
     }
 
-    public class SetClientGalleryStatusCommandHandler(ElysianContext context, TimeProvider timeProvider, ClientGalleryHeads heads, StorageQuota? quota = null)
+    public class SetClientGalleryStatusCommandHandler(ElysianContext context, TimeProvider timeProvider, ClientGalleryHeads heads, StorageQuota? quota = null,
+        ClientGalleryMarks? marks = null)
         : IRequestHandler<SetClientGalleryStatusCommand, ClientGalleryDetailModel>
     {
         public static ClientGalleryStatus? Parse(string? status) =>
@@ -370,7 +406,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
         {
             var gallery = await context.RequireGalleryAsync(request.GalleryId, cancellationToken);
             await ApplyAsync(gallery, Parse(request.Status)!.Value, cancellationToken);
-            return await context.ToDetailAsync(gallery, heads, quota, cancellationToken);
+            return await context.ToDetailAsync(gallery, heads, quota, cancellationToken, marks);
         }
 
         /// <summary>One press of the status buttons, for this request and for a bulk archive. False when it was already so.</summary>
@@ -378,6 +414,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
         {
             if (status != gallery.Status)
             {
+                var wasPaused = marks != null && ClientGalleryMarks.IsPaused(gallery, marks.Now);
+
                 // Off the public site first: if the edge can't be told, nothing changes
                 if (status == ClientGalleryStatus.Draft)
                 {
@@ -400,6 +438,12 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 {
                     // Off its folder's page too
                     await heads.QueueFolderAsync(gallery.FolderId, cancellationToken);
+                }
+
+                // Reopened: a watermark that changed while it was archived is drawn now
+                if (marks != null && wasPaused && !ClientGalleryMarks.IsPaused(gallery, marks.Now))
+                {
+                    await marks.QueueIfBehindAsync(gallery, cancellationToken);
                 }
                 return true;
             }

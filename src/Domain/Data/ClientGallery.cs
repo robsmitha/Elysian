@@ -155,6 +155,16 @@ namespace Elysian.Domain.Data
         /// </summary>
         public Guid? FolderId { get; set; }
 
+        /// <summary>
+        /// The watermark version visitors are shown ("{galleryId}/m{MarkVersion}/..."), or null for the clean
+        /// set. Only the switch-over once every photo is drawn, switching the watermark off and removing the
+        /// site's watermark change it.
+        /// </summary>
+        public int? MarkVersion { get; set; }
+
+        /// <summary>When a drawing job for the gallery was last queued or ran; the sweep notices a stalled one by it</summary>
+        public DateTimeOffset? MarkQueuedAt { get; set; }
+
         public List<ClientGallerySet> Sets { get; set; } = [];
 
         public class Configuration : AuditableEntityConfiguration<ClientGallery>
