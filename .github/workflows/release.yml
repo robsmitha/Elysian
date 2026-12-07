@@ -15,12 +15,13 @@ jobs:
       SixLaborsLicenseKey: ${{ secrets.SIXLABORS_LICENSE_KEY }}
     steps:
     - name: 'Checkout GitHub Action'
-      uses: actions/checkout@v4
-      
-    - name: Setup DotNet ${{ env.DOTNET_VERSION }} Environment
-      uses: actions/setup-dotnet@v1
+      uses: actions/checkout@v7
+
+    - name: Set up .NET
+      uses: actions/setup-dotnet@v6
       with:
-        dotnet-version: ${{ env.DOTNET_VERSION }}
+        # The latest 10.0 SDK, which satisfies global.json
+        dotnet-version: '10.0.x'
         source-url: ${{ secrets.NUGET_URL }}
       env:
         NUGET_AUTH_TOKEN: ${{ secrets.READ_REPO_TOKEN }}
