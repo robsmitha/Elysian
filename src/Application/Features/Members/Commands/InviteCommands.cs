@@ -112,7 +112,7 @@ namespace Elysian.Application.Features.Members.Commands
                 throw Invalid();
             }
 
-            var tenant = await tenantStore.TryGetAsync(invite.TenantId) ?? throw Invalid();
+            var tenant = await tenantStore.GetAsync(invite.TenantId) ?? throw Invalid();
 
             var membership = await platform.TenantMemberships.FirstOrDefaultAsync(
                 m => m.TenantId == invite.TenantId && (m.Subject == subject || (m.Subject == null && email != null && m.Email == email)),

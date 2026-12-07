@@ -29,7 +29,7 @@ namespace Elysian.Application.Behaviors
                 if (failures.Count != 0)
                     throw new CustomValidationException(failures);
             }
-            return await next();
+            return await next(cancellationToken);
         }
     }
 }

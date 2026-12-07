@@ -527,7 +527,7 @@ namespace Elysian.Tests.Sites
         private SiteContentReader Reader()
         {
             var accessor = new Mock<IMultiTenantContextAccessor<ElysianTenantInfo>>();
-            accessor.Setup(a => a.MultiTenantContext).Returns(() => new MultiTenantContext<ElysianTenantInfo> { TenantInfo = tenant });
+            accessor.Setup(a => a.MultiTenantContext).Returns(() => new MultiTenantContext<ElysianTenantInfo>(tenant));
             return new SiteContentReader(host.Context, catalog, accessor.Object);
         }
 

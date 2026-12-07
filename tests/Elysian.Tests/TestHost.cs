@@ -30,7 +30,7 @@ namespace Elysian.Tests
             serviceProvider = services.BuildServiceProvider();
 
             serviceProvider.GetRequiredService<IMultiTenantContextSetter>().MultiTenantContext =
-                new MultiTenantContext<ElysianTenantInfo> { TenantInfo = Tenant };
+                new MultiTenantContext<ElysianTenantInfo>(Tenant);
 
             ClaimsPrincipalAccessor = new ClaimsPrincipalAccessor { Principal = principal ?? Principal("actor-swa-id", "admin@example.com") };
             TenantAccessor = serviceProvider.GetRequiredService<IMultiTenantContextAccessor<ElysianTenantInfo>>();
@@ -81,7 +81,7 @@ namespace Elysian.Tests
 
         private sealed class FixedTenantAccessor(ElysianTenantInfo tenant) : IMultiTenantContextAccessor<ElysianTenantInfo>, IMultiTenantContextAccessor
         {
-            public IMultiTenantContext<ElysianTenantInfo> MultiTenantContext { get; } = new MultiTenantContext<ElysianTenantInfo> { TenantInfo = tenant };
+            public IMultiTenantContext<ElysianTenantInfo> MultiTenantContext { get; } = new MultiTenantContext<ElysianTenantInfo>(tenant);
 
             IMultiTenantContext IMultiTenantContextAccessor.MultiTenantContext => (IMultiTenantContext)MultiTenantContext;
         }

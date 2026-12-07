@@ -21,7 +21,7 @@ namespace Elysian.Application.Behaviors
             
             _logger.LogInformation($"Application Request [User: {user}, Claims: {claimsPrincipalAccessor.Claims}, RequestName: {requestName}, Payload: {request}]");
 
-            return await next();
+            return await next(cancellationToken);
         }
     }
 }

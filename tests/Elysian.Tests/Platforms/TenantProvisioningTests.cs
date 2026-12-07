@@ -178,7 +178,7 @@ namespace Elysian.Tests.Platforms
             var identity = new IdentityService(host.Context, host.TenantAccessor, TimeProvider.System, NullLogger<IdentityService>.Instance, Options.Create(settings));
             var request = new CreateTenantCommand("friend", "Friend", "photography", "cloud");
             var handled = 0;
-            Task<CreatedTenant> Next() { handled++; return Task.FromResult<CreatedTenant>(null!); }
+            Task<CreatedTenant> Next(CancellationToken _ = default) { handled++; return Task.FromResult<CreatedTenant>(null!); }
 
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Behavior(new ClaimsPrincipalAccessor { Principal = new ClaimsPrincipal() }, identity).Handle(request, Next, CancellationToken.None));
             await Assert.ThrowsAsync<ForbiddenAccessException>(() => Behavior(new ClaimsPrincipalAccessor { Principal = Person("a-site-owner") }, identity).Handle(request, Next, CancellationToken.None));

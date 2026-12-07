@@ -37,7 +37,7 @@ namespace Elysian.Tests.Billing
         private SiteBilling Billing()
         {
             var accessor = new Mock<IMultiTenantContextAccessor<ElysianTenantInfo>>();
-            accessor.Setup(a => a.MultiTenantContext).Returns(() => new MultiTenantContext<ElysianTenantInfo> { TenantInfo = new ElysianTenantInfo { Id = "t", Identifier = tenant } });
+            accessor.Setup(a => a.MultiTenantContext).Returns(() => new MultiTenantContext<ElysianTenantInfo>(new ElysianTenantInfo { Id = "t", Identifier = tenant }));
             var resend = new Mock<ITenantSettings<ResendSettings>>();
             resend.SetupGet(r => r.Value).Returns(new ResendSettings { ToEmailAddress = Inbox });
             return new SiteBilling(platform, clock, NullLogger<SiteBilling>.Instance, Options.Create(settings), accessor.Object, gateway, mailer, resend.Object, hostMap);
@@ -434,7 +434,7 @@ namespace Elysian.Tests.Billing
             async Task<SiteBillingModel> AsAsync(string site)
             {
                 var accessor = new Mock<IMultiTenantContextAccessor<ElysianTenantInfo>>();
-                accessor.Setup(a => a.MultiTenantContext).Returns(new MultiTenantContext<ElysianTenantInfo> { TenantInfo = new ElysianTenantInfo { Id = "t", Identifier = site } });
+                accessor.Setup(a => a.MultiTenantContext).Returns(new MultiTenantContext<ElysianTenantInfo>(new ElysianTenantInfo { Id = "t", Identifier = site }));
                 platform.ChangeTracker.Clear();
                 return await new GetSiteBillingQueryHandler(platform, accessor.Object, gateway).Handle(new GetSiteBillingQuery(), default);
             }

@@ -471,7 +471,7 @@ namespace Elysian.Tests.ClientGalleries
             platform.Tenants.Add(doomed);
             await platform.SaveChangesAsync();
             var accessor = new Mock<IMultiTenantContextAccessor<ElysianTenantInfo>>();
-            accessor.Setup(a => a.MultiTenantContext).Returns(new MultiTenantContext<ElysianTenantInfo> { TenantInfo = doomed });
+            accessor.Setup(a => a.MultiTenantContext).Returns(new MultiTenantContext<ElysianTenantInfo>(doomed));
 
             await new PurgeSiteCommandHandler(host.Context, platform, new NoRows(), accessor.Object, NullLogger<PurgeSiteCommandHandler>.Instance,
                 world.Edge, purger: world.Purger, timeProvider: world.Clock, galleries: world.Storage, galleryUrls: world.Urls).Handle(new PurgeSiteCommand(), default);

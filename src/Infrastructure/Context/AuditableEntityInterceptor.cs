@@ -59,6 +59,13 @@ namespace Elysian.Infrastructure.Context
                 r.TargetEntry.Metadata.IsOwned() &&
                 (r.TargetEntry.State == EntityState.Added || r.TargetEntry.State == EntityState.Modified));
 
+        /// <summary>
+        /// The name of the filter that hides soft-deleted rows. It is named because Finbuckle names its tenant
+        /// filter, and EF Core won't mix named and unnamed filters on one table. The name also lets a query
+        /// see deleted rows with IgnoreQueryFilters([SoftDeleteFilter]) while staying inside its tenant.
+        /// </summary>
+        public const string SoftDeleteFilter = "SoftDelete";
+
         public static void ApplyGlobalIsDeletedFilter(this ModelBuilder modelBuilder)
         {
             var auditableEntities = modelBuilder.Model.GetEntityTypes()
@@ -73,7 +80,7 @@ namespace Elysian.Infrastructure.Context
                     var body = Expression.Not(Expression.Property(parameter, isDeletedProperty.PropertyInfo));
                     var lambda = Expression.Lambda(body, parameter);
 
-                    entityTypeBuilder.HasQueryFilter(lambda);
+                    entityTypeBuilder.HasQueryFilter(SoftDeleteFilter, lambda);
                 }
             }
         }

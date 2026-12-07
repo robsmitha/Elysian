@@ -40,7 +40,7 @@ namespace Elysian.Infrastructure.Services
                 return new EdgeAccessResult(EdgeAccess.UnknownTenant, client.Name, client.Scope);
             }
 
-            var tenant = await tenantStore.TryGetByIdentifierAsync(tenantIdentifier);
+            var tenant = await tenantStore.GetByIdentifierAsync(tenantIdentifier);
             if (tenant == null)
             {
                 return new EdgeAccessResult(EdgeAccess.UnknownTenant, client.Name, client.Scope);

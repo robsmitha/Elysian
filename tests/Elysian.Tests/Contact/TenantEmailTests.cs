@@ -331,7 +331,7 @@ namespace Elysian.Tests.Contact
                 .ReturnsAsync(new ResendResponse<Guid>(Guid.NewGuid(), null));
 
             var accessor = new Mock<IMultiTenantContextAccessor<ElysianTenantInfo>>();
-            accessor.SetupGet(a => a.MultiTenantContext).Returns(new Finbuckle.MultiTenant.MultiTenantContext<ElysianTenantInfo> { TenantInfo = tenant });
+            accessor.SetupGet(a => a.MultiTenantContext).Returns(new MultiTenantContext<ElysianTenantInfo>(tenant));
 
             var services = new ServiceCollection().AddSingleton(host.Context).BuildServiceProvider();
 
