@@ -76,7 +76,7 @@ namespace Elysian.Tests.Platforms
             using var _ = provider;
             using var scope = provider.CreateScope();
             scope.ServiceProvider.GetRequiredService<IMultiTenantContextSetter>().MultiTenantContext =
-                new MultiTenantContext<ElysianTenantInfo> { TenantInfo = TestHost.Tenant };
+                new MultiTenantContext<ElysianTenantInfo>(TestHost.Tenant);
 
             var handlers = services
                 .Where(d => d.ServiceType.IsGenericType

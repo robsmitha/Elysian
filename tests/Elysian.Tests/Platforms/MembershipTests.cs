@@ -372,7 +372,7 @@ namespace Elysian.Tests.Platforms
             var anonymous = new ClaimsPrincipalAccessor { Principal = new ClaimsPrincipal() };
             var signedIn = new ClaimsPrincipalAccessor { Principal = Person("person-1", "person@example.com") };
             var handled = false;
-            Task<List<Elysian.Application.Features.Members.MyTenantModel>> Next() { handled = true; return Task.FromResult(new List<Elysian.Application.Features.Members.MyTenantModel>()); }
+            Task<List<Elysian.Application.Features.Members.MyTenantModel>> Next(CancellationToken _ = default) { handled = true; return Task.FromResult(new List<Elysian.Application.Features.Members.MyTenantModel>()); }
 
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
                 new AuthorizationBehavior<GetMyTenantsQuery, List<Elysian.Application.Features.Members.MyTenantModel>>(anonymous, null!)

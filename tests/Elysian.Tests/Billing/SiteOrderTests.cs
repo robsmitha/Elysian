@@ -79,7 +79,7 @@ namespace Elysian.Tests.Billing
         {
             context ??= platform;
             var accessor = new Mock<IMultiTenantContextAccessor<ElysianTenantInfo>>();
-            accessor.Setup(a => a.MultiTenantContext).Returns(() => new MultiTenantContext<ElysianTenantInfo> { TenantInfo = new ElysianTenantInfo { Id = "t", Identifier = tenant } });
+            accessor.Setup(a => a.MultiTenantContext).Returns(() => new MultiTenantContext<ElysianTenantInfo>(new ElysianTenantInfo { Id = "t", Identifier = tenant }));
             var resend = new Mock<ITenantSettings<ResendSettings>>();
             resend.SetupGet(r => r.Value).Returns(new ResendSettings { ToEmailAddress = Inbox });
             var create = new CreateTenantCommandHandler(context, new ClaimsPrincipalAccessor(), clock, Options.Create(new AuthSettings()), templates,

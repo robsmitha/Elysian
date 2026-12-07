@@ -79,7 +79,7 @@ namespace Elysian.Tests.Platforms
             var service = Service(host, enforce: false);
 
             Assert.True(await service.IsEnabledAsync(ModuleNames.Booking));
-            await Behavior(service).Handle(new GatedRequest(), () => Task.FromResult(Unit.Value), CancellationToken.None);
+            await Behavior(service).Handle(new GatedRequest(), _ => Task.FromResult(Unit.Value), CancellationToken.None);
         }
 
         [Fact]
@@ -90,7 +90,7 @@ namespace Elysian.Tests.Platforms
             var handled = false;
 
             var exception = await Assert.ThrowsAsync<ModuleNotEnabledException>(() =>
-                Behavior(service).Handle(new GatedRequest(), () => { handled = true; return Task.FromResult(Unit.Value); }, CancellationToken.None));
+                Behavior(service).Handle(new GatedRequest(), _ => { handled = true; return Task.FromResult(Unit.Value); }, CancellationToken.None));
 
             Assert.Equal(ModuleNames.Finance, exception.Module);
             Assert.IsAssignableFrom<ForbiddenAccessException>(exception);
@@ -117,7 +117,7 @@ namespace Elysian.Tests.Platforms
             var handled = false;
 
             await new ModuleBehavior<OpenRequest, Unit>(Service(host, enforce: true))
-                .Handle(new OpenRequest(), () => { handled = true; return Task.FromResult(Unit.Value); }, CancellationToken.None);
+                .Handle(new OpenRequest(), _ => { handled = true; return Task.FromResult(Unit.Value); }, CancellationToken.None);
 
             Assert.True(handled);
         }

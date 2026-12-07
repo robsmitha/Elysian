@@ -362,7 +362,7 @@ namespace Elysian.Tests.Billing
         private SitePlanReader Reader()
         {
             var accessor = new Mock<IMultiTenantContextAccessor<ElysianTenantInfo>>();
-            accessor.Setup(a => a.MultiTenantContext).Returns(new MultiTenantContext<ElysianTenantInfo> { TenantInfo = new ElysianTenantInfo { Id = "t-1", Identifier = Site } });
+            accessor.Setup(a => a.MultiTenantContext).Returns(new MultiTenantContext<ElysianTenantInfo>(new ElysianTenantInfo { Id = "t-1", Identifier = Site }));
             return new SitePlanReader(platform, Actions(), accessor.Object, gateway);
         }
 

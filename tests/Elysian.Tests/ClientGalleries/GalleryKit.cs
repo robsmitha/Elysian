@@ -452,7 +452,7 @@ namespace Elysian.Tests.ClientGalleries
         public GalleryKit With(ElysianTenantInfo tenant)
         {
             var other = new Mock<IMultiTenantContextAccessor<ElysianTenantInfo>>();
-            other.Setup(a => a.MultiTenantContext).Returns(new MultiTenantContext<ElysianTenantInfo> { TenantInfo = tenant });
+            other.Setup(a => a.MultiTenantContext).Returns(new MultiTenantContext<ElysianTenantInfo>(tenant));
             return new GalleryKit(context, other.Object, world, processor);
         }
 

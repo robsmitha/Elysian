@@ -18,7 +18,7 @@ namespace Elysian.Application.Behaviors
                 throw new ModuleNotEnabledException(module);
             }
 
-            return await next();
+            return await next(cancellationToken);
         }
     }
 }

@@ -319,7 +319,7 @@ namespace Elysian.Tests.Platforms
         private PurgeSiteCommandHandler Purge(bool purgeFails = false)
         {
             var accessor = new Mock<IMultiTenantContextAccessor<ElysianTenantInfo>>();
-            accessor.Setup(a => a.MultiTenantContext).Returns(() => new MultiTenantContext<ElysianTenantInfo> { TenantInfo = tenant });
+            accessor.Setup(a => a.MultiTenantContext).Returns(() => new MultiTenantContext<ElysianTenantInfo>(tenant));
 
             var edge = new Mock<IEdgeConfigStore>();
             edge.SetupGet(e => e.IsConfigured).Returns(true);
@@ -500,7 +500,7 @@ namespace Elysian.Tests.Platforms
             storage.Setup(s => s.CreateOriginalDownloadUriAsync(It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync((string blob, TimeSpan _, CancellationToken _) => new Uri($"https://storage.example.com/originals/{blob}?sig=signed"));
             var accessor = new Mock<IMultiTenantContextAccessor<ElysianTenantInfo>>();
-            accessor.Setup(a => a.MultiTenantContext).Returns(() => new MultiTenantContext<ElysianTenantInfo> { TenantInfo = tenant });
+            accessor.Setup(a => a.MultiTenantContext).Returns(() => new MultiTenantContext<ElysianTenantInfo>(tenant));
 
             var export = await new ExportSiteQueryHandler(host.Context, accessor.Object, TimeProvider.System, storage.Object).Handle(new ExportSiteQuery(), default);
 
@@ -521,7 +521,7 @@ namespace Elysian.Tests.Platforms
         public async Task An_export_of_a_site_with_nothing_in_it_is_still_an_export()
         {
             var accessor = new Mock<IMultiTenantContextAccessor<ElysianTenantInfo>>();
-            accessor.Setup(a => a.MultiTenantContext).Returns(() => new MultiTenantContext<ElysianTenantInfo> { TenantInfo = tenant });
+            accessor.Setup(a => a.MultiTenantContext).Returns(() => new MultiTenantContext<ElysianTenantInfo>(tenant));
 
             var export = await new ExportSiteQueryHandler(host.Context, accessor.Object, TimeProvider.System).Handle(new ExportSiteQuery(), default);
 

@@ -113,7 +113,7 @@ namespace Elysian.Tests.UserManagement
             where TRequest : notnull
         {
             var behavior = new AuthorizationBehavior<TRequest, object?>(accessor, identity);
-            await behavior.Handle(request, () =>
+            await behavior.Handle(request, _ =>
             {
                 onNext();
                 return Task.FromResult<object?>(null);

@@ -117,12 +117,25 @@ namespace Elysian.Infrastructure.Context
             base.OnConfiguring(optionsBuilder);
         }
 
+        /// <summary>
+        /// The width of every tenant table's TenantId column. Finbuckle set it until version 10; it is kept here
+        /// because the row-level-security predicates are bound to those columns, and widening them would mean
+        /// dropping and recreating the policy on every tenant table.
+        /// </summary>
+        public const int TenantIdMaxLength = 64;
+
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             modelBuilder.ApplyGlobalIsDeletedFilter();
             modelBuilder.ApplyConfigurationsFromAssembly(typeof(ElysianContext).Assembly);
 
             base.OnModelCreating(modelBuilder);
+
+            // After the base call, which is where Finbuckle adds TenantId to each tenant table
+            foreach (var tenantTable in modelBuilder.Model.GetEntityTypes().Where(e => e.IsMultiTenant()).ToList())
+            {
+                tenantTable.FindProperty("TenantId")?.SetMaxLength(TenantIdMaxLength);
+            }
         }
     }
     public class ElysianContextFactory : IDesignTimeDbContextFactory<ElysianContext>
@@ -134,10 +147,7 @@ namespace Elysian.Infrastructure.Context
             var serviceProvider = services.BuildServiceProvider();
 
             var multiTenantContextSetter = serviceProvider.GetRequiredService<IMultiTenantContextSetter>();
-            multiTenantContextSetter.MultiTenantContext = new MultiTenantContext<ElysianTenantInfo>
-            {
-                TenantInfo = new ElysianTenantInfo()
-            };
+            multiTenantContextSetter.MultiTenantContext = new MultiTenantContext<ElysianTenantInfo>(new ElysianTenantInfo());
 
             var builder = new DbContextOptionsBuilder<ElysianContext>()
                 .UseSqlServer("Server=(localdb)\\mssqllocaldb;Database=Elysian;Trusted_Connection=True;MultipleActiveResultSets=true")

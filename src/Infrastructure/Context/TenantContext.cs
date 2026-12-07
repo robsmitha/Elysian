@@ -1,5 +1,5 @@
 ﻿using Elysian.Domain.Data;
-using Finbuckle.MultiTenant.EntityFrameworkCore.Stores.EFCoreStore;
+using Finbuckle.MultiTenant.EntityFrameworkCore.Stores;
 using Microsoft.EntityFrameworkCore;
 using System;
 using System.Collections.Generic;

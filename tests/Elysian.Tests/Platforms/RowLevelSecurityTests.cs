@@ -257,7 +257,7 @@ namespace Elysian.Tests.Platforms
             providers.Add(provider);
 
             provider.GetRequiredService<IMultiTenantContextSetter>().MultiTenantContext =
-                new MultiTenantContext<ElysianTenantInfo> { TenantInfo = tenant ?? new ElysianTenantInfo() };
+                new MultiTenantContext<ElysianTenantInfo>(tenant ?? new ElysianTenantInfo());
 
             var options = new DbContextOptionsBuilder<ElysianContext>()
                 .UseSqlServer(ConnectionString)
