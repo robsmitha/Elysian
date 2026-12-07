@@ -207,12 +207,22 @@ namespace Elysian.Tests.Platforms
                 .AddInterceptors(new TenantSessionContextInterceptor(bypass: true))
                 .Options;
 
+            // A cloud site is never made without a template, so the host has one, as every real host does
+            var templates = Elysian.Application.Features.SiteContent.SiteTemplateCatalog.FromJson("""
+                {
+                  "key": "classic", "version": 1, "name": "Classic",
+                  "palettes": [ { "key": "paper", "name": "Paper", "background": "#ffffff", "surface": "#f3f5f7", "text": "#16181d", "muted": "#4a5160", "accent": "#1f5f4f", "onAccent": "#ffffff" } ],
+                  "fonts": [ { "key": "sans", "name": "Sans" } ],
+                  "fields": [], "links": [], "categories": [ { "slug": "weddings", "name": "Weddings" } ]
+                }
+                """);
+
             Elysian.Application.Features.Platform.Commands.CreatedTenant created;
             await using (var platform = new PlatformContext(options))
             {
                 created = await new Elysian.Application.Features.Platform.Commands.CreateTenantCommandHandler(platform,
                     new Elysian.Infrastructure.Identity.ClaimsPrincipalAccessor(), TimeProvider.System,
-                    Microsoft.Extensions.Options.Options.Create(new Elysian.Infrastructure.Settings.AuthSettings()))
+                    Microsoft.Extensions.Options.Options.Create(new Elysian.Infrastructure.Settings.AuthSettings()), templates)
                     .Handle(new Elysian.Application.Features.Platform.Commands.CreateTenantCommand("friend", "Friend Photography", "photography", "cloud"), CancellationToken.None);
             }
 
