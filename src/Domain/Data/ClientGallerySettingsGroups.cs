@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Elysian.Domain.Constants;
 
 namespace Elysian.Domain.Data
@@ -173,6 +174,24 @@ namespace Elysian.Domain.Data
 
         /// <summary>The most photos one list may hold, 1 to <see cref="MaxPerListCeiling"/>, or null for no maximum of the gallery's own</summary>
         public int? MaxPerList { get; init; }
+
+        /// <summary>
+        /// How many photos the client's session includes, 1 to <see cref="MaxPerListCeiling"/>, or null when the
+        /// gallery doesn't count. The gallery page shows each list against it ("18 of 25 chosen").
+        /// </summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public int? Included { get; init; }
+
+        /// <summary>
+        /// A list may hold more than <see cref="Included"/>. Off, the number included is the most a list
+        /// holds. Means nothing while <see cref="Included"/> is null.
+        /// </summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool ExtrasAllowed { get; init; }
+
+        /// <summary>The day the photographer asks for choices by. Shown to the client; nothing closes on it.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public DateOnly? ChooseBy { get; init; }
 
         /// <summary>How many lists one person may have, 1 to <see cref="MaxListsCeiling"/></summary>
         public int MaxLists { get; init; } = 5;

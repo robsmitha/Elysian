@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using Elysian.Application.Features.Booking.Models;
 using Elysian.Application.Features.Payments;
 using Elysian.Application.Interfaces;
+using Elysian.Application.Features.Studio;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
 using Elysian.Infrastructure.Context;
@@ -644,7 +645,11 @@ namespace Elysian.Application.Features.Booking.Commands
         {
             try
             {
-                return await context.RecordSessionBookingAsync(booking, cancellationToken);
+                var record = await context.RecordSessionBookingAsync(booking, cancellationToken);
+                // Whoever booked is someone the photographer now deals with. Never fails the booking.
+                await context.TrySeeContactAsync(new Studio.SeenContact(booking.ClientName, booking.ClientEmail, booking.ClientPhone,
+                    StudioContactSources.Booking, IsClient: true, timeProvider.GetUtcNow()), logger, cancellationToken);
+                return record;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {

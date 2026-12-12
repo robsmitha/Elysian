@@ -19,6 +19,11 @@ namespace Elysian.Domain.Platforms
         /// </summary>
         public const string Delivery = "delivery";
 
-        public static readonly IReadOnlyList<string> All = [Photos, Booking, Instagram, Finance, Assistant, Congress, Code, Delivery];
+        /// <summary>
+        /// Running the client side of the business: contacts and the inquiry inbox, and what is built on them
+        /// </summary>
+        public const string Studio = "studio";
+
+        public static readonly IReadOnlyList<string> All = [Photos, Booking, Instagram, Finance, Assistant, Congress, Code, Delivery, Studio];
     }
 }

@@ -39,6 +39,14 @@ namespace Elysian.Infrastructure.Services
         /// expiresAt, language, requiresCode, cover, design, requiresEmail }</c> (ClientGalleryHeadModel). Never the access
         /// code or the download PIN.
         /// </summary>
+        /// <summary>
+        /// "blog:{tenant}:{version}": every published post of a site as it stood at one version of its
+        /// content, which the Worker draws /blog and each post's page from. JSON: <c>{ posts: [ { slug, title,
+        /// excerpt, publishedAt, cover, seoTitle, seoDescription, blocks } ] }</c> (PublishedBlog). Written
+        /// only for a version whose content says there is a blog.
+        /// </summary>
+        public static string Blog(string tenantIdentifier, int version) => $"blog:{tenantIdentifier}:{version}";
+
         public static string Gallery(string tenantIdentifier, string slug) => $"gallery:{tenantIdentifier}:{slug}";
 
         /// <summary>
@@ -74,6 +82,9 @@ namespace Elysian.Infrastructure.Services
 
             await store.PutAsync(EdgeKeys.Content(tenantIdentifier, version), document, cancellationToken);
         }
+
+        public Task WriteBlogAsync(string tenantIdentifier, int version, string json, CancellationToken cancellationToken) =>
+            store.PutAsync(EdgeKeys.Blog(tenantIdentifier, version), json, cancellationToken);
 
         public Task PointToVersionAsync(string tenantIdentifier, int version, CancellationToken cancellationToken) =>
             WriteHostsAsync(tenantIdentifier, version, required: true, cancellationToken);

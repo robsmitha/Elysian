@@ -1,0 +1,234 @@
+using Elysian.Domain.Seedwork;
+using Finbuckle.MultiTenant;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+namespace Elysian.Domain.Data
+{
+    /// <summary>Wording a photographer keeps to start contracts from. Plain text with a few marks and {{tags}}; never HTML.</summary>
+    public class ContractTemplate : AuditableEntity
+    {
+        public const int MaxNameLength = 100;
+        public const int MaxBodyLength = 20000;
+        public const int MaxTemplates = 30;
+
+        public Guid TemplateId { get; set; }
+
+        /// <summary>
+        /// Set by the tenant filter on save
+        /// </summary>
+        public string TenantId { get; set; }
+
+        public string Name { get; set; }
+        public string Body { get; set; }
+
+        public class Configuration : AuditableEntityConfiguration<ContractTemplate>
+        {
+            public override void Configure(EntityTypeBuilder<ContractTemplate> builder)
+            {
+                base.Configure(builder);
+                builder.HasKey(k => k.TemplateId);
+                builder.Property(e => e.TemplateId).ValueGeneratedNever();
+                builder.Property(e => e.Name).IsRequired().HasMaxLength(MaxNameLength);
+                builder.Property(e => e.Body).IsRequired().HasMaxLength(MaxBodyLength);
+                builder.IsMultiTenant();
+                builder.ToTable("ContractTemplate");
+            }
+        }
+    }
+
+    /// <summary>
+    /// A contract between the photographer and one client. While it is a draft its words can change. Sending
+    /// it freezes them: from then on <see cref="Body"/> and <see cref="BodyHash"/> are never written again,
+    /// and a change is a new contract. What the client did when they signed is a <see cref="ContractSignature"/>.
+    /// </summary>
+    public class Contract : AuditableEntity
+    {
+        public const int MaxTitleLength = 150;
+        public const int MaxOwnerNameLength = 100;
+
+        /// <summary>Days a link to an unsigned contract works, and days a signed one can still be opened by its link</summary>
+        public const int DaysToSign = 90;
+        public const int DaysToKeepOpen = 365;
+
+        public Guid ContractId { get; set; }
+
+        /// <summary>
+        /// Set by the tenant filter on save
+        /// </summary>
+        public string TenantId { get; set; }
+
+        public Guid ContactId { get; set; }
+
+        /// <summary>The booking it is about, if any</summary>
+        public Guid? BookingId { get; set; }
+
+        public string Title { get; set; }
+
+        /// <summary>The words. Plain text with a few marks; frozen once sent.</summary>
+        public string Body { get; set; }
+
+        /// <summary>SHA-256 of <see cref="Body"/> as it was sent, in hex. What both signatures are over.</summary>
+        public string? BodyHash { get; set; }
+
+        /// <summary>One of <see cref="Constants.ContractStatuses"/></summary>
+        public string Status { get; set; }
+
+        /// <summary>The client as they were when it was sent, kept with the contract</summary>
+        public string? ClientName { get; set; }
+        public string? ClientEmail { get; set; }
+
+        /// <summary>The name the photographer signed with when sending it, and when</summary>
+        public string? OwnerName { get; set; }
+        public DateTimeOffset? SentAt { get; set; }
+
+        public DateTimeOffset? ViewedAt { get; set; }
+        public DateTimeOffset? SignedAt { get; set; }
+        public DateTimeOffset? VoidedAt { get; set; }
+
+        public class Configuration : AuditableEntityConfiguration<Contract>
+        {
+            public override void Configure(EntityTypeBuilder<Contract> builder)
+            {
+                base.Configure(builder);
+                builder.HasKey(k => k.ContractId);
+                builder.Property(e => e.ContractId).ValueGeneratedNever();
+                builder.Property(e => e.Title).IsRequired().HasMaxLength(MaxTitleLength);
+                builder.Property(e => e.Body).IsRequired().HasMaxLength(ContractTemplate.MaxBodyLength);
+                builder.Property(e => e.BodyHash).HasMaxLength(64);
+                builder.Property(e => e.Status).IsRequired().HasMaxLength(16);
+                builder.Property(e => e.ClientName).HasMaxLength(100);
+                builder.Property(e => e.ClientEmail).HasMaxLength(320);
+                builder.Property(e => e.OwnerName).HasMaxLength(MaxOwnerNameLength);
+
+                builder.HasIndex(["TenantId", nameof(ContactId)]).HasDatabaseName("IX_Contract_Contact");
+                builder.HasIndex(["TenantId", nameof(Status), nameof(SentAt)]).HasDatabaseName("IX_Contract_Status");
+
+                builder.IsMultiTenant();
+                builder.ToTable("Contract");
+            }
+        }
+    }
+
+    /// <summary>
+    /// The record of a client signing a contract: who, the name they typed, when, from where, how their email
+    /// was proven, and the hash of the words they signed. Written once and never changed.
+    /// </summary>
+    public class ContractSignature : AuditableEntity
+    {
+        public const int MaxNameLength = 100;
+
+        public Guid SignatureId { get; set; }
+
+        /// <summary>
+        /// Set by the tenant filter on save
+        /// </summary>
+        public string TenantId { get; set; }
+
+        public Guid ContractId { get; set; }
+
+        /// <summary>The full name the client typed as their signature</summary>
+        public string Name { get; set; }
+
+        /// <summary>The email address the link was sent to: opening it is the proof the signer reads that mailbox</summary>
+        public string Email { get; set; }
+
+        public DateTimeOffset SignedAt { get; set; }
+        public string? IpAddress { get; set; }
+        public string? UserAgent { get; set; }
+
+        /// <summary>The sentence the client agreed to when they ticked the box</summary>
+        public string Consent { get; set; }
+
+        /// <summary>SHA-256 of the contract's words as signed, in hex. Equal to <see cref="Contract.BodyHash"/>.</summary>
+        public string BodyHash { get; set; }
+
+        public class Configuration : AuditableEntityConfiguration<ContractSignature>
+        {
+            public override void Configure(EntityTypeBuilder<ContractSignature> builder)
+            {
+                base.Configure(builder);
+                builder.HasKey(k => k.SignatureId);
+                builder.Property(e => e.SignatureId).ValueGeneratedNever();
+                builder.Property(e => e.Name).IsRequired().HasMaxLength(MaxNameLength);
+                builder.Property(e => e.Email).IsRequired().HasMaxLength(320);
+                builder.Property(e => e.IpAddress).HasMaxLength(64);
+                builder.Property(e => e.UserAgent).HasMaxLength(400);
+                builder.Property(e => e.Consent).IsRequired().HasMaxLength(300);
+                builder.Property(e => e.BodyHash).IsRequired().HasMaxLength(64);
+
+                // One signature per contract: a second attempt to sign finds the first
+                builder.HasIndex(["TenantId", nameof(ContractId)]).IsUnique().HasDatabaseName("AK_ContractSignature_Contract");
+
+                builder.IsMultiTenant();
+                builder.ToTable("ContractSignature");
+            }
+        }
+    }
+
+    /// <summary>
+    /// A link emailed to a client that opens one thing: a contract, an invoice. Only the hash of its token is
+    /// kept, so a link can't be rebuilt from here; a reminder makes a new one. A token is 256 random bits.
+    /// </summary>
+    public class ClientLink : AuditableEntity
+    {
+        public Guid LinkId { get; set; }
+
+        /// <summary>
+        /// Set by the tenant filter on save
+        /// </summary>
+        public string TenantId { get; set; }
+
+        /// <summary>One of <see cref="Constants.ClientLinkKinds"/></summary>
+        public string Kind { get; set; }
+
+        /// <summary>The contract or the invoice it opens</summary>
+        public Guid RefId { get; set; }
+
+        public string TokenHash { get; set; }
+        public DateTimeOffset ExpiresAt { get; set; }
+
+        public class Configuration : AuditableEntityConfiguration<ClientLink>
+        {
+            public override void Configure(EntityTypeBuilder<ClientLink> builder)
+            {
+                base.Configure(builder);
+                builder.HasKey(k => k.LinkId);
+                builder.Property(e => e.LinkId).ValueGeneratedNever();
+                builder.Property(e => e.Kind).IsRequired().HasMaxLength(16);
+                builder.Property(e => e.TokenHash).IsRequired().HasMaxLength(64);
+
+                builder.HasIndex(e => e.TokenHash).IsUnique().HasDatabaseName("AK_ClientLink_TokenHash");
+                builder.HasIndex(["TenantId", nameof(Kind), nameof(RefId)]).HasDatabaseName("IX_ClientLink_Ref");
+
+                builder.IsMultiTenant();
+                builder.ToTable("ClientLink");
+            }
+        }
+    }
+}
+
+namespace Elysian.Domain.Constants
+{
+    public static class ContractStatuses
+    {
+        public const string Draft = "draft";
+        public const string Sent = "sent";
+
+        /// <summary>The client has opened it and not yet signed</summary>
+        public const string Viewed = "viewed";
+        public const string Signed = "signed";
+
+        /// <summary>Withdrawn before it was signed</summary>
+        public const string Void = "void";
+    }
+
+    public static class ClientLinkKinds
+    {
+        public const string Contract = "contract";
+        public const string Invoice = "invoice";
+
+        /// <summary>Opens a client's own page: everything of theirs. Its RefId is the contact.</summary>
+        public const string Portal = "portal";
+    }
+}

@@ -87,6 +87,12 @@ namespace Elysian.Application.Features.Platform
         /// <summary>The host's timer for <see cref="DeliveryReminders"/>, as an NCRONTAB expression in UTC</summary>
         public const string DeliveryRemindersCron = "0 50 21 * * *";
 
+        /// <summary>
+        /// A studio's automatic email: writes the emails whose reason has appeared and sends the ones whose
+        /// time has come. Every quarter of an hour, eight minutes past, clear of the gallery jobs.
+        /// </summary>
+        public const string StudioSweep = "studio-sweep";
+
         public static readonly IReadOnlyList<TenantJobDefinition> All =
         [
             new(InstagramSync, ModuleNames.Instagram, () => new SyncInstagramPostsCommand()),
@@ -107,6 +113,7 @@ namespace Elysian.Application.Features.Platform
             new(DeliveryNightly, ModuleNames.Delivery, () => new ClientGalleries.Commands.RunClientGalleryNightlyCommand()),
             new(DeliveryDigest, ModuleNames.Delivery, () => new ClientGalleries.Commands.SendClientGalleryDigestCommand()),
             new(DeliveryReminders, ModuleNames.Delivery, () => new ClientGalleries.Commands.QueueClientGalleryRemindersCommand()),
+            new(StudioSweep, ModuleNames.Studio, () => new Studio.Commands.RunStudioSweepCommand()),
         ];
 
         public static TenantJobDefinition? Find(string? key) =>

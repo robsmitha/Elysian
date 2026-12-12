@@ -40,6 +40,16 @@ namespace Elysian.Application.Behaviors
             ["Sites"] = null,
             ["Platform"] = null,
             ["Stories"] = ModuleNames.Photos,
+            ["Studio"] = ModuleNames.Studio,
+            // Contracts are part of the studio, the client's signing page included: the site is read from the address
+            ["Contracts"] = ModuleNames.Studio,
+            ["Invoices"] = ModuleNames.Studio,
+            ["ClientPortal"] = ModuleNames.Studio,
+            ["Testimonials"] = null,
+            // Part of every site, like the contact form: off until its owner turns it on
+            ["MailingList"] = null,
+            // Posts are made of the site's photos, so the blog comes with them
+            ["Blog"] = ModuleNames.Photos,
             ["UserManagement"] = null,
         };
 

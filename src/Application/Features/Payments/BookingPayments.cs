@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Booking;
 using Elysian.Application.Interfaces;
+using Elysian.Application.Features.Studio;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
 using Elysian.Infrastructure.Context;
@@ -313,6 +314,10 @@ namespace Elysian.Application.Features.Payments
             }
 
             logger.LogInformation("Deposit paid: {Slug} at {Start:O} is confirmed", booking.SessionSlug, booking.Start);
+
+            // Whoever paid is someone the photographer now deals with. The booking is already saved; this never undoes it.
+            await context.TrySeeContactAsync(new Studio.SeenContact(booking.ClientName, booking.ClientEmail, booking.ClientPhone,
+                StudioContactSources.Booking, IsClient: true, now), logger, cancellationToken);
 
             // The record is what makes it confirmed. The calendar and the emails follow, and neither failing undoes it.
             var onCalendar = await SyncCalendarAsync(booking, cancellationToken);

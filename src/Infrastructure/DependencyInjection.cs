@@ -9,6 +9,7 @@ using Elysian.Application.Features.Payments;
 using Elysian.Application.Features.Placements;
 using Elysian.Application.Features.SiteContent;
 using Elysian.Application.Features.Sites;
+using Elysian.Application.Features.Testimonials;
 using Elysian.Application.Features.UserManagement;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
@@ -260,6 +261,8 @@ namespace Elysian.Infrastructure
             });
             services.TryAddScoped<EdgeSites>();
             services.TryAddScoped<ISiteContentEdge>(serviceProvider => serviceProvider.GetRequiredService<EdgeSites>());
+            // Testimonials are part of what is published, so showing or hiding one writes a new version
+            services.TryAddScoped<SiteExtrasPublisher>();
             services.TryAddScoped<IEdgeHostMap>(serviceProvider => serviceProvider.GetRequiredService<EdgeSites>());
             return services;
         }
@@ -342,6 +345,7 @@ namespace Elysian.Infrastructure
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryVisitors>();
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryProofing>();
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryMailer>();
+            services.TryAddScoped<Elysian.Application.Features.Studio.StudioEmailSweep>();
             services.TryAddScoped<IClientGalleryMailer>(provider => provider.GetRequiredService<Elysian.Application.Features.ClientGalleries.ClientGalleryMailer>());
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryArchiveJobs>();
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryMarks>();
