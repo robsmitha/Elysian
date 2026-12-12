@@ -15,11 +15,13 @@ using Microsoft.Extensions.Logging;
 namespace Elysian.Application.Features.Testimonials
 {
     /// <summary>One testimonial as the site's pages get it: the three pieces of text and nothing else</summary>
-    public sealed record PublishedTestimonial(string Quote, string Name, string? Detail);
+    /// <param name="Photo">Left out when there is none, so a site with no photos beside its testimonials publishes what it did before</param>
+    public sealed record PublishedTestimonial(string Quote, string Name, string? Detail,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Blog.PublishedPhoto? Photo = null);
 
     /// <summary>What the photographer sees of one</summary>
     public sealed record TestimonialModel(Guid TestimonialId, string Quote, string Name, string? Detail, string Status, string Source,
-        DateTimeOffset? SubmittedAt, DateTimeOffset CreatedAt);
+        DateTimeOffset? SubmittedAt, DateTimeOffset CreatedAt, Guid? PhotoId = null);
 
     /// <param name="OnSite">
     /// False when the change is saved and the site could not be updated just now, or has never been published:
@@ -57,13 +59,22 @@ namespace Elysian.Application.Features.Testimonials
         public static string? CleanLine(string? value) => string.IsNullOrWhiteSpace(value) ? null : string.Join(' ', value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
         /// <summary>The ones on the site, in the order the site shows them</summary>
-        public static async Task<List<PublishedTestimonial>> ShownAsync(this ElysianContext context, CancellationToken cancellationToken) =>
-            await context.Testimonials.AsNoTracking()
+        public static async Task<List<PublishedTestimonial>> ShownAsync(this ElysianContext context, CancellationToken cancellationToken)
+        {
+            var shown = await context.Testimonials.AsNoTracking()
                 .Where(t => t.Status == TestimonialStatuses.Shown)
                 .OrderBy(t => t.SortOrder).ThenBy(t => t.CreatedAt)
                 .Take(Testimonial.MaxShown)
-                .Select(t => new PublishedTestimonial(t.Quote, t.Name, t.Detail))
+                .Select(t => new { t.Quote, t.Name, t.Detail, t.PhotoId })
                 .ToListAsync(cancellationToken);
+            var ids = shown.Select(t => t.PhotoId).OfType<Guid>().Distinct().ToList();
+            // A photo that has since been deleted, or isn't ready, is simply not drawn
+            var photos = ids.Count == 0 ? []
+                : (await context.Photos.AsNoTracking().Where(p => ids.Contains(p.PhotoId) && p.Status == PhotoStatus.Ready).ToListAsync(cancellationToken))
+                    .Where(p => p.Version > 0 && p.Width > 0 && p.Height > 0 && p.VariantWidths.Count > 0)
+                    .ToDictionary(p => p.PhotoId, p => new Blog.PublishedPhoto(p.PhotoId, p.Version, [.. p.VariantWidths.Order()], p.Width!.Value, p.Height!.Value, p.AltText));
+            return [.. shown.Select(t => new PublishedTestimonial(t.Quote, t.Name, t.Detail, t.PhotoId is { } id && photos.TryGetValue(id, out var photo) ? photo : null))];
+        }
 
         /// <summary>
         /// Published content with these testimonials in it, and no others. With none, the key is left out, so a
@@ -86,7 +97,7 @@ namespace Elysian.Application.Features.Testimonials
         }
 
         public static TestimonialModel ToModel(this Testimonial t) =>
-            new(t.TestimonialId, t.Quote, t.Name, t.Detail, t.Status, t.Source, t.SubmittedAt, t.CreatedAt);
+            new(t.TestimonialId, t.Quote, t.Name, t.Detail, t.Status, t.Source, t.SubmittedAt, t.CreatedAt, t.PhotoId);
 
         /// <summary>The email asking a client for a few words. The photographer's note is text they typed: encoded.</summary>
         public static OutgoingEmail AskEmail(string siteName, string to, string name, string link, string? note, string? replyTo)

@@ -472,6 +472,14 @@ namespace Elysian.Tests.Sites
             Assert.Equal(("classic", 1), (preview.TemplateKey, preview.TemplateVersion));
             Assert.Equal("Unpublished", preview.Content.Text["home.heading"]);
 
+            // A site with no testimonials sends none, so its preview is drawn as it always was
+            Assert.Null(preview.Testimonials);
+            host.Context.Testimonials.Add(new Elysian.Domain.Data.Testimonial { TestimonialId = Guid.NewGuid(), Quote = "Lovely.", Name = "Ana", Status = Elysian.Domain.Constants.TestimonialStatuses.Shown, Source = Elysian.Domain.Constants.TestimonialSources.Owner });
+            host.Context.Testimonials.Add(new Elysian.Domain.Data.Testimonial { TestimonialId = Guid.NewGuid(), Quote = "Hidden.", Name = "Ben", Status = Elysian.Domain.Constants.TestimonialStatuses.Hidden, Source = Elysian.Domain.Constants.TestimonialSources.Owner });
+            await host.Context.SaveChangesAsync();
+            var shown = Assert.Single((await PreviewAsync(tokens, link.Token)).Testimonials!);
+            Assert.Equal(("Lovely.", "Ana"), (shown.Quote, shown.Name));
+
             time.Advance(TimeSpan.FromMinutes(61));
             await Assert.ThrowsAsync<NotFoundException>(() => PreviewAsync(tokens, link.Token));
         }

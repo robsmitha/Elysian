@@ -22,6 +22,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
         public const string MaxPerList = "The most photos in a list must be between 1 and 2,000, or no maximum.";
         public const string MaxLists = "Lists for each person must be between 1 and 10.";
         public const string Included = "The number of photos included must be between 1 and 2,000, or empty.";
+        public const string ExtraPrice = "The price of an extra photo must be between $0.01 and $1,000, or empty.";
 
         /// <summary>The first thing wrong with what was sent, or null when it can be saved</summary>
         public static string? Check(ClientGalleryFavorites favorites)
@@ -33,6 +34,10 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             if (favorites.Included is < 1 or > ClientGalleryFavorites.MaxPerListCeiling)
             {
                 return Included;
+            }
+            if (favorites.ExtraPriceCents is < 1 or > ClientGalleryFavorites.MaxExtraPriceCents)
+            {
+                return ExtraPrice;
             }
             return favorites.MaxLists is < 1 or > ClientGalleryFavorites.MaxListsCeiling ? MaxLists : null;
         }

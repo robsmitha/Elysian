@@ -56,6 +56,9 @@ namespace Elysian.Domain.Data
         /// <summary>When it was first published. Kept when it is taken down and put back, so its date doesn't jump.</summary>
         public DateTimeOffset? PublishedAt { get; set; }
 
+        /// <summary>When a scheduled post is to go on the site. Null on a draft and once it is published.</summary>
+        public DateTimeOffset? PublishAt { get; set; }
+
         public class Configuration : AuditableEntityConfiguration<Post>
         {
             public override void Configure(EntityTypeBuilder<Post> builder)
@@ -89,5 +92,8 @@ namespace Elysian.Domain.Data
 
         /// <summary>On the site</summary>
         public const string Published = "published";
+
+        /// <summary>Finished and waiting for its time (<see cref="Post.PublishAt"/>). Not on the site until then.</summary>
+        public const string Scheduled = "scheduled";
     }
 }

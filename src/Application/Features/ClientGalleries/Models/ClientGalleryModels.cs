@@ -561,7 +561,8 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     public sealed record ClientGalleryFavoritesModel(IReadOnlyList<ClientGalleryFavoriteListModel> Lists, int MaxPerList, int MaxLists, bool Notes, bool LockOnSubmit,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Included = null,
         bool ExtrasAllowed = false,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateOnly? ChooseBy = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateOnly? ChooseBy = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ExtraPriceCents = null);
 
     /// <summary>
     /// The answer to a visitor reading their lists

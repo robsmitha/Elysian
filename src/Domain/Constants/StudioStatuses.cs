@@ -29,6 +29,9 @@ namespace Elysian.Domain.Constants
         public const string Booking = "booking";
         public const string Gallery = "gallery";
         public const string Manual = "manual";
+
+        /// <summary>Added from a file the photographer brought in</summary>
+        public const string Import = "import";
     }
 
     /// <summary>

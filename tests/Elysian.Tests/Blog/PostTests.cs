@@ -60,6 +60,9 @@ namespace Elysian.Tests.Blog
                     && t.GetInterfaces().Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(MediatR.IRequest<>)))
                 .ToDictionary(t => t.Name, t => t.GetCustomAttribute<AuthorizeAttribute>()?.Policy);
 
+            // The job that publishes scheduled posts is run by the host for a site, never by a person
+            Assert.Null(requests["PublishDuePostsCommand"]);
+            requests.Remove("PublishDuePostsCommand");
             Assert.Equal(6, requests.Count);
             Assert.All(requests.Where(r => r.Key.StartsWith("Get")), r => Assert.Equal(PolicyNames.SiteRead, r.Value));
             Assert.All(requests.Where(r => !r.Key.StartsWith("Get")), r => Assert.Equal(PolicyNames.SiteWrite, r.Value));

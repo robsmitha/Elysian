@@ -29,10 +29,11 @@ namespace Elysian.Application.Features.Invoices
     [Authorize(Policy = PolicyNames.ClientRead)]
     public record GetInvoiceQuery(Guid InvoiceId) : IRequest<InvoiceModel>;
 
-    public class GetInvoiceQueryHandler(ElysianContext context) : IRequestHandler<GetInvoiceQuery, InvoiceModel>
+    public class GetInvoiceQueryHandler(ElysianContext context,
+        ITenantSettings<BookingSettings>? bookingSettings = null) : IRequestHandler<GetInvoiceQuery, InvoiceModel>
     {
         public async Task<InvoiceModel> Handle(GetInvoiceQuery request, CancellationToken cancellationToken) =>
-            await context.ToInvoiceModelAsync(await context.InvoiceAsync(request.InvoiceId, cancellationToken), cancellationToken);
+            await context.ToInvoiceModelAsync(await context.InvoiceAsync(request.InvoiceId, cancellationToken), cancellationToken, StudioEmails.Zone(bookingSettings?.Value));
     }
 
     /// <summary>Starts an invoice for one client as a draft, with the next number</summary>
@@ -45,7 +46,8 @@ namespace Elysian.Application.Features.Invoices
             RuleFor(v => v.Title).Must(t => ContractParts.Line(t) is { Length: <= Invoice.MaxTitleLength }).WithMessage($"Say what the invoice is for, in up to {Invoice.MaxTitleLength} characters.");
     }
 
-    public class CreateInvoiceCommandHandler(ElysianContext context) : IRequestHandler<CreateInvoiceCommand, InvoiceModel>
+    public class CreateInvoiceCommandHandler(ElysianContext context,
+        ITenantSettings<BookingSettings>? bookingSettings = null) : IRequestHandler<CreateInvoiceCommand, InvoiceModel>
     {
         public async Task<InvoiceModel> Handle(CreateInvoiceCommand request, CancellationToken cancellationToken)
         {
@@ -71,14 +73,14 @@ namespace Elysian.Application.Features.Invoices
             };
             context.Invoices.Add(invoice);
             await context.SaveChangesAsync(cancellationToken);
-            return await context.ToInvoiceModelAsync(invoice, cancellationToken);
+            return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value));
         }
     }
 
     /// <summary>Changes a draft: its title, its lines and when it is to be paid. An invoice that has been sent can't be changed.</summary>
     [Authorize(Policy = PolicyNames.ClientWrite)]
-    public record UpdateInvoiceCommand(Guid InvoiceId, string? Title, string? Notes, IReadOnlyList<InvoiceLineInput>? Lines, IReadOnlyList<InvoicePaymentInput>? Payments)
-        : IRequest<InvoiceModel>;
+    public record UpdateInvoiceCommand(Guid InvoiceId, string? Title, string? Notes, IReadOnlyList<InvoiceLineInput>? Lines, IReadOnlyList<InvoicePaymentInput>? Payments,
+        int TaxBasisPoints = 0) : IRequest<InvoiceModel>;
 
     public class UpdateInvoiceCommandValidator : AbstractValidator<UpdateInvoiceCommand>
     {
@@ -86,6 +88,7 @@ namespace Elysian.Application.Features.Invoices
         {
             RuleFor(v => v.Title).Must(t => ContractParts.Line(t) is { Length: <= Invoice.MaxTitleLength }).WithMessage($"Say what the invoice is for, in up to {Invoice.MaxTitleLength} characters.");
             RuleFor(v => v.Notes).Must(n => (n?.Trim().Length ?? 0) <= Invoice.MaxNotesLength).WithMessage($"Keep the note to {Invoice.MaxNotesLength:N0} characters.");
+            RuleFor(v => v.TaxBasisPoints).InclusiveBetween(0, Invoice.MaxTaxBasisPoints).WithMessage("Enter a tax rate from 0 to 25 percent.");
             RuleFor(v => v.Lines).Custom((lines, validation) =>
             {
                 if (Invoices.LinesProblem(lines) is { } problem)
@@ -103,7 +106,72 @@ namespace Elysian.Application.Features.Invoices
         }
     }
 
-    public class UpdateInvoiceCommandHandler(ElysianContext context) : IRequestHandler<UpdateInvoiceCommand, InvoiceModel>
+    /// <summary>
+    /// Starts a draft invoice for the photos one list holds past the number the gallery includes, at the
+    /// gallery's price for an extra. Whoever sent the list becomes a contact if they aren't one. Nothing is
+    /// sent: the photographer looks it over, says when it is due and sends it.
+    /// </summary>
+    [Authorize(Policy = PolicyNames.ClientWrite)]
+    public record CreateExtrasInvoiceCommand(Guid GalleryId, Guid ListId) : IRequest<InvoiceModel>;
+
+    public class CreateExtrasInvoiceCommandHandler(ElysianContext context, TimeProvider timeProvider,
+        ITenantSettings<BookingSettings>? bookingSettings = null) : IRequestHandler<CreateExtrasInvoiceCommand, InvoiceModel>
+    {
+        public const string NoList = "That list isn't here any more.";
+        public const string NoPrice = "This gallery has no price for an extra photo. Set one under its favorites settings.";
+        public const string NoExtras = "That list holds no more photos than the gallery includes, so there is nothing to invoice.";
+        public const string NoEmail = "The person who made that list gave no email address, so there is nobody to invoice.";
+
+        public async Task<InvoiceModel> Handle(CreateExtrasInvoiceCommand request, CancellationToken cancellationToken)
+        {
+            // Only this site's: the tenant filter leaves out everyone else's
+            var gallery = await context.ClientGalleries.AsNoTracking().FirstOrDefaultAsync(g => g.GalleryId == request.GalleryId, cancellationToken)
+                ?? throw new NotFoundException(NoList);
+            var list = await context.ClientGalleryFavoriteLists.AsNoTracking()
+                .FirstOrDefaultAsync(l => l.GalleryId == gallery.GalleryId && l.ListId == request.ListId, cancellationToken)
+                ?? throw new NotFoundException(NoList);
+            var favorites = gallery.Favorites;
+            if (favorites.ExtraPriceShown is not { } price || favorites.Included is not { } included)
+            {
+                throw new ConflictException(NoPrice);
+            }
+            // Photos that still exist, as the photographer's own count of the list has it
+            var chosen = await Elysian.Application.Features.ClientGalleries.Queries.ClientGalleryProofingAdmin.ExistingFavorites(context, gallery.GalleryId).CountAsync(f => f.ListId == list.ListId, cancellationToken);
+            var extras = Math.Min(chosen - included, Invoice.MaxQuantity);
+            if (extras <= 0)
+            {
+                throw new ConflictException(NoExtras);
+            }
+            var visitor = await context.ClientGalleryVisitors.AsNoTracking()
+                .FirstOrDefaultAsync(v => v.GalleryId == gallery.GalleryId && v.VisitorId == list.VisitorId, cancellationToken);
+            if (string.IsNullOrWhiteSpace(visitor?.Email))
+            {
+                throw new ConflictException(NoEmail);
+            }
+
+            var contact = await context.SeeContactAsync(
+                new SeenContact(string.IsNullOrWhiteSpace(visitor.Name) ? visitor.Email : visitor.Name, visitor.Email, null, StudioContactSources.Gallery, true, timeProvider.GetUtcNow()),
+                cancellationToken);
+            var lines = new List<InvoiceLineModel> { new(extras == 1 ? "Extra photo" : "Extra photos", extras, price) };
+            var title = ContractParts.Line($"Extra photos: {gallery.Title}") ?? "Extra photos";
+            var invoice = new Invoice
+            {
+                InvoiceId = Guid.NewGuid(),
+                Number = (await context.Invoices.MaxAsync(i => (int?)i.Number, cancellationToken) ?? 0) + 1,
+                ContactId = contact.ContactId,
+                Title = title.Length > Invoice.MaxTitleLength ? title[..Invoice.MaxTitleLength] : title,
+                LinesJson = JsonSerializer.Serialize(lines),
+                Total = Invoices.TotalOf(lines),
+                Status = InvoiceStatuses.Draft,
+            };
+            context.Invoices.Add(invoice);
+            await context.SaveChangesAsync(cancellationToken);
+            return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value));
+        }
+    }
+
+    public class UpdateInvoiceCommandHandler(ElysianContext context,
+        ITenantSettings<BookingSettings>? bookingSettings = null) : IRequestHandler<UpdateInvoiceCommand, InvoiceModel>
     {
         public const string Frozen = "This invoice has been sent, so it can't change. Withdraw it and make a new one.";
 
@@ -118,7 +186,8 @@ namespace Elysian.Application.Features.Invoices
             invoice.Title = ContractParts.Line(request.Title)!;
             invoice.Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.ReplaceLineEndings("\n").Trim();
             invoice.LinesJson = JsonSerializer.Serialize(lines);
-            invoice.Total = Invoices.TotalOf(lines);
+            invoice.TaxBasisPoints = request.TaxBasisPoints;
+            invoice.Total = Invoices.TotalOf(lines) + Invoices.TaxOf(Invoices.TotalOf(lines), request.TaxBasisPoints);
 
             // The plan is written afresh: a draft's payments have nothing recorded against them
             context.InvoicePayments.RemoveRange(await context.PaymentsAsync(invoice.InvoiceId, cancellationToken));
@@ -135,7 +204,7 @@ namespace Elysian.Application.Features.Invoices
                 });
             }
             await context.SaveChangesAsync(cancellationToken);
-            return await context.ToInvoiceModelAsync(invoice, cancellationToken);
+            return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value));
         }
     }
 
@@ -144,7 +213,8 @@ namespace Elysian.Application.Features.Invoices
     public record SendInvoiceCommand(Guid InvoiceId) : IRequest<InvoiceModel>;
 
     public class SendInvoiceCommandHandler(ElysianContext context, IEmailService emailService, ITenantSettings<ResendSettings> resendSettings,
-        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, TimeProvider timeProvider) : IRequestHandler<SendInvoiceCommand, InvoiceModel>
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, TimeProvider timeProvider,
+        ITenantSettings<BookingSettings>? bookingSettings = null) : IRequestHandler<SendInvoiceCommand, InvoiceModel>
     {
         public const string Withdrawn = "This invoice was withdrawn. Make a new one to send.";
 
@@ -186,7 +256,7 @@ namespace Elysian.Application.Features.Invoices
                 new EmailButton("See the invoice", $"{site}{Invoices.PagePath}#{token}"), await context.OwnerAddressAsync(resendSettings.Value, cancellationToken),
                 "The link is only for you. Please don't forward it."), cancellationToken);
             await context.SaveChangesAsync(cancellationToken);
-            return await context.ToInvoiceModelAsync(invoice, cancellationToken);
+            return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value));
         }
     }
 
@@ -206,7 +276,8 @@ namespace Elysian.Application.Features.Invoices
         }
     }
 
-    public class RecordInvoicePaymentCommandHandler(ElysianContext context, TimeProvider timeProvider) : IRequestHandler<RecordInvoicePaymentCommand, InvoiceModel>
+    public class RecordInvoicePaymentCommandHandler(ElysianContext context, TimeProvider timeProvider,
+        ITenantSettings<BookingSettings>? bookingSettings = null) : IRequestHandler<RecordInvoicePaymentCommand, InvoiceModel>
     {
         public const string NotOut = "Payments are recorded on an invoice once it has been sent.";
 
@@ -239,7 +310,7 @@ namespace Elysian.Application.Features.Invoices
             invoice.Status = allPaid ? InvoiceStatuses.Paid : InvoiceStatuses.Sent;
             invoice.PaidAt = allPaid ? invoice.PaidAt ?? now : null;
             await context.SaveChangesAsync(cancellationToken);
-            return await context.ToInvoiceModelAsync(invoice, cancellationToken);
+            return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value));
         }
     }
 
@@ -247,7 +318,8 @@ namespace Elysian.Application.Features.Invoices
     [Authorize(Policy = PolicyNames.ClientWrite)]
     public record VoidInvoiceCommand(Guid InvoiceId) : IRequest<InvoiceModel>;
 
-    public class VoidInvoiceCommandHandler(ElysianContext context, TimeProvider timeProvider) : IRequestHandler<VoidInvoiceCommand, InvoiceModel>
+    public class VoidInvoiceCommandHandler(ElysianContext context, TimeProvider timeProvider,
+        ITenantSettings<BookingSettings>? bookingSettings = null) : IRequestHandler<VoidInvoiceCommand, InvoiceModel>
     {
         public const string NotOut = "Only an invoice that has been sent and isn't fully paid can be withdrawn.";
 
@@ -261,7 +333,7 @@ namespace Elysian.Application.Features.Invoices
             invoice.Status = InvoiceStatuses.Void;
             invoice.VoidedAt = timeProvider.GetUtcNow();
             await context.SaveChangesAsync(cancellationToken);
-            return await context.ToInvoiceModelAsync(invoice, cancellationToken);
+            return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value));
         }
     }
 
@@ -326,7 +398,9 @@ namespace Elysian.Application.Features.Invoices
         {
             var payments = await context.PaymentsAsync(invoice.InvoiceId, cancellationToken);
             return new ClientInvoiceModel(siteName, invoice.Number, invoice.Title, invoice.Status, invoice.ClientName!, invoice.Notes, Invoices.LinesOf(invoice),
-                [.. payments.Select(p => new ClientInvoicePaymentModel(Invoices.Day(p.DueOn), p.Amount, p.PaidAt != null))], invoice.Total, Invoices.PaidOf(payments), invoice.SentAt);
+                [.. payments.Select(p => new ClientInvoicePaymentModel(Invoices.Day(p.DueOn), p.Amount, p.PaidAt != null))], invoice.Total, Invoices.PaidOf(payments), invoice.SentAt,
+                invoice.Total - Invoices.TaxOf(Invoices.TotalOf(Invoices.LinesOf(invoice)), invoice.TaxBasisPoints), invoice.TaxBasisPoints,
+                Invoices.TaxOf(Invoices.TotalOf(Invoices.LinesOf(invoice)), invoice.TaxBasisPoints));
         }
     }
 }

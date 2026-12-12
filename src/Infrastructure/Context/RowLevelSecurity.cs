@@ -46,7 +46,7 @@ namespace Elysian.Infrastructure.Context
             "DebtPlan", "DebtPlanPayment", "EmailStep", "FinancialAccount", "FinancialCategory", "GoalContribution", "IncomePayment", "IncomeSource",
             "IncomeStream", "InstagramPost", "InstitutionAccessItem", "InstitutionAccessItemUser", "Invoice", "InvoicePayment", "MailingListSettings", "ManagedUser",
             "NotificationSettings", "OAuthState", "OAuthToken", "PaymentAccount", "Photo", "Placement", "PlaidWebhookEvent", "Post", "Product",
-            "ProductImage", "ProductSession", "SavedView", "SavingsGoal", "SessionBooking", "SiteContentDraft", "SiteContentVersion", "SiteManifest", "Story", "StudioContact", "StudioEmail", "StudioInquiry", "StudioInquiryMessage", "SyncLease", "SyncRun", "TenantContactEmail",
+            "ProductImage", "ProductSession", "SavedReply", "SavedView", "SavingsGoal", "SessionBooking", "SiteContentDraft", "SiteContentVersion", "SiteManifest", "Story", "StudioContact", "StudioEmail", "StudioInquiry", "StudioInquiryMessage", "SyncLease", "SyncRun", "TenantContactEmail",
             "Subscriber", "TenantDomain", "TenantEmailCount", "TenantInvite", "TenantMembership", "TenantModule", "TenantSetting", "Testimonial", "TestimonialRequest", "TransactionCategory", "TransactionSplit", "User",
             "UserAuditLog",
         ];
