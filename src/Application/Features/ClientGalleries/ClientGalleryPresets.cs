@@ -36,7 +36,8 @@ namespace Elysian.Application.Features.ClientGalleries
             preset.Design = Design;
             preset.Privacy = Privacy;
             preset.Downloads = Downloads;
-            preset.Favorites = Favorites;
+            // A date belongs to one gallery's client, never to every gallery made from the preset
+            preset.Favorites = Favorites with { ChooseBy = null };
             preset.Reminder = Reminder;
             preset.Language = Language;
         }
@@ -165,6 +166,11 @@ namespace Elysian.Application.Features.ClientGalleries
             {
                 replaced.Add("favorites.maxPerList");
                 favorites = favorites with { MaxPerList = null };
+            }
+            if (favorites.Included is < 1 or > ClientGalleryFavorites.MaxPerListCeiling)
+            {
+                replaced.Add("favorites.included");
+                favorites = favorites with { Included = null };
             }
             if (favorites.MaxLists is < 1 or > ClientGalleryFavorites.MaxListsCeiling)
             {

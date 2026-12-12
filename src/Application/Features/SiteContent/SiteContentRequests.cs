@@ -1,5 +1,6 @@
 using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Sites;
+using Elysian.Application.Features.Testimonials;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
 using Elysian.Domain.Security;
@@ -116,7 +117,12 @@ namespace Elysian.Application.Features.SiteContent
 
             // Checked again: the template may have moved on since the draft was saved
             var content = SiteContentReader.Checked(await reader.DraftAsync(template, cancellationToken), template);
-            var json = content.ToJson();
+            // The testimonials that are shown go out with the wording: they are part of what the edge draws
+            var json = await context.WithExtrasAsync(content.ToJson(), cancellationToken);
+            if (json.Length > SiteContentDocument.MaxLength)
+            {
+                throw new ConflictException("Your wording and testimonials together are too long to publish. Shorten or hide a testimonial, then publish again.");
+            }
 
             var last = await context.SiteContentVersions.MaxAsync(v => (int?)v.Version, cancellationToken) ?? 0;
             var version = new SiteContentVersion
@@ -137,7 +143,7 @@ namespace Elysian.Application.Features.SiteContent
                 throw new ConflictException("The site was published a moment ago by someone else. Check the result, then publish again if it's still needed.");
             }
 
-            await edge.WriteVersionAsync(tenant.Identifier!, version.Version, template.Key, template.Version, json, cancellationToken);
+            await edge.WriteVersionWithExtrasAsync(context, tenant.Identifier!, version.Version, template.Key, template.Version, json, cancellationToken);
             await edge.PointToVersionAsync(tenant.Identifier!, version.Version, cancellationToken);
 
             // The record of which version is live. The edge already serves it, so a failure here is logged

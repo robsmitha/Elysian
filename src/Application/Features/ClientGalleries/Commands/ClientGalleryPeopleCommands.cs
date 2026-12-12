@@ -1,6 +1,7 @@
 using Elysian.Application.Exceptions;
 using Elysian.Application.Features.ClientGalleries.Models;
 using Elysian.Application.Features.ClientGalleries.Queries;
+using Elysian.Application.Features.Studio;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
 using Elysian.Domain.Security;
@@ -8,6 +9,7 @@ using Elysian.Infrastructure.Context;
 using FluentValidation;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace Elysian.Application.Features.ClientGalleries.Commands
 {
@@ -52,7 +54,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
         }
     }
 
-    public class CreateClientGalleryContactCommandHandler(ElysianContext context) : IRequestHandler<CreateClientGalleryContactCommand, ClientGalleryContactModel>
+    public class CreateClientGalleryContactCommandHandler(ElysianContext context, TimeProvider? timeProvider = null,
+        ILogger<CreateClientGalleryContactCommandHandler>? logger = null) : IRequestHandler<CreateClientGalleryContactCommand, ClientGalleryContactModel>
     {
         public async Task<ClientGalleryContactModel> Handle(CreateClientGalleryContactCommand request, CancellationToken cancellationToken)
         {
@@ -80,6 +83,11 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             };
             context.ClientGalleryContacts.Add(contact);
             await context.SaveChangesAsync(cancellationToken);
+
+            // Someone given a gallery is someone the photographer deals with. Never fails adding them.
+            await context.TrySeeContactAsync(new Studio.SeenContact(contact.Name, contact.Email, contact.Phone,
+                StudioContactSources.Gallery, IsClient: true, (timeProvider ?? TimeProvider.System).GetUtcNow()),
+                logger ?? (ILogger)Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, cancellationToken);
 
             return await context.ToContactModelAsync(contact, cancellationToken);
         }

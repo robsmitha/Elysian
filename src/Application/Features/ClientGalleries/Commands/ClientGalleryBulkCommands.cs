@@ -3,6 +3,7 @@ using Elysian.Application.Features.ClientGalleries.Models;
 using Elysian.Application.Features.ClientGalleries.Queries;
 using Elysian.Application.Features.Photos;
 using Elysian.Application.Interfaces;
+using Elysian.Application.Features.Studio;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
 using Elysian.Domain.Platforms;
@@ -312,7 +313,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
     }
 
     public class BulkCreateClientGalleriesCommandHandler(ElysianContext context, IOptions<ClientGallerySettings> settings, TimeProvider timeProvider,
-        ClientGalleryHeads heads, StorageQuota? quota = null, ClientGalleryMarks? marks = null) : IRequestHandler<BulkCreateClientGalleriesCommand, ClientGalleryBulkCreatedModel>
+        ClientGalleryHeads heads, StorageQuota? quota = null, ClientGalleryMarks? marks = null,
+        ILogger<BulkCreateClientGalleriesCommandHandler>? logger = null) : IRequestHandler<BulkCreateClientGalleriesCommand, ClientGalleryBulkCreatedModel>
     {
         public static string TooMany(int max) => $"Make up to {max} galleries at a time.";
 
@@ -351,6 +353,14 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 made.Add(gallery);
             }
             await context.SaveChangesAsync(cancellationToken);
+
+            // Each person named with a gallery is someone the photographer deals with. Never fails making the galleries.
+            foreach (var line in request.Galleries.Where(l => !string.IsNullOrWhiteSpace(l.ContactEmail)))
+            {
+                await context.TrySeeContactAsync(new Studio.SeenContact(line.ContactName!.Trim(), line.ContactEmail!, null,
+                    StudioContactSources.Gallery, IsClient: true, timeProvider.GetUtcNow()),
+                    logger ?? (ILogger)Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, cancellationToken);
+            }
 
             // Drafts: on no folder's page until they are published
             return new ClientGalleryBulkCreatedModel([.. made.Select(g => new ClientGalleryBulkCreatedItemModel(g.GalleryId, g.Title, g.Slug))]);

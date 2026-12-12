@@ -555,7 +555,13 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// <param name="Lists">The visitor's lists in the order they were made</param>
     /// <param name="MaxPerList">The most photos one list may hold: the gallery's own maximum, or the host's</param>
     /// <param name="MaxLists">The most lists this visitor may have</param>
-    public sealed record ClientGalleryFavoritesModel(IReadOnlyList<ClientGalleryFavoriteListModel> Lists, int MaxPerList, int MaxLists, bool Notes, bool LockOnSubmit);
+    /// <param name="Included">How many photos the session includes, when the gallery counts against one</param>
+    /// <param name="ExtrasAllowed">A list may hold more than <paramref name="Included"/></param>
+    /// <param name="ChooseBy">The day the photographer asks for choices by</param>
+    public sealed record ClientGalleryFavoritesModel(IReadOnlyList<ClientGalleryFavoriteListModel> Lists, int MaxPerList, int MaxLists, bool Notes, bool LockOnSubmit,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Included = null,
+        bool ExtrasAllowed = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateOnly? ChooseBy = null);
 
     /// <summary>
     /// The answer to a visitor reading their lists

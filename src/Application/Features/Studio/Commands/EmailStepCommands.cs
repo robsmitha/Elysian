@@ -1,0 +1,207 @@
+using Elysian.Application.Behaviors;
+using Elysian.Application.Exceptions;
+using Elysian.Application.Features.ClientGalleries;
+using Elysian.Application.Features.Sites;
+using Elysian.Application.Interfaces;
+using Elysian.Domain.Constants;
+using Elysian.Domain.Data;
+using Elysian.Domain.Platforms;
+using Elysian.Domain.Security;
+using Elysian.Infrastructure.Context;
+using Elysian.Infrastructure.Settings;
+using Finbuckle.MultiTenant.Abstractions;
+using FluentValidation;
+using MediatR;
+using Microsoft.EntityFrameworkCore;
+
+namespace Elysian.Application.Features.Studio.Commands
+{
+    public sealed record EmailStepModel(Guid StepId, string Trigger, int Days, bool Enabled, string Subject, string Message);
+
+    public sealed record StudioEmailModel(Guid StudioEmailId, string Trigger, string ToName, string ToEmail, DateTimeOffset DueAt, string Status, string? Note,
+        string? Subject, DateTimeOffset? SentAt);
+
+    /// <param name="Waiting">Emails written and not yet due, soonest first</param>
+    /// <param name="Recent">What was sent or let go lately, newest first</param>
+    /// <param name="TimeZone">The zone the sending hours are kept in</param>
+    /// <param name="TestTo">Where "Send me a test" goes, or null when the site has no address for its owner</param>
+    public sealed record EmailStepsModel(IReadOnlyList<EmailStepModel> Steps, IReadOnlyList<EmailTriggerInfo> Triggers, IReadOnlyList<StudioEmailModel> Waiting,
+        IReadOnlyList<StudioEmailModel> Recent, string TimeZone, string? TestTo);
+
+    public static class EmailStepReads
+    {
+        public const string NotFound = "That email isn't here any more.";
+
+        public static EmailStepModel ToModel(this EmailStep step) => new(step.StepId, step.Trigger, step.Days, step.Enabled, step.Subject, step.Message);
+
+        public static StudioEmailModel ToModel(this StudioEmail row) =>
+            new(row.StudioEmailId, row.Trigger, row.ToName, row.ToEmail, row.DueAt, row.Status, row.Note, row.Subject, row.SentAt);
+
+        public static async Task<EmailStepsModel> ToEmailStepsModelAsync(this ElysianContext context, ResendSettings resend, TimeZoneInfo zone, CancellationToken cancellationToken)
+        {
+            var steps = await context.EmailSteps.AsNoTracking().ToListAsync(cancellationToken);
+            var order = StudioEmails.Triggers.Select((t, i) => (t.Key, i)).ToDictionary(t => t.Key, t => t.i);
+            var waiting = await context.StudioEmails.AsNoTracking().Where(e => e.Status == StudioEmailStatuses.Pending).OrderBy(e => e.DueAt).Take(50).ToListAsync(cancellationToken);
+            var recent = await context.StudioEmails.AsNoTracking().Where(e => e.Status != StudioEmailStatuses.Pending).OrderByDescending(e => e.ModifiedAt).Take(50).ToListAsync(cancellationToken);
+            return new EmailStepsModel(
+                [.. steps.OrderBy(s => order.GetValueOrDefault(s.Trigger, 99)).ThenByDescending(s => s.Trigger == EmailTriggers.SessionBefore ? s.Days : -s.Days).ThenBy(s => s.CreatedAt).Select(s => s.ToModel())],
+                StudioEmails.Triggers, [.. waiting.Select(e => e.ToModel())], [.. recent.Select(e => e.ToModel())], zone.Id,
+                await context.OwnerAddressAsync(resend, cancellationToken));
+        }
+    }
+
+    /// <summary>
+    /// A site's automatic emails. The first look gives the site its starting steps: sensible wording, every
+    /// one off, so nothing is sent until its owner turns one on.
+    /// </summary>
+    [Authorize(Policy = PolicyNames.ClientRead)]
+    public record GetEmailStepsQuery : IRequest<EmailStepsModel>;
+
+    public class GetEmailStepsQueryHandler(ElysianContext context, ITenantSettings<ResendSettings> resendSettings, ITenantSettings<BookingSettings>? bookingSettings = null)
+        : IRequestHandler<GetEmailStepsQuery, EmailStepsModel>
+    {
+        public async Task<EmailStepsModel> Handle(GetEmailStepsQuery request, CancellationToken cancellationToken)
+        {
+            if (!await context.EmailSteps.AnyAsync(cancellationToken))
+            {
+                context.EmailSteps.AddRange(StudioEmails.Defaults.Select(d => new EmailStep
+                {
+                    StepId = Guid.NewGuid(), Trigger = d.Trigger, Days = d.Days, Subject = d.Subject, Message = d.Message, Enabled = false,
+                }));
+                await context.SaveChangesAsync(cancellationToken);
+            }
+            return await context.ToEmailStepsModelAsync(resendSettings.Value, StudioEmails.Zone(bookingSettings?.Value), cancellationToken);
+        }
+    }
+
+    /// <summary>Adds a step, or changes one. Turning one on starts it for what happens from now.</summary>
+    [Authorize(Policy = PolicyNames.ClientWrite)]
+    public record SaveEmailStepCommand(Guid? StepId, string? Trigger, int Days, bool Enabled, string? Subject, string? Message) : IRequest<EmailStepsModel>;
+
+    public class SaveEmailStepCommandValidator : AbstractValidator<SaveEmailStepCommand>
+    {
+        public SaveEmailStepCommandValidator() => RuleFor(v => v).Custom((step, validation) =>
+        {
+            foreach (var (field, problem) in StudioEmails.Problems(step.Trigger, step.Days, step.Subject, step.Message))
+            {
+                validation.AddFailure(field, problem);
+            }
+        });
+    }
+
+    public class SaveEmailStepCommandHandler(ElysianContext context, ITenantSettings<ResendSettings> resendSettings, TimeProvider timeProvider,
+        ITenantSettings<BookingSettings>? bookingSettings = null) : IRequestHandler<SaveEmailStepCommand, EmailStepsModel>
+    {
+        public const string TooMany = "A site can have up to 20 automatic emails. Delete one you don't use first.";
+
+        public async Task<EmailStepsModel> Handle(SaveEmailStepCommand request, CancellationToken cancellationToken)
+        {
+            EmailStep step;
+            if (request.StepId is { } id)
+            {
+                step = await context.EmailSteps.FirstOrDefaultAsync(s => s.StepId == id, cancellationToken) ?? throw new NotFoundException(EmailStepReads.NotFound);
+            }
+            else
+            {
+                if (await context.EmailSteps.CountAsync(cancellationToken) >= EmailStep.MaxSteps)
+                {
+                    throw new ConflictException(TooMany);
+                }
+                step = new EmailStep { StepId = Guid.NewGuid() };
+                context.EmailSteps.Add(step);
+            }
+
+            var uses = StudioEmails.Trigger(request.Trigger)!.UsesDays;
+            // Turned on, or pointed at something else: it starts from now, never from the past
+            if (request.Enabled && (!step.Enabled || step.Trigger != request.Trigger))
+            {
+                step.EnabledAt = timeProvider.GetUtcNow();
+            }
+            step.Trigger = request.Trigger!;
+            step.Days = uses ? request.Days : 0;
+            step.Enabled = request.Enabled;
+            step.Subject = request.Subject!.Trim();
+            step.Message = request.Message!.Trim().ReplaceLineEndings("\n");
+            await context.SaveChangesAsync(cancellationToken);
+            return await context.ToEmailStepsModelAsync(resendSettings.Value, StudioEmails.Zone(bookingSettings?.Value), cancellationToken);
+        }
+    }
+
+    /// <summary>Deletes a step. Emails of it that were waiting are let go; what was sent stays in the list.</summary>
+    [Authorize(Policy = PolicyNames.ClientDelete)]
+    public record DeleteEmailStepCommand(Guid StepId) : IRequest<EmailStepsModel>;
+
+    public class DeleteEmailStepCommandHandler(ElysianContext context, ITenantSettings<ResendSettings> resendSettings, ITenantSettings<BookingSettings>? bookingSettings = null)
+        : IRequestHandler<DeleteEmailStepCommand, EmailStepsModel>
+    {
+        public async Task<EmailStepsModel> Handle(DeleteEmailStepCommand request, CancellationToken cancellationToken)
+        {
+            var step = await context.EmailSteps.FirstOrDefaultAsync(s => s.StepId == request.StepId, cancellationToken) ?? throw new NotFoundException(EmailStepReads.NotFound);
+            foreach (var row in await context.StudioEmails.Where(e => e.StepId == step.StepId && e.Status == StudioEmailStatuses.Pending).ToListAsync(cancellationToken))
+            {
+                row.Status = StudioEmailStatuses.Skipped;
+                row.Note = StudioEmailSweep.StepOff;
+            }
+            context.EmailSteps.Remove(step);
+            await context.SaveChangesAsync(cancellationToken);
+            return await context.ToEmailStepsModelAsync(resendSettings.Value, StudioEmails.Zone(bookingSettings?.Value), cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Sends the wording on the screen to the site's owner, with made-up values in its tags. Never to a
+    /// client: the address is the owner's own, read here and not taken from the request.
+    /// </summary>
+    [Authorize(Policy = PolicyNames.ClientWrite)]
+    public record SendTestEmailStepCommand(string? Trigger, int Days, string? Subject, string? Message) : IRequest<bool>;
+
+    public class SendTestEmailStepCommandValidator : AbstractValidator<SendTestEmailStepCommand>
+    {
+        public SendTestEmailStepCommandValidator() => RuleFor(v => v).Custom((step, validation) =>
+        {
+            foreach (var (field, problem) in StudioEmails.Problems(step.Trigger, step.Days, step.Subject, step.Message))
+            {
+                validation.AddFailure(field, problem);
+            }
+        });
+    }
+
+    public class SendTestEmailStepCommandHandler(ElysianContext context, IEmailService emailService, ITenantSettings<ResendSettings> resendSettings,
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, TimeProvider timeProvider, ITenantSettings<BookingSettings>? bookingSettings = null)
+        : IRequestHandler<SendTestEmailStepCommand, bool>
+    {
+        public const string NoAddress = "There is no email address for you to send a test to. Add one under Settings.";
+
+        public async Task<bool> Handle(SendTestEmailStepCommand request, CancellationToken cancellationToken)
+        {
+            var to = await context.OwnerAddressAsync(resendSettings.Value, cancellationToken) ?? throw new ConflictException(NoAddress);
+            var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!;
+            var siteName = string.IsNullOrWhiteSpace(tenant.Name) ? tenant.Identifier! : tenant.Name.Trim();
+            var values = StudioEmails.SampleValues(siteName, StudioEmails.Zone(bookingSettings?.Value), timeProvider.GetUtcNow());
+            var info = StudioEmails.Trigger(request.Trigger)!;
+            var button = info.Tags.Contains(StudioEmails.DocumentName) ? new EmailButton("Open it", await context.PrimaryUrlOrSampleAsync(cancellationToken)) : null;
+
+            await emailService.SendAsync(StudioEmails.Build(to, $"[Test] {ClientGalleryEmails.FillSubject(request.Subject!.Trim(), values)}",
+                ClientGalleryEmails.FillMessage(request.Message!.Trim(), values), button, null,
+                "This is a test of one of your automatic emails, sent only to you. The names and dates in it are made up."), cancellationToken);
+            return true;
+        }
+    }
+
+    /// <summary>The quarter-hourly job: writes the emails that have become due to exist, then sends the ones whose time has come</summary>
+    public record RunStudioSweepCommand : IRequest<string>;
+
+    public class RunStudioSweepCommandHandler(StudioEmailSweep sweep, ElysianContext context, TimeProvider timeProvider) : IRequestHandler<RunStudioSweepCommand, string>
+    {
+        public async Task<string> Handle(RunStudioSweepCommand request, CancellationToken cancellationToken)
+        {
+            // Links that stopped working a day or more ago open nothing and are cleared away
+            var stale = timeProvider.GetUtcNow().AddDays(-1);
+            context.ClientLinks.RemoveRange(await context.ClientLinks.Where(l => l.ExpiresAt < stale).Take(500).ToListAsync(cancellationToken));
+            await context.SaveChangesAsync(cancellationToken);
+
+            var planned = await sweep.PlanAsync(cancellationToken);
+            return $"planned {planned}; {await sweep.SendDueAsync(cancellationToken)}";
+        }
+    }
+}

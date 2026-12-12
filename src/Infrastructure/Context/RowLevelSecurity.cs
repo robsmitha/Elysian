@@ -42,12 +42,12 @@ namespace Elysian.Infrastructure.Context
             "AssistantAction", "AssistantConversation", "AssistantDraft", "AssistantMessage", "AssistantUsage", "AssistantUserSetting", "AssistantWatch", "BankTransaction", "BillTracking", "BookingPayment", "Budget", "BudgetAccessItem",
             "BudgetCategory", "BudgetExcludedTransaction", "BudgetMonth", "BudgetTarget", "CategoryRule",
             "ClientGallery", "ClientGalleryActivity", "ClientGalleryArchive", "ClientGalleryComment", "ClientGalleryContact", "ClientGalleryDailyStat", "ClientGalleryDownload",
-            "ClientGalleryDownloadGrant", "ClientGalleryEmail", "ClientGalleryEmailTemplate", "ClientGalleryFavorite", "ClientGalleryFavoriteList", "ClientGalleryFolder", "ClientGalleryMedia", "ClientGalleryPreset", "ClientGallerySet", "ClientGalleryVisitor", "ClientGalleryWatermark", "Debt",
-            "DebtPlan", "DebtPlanPayment", "FinancialAccount", "FinancialCategory", "GoalContribution", "IncomePayment", "IncomeSource",
-            "IncomeStream", "InstagramPost", "InstitutionAccessItem", "InstitutionAccessItemUser", "ManagedUser",
-            "NotificationSettings", "OAuthState", "OAuthToken", "PaymentAccount", "Photo", "Placement", "PlaidWebhookEvent", "Product",
-            "ProductImage", "ProductSession", "SavedView", "SavingsGoal", "SessionBooking", "SiteContentDraft", "SiteContentVersion", "SiteManifest", "Story", "SyncLease", "SyncRun", "TenantContactEmail",
-            "TenantDomain", "TenantEmailCount", "TenantInvite", "TenantMembership", "TenantModule", "TenantSetting", "TransactionCategory", "TransactionSplit", "User",
+            "ClientGalleryDownloadGrant", "ClientGalleryEmail", "ClientGalleryEmailTemplate", "ClientGalleryFavorite", "ClientGalleryFavoriteList", "ClientGalleryFolder", "ClientGalleryMedia", "ClientGalleryPreset", "ClientGallerySet", "ClientGalleryVisitor", "ClientGalleryWatermark", "ClientLink", "Contract", "ContractSignature", "ContractTemplate", "Debt",
+            "DebtPlan", "DebtPlanPayment", "EmailStep", "FinancialAccount", "FinancialCategory", "GoalContribution", "IncomePayment", "IncomeSource",
+            "IncomeStream", "InstagramPost", "InstitutionAccessItem", "InstitutionAccessItemUser", "Invoice", "InvoicePayment", "MailingListSettings", "ManagedUser",
+            "NotificationSettings", "OAuthState", "OAuthToken", "PaymentAccount", "Photo", "Placement", "PlaidWebhookEvent", "Post", "Product",
+            "ProductImage", "ProductSession", "SavedView", "SavingsGoal", "SessionBooking", "SiteContentDraft", "SiteContentVersion", "SiteManifest", "Story", "StudioContact", "StudioEmail", "StudioInquiry", "StudioInquiryMessage", "SyncLease", "SyncRun", "TenantContactEmail",
+            "Subscriber", "TenantDomain", "TenantEmailCount", "TenantInvite", "TenantMembership", "TenantModule", "TenantSetting", "Testimonial", "TestimonialRequest", "TransactionCategory", "TransactionSplit", "User",
             "UserAuditLog",
         ];
 

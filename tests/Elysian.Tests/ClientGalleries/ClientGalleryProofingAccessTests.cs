@@ -283,6 +283,24 @@ namespace Elysian.Tests.ClientGalleries
             Assert.Equal(10, ClientGalleryAccess.MaxPerList(On, Limits));
             Assert.Equal(3, ClientGalleryAccess.MaxPerList(On with { MaxPerList = 3 }, Limits));
             Assert.Equal(10, ClientGalleryAccess.MaxPerList(On with { MaxPerList = 2000 }, Limits));
+
+            // The number a session includes is the most a list holds, unless clients may choose more
+            Assert.Equal(4, ClientGalleryAccess.MaxPerList(On with { Included = 4 }, Limits));
+            Assert.Equal(3, ClientGalleryAccess.MaxPerList(On with { Included = 4, MaxPerList = 3 }, Limits));
+            Assert.Equal(10, ClientGalleryAccess.MaxPerList(On with { Included = 4, ExtrasAllowed = true }, Limits));
+            Assert.Equal(6, ClientGalleryAccess.MaxPerList(On with { Included = 4, ExtrasAllowed = true, MaxPerList = 6 }, Limits));
+            Assert.Equal(10, ClientGalleryAccess.MaxPerList(On with { ExtrasAllowed = false }, Limits));
+
+            // What was stored before these existed reads as no count and no date
+            var old = ClientGalleryFavorites.FromJson("{\"enabled\":true,\"maxPerList\":5}");
+            Assert.Null(old.Included);
+            Assert.False(old.ExtrasAllowed);
+            Assert.Null(old.ChooseBy);
+            var kept = ClientGalleryFavorites.FromJson((On with { Included = 25, ExtrasAllowed = true, ChooseBy = new DateOnly(2027, 1, 15) }).ToJson());
+            Assert.Equal((25, true, new DateOnly(2027, 1, 15)), (kept.Included, kept.ExtrasAllowed, kept.ChooseBy));
+            Assert.Equal(ClientGalleryFavoriteRules.Included, ClientGalleryFavoriteRules.Check(On with { Included = 0 }));
+            Assert.Equal(ClientGalleryFavoriteRules.Included, ClientGalleryFavoriteRules.Check(On with { Included = 2001 }));
+            Assert.Null(ClientGalleryFavoriteRules.Check(On with { Included = 25 }));
             Assert.Equal(3, ClientGalleryAccess.MaxLists(On, Limits));
             Assert.Equal(2, ClientGalleryAccess.MaxLists(On with { MaxLists = 2 }, Limits));
 

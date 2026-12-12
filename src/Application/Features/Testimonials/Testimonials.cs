@@ -1,0 +1,187 @@
+using System.Net;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Elysian.Application.Exceptions;
+using Elysian.Application.Features.Payments;
+using Elysian.Application.Features.SiteContent;
+using Elysian.Application.Interfaces;
+using Elysian.Domain.Constants;
+using Elysian.Domain.Data;
+using Elysian.Infrastructure.Context;
+using Finbuckle.MultiTenant.Abstractions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+
+namespace Elysian.Application.Features.Testimonials
+{
+    /// <summary>One testimonial as the site's pages get it: the three pieces of text and nothing else</summary>
+    public sealed record PublishedTestimonial(string Quote, string Name, string? Detail);
+
+    /// <summary>What the photographer sees of one</summary>
+    public sealed record TestimonialModel(Guid TestimonialId, string Quote, string Name, string? Detail, string Status, string Source,
+        DateTimeOffset? SubmittedAt, DateTimeOffset CreatedAt);
+
+    /// <param name="OnSite">
+    /// False when the change is saved and the site could not be updated just now, or has never been published:
+    /// it then shows the next time the site is published.
+    /// </param>
+    public sealed record TestimonialsModel(IReadOnlyList<TestimonialModel> Items, IReadOnlyList<TestimonialRequestModel> Asked, bool OnSite, bool CanAsk);
+
+    public sealed record TestimonialRequestModel(Guid RequestId, string Name, string Email, DateTimeOffset AskedAt, DateTimeOffset ExpiresAt);
+
+    public static class SiteTestimonials
+    {
+        public const string NotFound = "That testimonial isn't here any more.";
+        public const string TooMany = "Your site shows up to 24 testimonials. Hide one before showing another.";
+
+        /// <summary>The key the published content carries them under</summary>
+        public const string ContentKey = "testimonials";
+
+        private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+        /// <summary>Trimmed, with Windows line endings made plain and runs of blank lines cut to one</summary>
+        public static string CleanQuote(string? quote)
+        {
+            var lines = SiteContentRules.NormalizeText(quote ?? string.Empty).Split('\n').Select(line => line.Trim());
+            var kept = new List<string>();
+            foreach (var line in lines)
+            {
+                if (line.Length > 0 || (kept.Count > 0 && kept[^1].Length > 0))
+                {
+                    kept.Add(line);
+                }
+            }
+            return string.Join('\n', kept).Trim();
+        }
+
+        public static string? CleanLine(string? value) => string.IsNullOrWhiteSpace(value) ? null : string.Join(' ', value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+        /// <summary>The ones on the site, in the order the site shows them</summary>
+        public static async Task<List<PublishedTestimonial>> ShownAsync(this ElysianContext context, CancellationToken cancellationToken) =>
+            await context.Testimonials.AsNoTracking()
+                .Where(t => t.Status == TestimonialStatuses.Shown)
+                .OrderBy(t => t.SortOrder).ThenBy(t => t.CreatedAt)
+                .Take(Testimonial.MaxShown)
+                .Select(t => new PublishedTestimonial(t.Quote, t.Name, t.Detail))
+                .ToListAsync(cancellationToken);
+
+        /// <summary>
+        /// Published content with these testimonials in it, and no others. With none, the key is left out, so a
+        /// site that has never had one publishes exactly what it did before.
+        /// </summary>
+        public static string WithTestimonials(string contentJson, IReadOnlyList<PublishedTestimonial> shown)
+        {
+            // Content that has none and gets none is passed through untouched, byte for byte
+            if (shown.Count == 0 && !contentJson.Contains($"\"{ContentKey}\"", StringComparison.Ordinal))
+            {
+                return contentJson;
+            }
+            var root = JsonNode.Parse(contentJson)!.AsObject();
+            root.Remove(ContentKey);
+            if (shown.Count > 0)
+            {
+                root[ContentKey] = JsonSerializer.SerializeToNode(shown, Json);
+            }
+            return root.ToJsonString(SiteTemplate.JsonOptions);
+        }
+
+        public static TestimonialModel ToModel(this Testimonial t) =>
+            new(t.TestimonialId, t.Quote, t.Name, t.Detail, t.Status, t.Source, t.SubmittedAt, t.CreatedAt);
+
+        /// <summary>The email asking a client for a few words. The photographer's note is text they typed: encoded.</summary>
+        public static OutgoingEmail AskEmail(string siteName, string to, string name, string link, string? note, string? replyTo)
+        {
+            static string Encode(string value) => WebUtility.HtmlEncode(value);
+            const string font = "font-family: Arial, sans-serif; font-size: 15px; line-height: 1.5; color: #222222;";
+
+            var first = name.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? name;
+            var ask = "It was a pleasure working with you. If you have a minute, would you share a few words about how it went? It helps other people decide, and it means a lot to me.";
+            var html = $"""
+                <p style="{font}">Hi {Encode(first)},</p>
+                {(string.IsNullOrWhiteSpace(note) ? $"""<p style="{font}">{Encode(ask)}</p>""" : $"""<p style="{font} white-space: pre-wrap;">{Encode(note.Trim())}</p>""")}
+                <p style="{font}"><a href="{Encode(link)}" style="display: inline-block; padding: 10px 18px; background: #222222; color: #ffffff; text-decoration: none; border-radius: 4px;">Write a few words</a></p>
+                <p style="font-family: Arial, sans-serif; font-size: 13px; color: #555555;">Nothing you write is shown on the site until {Encode(siteName)} has read it. The link works for {TestimonialRequest.DaysToAnswer} days.</p>
+                <p style="{font}">{Encode(siteName)}</p>
+                """;
+            var text = $"Hi {first},\n\n{(string.IsNullOrWhiteSpace(note) ? ask : note.Trim())}\n\nWrite a few words: {link}\n\nNothing you write is shown on the site until {siteName} has read it. The link works for {TestimonialRequest.DaysToAnswer} days.\n\n{siteName}";
+
+            return new OutgoingEmail(to, $"A few words about your session with {siteName}?", html, text, ReplyTo: replyTo);
+        }
+
+        /// <summary>The request a link's token opens, when it is still open: not answered, not expired</summary>
+        public static async Task<TestimonialRequest?> OpenRequestAsync(this ElysianContext context, string? token, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            if (!BookingLinkTokens.IsWellFormed(token))
+            {
+                return null;
+            }
+            var hash = BookingLinkTokens.Hash(token!);
+            var request = await context.TestimonialRequests.FirstOrDefaultAsync(r => r.TokenHash == hash, cancellationToken);
+            return request == null || request.AnsweredAt != null || request.ExpiresAt <= now ? null : request;
+        }
+    }
+
+    /// <summary>
+    /// Puts what rides in the published content (<see cref="SiteExtras"/>: the testimonials that are shown,
+    /// the mailing list's invitation) onto the live site. It makes a new version: the content visitors see
+    /// now, with today's extras in it. The draft the owner may be editing is not touched and not published.
+    /// </summary>
+    public class SiteExtrasPublisher(ElysianContext context, PlatformContext platform, ISiteContentEdge edge,
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, ILogger<SiteExtrasPublisher> logger)
+    {
+        /// <returns>
+        /// True when the site now shows them (or already did). False when it has never been published, is
+        /// between templates, or the edge could not be written: they then go out with the next publish.
+        /// Never throws for those: the testimonial itself is saved.
+        /// </returns>
+        public async Task<bool> PublishAsync(CancellationToken cancellationToken)
+        {
+            var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!;
+            try
+            {
+                var live = await context.SiteContentVersions.AsNoTracking().OrderByDescending(v => v.Version).FirstOrDefaultAsync(cancellationToken);
+                if (live == null || live.TemplateKey != tenant.TemplateKey || live.TemplateVersion != tenant.TemplateVersion)
+                {
+                    return false;
+                }
+
+                var json = await context.WithExtrasAsync(live.Json, cancellationToken);
+                if (SiteExtras.Same(json, live.Json))
+                {
+                    return true;
+                }
+                if (json.Length > SiteContentDocument.MaxLength)
+                {
+                    return false;
+                }
+
+                var version = new SiteContentVersion { Version = live.Version + 1, Json = json, TemplateKey = live.TemplateKey, TemplateVersion = live.TemplateVersion };
+                context.SiteContentVersions.Add(version);
+                await context.SaveChangesAsync(cancellationToken);
+
+                await edge.WriteVersionWithExtrasAsync(context, tenant.Identifier!, version.Version, version.TemplateKey, version.TemplateVersion, json, cancellationToken);
+                await edge.PointToVersionAsync(tenant.Identifier!, version.Version, cancellationToken);
+
+                var row = await platform.Tenants.FirstOrDefaultAsync(t => t.Id == tenant.Id, cancellationToken);
+                if (row != null)
+                {
+                    row.ContentVersion = version.Version;
+                    await platform.SaveChangesAsync(cancellationToken);
+                }
+                return true;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError(ex, "A change for {Tenant} was saved but could not be put on the site", tenant.Identifier);
+                return false;
+            }
+        }
+
+        /// <summary>Whether the live site already shows exactly today's extras</summary>
+        public async Task<bool> IsCurrentAsync(CancellationToken cancellationToken)
+        {
+            var live = await context.SiteContentVersions.AsNoTracking().OrderByDescending(v => v.Version).Select(v => v.Json).FirstOrDefaultAsync(cancellationToken);
+            return live != null && SiteExtras.Same(await context.WithExtrasAsync(live, cancellationToken), live);
+        }
+    }
+}

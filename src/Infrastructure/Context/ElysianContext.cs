@@ -98,6 +98,22 @@ namespace Elysian.Infrastructure.Context
         public DbSet<SiteContentVersion> SiteContentVersions { get; set; }
         public DbSet<SiteManifest> SiteManifests { get; set; }
         public DbSet<Story> Stories { get; set; }
+        public DbSet<StudioContact> StudioContacts { get; set; }
+        public DbSet<StudioInquiry> StudioInquiries { get; set; }
+        public DbSet<StudioInquiryMessage> StudioInquiryMessages { get; set; }
+        public DbSet<Testimonial> Testimonials { get; set; }
+        public DbSet<TestimonialRequest> TestimonialRequests { get; set; }
+        public DbSet<MailingListSettings> MailingListSettings { get; set; }
+        public DbSet<Subscriber> Subscribers { get; set; }
+        public DbSet<Post> Posts { get; set; }
+        public DbSet<EmailStep> EmailSteps { get; set; }
+        public DbSet<StudioEmail> StudioEmails { get; set; }
+        public DbSet<ContractTemplate> ContractTemplates { get; set; }
+        public DbSet<Contract> Contracts { get; set; }
+        public DbSet<ContractSignature> ContractSignatures { get; set; }
+        public DbSet<ClientLink> ClientLinks { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+        public DbSet<InvoicePayment> InvoicePayments { get; set; }
         public DbSet<SyncRun> SyncRuns { get; set; }
         public DbSet<TenantContactEmail> TenantContactEmails { get; set; }
         public DbSet<TenantDomain> TenantDomains { get; set; }

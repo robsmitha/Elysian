@@ -2,6 +2,9 @@ using System.Net;
 using System.Text.Json.Serialization;
 using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Contact;
+using Elysian.Application.Features.Studio;
+using Elysian.Domain.Data;
+using Elysian.Domain.Platforms;
 using Elysian.Application.Interfaces;
 using Elysian.Infrastructure.Settings;
 using FluentValidation;
@@ -89,7 +92,8 @@ namespace Elysian.Application.Features.Contact.Commands
 
     public class SendContactMessageCommandHandler(IHumanVerificationService humanVerificationService, IEmailService emailService,
         ITenantSettings<ResendSettings> resendSettings, ILogger<SendContactMessageCommandHandler> logger,
-        Elysian.Infrastructure.Context.ElysianContext? context = null, IContactSpamFilter? spamFilter = null)
+        Elysian.Infrastructure.Context.ElysianContext? context = null, IContactSpamFilter? spamFilter = null,
+        ITenantModuleService? modules = null, TimeProvider? timeProvider = null)
         : IRequestHandler<SendContactMessageCommand, bool>
     {
         /// <summary>Starts the subject of a message that reads like a sales pitch, so an inbox rule can file it</summary>
@@ -120,11 +124,6 @@ namespace Elysian.Application.Features.Contact.Commands
                     System.Linq.Queryable.Select(Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AsNoTracking(context.TenantContactEmails), c => c.Email),
                     cancellationToken) ?? string.Empty;
             }
-            if (string.IsNullOrWhiteSpace(toAddress))
-            {
-                throw new InvalidOperationException("This site has no contact email yet, so the message wasn't sent. Its owner sets one in the admin app.");
-            }
-
             var name = request.Name!.Trim();
             var email = request.Email!.Trim();
             var subject = request.Subject!.Trim();
@@ -145,14 +144,89 @@ namespace Elysian.Application.Features.Contact.Commands
                 logger.LogInformation("Contact submission marked as possible spam by {Source}: {Reason}", verdict.Source, verdict.Reason);
             }
 
-            await emailService.SendAsync(new OutgoingEmail(
+            // A site with an inbox keeps the message before anything else is tried, so it is there whatever
+            // happens to the email about it
+            var inquiry = await KeepAsync(new NewInquiry(name, email, string.IsNullOrWhiteSpace(request.Phone) ? null : request.Phone.Trim(), subject,
+                string.IsNullOrWhiteSpace(request.Message) ? null : request.Message.Trim(),
+                string.IsNullOrWhiteSpace(request.ReferralSource) ? null : request.ReferralSource.Trim(), social, verdict.IsSpam,
+                string.IsNullOrWhiteSpace(verdict.Reason) ? null : verdict.Reason, (timeProvider ?? TimeProvider.System).GetUtcNow()), cancellationToken);
+
+            if (string.IsNullOrWhiteSpace(toAddress))
+            {
+                if (inquiry != null)
+                {
+                    logger.LogWarning("This site has no contact email yet: a contact message was kept in its inbox and nobody was emailed");
+                    return true;
+                }
+
+                throw new InvalidOperationException("This site has no contact email yet, so the message wasn't sent. Its owner sets one in the admin app.");
+            }
+
+            try
+            {
+                await SendAsync();
+            }
+            catch (Exception ex) when (inquiry != null && (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested))
+            {
+                // The visitor's message is safe in the inbox, which says it arrived without an email
+                logger.LogError(ex, "A contact message was kept in the inbox, but the email about it couldn't be sent");
+                return true;
+            }
+
+            if (inquiry != null)
+            {
+                await MarkEmailedAsync(inquiry, cancellationToken);
+            }
+
+            return true;
+
+            Task<string?> SendAsync() => emailService.SendAsync(new OutgoingEmail(
                 To: toAddress,
                 Subject: $"{(verdict.IsSpam ? SpamSubjectPrefix : "")}New inquiry from {name}: {subject}",
                 HtmlBody: BuildHtml(name, email, phone, subject, referral, social, message, flag),
                 TextBody: $"{(flag == null ? "" : $"{flag}\n\n")}Name: {name}\nEmail: {email}\nPhone: {phone}\nSubject: {subject}\nHeard about us: {referral}{SocialHandles.TextLine(social)}\n\n{message}",
                 ReplyTo: email), cancellationToken);
+        }
 
-            return true;
+        /// <summary>
+        /// The message, kept for the inbox, on a site that has one (the studio module). Null on any other
+        /// site, and when it couldn't be kept: the email still goes, as it always has.
+        /// </summary>
+        private async Task<StudioInquiry?> KeepAsync(NewInquiry message, CancellationToken cancellationToken)
+        {
+            if (context == null || modules == null)
+            {
+                return null;
+            }
+
+            try
+            {
+                // What the site has, not what is enforced: a site without the module has nowhere to read these
+                if (!(await modules.GetActiveModulesAsync(cancellationToken)).Contains(ModuleNames.Studio))
+                {
+                    return null;
+                }
+
+                return await context.StoreInquiryAsync(message, logger, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogError(ex, "A contact message couldn't be kept in the inbox; it is still being emailed");
+                return null;
+            }
+        }
+
+        private async Task MarkEmailedAsync(StudioInquiry inquiry, CancellationToken cancellationToken)
+        {
+            try
+            {
+                inquiry.OwnerEmailedAt = (timeProvider ?? TimeProvider.System).GetUtcNow();
+                await context!.SaveChangesAsync(cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogWarning(ex, "A contact message was emailed, but the inbox couldn't be told");
+            }
         }
 
         private static string BuildHtml(string name, string email, string phone, string subject, string referral, string? social, string message, string? flag = null)

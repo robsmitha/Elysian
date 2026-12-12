@@ -32,6 +32,14 @@ namespace Elysian.Domain.Security
         public const string DeliveryWrite = "delivery.write";
         public const string DeliveryDelete = "delivery.delete";
 
+        /// <summary>
+        /// The people a site deals with and what they wrote in: seeing them, changing and answering them,
+        /// and removing them
+        /// </summary>
+        public const string ClientRead = "client.read";
+        public const string ClientWrite = "client.write";
+        public const string ClientDelete = "client.delete";
+
         public const string ProductRead = "product.read";
         public const string ProductWrite = "product.write";
         public const string ProductDelete = "product.delete";
@@ -57,7 +65,7 @@ namespace Elysian.Domain.Security
             // Membership roles. An owner sits just above merchantAdmin, so it gets everything that role has
             // plus managing who else belongs to the site.
             // An editor can prepare a site's content; making it live is the owner's call
-            { RoleNames.Editor, (50,[ProductRead, ProductWrite, PhotoRead, PhotoWrite, PhotoDelete, SiteRead, SiteWrite, DeliveryRead, DeliveryWrite, DeliveryDelete]) },
+            { RoleNames.Editor, (50,[ProductRead, ProductWrite, PhotoRead, PhotoWrite, PhotoDelete, SiteRead, SiteWrite, DeliveryRead, DeliveryWrite, DeliveryDelete, ClientRead, ClientWrite, ClientDelete]) },
             { RoleNames.Owner, (110,[MemberRead, MemberWrite]) },
             { RoleNames.SystemAdmin, (int.MaxValue,[UserRead, UserWrite, UserDelete]) }
         };

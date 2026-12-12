@@ -17,6 +17,13 @@ namespace Elysian.Application.Interfaces
         /// Makes <paramref name="version"/> the one visitors get, for every address the tenant answers at
         /// </summary>
         Task PointToVersionAsync(string tenantIdentifier, int version, CancellationToken cancellationToken);
+
+        /// <summary>
+        /// Writes the blog's published posts beside one version of the content, before anything points at
+        /// that version. Like a version it is written once and never changed. An edge that holds no blog
+        /// does nothing.
+        /// </summary>
+        Task WriteBlogAsync(string tenantIdentifier, int version, string json, CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     /// <summary>

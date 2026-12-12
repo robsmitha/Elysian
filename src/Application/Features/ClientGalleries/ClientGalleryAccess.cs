@@ -378,8 +378,16 @@ namespace Elysian.Application.Features.ClientGalleries
             list?.SubmittedAt != null && gallery.Favorites.LockOnSubmit;
 
         /// <summary>The most photos one list may hold: the gallery's own maximum when it has one, never more than the host's</summary>
-        public static int MaxPerList(ClientGalleryFavorites favorites, ClientGalleryProofingLimits limits) =>
-            Math.Max(1, Math.Min(favorites.MaxPerList ?? limits.MaxFavoritesPerList, limits.MaxFavoritesPerList));
+        public static int MaxPerList(ClientGalleryFavorites favorites, ClientGalleryProofingLimits limits)
+        {
+            var most = Math.Min(favorites.MaxPerList ?? limits.MaxFavoritesPerList, limits.MaxFavoritesPerList);
+            // The number a session includes is the most a list holds, unless the gallery lets clients choose more
+            if (favorites is { Included: int included, ExtrasAllowed: false })
+            {
+                most = Math.Min(most, included);
+            }
+            return Math.Max(1, most);
+        }
 
         /// <summary>The most lists one person may have: the gallery's, never more than the host's</summary>
         public static int MaxLists(ClientGalleryFavorites favorites, ClientGalleryProofingLimits limits) =>
