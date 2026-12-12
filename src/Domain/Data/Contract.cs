@@ -22,6 +22,18 @@ namespace Elysian.Domain.Data
         public string Name { get; set; }
         public string Body { get; set; }
 
+        /// <summary>
+        /// A contract made from this template goes to whoever books a session, by itself. At most one
+        /// template of a site has it on.
+        /// </summary>
+        public bool SendOnBooking { get; set; }
+
+        /// <summary>The photographer's name as they sign each of those contracts: typed once, when this was switched on</summary>
+        public string? SignAs { get; set; }
+
+        /// <summary>When it was switched on. Sessions booked before then get no contract by themselves.</summary>
+        public DateTimeOffset? SendOnBookingSince { get; set; }
+
         public class Configuration : AuditableEntityConfiguration<ContractTemplate>
         {
             public override void Configure(EntityTypeBuilder<ContractTemplate> builder)
@@ -31,6 +43,7 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.TemplateId).ValueGeneratedNever();
                 builder.Property(e => e.Name).IsRequired().HasMaxLength(MaxNameLength);
                 builder.Property(e => e.Body).IsRequired().HasMaxLength(MaxBodyLength);
+                builder.Property(e => e.SignAs).HasMaxLength(Contract.MaxOwnerNameLength);
                 builder.IsMultiTenant();
                 builder.ToTable("ContractTemplate");
             }

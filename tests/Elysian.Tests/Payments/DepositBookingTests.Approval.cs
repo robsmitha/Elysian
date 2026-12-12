@@ -791,9 +791,12 @@ namespace Elysian.Tests.Payments
 
             Assert.Equal(WebhookResult.Accepted, result);
             // A checkout may be a deposit's or an invoice's, so both are asked about; nothing else is
+            // and a refund may be a deposit's or an invoice payment's
             Assert.Equal(job == TenantJobCatalog.PaymentSettle
                 ? [new TenantJobMessage("test", job), new TenantJobMessage("test", TenantJobCatalog.InvoicePaymentSettle)]
-                : [new TenantJobMessage("test", job)], queued);
+                : job == TenantJobCatalog.PaymentRefundCheck
+                    ? [new TenantJobMessage("test", job), new TenantJobMessage("test", TenantJobCatalog.InvoiceRefundCheck)]
+                    : [new TenantJobMessage("test", job)], queued);
         }
 
         [Fact]

@@ -25,7 +25,9 @@ namespace Elysian.Application.Features.ClientPortal
     /// <param name="Link">A token that opens it on its own page (/client/invoice), good for a couple of hours</param>
     public sealed record ClientPortalInvoiceModel(int Number, string Title, string Status, long Total, long Paid, string? NextDueOn, string Link);
 
-    public sealed record ClientPortalSessionModel(string Name, DateTimeOffset Start, bool Confirmed);
+    /// <param name="BookingId">Names the session when the client asks to move it. It opens nothing.</param>
+    /// <param name="Upcoming">Still to come, so it can be asked to be moved</param>
+    public sealed record ClientPortalSessionModel(string Name, DateTimeOffset Start, bool Confirmed, Guid? BookingId = null, bool Upcoming = false);
 
     /// <param name="Path">Where the gallery is on this site. The gallery asks for whatever it asks of any visitor.</param>
     public sealed record ClientPortalGalleryModel(string Title, string Path);
@@ -53,6 +55,17 @@ namespace Elysian.Application.Features.ClientPortal
         public const int MaxLinksAnHour = 3;
 
         public const string Gone = "This link has expired. Ask for a new one.";
+
+        public const int MaxMessageLength = 2000;
+
+        /// <summary>Messages one client can send from their page in a day</summary>
+        public const int MaxMessagesADay = 10;
+
+        /// <summary>How the inbox says where a message came from</summary>
+        public const string MessageSource = "Their client page";
+
+        public const string TooManyMessages = "You have sent several messages today. Please wait for a reply, or try again tomorrow.";
+        public const string NoSession = "That session isn't one that can be moved. Send a message instead.";
     }
 
     /// <summary>
@@ -172,7 +185,7 @@ namespace Elysian.Application.Features.ClientPortal
             var sessions = await context.SessionBookings.AsNoTracking()
                 .Where(b => b.ClientEmail.ToLower() == email && (b.Status == SessionBookingStatuses.Requested || b.Status == SessionBookingStatuses.Confirmed))
                 .OrderByDescending(b => b.Start).Take(MaxEach)
-                .Select(b => new ClientPortalSessionModel(b.SessionName, b.Start, b.Status == SessionBookingStatuses.Confirmed))
+                .Select(b => new ClientPortalSessionModel(b.SessionName, b.Start, b.Status == SessionBookingStatuses.Confirmed, b.SessionBookingId, b.Start > now))
                 .ToListAsync(cancellationToken);
             // Galleries that are out and still open. The gallery's own page asks for whatever it asks of anyone.
             var galleries = await (
@@ -198,6 +211,88 @@ namespace Elysian.Application.Features.ClientPortal
             // The links just handed out
             await context.SaveChangesAsync(cancellationToken);
             return model;
+        }
+    }
+
+    /// <summary>
+    /// A client writing to the photographer from their own page, or asking to move one of their sessions.
+    /// It lands in the inbox like a message from the contact form and the photographer is emailed; they
+    /// answer by email. Asking to move a session changes nothing: it is a message that names the session.
+    /// The page's link is the key, so there is no human check; a client can send a few a day.
+    /// </summary>
+    /// <param name="BookingId">The session they ask to move, or null for a plain message</param>
+    public record SendClientMessageCommand(string? Token, string? Message, Guid? BookingId = null) : IRequest<bool>
+    {
+        public override string ToString() => nameof(SendClientMessageCommand);
+    }
+
+    public class SendClientMessageCommandValidator : AbstractValidator<SendClientMessageCommand>
+    {
+        public SendClientMessageCommandValidator()
+        {
+            RuleFor(v => v.Message)
+                .Must(m => !string.IsNullOrWhiteSpace(m)).WithMessage("Write your message.")
+                .Must(m => (m?.Trim().Length ?? 0) <= ClientPortals.MaxMessageLength).WithMessage($"Keep your message to {ClientPortals.MaxMessageLength:N0} characters or fewer.");
+        }
+    }
+
+    public class SendClientMessageCommandHandler(ElysianContext context, IEmailService emailService, ITenantSettings<ResendSettings> resendSettings,
+        TimeProvider timeProvider, ILogger<SendClientMessageCommandHandler> logger, ITenantSettings<BookingSettings>? bookingSettings = null)
+        : IRequestHandler<SendClientMessageCommand, bool>
+    {
+        public async Task<bool> Handle(SendClientMessageCommand request, CancellationToken cancellationToken)
+        {
+            var now = timeProvider.GetUtcNow();
+            var contactId = await context.LinkedAsync(ClientLinkKinds.Portal, request.Token, now, cancellationToken) ?? throw new NotFoundException(ClientPortals.Gone);
+            var contact = await context.StudioContacts.AsNoTracking().FirstOrDefaultAsync(c => c.ContactId == contactId, cancellationToken)
+                ?? throw new NotFoundException(ClientPortals.Gone);
+
+            var since = now.AddDays(-1);
+            if (await context.StudioInquiries.CountAsync(i => i.Email == contact.Email && i.ReferralSource == ClientPortals.MessageSource && i.ReceivedAt > since, cancellationToken)
+                >= ClientPortals.MaxMessagesADay)
+            {
+                throw new ConflictException(ClientPortals.TooManyMessages);
+            }
+
+            var subject = "A message from their page";
+            if (request.BookingId is { } bookingId)
+            {
+                // Only a session of theirs that is still to come: the tenant filter leaves out every other site's
+                var email = contact.Email;
+                var session = await context.SessionBookings.AsNoTracking()
+                    .Where(b => b.SessionBookingId == bookingId && b.ClientEmail.ToLower() == email && b.Start > now
+                        && (b.Status == SessionBookingStatuses.Requested || b.Status == SessionBookingStatuses.Confirmed))
+                    .Select(b => new { b.SessionName, b.Start }).FirstOrDefaultAsync(cancellationToken)
+                    ?? throw new ConflictException(ClientPortals.NoSession);
+                var zone = StudioEmails.Zone(bookingSettings?.Value);
+                var local = TimeZoneInfo.ConvertTime(session.Start, zone);
+                subject = $"Asked to move {session.SessionName} on {StudioEmails.Day(DateOnly.FromDateTime(local.Date))} at {local.ToString("h:mm tt", System.Globalization.CultureInfo.GetCultureInfo("en-US"))}";
+                subject = subject.Length > 200 ? subject[..200] : subject;
+            }
+
+            var message = request.Message!.ReplaceLineEndings("\n").Trim();
+            // Kept before anything else is tried, so it is in the inbox whatever happens to the email about it
+            var inquiry = await context.StoreInquiryAsync(new NewInquiry(contact.Name, contact.Email, contact.Phone, subject, message, ClientPortals.MessageSource,
+                null, false, null, now), logger, cancellationToken);
+
+            try
+            {
+                var owner = await context.OwnerAddressAsync(resendSettings.Value, cancellationToken);
+                if (!string.IsNullOrWhiteSpace(owner))
+                {
+                    // What the client typed is encoded by the builder, like every message
+                    await emailService.SendAsync(StudioEmails.Build(owner, $"{contact.Name}: {subject}",
+                        $"{contact.Name} wrote from their page on your site.\n\n{message}\n\nReply to this email to answer them. It is also in your inbox.{(request.BookingId == null ? string.Empty : "\n\nNothing has been changed: the session is where it was until you move it.")}",
+                        null, contact.Email), cancellationToken);
+                    inquiry.OwnerEmailedAt = timeProvider.GetUtcNow();
+                    await context.SaveChangesAsync(cancellationToken);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogError(ex, "A client's message was kept in the inbox, but the email about it couldn't be sent");
+            }
+            return true;
         }
     }
 }

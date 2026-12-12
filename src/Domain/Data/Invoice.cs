@@ -178,6 +178,12 @@ namespace Elysian.Domain.Constants
         /// </summary>
         public const string Online = "online";
 
+        /// <summary>
+        /// The deposit the client paid when they booked the session the invoice is for. Never recorded by
+        /// hand: it is put in a draft's plan from the booking, already paid, so it is never asked for twice.
+        /// </summary>
+        public const string Deposit = "deposit";
+
         /// <summary>What a photographer can record a payment as</summary>
         public static readonly string[] All = [Cash, Bank, Card, Check, Other];
     }

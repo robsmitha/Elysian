@@ -102,6 +102,9 @@ namespace Elysian.Application.Features.Platform
         /// <summary>Sends the next of a site's emails to its mailing list: queued when one is sent, and by the sweep while one is still going out</summary>
         public const string MailingSend = "mailing-send";
 
+        /// <summary>Asks Stripe which of a site's invoice payments were refunded: queued when Stripe says one was</summary>
+        public const string InvoiceRefundCheck = "invoice-refund-check";
+
         public static readonly IReadOnlyList<TenantJobDefinition> All =
         [
             new(InstagramSync, ModuleNames.Instagram, () => new SyncInstagramPostsCommand()),
@@ -126,6 +129,7 @@ namespace Elysian.Application.Features.Platform
             new(BlogPublish, ModuleNames.Photos, () => new Blog.PublishDuePostsCommand()),
             new(InvoicePaymentSettle, ModuleNames.Studio, () => new Invoices.SettleInvoicePaymentsCommand(), OnRequest: true),
             new(MailingSend, null, () => new MailingList.SendDueMailingsCommand(), OnRequest: true),
+            new(InvoiceRefundCheck, ModuleNames.Studio, () => new Invoices.CheckInvoiceRefundsCommand(), OnRequest: true),
         ];
 
         public static TenantJobDefinition? Find(string? key) =>

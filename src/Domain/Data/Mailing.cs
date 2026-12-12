@@ -15,6 +15,11 @@ namespace Elysian.Domain.Data
         public const int MaxBodyLength = 5000;
         public const int MaxButtonLabelLength = 40;
         public const int MaxButtonUrlLength = 500;
+        public const int MaxPhotoUrlLength = 500;
+        public const int MaxPhotoAltLength = 300;
+
+        /// <summary>How far ahead an email can be set to go out</summary>
+        public const int MaxDaysAhead = 366;
 
         /// <summary>The most drafts and sent emails a site keeps</summary>
         public const int MaxPerSite = 500;
@@ -35,6 +40,22 @@ namespace Elysian.Domain.Data
 
         /// <summary>An https address, checked when saved</summary>
         public string? ButtonUrl { get; set; }
+
+        /// <summary>A photo from the site's own library, shown above the words; null for none</summary>
+        public Guid? PhotoId { get; set; }
+
+        /// <summary>
+        /// Where that photo is, worked out when the email was saved: a versioned address, which never
+        /// changes what it shows. Never taken from a browser.
+        /// </summary>
+        public string? PhotoUrl { get; set; }
+        public string? PhotoAlt { get; set; }
+
+        /// <summary>The blog post it tells the list about, when it was started from one</summary>
+        public Guid? PostId { get; set; }
+
+        /// <summary>When it is to go out, for one set to go out later</summary>
+        public DateTimeOffset? SendAt { get; set; }
 
         /// <summary>One of <see cref="Constants.MailingStatuses"/></summary>
         public string Status { get; set; }
@@ -71,6 +92,8 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.Body).IsRequired().HasMaxLength(MaxBodyLength);
                 builder.Property(e => e.ButtonLabel).HasMaxLength(MaxButtonLabelLength);
                 builder.Property(e => e.ButtonUrl).HasMaxLength(MaxButtonUrlLength);
+                builder.Property(e => e.PhotoUrl).HasMaxLength(MaxPhotoUrlLength);
+                builder.Property(e => e.PhotoAlt).HasMaxLength(MaxPhotoAltLength);
                 builder.Property(e => e.Status).IsRequired().HasMaxLength(16);
                 builder.Property(e => e.PostalAddress).HasMaxLength(MailingListSettings.MaxPostalAddressLength);
 
@@ -141,6 +164,9 @@ namespace Elysian.Domain.Constants
     public static class MailingStatuses
     {
         public const string Draft = "draft";
+
+        /// <summary>Set to go out at a time that hasn't come. Who gets it is decided when it does.</summary>
+        public const string Scheduled = "scheduled";
 
         /// <summary>Sent by the photographer and still going out: a long list takes more than a day</summary>
         public const string Sending = "sending";

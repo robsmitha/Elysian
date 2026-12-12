@@ -24,6 +24,7 @@ namespace Elysian.Application.Features.Contact.Commands
     /// </summary>
     /// <param name="ReferralSource">How the visitor heard about the business, e.g. "Instagram" or "Other: a wedding fair". Optional.</param>
     /// <param name="SocialHandle">The visitor's Instagram or Facebook, e.g. "@janedoe", so the owner can see a real person sent it. Optional.</param>
+    /// <param name="Subscribe">The visitor ticked "also send me news": they are emailed a button to confirm, and are on no list until they press it</param>
     public record SendContactMessageCommand(
         string? Name,
         string? Email,
@@ -33,7 +34,8 @@ namespace Elysian.Application.Features.Contact.Commands
         string? TurnstileToken,
         string? Website,
         string? ReferralSource = null,
-        string? SocialHandle = null) : IRequest<bool>
+        string? SocialHandle = null,
+        bool Subscribe = false) : IRequest<bool>
     {
         /// <summary>
         /// Caller's IP, passed to the verification provider. Set by the host, never read from the request body.
@@ -93,7 +95,8 @@ namespace Elysian.Application.Features.Contact.Commands
     public class SendContactMessageCommandHandler(IHumanVerificationService humanVerificationService, IEmailService emailService,
         ITenantSettings<ResendSettings> resendSettings, ILogger<SendContactMessageCommandHandler> logger,
         Elysian.Infrastructure.Context.ElysianContext? context = null, IContactSpamFilter? spamFilter = null,
-        ITenantModuleService? modules = null, TimeProvider? timeProvider = null)
+        ITenantModuleService? modules = null, TimeProvider? timeProvider = null,
+        Elysian.Application.Features.MailingList.MailingListInvites? invites = null)
         : IRequestHandler<SendContactMessageCommand, bool>
     {
         /// <summary>Starts the subject of a message that reads like a sales pitch, so an inbox rule can file it</summary>
@@ -150,6 +153,12 @@ namespace Elysian.Application.Features.Contact.Commands
                 string.IsNullOrWhiteSpace(request.Message) ? null : request.Message.Trim(),
                 string.IsNullOrWhiteSpace(request.ReferralSource) ? null : request.ReferralSource.Trim(), social, verdict.IsSpam,
                 string.IsNullOrWhiteSpace(verdict.Reason) ? null : verdict.Reason, (timeProvider ?? TimeProvider.System).GetUtcNow()), cancellationToken);
+
+            // A message that reads like a sales pitch is delivered, but its sender isn't written to on its say-so
+            if (request.Subscribe && !verdict.IsSpam && invites != null)
+            {
+                await invites.AskQuietlyAsync(email, name, Elysian.Application.Features.MailingList.MailingListInvites.FromContact, cancellationToken);
+            }
 
             if (string.IsNullOrWhiteSpace(toAddress))
             {

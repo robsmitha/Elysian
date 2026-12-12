@@ -1288,5 +1288,39 @@ namespace Elysian.Tests.ClientGalleries
             Assert.Equal([("DSC_0042.jpg", "jo@example.com", "Too dark?"), ("DSC_0042.jpg", "owner", "I'll lift it.")],
                 exported.Comments!.Select(c => (c.FileName, c.By, c.Text)));
         }
+
+        [Fact]
+        public async Task A_set_with_a_limit_of_its_own_takes_no_more_of_its_photos_in_one_list()
+        {
+            var (gallery, photos) = await Proofed(4);
+            var jo = await Visitor(gallery.Slug);
+            var set = gallery.Sets[0];
+            var update = new UpdateClientGallerySetCommandHandler(host.Context);
+
+            // A gallery whose sets have no limit says nothing of one
+            Assert.DoesNotContain("limit", JsonSerializer.Serialize((await kit.Media(gallery.Slug, jo)).List, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+            Assert.False(new UpdateClientGallerySetCommandValidator().Validate(new UpdateClientGallerySetCommand(gallery.Id, set.Id, set.Name, FavoriteLimit: 2001)).IsValid);
+
+            var limited = await update.Handle(new UpdateClientGallerySetCommand(gallery.Id, set.Id, set.Name, FavoriteLimit: 2), CancellationToken.None);
+            Assert.Equal(2, limited.FavoriteLimit);
+            // Renaming it, as an older admin app does, leaves the limit alone
+            Assert.Equal(2, (await update.Handle(new UpdateClientGallerySetCommand(gallery.Id, set.Id, "Portraits"), CancellationToken.None)).FavoriteLimit);
+            Assert.Contains("\"limit\":2", JsonSerializer.Serialize((await kit.Media(gallery.Slug, jo)).List, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+
+            // Three of a set that takes two, as the list's first photos: nothing is kept
+            var tooMany = await kit.Favorite(gallery.Slug, jo, add: [photos[0], photos[1], photos[2]]);
+            Assert.Equal(("set", 2, set.Id), (tooMany.Reason, tooMany.Max, tooMany.Set));
+            Assert.Empty(host.Context.ClientGalleryFavorites);
+
+            Assert.Equal(2, (await kit.Favorite(gallery.Slug, jo, add: [photos[0], photos[1]])).List!.Count);
+            var over = await kit.Favorite(gallery.Slug, jo, add: [photos[2]]);
+            Assert.Equal(("set", 2), (over.Reason, over.Max));
+            // A swap fits: what is taken out is counted first
+            Assert.Null((await kit.Favorite(gallery.Slug, jo, add: [photos[2]], remove: [photos[0]])).Reason);
+
+            // 0 clears it, and the list takes more again
+            Assert.Null((await update.Handle(new UpdateClientGallerySetCommand(gallery.Id, set.Id, "Portraits", FavoriteLimit: 0), CancellationToken.None)).FavoriteLimit);
+            Assert.Equal(3, (await kit.Favorite(gallery.Slug, jo, add: [photos[3]])).List!.Count);
+        }
     }
 }

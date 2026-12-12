@@ -306,7 +306,7 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
                     : urls.Base(tenant, gallery.GalleryId),
                 urls.Sign(tenant, gallery.GalleryId, now),
                 [.. settings.Value.VariantWidths.Order()],
-                [.. sets.Select(s => new ClientGalleryPublicSetModel(s.SetId, s.Name, s.Description, contactsOnly.Contains(s.SetId)))],
+                [.. sets.Select(s => new ClientGalleryPublicSetModel(s.SetId, s.Name, s.Description, contactsOnly.Contains(s.SetId), s.FavoriteLimit))],
                 [.. media.Where(m => index.ContainsKey(m.SetId))
                     .OrderBy(m => index[m.SetId]).ThenBy(m => m.SortOrder).ThenBy(m => m.CreatedAt)
                     .Select(m => new ClientGalleryMediaEntry(m.MediaId, index[m.SetId], m.Width ?? 0, m.Height ?? 0, m.Color, m.Version, m.OriginalFileName,

@@ -19,7 +19,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             .MaximumLength(120).WithMessage("The set's name can be up to 120 characters.");
 
         public static ClientGallerySetModel ToModel(this ClientGallerySet set, int photos) =>
-            new(set.SetId, set.Name, set.Description, set.SortOrder, set.Visibility.ToString().ToLowerInvariant(), set.CanDownload, photos);
+            new(set.SetId, set.Name, set.Description, set.SortOrder, set.Visibility.ToString().ToLowerInvariant(), set.CanDownload, photos, set.FavoriteLimit);
 
         public static ClientGallerySetVisibility? ParseVisibility(string? visibility) =>
             Enum.GetValues<ClientGallerySetVisibility>().Cast<ClientGallerySetVisibility?>()
@@ -65,8 +65,11 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
     /// "clientonly" one only to a proven contact, and a hidden one to nobody
     /// </param>
     [Authorize(Policy = PolicyNames.DeliveryWrite)]
-    public record UpdateClientGallerySetCommand(Guid GalleryId, Guid SetId, string Name, string? Description = null, string? Visibility = null)
-        : IRequest<ClientGallerySetModel>;
+    /// <param name="FavoriteLimit">
+    /// The most photos of the set one favorites list may hold, 1 to 2,000; 0 for no limit; null leaves it as it is
+    /// </param>
+    public record UpdateClientGallerySetCommand(Guid GalleryId, Guid SetId, string Name, string? Description = null, string? Visibility = null,
+        int? FavoriteLimit = null) : IRequest<ClientGallerySetModel>;
 
     public class UpdateClientGallerySetCommandValidator : AbstractValidator<UpdateClientGallerySetCommand>
     {
@@ -78,6 +81,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 .Must(v => ClientGallerySetRules.ParseVisibility(v) != null)
                 .When(v => v.Visibility != null)
                 .WithMessage("Choose public, clientonly or hidden.");
+            RuleFor(v => v.FavoriteLimit).InclusiveBetween(0, ClientGalleryFavorites.MaxPerListCeiling)
+                .WithMessage("The most photos chosen from a set must be between 1 and 2,000, or empty.");
         }
     }
 
@@ -91,6 +96,10 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             set.Name = request.Name.Trim();
             set.Description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim();
             set.Visibility = ClientGallerySetRules.ParseVisibility(request.Visibility) ?? set.Visibility;
+            if (request.FavoriteLimit is { } limit)
+            {
+                set.FavoriteLimit = limit == 0 ? null : limit;
+            }
             gallery.ContentVersion++;
             await context.SaveChangesAsync(cancellationToken);
 

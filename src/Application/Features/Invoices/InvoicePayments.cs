@@ -180,6 +180,55 @@ namespace Elysian.Application.Features.Invoices
             return paid.Count > 0;
         }
 
+        /// <summary>Payments made by card longer ago than this are no longer asked about when Stripe says something was refunded</summary>
+        public const int RefundWindowDays = 180;
+
+        /// <summary>
+        /// Asks Stripe how much of each card payment was given back and writes it down. A refund is made by
+        /// the photographer in their Stripe dashboard; nothing here un-pays the invoice, which stays as it
+        /// was with the refund shown beside the payment. For one invoice, or for every recent payment of the
+        /// site. Never throws for Stripe: what couldn't be asked is counted and asked again next time.
+        /// </summary>
+        public async Task<(int Checked, int Changed, int Failed)> CheckRefundsAsync(Guid? invoiceId, CancellationToken cancellationToken)
+        {
+            if (!gateway.IsConfigured)
+            {
+                return (0, 0, 0);
+            }
+            var now = timeProvider.GetUtcNow();
+            var since = now.AddDays(-RefundWindowDays);
+            var live = gateway.IsLive;
+            var paid = await context.InvoiceCheckouts
+                .Where(c => c.Status == InvoiceCheckoutStatuses.Paid && c.StripePaymentId != null && c.IsLive == live
+                    && (invoiceId == null ? c.PaidAt >= since : c.InvoiceId == invoiceId))
+                .OrderByDescending(c => c.PaidAt).Take(100).ToListAsync(cancellationToken);
+
+            var (changed, failed) = (0, 0);
+            foreach (var checkout in paid)
+            {
+                try
+                {
+                    var refunded = await gateway.GetRefundedCentsAsync(checkout.StripeAccountId, checkout.StripePaymentId!, cancellationToken);
+                    if (refunded != (checkout.RefundedCents ?? 0))
+                    {
+                        checkout.RefundedCents = refunded > 0 ? refunded : null;
+                        checkout.RefundedAt = refunded > 0 ? checkout.RefundedAt ?? now : null;
+                        changed++;
+                    }
+                }
+                catch (PaymentGatewayException ex)
+                {
+                    failed++;
+                    logger.LogWarning(ex, "Stripe couldn't be asked whether an invoice's payment was refunded");
+                }
+            }
+            if (changed > 0)
+            {
+                await context.SaveChangesAsync(cancellationToken);
+            }
+            return (paid.Count, changed, failed);
+        }
+
         /// <summary>The pages made with the key the platform is running on now. A sandbox page is never asked about with a live key.</summary>
         private Task<List<InvoiceCheckout>> OpenAsync(Guid invoiceId, Guid? paymentId, CancellationToken cancellationToken) =>
             context.InvoiceCheckouts
@@ -412,6 +461,26 @@ namespace Elysian.Application.Features.Invoices
             }
 
             return await Answer(page.Url);
+        }
+    }
+
+    /// <summary>
+    /// Runs when Stripe says a payment on the site's account was refunded: asks about each recent card
+    /// payment of an invoice, so it doesn't matter which refund the event was about.
+    /// </summary>
+    public record CheckInvoiceRefundsCommand : IRequest<string>;
+
+    public class CheckInvoiceRefundsCommandHandler(InvoicePayments online) : IRequestHandler<CheckInvoiceRefundsCommand, string>
+    {
+        public async Task<string> Handle(CheckInvoiceRefundsCommand request, CancellationToken cancellationToken)
+        {
+            var (asked, changed, failed) = await online.CheckRefundsAsync(null, cancellationToken);
+            if (failed > 0)
+            {
+                // Thrown so the queue runs it again; what was learned is already saved
+                throw new PaymentGatewayException($"{failed} of {asked} invoice payment(s) couldn't be checked for refunds.");
+            }
+            return $"{asked} invoice payment(s) checked, {changed} changed";
         }
     }
 

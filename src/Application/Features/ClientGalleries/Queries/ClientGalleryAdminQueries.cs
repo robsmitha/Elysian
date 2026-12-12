@@ -181,7 +181,7 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
                 gallery.EventDate, gallery.ExpiresAt, gallery.AccessCode, gallery.Language, gallery.CoverMediaId, gallery.CoverFocusX, gallery.CoverFocusY,
                 cover, gallery.Design,
                 [.. sets.Select(s => new ClientGallerySetModel(s.SetId, s.Name, s.Description, s.SortOrder, s.Visibility.ToString().ToLowerInvariant(),
-                    s.CanDownload, counts.GetValueOrDefault(s.SetId)))],
+                    s.CanDownload, counts.GetValueOrDefault(s.SetId), s.FavoriteLimit))],
                 host == null ? null : $"{TenantHosts.Url(host)}/g/{gallery.Slug}",
                 counts.Values.Sum(), gallery.StoredBytes, storage, gallery.CreatedAt, gallery.PublishedAt,
                 // "sharing" and "watermark" are always said, true or false, whatever the row holds

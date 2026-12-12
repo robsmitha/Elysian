@@ -49,7 +49,70 @@ namespace Elysian.Application.Features.Invoices
                     logger?.LogWarning(ex, "Stripe couldn't be asked about an invoice its owner opened");
                 }
             }
+            if (online != null && invoice.Status is InvoiceStatuses.Sent or InvoiceStatuses.Paid)
+            {
+                // A refund is made in Stripe, and Stripe's word that one was made may never have arrived
+                await online.CheckRefundsAsync(invoice.InvoiceId, cancellationToken);
+            }
             return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value)).WithOnlineAsync(online, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Every payment recorded as paid, on any invoice, as a CSV file for the photographer's own books:
+    /// the oldest first, with the day it was paid in the site's time zone.
+    /// </summary>
+    [Authorize(Policy = PolicyNames.ClientRead)]
+    public record GetInvoicePaymentsFileQuery : IRequest<InvoicePaymentsFileModel>;
+
+    public class GetInvoicePaymentsFileQueryHandler(ElysianContext context, TimeProvider timeProvider,
+        ITenantSettings<BookingSettings>? bookingSettings = null) : IRequestHandler<GetInvoicePaymentsFileQuery, InvoicePaymentsFileModel>
+    {
+        public const int MostExported = 5000;
+        public static readonly string[] Columns = ["Paid on", "Invoice", "Client", "Email", "For", "Amount", "How", "Note", "Refunded"];
+
+        public static string Dollars(long cents) => (cents / 100m).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+
+        public static string How(string? method) => method switch
+        {
+            InvoicePaymentMethods.Online => "Card, on the site",
+            InvoicePaymentMethods.Deposit => "Deposit, paid at booking",
+            InvoicePaymentMethods.Bank => "Bank transfer",
+            InvoicePaymentMethods.Cash => "Cash",
+            InvoicePaymentMethods.Card => "Card",
+            InvoicePaymentMethods.Check => "Check",
+            _ => "Other",
+        };
+
+        public async Task<InvoicePaymentsFileModel> Handle(GetInvoicePaymentsFileQuery request, CancellationToken cancellationToken)
+        {
+            var zone = StudioEmails.Zone(bookingSettings?.Value) ?? TimeZoneInfo.Utc;
+            var rows = await (
+                from payment in context.InvoicePayments.AsNoTracking()
+                join invoice in context.Invoices.AsNoTracking() on payment.InvoiceId equals invoice.InvoiceId
+                where payment.PaidAt != null && invoice.Status != InvoiceStatuses.Draft
+                orderby payment.PaidAt
+                select new { payment.PaymentId, payment.PaidAt, payment.Amount, payment.Method, payment.Note, invoice.Number, invoice.Title, invoice.ClientName, invoice.ClientEmail })
+                .Take(MostExported).ToListAsync(cancellationToken);
+            var refunds = (await context.InvoiceCheckouts.AsNoTracking()
+                    .Where(c => c.Status == InvoiceCheckoutStatuses.Paid && c.RefundedCents != null)
+                    .Select(c => new { c.PaymentId, c.RefundedCents }).ToListAsync(cancellationToken))
+                .GroupBy(c => c.PaymentId).ToDictionary(g => g.Key, g => g.Sum(c => c.RefundedCents ?? 0));
+
+            var text = new System.Text.StringBuilder();
+            text.Append(string.Join(',', Columns)).Append("\r\n");
+            foreach (var row in rows)
+            {
+                text.Append(string.Join(',', new[]
+                {
+                    Invoices.Day(DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(row.PaidAt!.Value, zone).Date)),
+                    row.Number.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    Studio.Commands.StudioContactFiles.Cell(row.ClientName), Studio.Commands.StudioContactFiles.Cell(row.ClientEmail),
+                    Studio.Commands.StudioContactFiles.Cell(row.Title), Dollars(row.Amount), Studio.Commands.StudioContactFiles.Cell(How(row.Method)), Studio.Commands.StudioContactFiles.Cell(row.Note),
+                    refunds.TryGetValue(row.PaymentId, out var refunded) && refunded > 0 ? Dollars(refunded) : string.Empty,
+                })).Append("\r\n");
+            }
+            return new InvoicePaymentsFileModel($"payments-{timeProvider.GetUtcNow():yyyy-MM-dd}.csv", text.ToString());
         }
     }
 
@@ -191,6 +254,7 @@ namespace Elysian.Application.Features.Invoices
         ITenantSettings<BookingSettings>? bookingSettings = null, InvoicePayments? online = null) : IRequestHandler<UpdateInvoiceCommand, InvoiceModel>
     {
         public const string Frozen = "This invoice has been sent, so it can't change. Withdraw it and make a new one.";
+        public const string NoDeposit = "There is no deposit to count on this invoice: none was paid for its session, it was given back, or another invoice already counts it.";
 
         public async Task<InvoiceModel> Handle(UpdateInvoiceCommand request, CancellationToken cancellationToken)
         {
@@ -206,10 +270,35 @@ namespace Elysian.Application.Features.Invoices
             invoice.TaxBasisPoints = request.TaxBasisPoints;
             invoice.Total = Invoices.TotalOf(lines) + Invoices.TaxOf(Invoices.TotalOf(lines), request.TaxBasisPoints);
 
-            // The plan is written afresh: a draft's payments have nothing recorded against them
+            // The deposit paid at booking is read from the booking each time: what a browser says it was is never used
+            var inputs = request.Payments ?? [];
+            BookingDeposit? deposit = null;
+            if (inputs.Any(p => p.Deposit))
+            {
+                deposit = await context.DepositCountedElsewhereAsync(invoice, cancellationToken) ? null : await context.DepositAsync(invoice.BookingId, cancellationToken);
+                if (deposit == null)
+                {
+                    throw new ConflictException(NoDeposit);
+                }
+            }
+
+            // The plan is written afresh: a draft's payments have nothing recorded against them but the deposit, which is written again
             context.InvoicePayments.RemoveRange(await context.PaymentsAsync(invoice.InvoiceId, cancellationToken));
             var position = 0;
-            foreach (var payment in (request.Payments ?? []).OrderBy(p => Invoices.ParseDay(p.DueOn)))
+            if (deposit != null)
+            {
+                context.InvoicePayments.Add(new InvoicePayment
+                {
+                    PaymentId = Guid.NewGuid(),
+                    InvoiceId = invoice.InvoiceId,
+                    Position = position++,
+                    DueOn = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(deposit.PaidAt, StudioEmails.Zone(bookingSettings?.Value) ?? TimeZoneInfo.Utc).Date),
+                    Amount = deposit.Amount,
+                    PaidAt = deposit.PaidAt,
+                    Method = InvoicePaymentMethods.Deposit,
+                });
+            }
+            foreach (var payment in inputs.Where(p => !p.Deposit).OrderBy(p => Invoices.ParseDay(p.DueOn)))
             {
                 context.InvoicePayments.Add(new InvoicePayment
                 {
@@ -258,7 +347,10 @@ namespace Elysian.Application.Features.Invoices
                 invoice.ClientName = contact.Name;
                 invoice.ClientEmail = contact.Email;
                 invoice.SentAt = now;
-                invoice.Status = InvoiceStatuses.Sent;
+                // A deposit that covers all of it leaves nothing to pay
+                var covered = payments.All(p => p.PaidAt != null);
+                invoice.Status = covered ? InvoiceStatuses.Paid : InvoiceStatuses.Sent;
+                invoice.PaidAt = covered ? now : null;
             }
 
             var token = context.NewLink(ClientLinkKinds.Invoice, invoice.InvoiceId, now.AddDays(Invoice.DaysLinkWorks));
@@ -298,6 +390,7 @@ namespace Elysian.Application.Features.Invoices
     {
         public const string NotOut = "Payments are recorded on an invoice once it has been sent.";
         public const string PaidOnline = "This payment was made by card on your site. To give it back, refund it in Stripe.";
+        public const string PaidAtBooking = "This is the deposit paid when the session was booked. It is given back from the booking, not here.";
 
         public async Task<InvoiceModel> Handle(RecordInvoicePaymentCommand request, CancellationToken cancellationToken)
         {
@@ -314,6 +407,15 @@ namespace Elysian.Application.Features.Invoices
             if (!request.Paid && payment.Method == InvoicePaymentMethods.Online)
             {
                 throw new ConflictException(PaidOnline);
+            }
+            if (!request.Paid && payment.Method == InvoicePaymentMethods.Deposit)
+            {
+                throw new ConflictException(PaidAtBooking);
+            }
+            // Paid by card or at booking already: how it was paid is not the photographer's to rewrite
+            if (request.Paid && payment.PaidAt != null && payment.Method is InvoicePaymentMethods.Online or InvoicePaymentMethods.Deposit)
+            {
+                return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value)).WithOnlineAsync(online, cancellationToken);
             }
             // The client may be on a page paying this very payment: close it first, so it isn't paid twice.
             // If they had just paid, that is what is recorded.
@@ -390,7 +492,8 @@ namespace Elysian.Application.Features.Invoices
         {
             var invoice = await context.InvoiceAsync(request.InvoiceId, cancellationToken);
             var payments = await context.PaymentsAsync(invoice.InvoiceId, cancellationToken);
-            if (invoice.Status is not (InvoiceStatuses.Draft or InvoiceStatuses.Void) || payments.Any(p => p.PaidAt != null))
+            // The deposit in a plan is the booking's record, not money recorded here
+            if (invoice.Status is not (InvoiceStatuses.Draft or InvoiceStatuses.Void) || payments.Any(p => p.PaidAt != null && p.Method != InvoicePaymentMethods.Deposit))
             {
                 throw new ConflictException(Kept);
             }
@@ -460,8 +563,10 @@ namespace Elysian.Application.Features.Invoices
         public static async Task<ClientInvoiceModel> ToClientInvoiceAsync(this ElysianContext context, Invoice invoice, string siteName, CancellationToken cancellationToken)
         {
             var payments = await context.PaymentsAsync(invoice.InvoiceId, cancellationToken);
+            var refunds = await context.RefundsAsync(invoice.InvoiceId, cancellationToken);
             return new ClientInvoiceModel(siteName, invoice.Number, invoice.Title, invoice.Status, invoice.ClientName!, invoice.Notes, Invoices.LinesOf(invoice),
-                [.. payments.Select(p => new ClientInvoicePaymentModel(Invoices.Day(p.DueOn), p.Amount, p.PaidAt != null))], invoice.Total, Invoices.PaidOf(payments), invoice.SentAt,
+                [.. payments.Select(p => new ClientInvoicePaymentModel(Invoices.Day(p.DueOn), p.Amount, p.PaidAt != null, refunds.GetValueOrDefault(p.PaymentId),
+                    p.Method == InvoicePaymentMethods.Deposit))], invoice.Total, Invoices.PaidOf(payments), invoice.SentAt,
                 invoice.Total - Invoices.TaxOf(Invoices.TotalOf(Invoices.LinesOf(invoice)), invoice.TaxBasisPoints), invoice.TaxBasisPoints,
                 Invoices.TaxOf(Invoices.TotalOf(Invoices.LinesOf(invoice)), invoice.TaxBasisPoints));
         }

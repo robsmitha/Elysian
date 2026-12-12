@@ -1,5 +1,6 @@
 using Elysian.Application.Behaviors;
 using Elysian.Application.Exceptions;
+using Elysian.Application.Features.Payments;
 using Elysian.Application.Features.Sites;
 using Elysian.Application.Features.Studio;
 using Elysian.Application.Interfaces;
@@ -444,6 +445,151 @@ namespace Elysian.Application.Features.Contracts
             return await ClientContracts.ToClientModelAsync(context, contract, siteName, cancellationToken);
 
             static string? Cut(string? value, int max) => string.IsNullOrWhiteSpace(value) ? null : value.Length > max ? value[..max] : value;
+        }
+    }
+
+    /// <summary>
+    /// Chooses the template whose contract goes to whoever books a session, or switches that off. The
+    /// photographer types their name once: it is how each of those contracts is signed for them. Only
+    /// sessions booked from now on get one.
+    /// </summary>
+    /// <param name="TemplateId">The template, or null to send no contract by itself</param>
+    [Authorize(Policy = PolicyNames.ClientWrite)]
+    public record SetBookingContractCommand(Guid? TemplateId, string? SignAs) : IRequest<ContractsModel>;
+
+    public class SetBookingContractCommandHandler(ElysianContext context, TimeProvider timeProvider) : IRequestHandler<SetBookingContractCommand, ContractsModel>
+    {
+        public async Task<ContractsModel> Handle(SetBookingContractCommand request, CancellationToken cancellationToken)
+        {
+            var templates = await context.ContractTemplates.ToListAsync(cancellationToken);
+            var chosen = request.TemplateId is { } id ? templates.FirstOrDefault(t => t.TemplateId == id) ?? throw new ConflictException(Contracts.TemplateNotFound) : null;
+            var signAs = ContractParts.Line(request.SignAs);
+            if (chosen != null && (signAs == null || signAs.Length > Contract.MaxOwnerNameLength))
+            {
+                throw new ConflictException(SendContractCommandHandler.NoName);
+            }
+            // A template that would go out with something still to fill in by hand can't go out by itself
+            if (chosen != null && Contracts.BodyProblem(chosen.Body, forTemplate: true) is { } problem)
+            {
+                throw new ConflictException(problem);
+            }
+
+            foreach (var template in templates)
+            {
+                var on = template == chosen;
+                // Switched on now, or already on: an earlier time it was switched on is kept, so nothing is sent twice or skipped
+                template.SendOnBookingSince = on ? (template.SendOnBooking ? template.SendOnBookingSince : null) ?? timeProvider.GetUtcNow() : null;
+                template.SendOnBooking = on;
+                template.SignAs = on ? signAs : null;
+            }
+            await context.SaveChangesAsync(cancellationToken);
+            return await context.ToContractsModelAsync(cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Part of the studio sweep: sends the site's booking contract to whoever booked a session since it was
+    /// switched on and has not been sent one. The contract row, which names the booking, is what says one
+    /// was sent, so a session never gets two. One whose words still have something to fill in is left as a
+    /// draft for the photographer. Nothing about a booking waits on its contract being signed.
+    /// </summary>
+    public record SendBookingContractsCommand : IRequest<string>;
+
+    public class SendBookingContractsCommandHandler(ElysianContext context, IEmailService emailService, ITenantSettings<ResendSettings> resendSettings,
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, TimeProvider timeProvider, ILogger<SendBookingContractsCommandHandler> logger,
+        ITenantSettings<BookingSettings>? bookingSettings = null) : IRequestHandler<SendBookingContractsCommand, string>
+    {
+        /// <summary>The most contracts one run sends</summary>
+        public const int MaxARun = 20;
+
+        public async Task<string> Handle(SendBookingContractsCommand request, CancellationToken cancellationToken)
+        {
+            var template = await context.ContractTemplates.AsNoTracking().FirstOrDefaultAsync(t => t.SendOnBooking, cancellationToken);
+            if (template?.SendOnBookingSince is not { } since || string.IsNullOrWhiteSpace(template.SignAs))
+            {
+                return "no booking contract";
+            }
+            var site = await context.PrimaryUrlAsync(cancellationToken);
+            if (site == null)
+            {
+                return "the site has no address";
+            }
+
+            var now = timeProvider.GetUtcNow();
+            // Booked since it was switched on, still to come, and with no contract of any kind made for it
+            var bookings = await context.SessionBookings.AsNoTracking()
+                .Where(b => b.Status == SessionBookingStatuses.Confirmed && !b.IsPreview && b.CreatedAt >= since && b.Start > now
+                    && !context.Contracts.Any(c => c.BookingId == b.SessionBookingId))
+                .OrderBy(b => b.CreatedAt).Take(MaxARun).ToListAsync(cancellationToken);
+            if (bookings.Count == 0)
+            {
+                return "no contracts to send";
+            }
+
+            var siteName = multiTenantContextAccessor.SiteName();
+            var zone = StudioEmails.Zone(bookingSettings?.Value);
+            var replyTo = await context.OwnerAddressAsync(resendSettings.Value, cancellationToken);
+            var title = ContractParts.Line(template.Name.Replace("(sample)", string.Empty, StringComparison.OrdinalIgnoreCase)) ?? "Session agreement";
+            var (sent, drafts, failed) = (0, 0, 0);
+
+            foreach (var booking in bookings)
+            {
+                try
+                {
+                    var contact = await context.SeeContactAsync(new SeenContact(booking.ClientName, booking.ClientEmail, booking.ClientPhone,
+                        StudioContactSources.Booking, IsClient: true, now), cancellationToken);
+                    var contract = new Contract
+                    {
+                        ContractId = Guid.NewGuid(),
+                        ContactId = contact.ContactId,
+                        BookingId = booking.SessionBookingId,
+                        Title = title.Length > Contract.MaxTitleLength ? title[..Contract.MaxTitleLength] : title,
+                        Body = Contracts.Fill(template.Body, siteName, contact.Name, booking, zone, now),
+                        Status = ContractStatuses.Draft,
+                    };
+
+                    if (Contracts.BodyProblem(contract.Body, forTemplate: false) != null)
+                    {
+                        // Something only the photographer can fill in: theirs to finish and send
+                        context.Contracts.Add(contract);
+                        await context.SaveChangesAsync(cancellationToken);
+                        drafts++;
+                        continue;
+                    }
+
+                    contract.ClientName = contact.Name;
+                    contract.ClientEmail = contact.Email;
+                    contract.OwnerName = template.SignAs;
+                    contract.BodyHash = Contracts.Hash(contract.Body);
+                    contract.SentAt = now;
+                    contract.Status = ContractStatuses.Sent;
+                    var token = BookingLinkTokens.New();
+                    // Sent before anything is saved: a contract whose email never left isn't recorded, and is tried again
+                    await emailService.SendAsync(StudioEmails.Build(contract.ClientEmail, $"{siteName} sent you a contract to sign",
+                        $"Hi {StudioEmails.FirstName(contract.ClientName)},\n\nThank you for booking {booking.SessionName}. {siteName} has sent you a contract to read and sign: {contract.Title}.\n\nIt takes a couple of minutes. You will be emailed a copy once it is signed.",
+                        new EmailButton("Read and sign", $"{site}{Contracts.PagePath}#{token}"), replyTo,
+                        $"The link works for {Contract.DaysToSign} days and is only for you. Please don't forward it."), cancellationToken);
+                    context.Contracts.Add(contract);
+                    context.ClientLinks.Add(new ClientLink
+                    {
+                        LinkId = Guid.NewGuid(), Kind = ClientLinkKinds.Contract, RefId = contract.ContractId, TokenHash = BookingLinkTokens.Hash(token),
+                        ExpiresAt = now.AddDays(Contract.DaysToSign),
+                    });
+                    await context.SaveChangesAsync(cancellationToken);
+                    sent++;
+                }
+                catch (TooManyRequestsException)
+                {
+                    // The site's emails for the day are used up: the rest wait for the next run
+                    break;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    failed++;
+                    logger.LogError(ex, "A booking's contract couldn't be sent; it is tried again at the next sweep");
+                }
+            }
+            return $"{sent} contract(s) sent, {drafts} left as drafts, {failed} failed";
         }
     }
 }
