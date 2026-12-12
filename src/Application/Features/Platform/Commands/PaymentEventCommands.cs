@@ -77,6 +77,12 @@ namespace Elysian.Application.Features.Platform.Commands
 
             // A failure here is thrown, so Stripe is told and sends the event again
             await queue.EnqueueAsync(new TenantJobMessage(identifier, job), cancellationToken);
+            // A checkout may be a deposit's or an invoice's. The event doesn't say which, and neither job
+            // minds being asked about nothing: a site without the Clients add-on skips the second.
+            if (job == TenantJobCatalog.PaymentSettle)
+            {
+                await queue.EnqueueAsync(new TenantJobMessage(identifier, TenantJobCatalog.InvoicePaymentSettle), cancellationToken);
+            }
             logger.LogInformation("Stripe event {Event} ({Type}): queued {Job} for {Tenant}", paymentEvent.Id, paymentEvent.Type, job, identifier);
             return WebhookResult.Accepted;
         }

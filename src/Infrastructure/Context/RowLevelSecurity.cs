@@ -44,7 +44,7 @@ namespace Elysian.Infrastructure.Context
             "ClientGallery", "ClientGalleryActivity", "ClientGalleryArchive", "ClientGalleryComment", "ClientGalleryContact", "ClientGalleryDailyStat", "ClientGalleryDownload",
             "ClientGalleryDownloadGrant", "ClientGalleryEmail", "ClientGalleryEmailTemplate", "ClientGalleryFavorite", "ClientGalleryFavoriteList", "ClientGalleryFolder", "ClientGalleryMedia", "ClientGalleryPreset", "ClientGallerySet", "ClientGalleryVisitor", "ClientGalleryWatermark", "ClientLink", "Contract", "ContractSignature", "ContractTemplate", "Debt",
             "DebtPlan", "DebtPlanPayment", "EmailStep", "FinancialAccount", "FinancialCategory", "GoalContribution", "IncomePayment", "IncomeSource",
-            "IncomeStream", "InstagramPost", "InstitutionAccessItem", "InstitutionAccessItemUser", "Invoice", "InvoicePayment", "MailingListSettings", "ManagedUser",
+            "IncomeStream", "InstagramPost", "InstitutionAccessItem", "InstitutionAccessItemUser", "Invoice", "InvoiceCheckout", "InvoicePayment", "Mailing", "MailingListSettings", "MailingRecipient", "ManagedUser",
             "NotificationSettings", "OAuthState", "OAuthToken", "PaymentAccount", "Photo", "Placement", "PlaidWebhookEvent", "Post", "Product",
             "ProductImage", "ProductSession", "SavedReply", "SavedView", "SavingsGoal", "SessionBooking", "SiteContentDraft", "SiteContentVersion", "SiteManifest", "Story", "StudioContact", "StudioEmail", "StudioInquiry", "StudioInquiryMessage", "SyncLease", "SyncRun", "TenantContactEmail",
             "Subscriber", "TenantDomain", "TenantEmailCount", "TenantInvite", "TenantMembership", "TenantModule", "TenantSetting", "Testimonial", "TestimonialRequest", "TransactionCategory", "TransactionSplit", "User",

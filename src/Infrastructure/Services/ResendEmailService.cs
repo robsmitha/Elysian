@@ -60,6 +60,11 @@ namespace Elysian.Infrastructure.Services
                 message.ReplyTo = email.ReplyTo;
             }
 
+            if (email.Headers is { Count: > 0 })
+            {
+                message.Headers = email.Headers.ToDictionary(h => h.Key, h => h.Value.ReplaceLineEndings(" "));
+            }
+
             var sent = await resend.EmailSendAsync(message, cancellationToken);
             return sent is { Success: true } && sent.Content != Guid.Empty ? sent.Content.ToString("D") : null;
         }

@@ -790,7 +790,10 @@ namespace Elysian.Tests.Payments
             var (result, queued) = await Receive("good");
 
             Assert.Equal(WebhookResult.Accepted, result);
-            Assert.Equal(new TenantJobMessage("test", job), Assert.Single(queued));
+            // A checkout may be a deposit's or an invoice's, so both are asked about; nothing else is
+            Assert.Equal(job == TenantJobCatalog.PaymentSettle
+                ? [new TenantJobMessage("test", job), new TenantJobMessage("test", TenantJobCatalog.InvoicePaymentSettle)]
+                : [new TenantJobMessage("test", job)], queued);
         }
 
         [Fact]

@@ -37,6 +37,10 @@ namespace Elysian.Infrastructure.Services
             {
                 message.ReplyToList.Add(new MailAddress(email.ReplyTo));
             }
+            foreach (var header in email.Headers ?? new Dictionary<string, string>())
+            {
+                message.Headers.Add(header.Key, header.Value.ReplaceLineEndings(" "));
+            }
             message.AlternateViews.Add(AlternateView.CreateAlternateViewFromString(email.HtmlBody, Encoding.UTF8, "text/html"));
 
             using var client = new SmtpClient(options.Value.SmtpHost, options.Value.SmtpPort)

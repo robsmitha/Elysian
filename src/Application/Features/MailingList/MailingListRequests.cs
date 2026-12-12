@@ -257,7 +257,10 @@ namespace Elysian.Application.Features.MailingList
     {
         public async Task<SubscriptionModel> Handle(LeaveMailingListCommand request, CancellationToken cancellationToken)
         {
-            var subscriber = await context.SubscriberByTokenAsync(request.Token, cancellationToken) ?? throw new NotFoundException(MailingLists.LinkGone);
+            // The link in the email that confirmed them, or the one at the foot of any email to the list
+            var subscriber = await context.SubscriberByTokenAsync(request.Token, cancellationToken)
+                ?? await context.SubscriberByMailingTokenAsync(request.Token, cancellationToken)
+                ?? throw new NotFoundException(MailingLists.LinkGone);
             if (subscriber.Status != SubscriberStatuses.Left)
             {
                 subscriber.Status = SubscriberStatuses.Left;

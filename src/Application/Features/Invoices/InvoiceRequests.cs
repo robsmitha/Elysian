@@ -15,6 +15,7 @@ using Finbuckle.MultiTenant.Abstractions;
 using FluentValidation;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace Elysian.Application.Features.Invoices
 {
@@ -30,10 +31,26 @@ namespace Elysian.Application.Features.Invoices
     public record GetInvoiceQuery(Guid InvoiceId) : IRequest<InvoiceModel>;
 
     public class GetInvoiceQueryHandler(ElysianContext context,
-        ITenantSettings<BookingSettings>? bookingSettings = null) : IRequestHandler<GetInvoiceQuery, InvoiceModel>
+        ITenantSettings<BookingSettings>? bookingSettings = null, InvoicePayments? online = null,
+        ILogger<GetInvoiceQueryHandler>? logger = null) : IRequestHandler<GetInvoiceQuery, InvoiceModel>
     {
-        public async Task<InvoiceModel> Handle(GetInvoiceQuery request, CancellationToken cancellationToken) =>
-            await context.ToInvoiceModelAsync(await context.InvoiceAsync(request.InvoiceId, cancellationToken), cancellationToken, StudioEmails.Zone(bookingSettings?.Value));
+        public async Task<InvoiceModel> Handle(GetInvoiceQuery request, CancellationToken cancellationToken)
+        {
+            var invoice = await context.InvoiceAsync(request.InvoiceId, cancellationToken);
+            if (online != null && invoice.Status == InvoiceStatuses.Sent)
+            {
+                try
+                {
+                    // A client may have paid a moment ago: the photographer looking is a reason to ask Stripe
+                    await online.SettleAsync(invoice, await context.PaymentsAsync(invoice.InvoiceId, cancellationToken), cancellationToken);
+                }
+                catch (PaymentGatewayException ex)
+                {
+                    logger?.LogWarning(ex, "Stripe couldn't be asked about an invoice its owner opened");
+                }
+            }
+            return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value)).WithOnlineAsync(online, cancellationToken);
+        }
     }
 
     /// <summary>Starts an invoice for one client as a draft, with the next number</summary>
@@ -47,7 +64,7 @@ namespace Elysian.Application.Features.Invoices
     }
 
     public class CreateInvoiceCommandHandler(ElysianContext context,
-        ITenantSettings<BookingSettings>? bookingSettings = null) : IRequestHandler<CreateInvoiceCommand, InvoiceModel>
+        ITenantSettings<BookingSettings>? bookingSettings = null, InvoicePayments? online = null) : IRequestHandler<CreateInvoiceCommand, InvoiceModel>
     {
         public async Task<InvoiceModel> Handle(CreateInvoiceCommand request, CancellationToken cancellationToken)
         {
@@ -73,7 +90,7 @@ namespace Elysian.Application.Features.Invoices
             };
             context.Invoices.Add(invoice);
             await context.SaveChangesAsync(cancellationToken);
-            return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value));
+            return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value)).WithOnlineAsync(online, cancellationToken);
         }
     }
 
@@ -115,7 +132,7 @@ namespace Elysian.Application.Features.Invoices
     public record CreateExtrasInvoiceCommand(Guid GalleryId, Guid ListId) : IRequest<InvoiceModel>;
 
     public class CreateExtrasInvoiceCommandHandler(ElysianContext context, TimeProvider timeProvider,
-        ITenantSettings<BookingSettings>? bookingSettings = null) : IRequestHandler<CreateExtrasInvoiceCommand, InvoiceModel>
+        ITenantSettings<BookingSettings>? bookingSettings = null, InvoicePayments? online = null) : IRequestHandler<CreateExtrasInvoiceCommand, InvoiceModel>
     {
         public const string NoList = "That list isn't here any more.";
         public const string NoPrice = "This gallery has no price for an extra photo. Set one under its favorites settings.";
@@ -166,12 +183,12 @@ namespace Elysian.Application.Features.Invoices
             };
             context.Invoices.Add(invoice);
             await context.SaveChangesAsync(cancellationToken);
-            return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value));
+            return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value)).WithOnlineAsync(online, cancellationToken);
         }
     }
 
     public class UpdateInvoiceCommandHandler(ElysianContext context,
-        ITenantSettings<BookingSettings>? bookingSettings = null) : IRequestHandler<UpdateInvoiceCommand, InvoiceModel>
+        ITenantSettings<BookingSettings>? bookingSettings = null, InvoicePayments? online = null) : IRequestHandler<UpdateInvoiceCommand, InvoiceModel>
     {
         public const string Frozen = "This invoice has been sent, so it can't change. Withdraw it and make a new one.";
 
@@ -204,7 +221,7 @@ namespace Elysian.Application.Features.Invoices
                 });
             }
             await context.SaveChangesAsync(cancellationToken);
-            return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value));
+            return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value)).WithOnlineAsync(online, cancellationToken);
         }
     }
 
@@ -214,7 +231,7 @@ namespace Elysian.Application.Features.Invoices
 
     public class SendInvoiceCommandHandler(ElysianContext context, IEmailService emailService, ITenantSettings<ResendSettings> resendSettings,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, TimeProvider timeProvider,
-        ITenantSettings<BookingSettings>? bookingSettings = null) : IRequestHandler<SendInvoiceCommand, InvoiceModel>
+        ITenantSettings<BookingSettings>? bookingSettings = null, InvoicePayments? online = null) : IRequestHandler<SendInvoiceCommand, InvoiceModel>
     {
         public const string Withdrawn = "This invoice was withdrawn. Make a new one to send.";
 
@@ -256,7 +273,7 @@ namespace Elysian.Application.Features.Invoices
                 new EmailButton("See the invoice", $"{site}{Invoices.PagePath}#{token}"), await context.OwnerAddressAsync(resendSettings.Value, cancellationToken),
                 "The link is only for you. Please don't forward it."), cancellationToken);
             await context.SaveChangesAsync(cancellationToken);
-            return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value));
+            return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value)).WithOnlineAsync(online, cancellationToken);
         }
     }
 
@@ -277,9 +294,10 @@ namespace Elysian.Application.Features.Invoices
     }
 
     public class RecordInvoicePaymentCommandHandler(ElysianContext context, TimeProvider timeProvider,
-        ITenantSettings<BookingSettings>? bookingSettings = null) : IRequestHandler<RecordInvoicePaymentCommand, InvoiceModel>
+        ITenantSettings<BookingSettings>? bookingSettings = null, InvoicePayments? online = null) : IRequestHandler<RecordInvoicePaymentCommand, InvoiceModel>
     {
         public const string NotOut = "Payments are recorded on an invoice once it has been sent.";
+        public const string PaidOnline = "This payment was made by card on your site. To give it back, refund it in Stripe.";
 
         public async Task<InvoiceModel> Handle(RecordInvoicePaymentCommand request, CancellationToken cancellationToken)
         {
@@ -291,6 +309,19 @@ namespace Elysian.Application.Features.Invoices
             var payments = await context.PaymentsAsync(invoice.InvoiceId, cancellationToken);
             var payment = payments.FirstOrDefault(p => p.PaymentId == request.PaymentId) ?? throw new NotFoundException(Invoices.NotFound);
             var now = timeProvider.GetUtcNow();
+
+            // Money that came by card is Stripe's to give back, not a record to take back here
+            if (!request.Paid && payment.Method == InvoicePaymentMethods.Online)
+            {
+                throw new ConflictException(PaidOnline);
+            }
+            // The client may be on a page paying this very payment: close it first, so it isn't paid twice.
+            // If they had just paid, that is what is recorded.
+            if (request.Paid && payment.PaidAt == null && online != null
+                && await online.ClosePendingAsync(invoice, payments, payment.PaymentId, cancellationToken))
+            {
+                return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value)).WithOnlineAsync(online, cancellationToken);
+            }
 
             // Recording the same thing twice changes nothing, the time it was first recorded included
             if (request.Paid)
@@ -310,7 +341,7 @@ namespace Elysian.Application.Features.Invoices
             invoice.Status = allPaid ? InvoiceStatuses.Paid : InvoiceStatuses.Sent;
             invoice.PaidAt = allPaid ? invoice.PaidAt ?? now : null;
             await context.SaveChangesAsync(cancellationToken);
-            return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value));
+            return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value)).WithOnlineAsync(online, cancellationToken);
         }
     }
 
@@ -319,7 +350,7 @@ namespace Elysian.Application.Features.Invoices
     public record VoidInvoiceCommand(Guid InvoiceId) : IRequest<InvoiceModel>;
 
     public class VoidInvoiceCommandHandler(ElysianContext context, TimeProvider timeProvider,
-        ITenantSettings<BookingSettings>? bookingSettings = null) : IRequestHandler<VoidInvoiceCommand, InvoiceModel>
+        ITenantSettings<BookingSettings>? bookingSettings = null, InvoicePayments? online = null) : IRequestHandler<VoidInvoiceCommand, InvoiceModel>
     {
         public const string NotOut = "Only an invoice that has been sent and isn't fully paid can be withdrawn.";
 
@@ -330,10 +361,20 @@ namespace Elysian.Application.Features.Invoices
             {
                 throw new ConflictException(NotOut);
             }
+            // No page may be left that a client could still pay a withdrawn invoice on. One paid in this
+            // very moment is recorded, and if that was the last of it there is nothing left to withdraw.
+            if (online != null)
+            {
+                await online.ClosePendingAsync(invoice, await context.PaymentsAsync(invoice.InvoiceId, cancellationToken), null, cancellationToken);
+                if (invoice.Status != InvoiceStatuses.Sent)
+                {
+                    throw new ConflictException(NotOut);
+                }
+            }
             invoice.Status = InvoiceStatuses.Void;
             invoice.VoidedAt = timeProvider.GetUtcNow();
             await context.SaveChangesAsync(cancellationToken);
-            return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value));
+            return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value)).WithOnlineAsync(online, cancellationToken);
         }
     }
 
@@ -369,7 +410,8 @@ namespace Elysian.Application.Features.Invoices
         public override string ToString() => nameof(OpenClientInvoiceCommand);
     }
 
-    public class OpenClientInvoiceCommandHandler(ElysianContext context, IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, TimeProvider timeProvider)
+    public class OpenClientInvoiceCommandHandler(ElysianContext context, IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, TimeProvider timeProvider,
+        InvoicePayments? online = null, Microsoft.Extensions.Logging.ILogger<OpenClientInvoiceCommandHandler>? logger = null)
         : IRequestHandler<OpenClientInvoiceCommand, ClientInvoiceModel>
     {
         public const string Gone = "This link has expired or the invoice was withdrawn. Ask for a new one.";
@@ -388,7 +430,28 @@ namespace Elysian.Application.Features.Invoices
                 invoice.ViewedAt = now;
                 await context.SaveChangesAsync(cancellationToken);
             }
-            return await context.ToClientInvoiceAsync(invoice, multiTenantContextAccessor.SiteName(), cancellationToken);
+            var model = await context.ToClientInvoiceAsync(invoice, multiTenantContextAccessor.SiteName(), cancellationToken);
+            if (online == null)
+            {
+                return model;
+            }
+
+            var payments = await context.PaymentsAsync(invoice.InvoiceId, cancellationToken);
+            try
+            {
+                // Coming back from paying is opening the invoice again: Stripe is asked, and what it says is shown
+                if (invoice.Status == InvoiceStatuses.Sent)
+                {
+                    await online.SettleAsync(invoice, payments, cancellationToken);
+                    model = await context.ToClientInvoiceAsync(invoice, multiTenantContextAccessor.SiteName(), cancellationToken);
+                }
+            }
+            catch (PaymentGatewayException ex)
+            {
+                // The invoice is still shown as it was last known; the sweep asks again
+                logger?.LogWarning(ex, "Stripe couldn't be asked about an invoice a client opened");
+            }
+            return await online.OfferAsync(model, invoice, payments, cancellationToken);
         }
     }
 

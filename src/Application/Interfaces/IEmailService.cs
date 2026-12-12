@@ -11,5 +11,12 @@ namespace Elysian.Application.Interfaces
     }
 
     /// <param name="From">Overrides the configured sender; must be on a domain verified with the email provider</param>
-    public record OutgoingEmail(string To, string Subject, string HtmlBody, string TextBody, string? ReplyTo = null, string? From = null);
+    public record OutgoingEmail(string To, string Subject, string HtmlBody, string TextBody, string? ReplyTo = null, string? From = null)
+    {
+        /// <summary>
+        /// Extra headers, such as List-Unsubscribe on an email to a mailing list. Names and values are the
+        /// caller's own, never text someone typed.
+        /// </summary>
+        public IReadOnlyDictionary<string, string>? Headers { get; init; }
+    }
 }

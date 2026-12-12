@@ -190,7 +190,8 @@ namespace Elysian.Infrastructure.Services
         /// attempts were counted.
         /// </summary>
         public static string IdempotencyKey(NewCheckout checkout) =>
-            checkout.Attempt <= 0 ? $"deposit-{checkout.BookingId:N}" : $"deposit-{checkout.BookingId:N}-{checkout.Attempt}";
+            checkout.Purpose == NewCheckout.InvoicePurpose ? $"invoice-{checkout.BookingId:N}-{checkout.Attempt}"
+            : checkout.Attempt <= 0 ? $"deposit-{checkout.BookingId:N}" : $"deposit-{checkout.BookingId:N}-{checkout.Attempt}";
 
         /// <summary>What a deposit's checkout is made with, kept separate so tests can check it without calling Stripe</summary>
         public static Stripe.Checkout.SessionCreateOptions CheckoutOptions(NewCheckout checkout)
@@ -198,7 +199,7 @@ namespace Elysian.Infrastructure.Services
             var metadata = new Dictionary<string, string>
             {
                 ["tenant"] = checkout.TenantIdentifier,
-                ["booking"] = checkout.BookingId.ToString(),
+                [checkout.Purpose == NewCheckout.InvoicePurpose ? "invoicePayment" : "booking"] = checkout.BookingId.ToString(),
             };
 
             return new Stripe.Checkout.SessionCreateOptions

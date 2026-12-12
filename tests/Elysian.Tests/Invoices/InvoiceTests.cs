@@ -47,7 +47,9 @@ namespace Elysian.Tests.Invoices
                 .Where(t => t.Namespace == "Elysian.Application.Features.Invoices"
                     && t.GetInterfaces().Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(MediatR.IRequest<>)))
                 .ToDictionary(t => t.Name, t => t.GetCustomAttribute<AuthorizeAttribute>()?.Policy);
-            Assert.Equal([nameof(OpenClientInvoiceCommand)], requests.Where(r => r.Value == null).Select(r => r.Key));
+            // Open to a client by their link's token, and the job that asks Stripe, which only the queue runs
+            Assert.Equal([nameof(OpenClientInvoiceCommand), nameof(SettleInvoicePaymentsCommand), nameof(StartClientInvoicePaymentCommand)],
+                requests.Where(r => r.Value == null).Select(r => r.Key).Order());
             Assert.All(requests.Where(r => r.Key.StartsWith("Get")), r => Assert.Equal(PolicyNames.ClientRead, r.Value));
             Assert.Equal(PolicyNames.ClientDelete, requests[nameof(DeleteInvoiceCommand)]);
             Assert.DoesNotContain("tok", new OpenClientInvoiceCommand("tok-secret").ToString());
