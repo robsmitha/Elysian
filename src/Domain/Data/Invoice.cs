@@ -172,6 +172,23 @@ namespace Elysian.Domain.Constants
         public const string Check = "check";
         public const string Other = "other";
 
+        /// <summary>
+        /// Paid by card on the site, into the photographer's own Stripe account. Never recorded by hand, so
+        /// it is not among <see cref="All"/>: only a checkout that Stripe says was paid writes it.
+        /// </summary>
+        public const string Online = "online";
+
+        /// <summary>What a photographer can record a payment as</summary>
         public static readonly string[] All = [Cash, Bank, Card, Check, Other];
+    }
+
+    /// <summary>Where a page to pay on stands</summary>
+    public static class InvoiceCheckoutStatuses
+    {
+        /// <summary>Made, and not yet paid or closed</summary>
+        public const string Open = "open";
+        public const string Paid = "paid";
+        /// <summary>Never paid, and can't be any more</summary>
+        public const string Expired = "expired";
     }
 }

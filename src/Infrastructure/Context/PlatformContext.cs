@@ -39,6 +39,9 @@ namespace Elysian.Infrastructure.Context
         public DbSet<PaymentAccount> PaymentAccounts { get; set; }
         public DbSet<SessionBooking> SessionBookings { get; set; }
 
+        /// <summary>Emails to a site's mailing list, read across tenants to find the sites with one still going out</summary>
+        public DbSet<Mailing> Mailings { get; set; }
+
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             modelBuilder.ApplyConfiguration(new EdgeClient.Configuration());
@@ -103,6 +106,11 @@ namespace Elysian.Infrastructure.Context
             modelBuilder.Entity<PaymentAccount>(builder =>
             {
                 PaymentAccount.Configuration.ConfigureColumns(builder);
+                builder.HasQueryFilter(e => !e.IsDeleted);
+            });
+            modelBuilder.Entity<Mailing>(builder =>
+            {
+                Mailing.Configuration.ConfigureColumns(builder);
                 builder.HasQueryFilter(e => !e.IsDeleted);
             });
             modelBuilder.Entity<SessionBooking>(builder =>

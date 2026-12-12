@@ -81,9 +81,15 @@ namespace Elysian.Application.Interfaces
     /// 0 for a booking's first page to pay on, 1 for the one made after that ran out, and so on. Asking twice
     /// with the same booking and attempt returns the same page; a new attempt makes a new one.
     /// </param>
+    /// <param name="Purpose">
+    /// Null for a booking's deposit. <see cref="InvoicePurpose"/> for one payment of an invoice: <c>BookingId</c>
+    /// is then that payment's id, and the checkout is named and found by it.
+    /// </param>
     public record NewCheckout(string AccountId, Guid BookingId, string TenantIdentifier, int AmountCents, string Title, string Description,
-        string? CustomerEmail, string SuccessUrl, string CancelUrl, DateTimeOffset ExpiresAt, int Attempt = 0)
+        string? CustomerEmail, string SuccessUrl, string CancelUrl, DateTimeOffset ExpiresAt, int Attempt = 0, string? Purpose = null)
     {
+        public const string InvoicePurpose = "invoice";
+
         // The addresses carry the booking's token, and the email is a client's
         public override string ToString() => $"{nameof(NewCheckout)} {{ BookingId = {BookingId}, AmountCents = {AmountCents} }}";
     }

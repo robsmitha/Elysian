@@ -13,6 +13,7 @@ namespace Elysian.Domain.Data
     {
         public const int MaxHeadingLength = 60;
         public const int MaxTextLength = 300;
+        public const int MaxPostalAddressLength = 300;
         public const string DefaultHeading = "Stay in touch";
         public const string DefaultText = "Now and then I send news, open dates and offers. No spam, and you can leave whenever you like.";
 
@@ -30,6 +31,12 @@ namespace Elysian.Domain.Data
         /// <summary>What joining means. It is what a subscriber agreed to, and is kept with each of them.</summary>
         public string Text { get; set; }
 
+        /// <summary>
+        /// The postal address printed at the foot of every email to the list, which the law asks of anyone
+        /// who sends one. None until the photographer gives it, and nothing is sent to the list before then.
+        /// </summary>
+        public string? PostalAddress { get; set; }
+
         public class Configuration : AuditableEntityConfiguration<MailingListSettings>
         {
             public override void Configure(EntityTypeBuilder<MailingListSettings> builder)
@@ -39,6 +46,7 @@ namespace Elysian.Domain.Data
                 builder.HasKey(k => k.MailingListSettingsId);
                 builder.Property(e => e.Heading).IsRequired().HasMaxLength(MaxHeadingLength);
                 builder.Property(e => e.Text).IsRequired().HasMaxLength(MaxTextLength);
+                builder.Property(e => e.PostalAddress).HasMaxLength(MaxPostalAddressLength);
 
                 builder.HasIndex(["TenantId"]).IsUnique().HasDatabaseName("AK_MailingListSettings_Tenant");
 

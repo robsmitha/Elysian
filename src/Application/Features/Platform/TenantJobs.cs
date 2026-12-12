@@ -96,6 +96,12 @@ namespace Elysian.Application.Features.Platform
         /// <summary>Puts scheduled blog posts on the site when their time comes. Every quarter of an hour.</summary>
         public const string BlogPublish = "blog-publish";
 
+        /// <summary>Asks Stripe where the pages a site's clients are paying invoices on stand: queued when Stripe says something happened</summary>
+        public const string InvoicePaymentSettle = "invoice-payment-settle";
+
+        /// <summary>Sends the next of a site's emails to its mailing list: queued when one is sent, and by the sweep while one is still going out</summary>
+        public const string MailingSend = "mailing-send";
+
         public static readonly IReadOnlyList<TenantJobDefinition> All =
         [
             new(InstagramSync, ModuleNames.Instagram, () => new SyncInstagramPostsCommand()),
@@ -118,6 +124,8 @@ namespace Elysian.Application.Features.Platform
             new(DeliveryReminders, ModuleNames.Delivery, () => new ClientGalleries.Commands.QueueClientGalleryRemindersCommand()),
             new(StudioSweep, ModuleNames.Studio, () => new Studio.Commands.RunStudioSweepCommand()),
             new(BlogPublish, ModuleNames.Photos, () => new Blog.PublishDuePostsCommand()),
+            new(InvoicePaymentSettle, ModuleNames.Studio, () => new Invoices.SettleInvoicePaymentsCommand(), OnRequest: true),
+            new(MailingSend, null, () => new MailingList.SendDueMailingsCommand(), OnRequest: true),
         ];
 
         public static TenantJobDefinition? Find(string? key) =>

@@ -201,7 +201,7 @@ namespace Elysian.Application.Features.Studio.Commands
     /// <summary>The quarter-hourly job: writes the emails that have become due to exist, then sends the ones whose time has come</summary>
     public record RunStudioSweepCommand : IRequest<string>;
 
-    public class RunStudioSweepCommandHandler(StudioEmailSweep sweep, ElysianContext context, TimeProvider timeProvider) : IRequestHandler<RunStudioSweepCommand, string>
+    public class RunStudioSweepCommandHandler(StudioEmailSweep sweep, ElysianContext context, TimeProvider timeProvider, ISender? sender = null) : IRequestHandler<RunStudioSweepCommand, string>
     {
         public async Task<string> Handle(RunStudioSweepCommand request, CancellationToken cancellationToken)
         {
@@ -210,8 +210,23 @@ namespace Elysian.Application.Features.Studio.Commands
             context.ClientLinks.RemoveRange(await context.ClientLinks.Where(l => l.ExpiresAt < stale).Take(500).ToListAsync(cancellationToken));
             await context.SaveChangesAsync(cancellationToken);
 
+            // In case Stripe never said a client paid, or closed, a page to pay an invoice on. Asked before
+            // the emails are planned, so a payment made online is never reminded about.
+            var invoices = string.Empty;
+            if (sender != null && await context.InvoiceCheckouts.AnyAsync(c => c.Status == InvoiceCheckoutStatuses.Open, cancellationToken))
+            {
+                try
+                {
+                    invoices = $"; {await sender.Send(new Invoices.SettleInvoicePaymentsCommand(), cancellationToken)}";
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    invoices = "; invoices couldn't be settled";
+                }
+            }
+
             var planned = await sweep.PlanAsync(cancellationToken);
-            return $"planned {planned}; {await sweep.SendDueAsync(cancellationToken)}";
+            return $"planned {planned}; {await sweep.SendDueAsync(cancellationToken)}{invoices}";
         }
     }
 }

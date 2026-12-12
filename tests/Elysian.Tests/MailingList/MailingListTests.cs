@@ -59,7 +59,9 @@ namespace Elysian.Tests.MailingList
                     && t.GetInterfaces().Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(MediatR.IRequest<>)))
                 .ToDictionary(t => t.Name, t => t.GetCustomAttribute<AuthorizeAttribute>()?.Policy);
 
-            Assert.Equal(["ConfirmSubscriptionCommand", "LeaveMailingListCommand", "SubscribeCommand"], requests.Where(r => r.Value == null).Select(r => r.Key).Order());
+            // And the two jobs, which only the queue and the timer run
+            Assert.Equal(["ConfirmSubscriptionCommand", "EnqueueDueMailingsCommand", "LeaveMailingListCommand", "SendDueMailingsCommand", "SubscribeCommand"],
+                requests.Where(r => r.Value == null).Select(r => r.Key).Order());
             Assert.Equal(PolicyNames.SiteRead, requests["GetMailingListQuery"]);
             Assert.Equal(PolicyNames.SiteWrite, requests["SaveMailingListSettingsCommand"]);
             Assert.Equal(PolicyNames.SiteWrite, requests["RemoveSubscriberCommand"]);

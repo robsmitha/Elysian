@@ -25,7 +25,8 @@ namespace Elysian.Application.Features.Invoices
     public sealed record InvoiceModel(Guid InvoiceId, int Number, string Title, string Status, Guid ContactId, string ClientName, string ClientEmail, Guid? BookingId,
         string? Notes, IReadOnlyList<InvoiceLineModel> Lines, IReadOnlyList<InvoicePaymentModel> Payments, long Total, long Paid,
         DateTimeOffset? SentAt, DateTimeOffset? ViewedAt, DateTimeOffset? PaidAt, DateTimeOffset? VoidedAt, DateTimeOffset ModifiedAt, bool CanSend,
-        long Subtotal = 0, int TaxBasisPoints = 0, long Tax = 0, string? SessionOn = null, string? SessionName = null);
+        long Subtotal = 0, int TaxBasisPoints = 0, long Tax = 0, string? SessionOn = null, string? SessionName = null,
+        string OnlinePayments = InvoiceOnlineModes.Off);
 
     /// <param name="Outstanding">What is with clients and not yet paid, in cents</param>
     public sealed record InvoicesModel(IReadOnlyList<InvoiceSummaryModel> Items, long Outstanding, bool CanSend);
@@ -36,7 +37,7 @@ namespace Elysian.Application.Features.Invoices
     /// <summary>An invoice as the client's page shows it. Nothing here but what the client is party to.</summary>
     public sealed record ClientInvoiceModel(string SiteName, int Number, string Title, string Status, string ClientName, string? Notes,
         IReadOnlyList<InvoiceLineModel> Lines, IReadOnlyList<ClientInvoicePaymentModel> Payments, long Total, long Paid, DateTimeOffset? SentAt,
-        long Subtotal = 0, int TaxBasisPoints = 0, long Tax = 0);
+        long Subtotal = 0, int TaxBasisPoints = 0, long Tax = 0, bool PayOnline = false, long PayAmount = 0, bool PayTest = false);
 
     /// <summary>A line or a payment as it is sent in to be saved</summary>
     public sealed record InvoiceLineInput(string? Description, int Quantity, long UnitAmount);

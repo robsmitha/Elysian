@@ -106,6 +106,8 @@ namespace Elysian.Infrastructure.Context
         public DbSet<TestimonialRequest> TestimonialRequests { get; set; }
         public DbSet<MailingListSettings> MailingListSettings { get; set; }
         public DbSet<Subscriber> Subscribers { get; set; }
+        public DbSet<Mailing> Mailings { get; set; }
+        public DbSet<MailingRecipient> MailingRecipients { get; set; }
         public DbSet<Post> Posts { get; set; }
         public DbSet<EmailStep> EmailSteps { get; set; }
         public DbSet<StudioEmail> StudioEmails { get; set; }
@@ -115,6 +117,7 @@ namespace Elysian.Infrastructure.Context
         public DbSet<ClientLink> ClientLinks { get; set; }
         public DbSet<Invoice> Invoices { get; set; }
         public DbSet<InvoicePayment> InvoicePayments { get; set; }
+        public DbSet<InvoiceCheckout> InvoiceCheckouts { get; set; }
         public DbSet<SyncRun> SyncRuns { get; set; }
         public DbSet<TenantContactEmail> TenantContactEmails { get; set; }
         public DbSet<TenantDomain> TenantDomains { get; set; }

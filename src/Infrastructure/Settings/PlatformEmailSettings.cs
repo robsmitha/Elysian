@@ -21,6 +21,13 @@ namespace Elysian.Infrastructure.Settings
         public int DailyLimitPerTenant { get; set; } = 200;
 
         /// <summary>
+        /// The most emails to its mailing list one site may send in a day (UTC). Kept well under
+        /// <see cref="DailyLimitPerTenant"/>, so a newsletter can never use up the day's allowance and stop
+        /// a booking confirmation or a receipt. A longer list goes out over several days. 0 sends none.
+        /// </summary>
+        public int DailyListEmailsPerTenant { get; set; } = 100;
+
+        /// <summary>
         /// How long a contact email code works, in minutes
         /// </summary>
         public int CodeLifetimeMinutes { get; set; } = 30;

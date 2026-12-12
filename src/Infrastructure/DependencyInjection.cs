@@ -586,6 +586,7 @@ namespace Elysian.Infrastructure
             services.TryAddScoped<Deposits>();
             services.TryAddScoped<BookingPayments>();
             services.TryAddScoped<BookingApprovals>();
+            services.TryAddScoped<Elysian.Application.Features.Invoices.InvoicePayments>();
 
             return services;
         }
