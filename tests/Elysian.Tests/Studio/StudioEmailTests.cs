@@ -210,6 +210,76 @@ namespace Elysian.Tests.Studio
         }
 
         [Fact]
+        public async Task A_reminder_to_choose_goes_to_a_gallerys_contacts_who_have_not_sent_a_list()
+        {
+            Assert.True(StudioEmails.Problems(EmailTriggers.ChoicesDue, 0, "s", "m").ContainsKey("days"));
+            await SaveAsync(EmailTriggers.ChoicesDue, 3, "Choose by {{choose_by}}", "Hi {{client_name}}, {{gallery_name}} is waiting.");
+            now = now.AddMinutes(1);
+
+            // Choices asked for by the 20th: the reminder's moment is noon on the 17th
+            var gallery = new ClientGallery
+            {
+                GalleryId = Guid.NewGuid(), Title = "Castillo family", Slug = "abcdefghij", Status = ClientGalleryStatus.Published, PublishedAt = now.AddDays(-1),
+                Favorites = ClientGalleryFavorites.ForNewGallery with { Enabled = true, Included = 25, ChooseBy = new DateOnly(2026, 12, 20) },
+            };
+            // A gallery with no day asks nobody
+            var open = new ClientGallery { GalleryId = Guid.NewGuid(), Title = "No day", Slug = "klmnopqrst", Status = ClientGalleryStatus.Published, PublishedAt = now.AddDays(-1),
+                Favorites = ClientGalleryFavorites.ForNewGallery with { Enabled = true } };
+            host.Context.ClientGalleries.AddRange(gallery, open);
+            host.Context.TenantDomains.Add(new TenantDomain { Host = "friend.example.com", Kind = TenantDomainKinds.Custom, Status = TenantDomainStatuses.Active, IsPrimary = true });
+            host.Context.ClientGalleryContacts.AddRange(
+                new ClientGalleryContact { ContactId = Guid.NewGuid(), GalleryId = gallery.GalleryId, Name = "Mia Castillo", Email = "mia@example.com", Role = "client" },
+                new ClientGalleryContact { ContactId = Guid.NewGuid(), GalleryId = gallery.GalleryId, Name = "Leo Castillo", Email = "leo@example.com", Role = "client" },
+                new ClientGalleryContact { ContactId = Guid.NewGuid(), GalleryId = open.GalleryId, Name = "Sam Hill", Email = "sam@example.com", Role = "client" });
+            // Leo has sent his list; someone who registered themselves is never written to
+            var leo = new ClientGalleryVisitor { VisitorId = Guid.NewGuid(), GalleryId = gallery.GalleryId, Email = "leo@example.com", FirstSeenAt = now, LastSeenAt = now };
+            var guest = new ClientGalleryVisitor { VisitorId = Guid.NewGuid(), GalleryId = gallery.GalleryId, Email = "guest@example.com", FirstSeenAt = now, LastSeenAt = now };
+            host.Context.ClientGalleryVisitors.AddRange(leo, guest);
+            host.Context.ClientGalleryFavoriteLists.Add(new ClientGalleryFavoriteList { ListId = Guid.NewGuid(), GalleryId = gallery.GalleryId, VisitorId = leo.VisitorId, Name = "Album", SubmittedAt = now });
+            host.Context.SaveChanges();
+
+            Assert.Equal("planned 1; nothing due", await SweepAsync());
+            now = new DateTimeOffset(2026, 12, 17, 15, 0, 0, TimeSpan.Zero);
+            Assert.Equal("planned 0; sent 1, skipped 0, waiting 0, failed 0", await SweepAsync());
+            var email = Assert.Single(sent);
+            Assert.Equal(("mia@example.com", "Choose by December 20, 2026"), (email.To, email.Subject));
+            Assert.Contains("Hi Mia, Castillo family is waiting.", email.TextBody);
+            Assert.Contains("https://friend.example.com/g/abcdefghij", email.TextBody);
+
+            // Planned again for a day that moved; let go when they have chosen by the time it is due
+            var kept = await host.Context.ClientGalleries.SingleAsync(g => g.GalleryId == gallery.GalleryId);
+            kept.Favorites = kept.Favorites with { ChooseBy = new DateOnly(2026, 12, 28) };
+            var mia = new ClientGalleryVisitor { VisitorId = Guid.NewGuid(), GalleryId = gallery.GalleryId, Email = "mia@example.com", FirstSeenAt = now, LastSeenAt = now };
+            host.Context.ClientGalleryVisitors.Add(mia);
+            host.Context.SaveChanges();
+            Assert.Equal("planned 1; nothing due", await SweepAsync());
+            host.Context.ClientGalleryFavoriteLists.Add(new ClientGalleryFavoriteList { ListId = Guid.NewGuid(), GalleryId = gallery.GalleryId, VisitorId = mia.VisitorId, Name = "Album", SubmittedAt = now });
+            host.Context.SaveChanges();
+            now = new DateTimeOffset(2026, 12, 25, 15, 0, 0, TimeSpan.Zero);
+            Assert.Equal("planned 0; sent 0, skipped 1, waiting 0, failed 0", await SweepAsync());
+            Assert.Single(sent);
+            Assert.Equal(StudioEmailReasons.AlreadyChosen, (await host.Context.StudioEmails.SingleAsync(e => e.Status == StudioEmailStatuses.Skipped)).Note);
+        }
+
+        [Fact]
+        public async Task A_step_kept_to_one_kind_of_session_goes_to_nobody_elses()
+        {
+            var portrait = Booking(Now.AddDays(3), id: 1);
+            Booking(Now.AddDays(3), id: 2, name: "Ben Ortiz", email: "ben@example.com", session: "Wedding");
+            var saved = await SaveAsync(EmailTriggers.SessionBefore, 1, "Tomorrow", "Hi {{client_name}}");
+            // A kind of session the site doesn't have is not kept
+            Assert.Null(saved.Steps.Single().SessionId);
+            var step = await host.Context.EmailSteps.SingleAsync();
+            step.SessionProductId = 1;
+            host.Context.SaveChanges();
+
+            Assert.StartsWith("planned 1;", await SweepAsync());
+            now = portrait.Start.AddDays(-1).AddMinutes(1);
+            Assert.Equal("planned 0; sent 1, skipped 0, waiting 0, failed 0", await SweepAsync());
+            Assert.Equal("ana@example.com", Assert.Single(sent).To);
+        }
+
+        [Fact]
         public async Task Another_site_sees_none_of_this_sites_steps_or_emails()
         {
             await SaveAsync(EmailTriggers.InquiryReceived, 0, "Got it", "m");

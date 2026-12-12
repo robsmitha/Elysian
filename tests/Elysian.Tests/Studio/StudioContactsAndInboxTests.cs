@@ -59,7 +59,7 @@ namespace Elysian.Tests.Studio
             // The quarter-hourly job is run by the host for a site, never by a person, and has no policy of its own
             Assert.Null(requests["RunStudioSweepCommand"]);
             requests.Remove("RunStudioSweepCommand");
-            Assert.Equal(14, requests.Count);
+            Assert.Equal(20, requests.Count);
             Assert.All(requests.Where(r => r.Key.StartsWith("Get")), r => Assert.Equal(PolicyNames.ClientRead, r.Value));
             Assert.All(requests.Where(r => r.Key.StartsWith("Delete")), r => Assert.Equal(PolicyNames.ClientDelete, r.Value));
             Assert.All(requests.Where(r => !r.Key.StartsWith("Get") && !r.Key.StartsWith("Delete")), r => Assert.Equal(PolicyNames.ClientWrite, r.Value));

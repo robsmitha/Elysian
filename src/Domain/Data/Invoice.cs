@@ -24,6 +24,9 @@ namespace Elysian.Domain.Data
         /// <summary>Days an invoice's link works from when it was last emailed</summary>
         public const int DaysLinkWorks = 365;
 
+        /// <summary>The most tax a rate can be: 25%</summary>
+        public const int MaxTaxBasisPoints = 2500;
+
         public Guid InvoiceId { get; set; }
 
         /// <summary>
@@ -47,8 +50,14 @@ namespace Elysian.Domain.Data
         /// <summary>The lines as JSON: description, quantity and the price of one, in cents</summary>
         public string LinesJson { get; set; }
 
-        /// <summary>What the lines add up to, in cents</summary>
+        /// <summary>What the client owes in all, in cents: the lines, and the tax on them</summary>
         public long Total { get; set; }
+
+        /// <summary>
+        /// The tax the photographer charges on the lines, in hundredths of a percent (825 is 8.25%). 0, the
+        /// default, is no tax. They type the rate; nothing here knows what any place charges.
+        /// </summary>
+        public int TaxBasisPoints { get; set; }
 
         /// <summary>One of <see cref="Constants.InvoiceStatuses"/></summary>
         public string Status { get; set; }

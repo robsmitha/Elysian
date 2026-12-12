@@ -16,7 +16,11 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Elysian.Application.Features.Studio.Commands
 {
-    public sealed record EmailStepModel(Guid StepId, string Trigger, int Days, bool Enabled, string Subject, string Message);
+    /// <param name="SessionId">The one kind of session a session step is for, or null for every kind</param>
+    public sealed record EmailStepModel(Guid StepId, string Trigger, int Days, bool Enabled, string Subject, string Message, int? SessionId = null);
+
+    /// <summary>A kind of session a step can be kept to</summary>
+    public sealed record EmailStepSessionModel(int Id, string Name);
 
     public sealed record StudioEmailModel(Guid StudioEmailId, string Trigger, string ToName, string ToEmail, DateTimeOffset DueAt, string Status, string? Note,
         string? Subject, DateTimeOffset? SentAt);
@@ -26,13 +30,13 @@ namespace Elysian.Application.Features.Studio.Commands
     /// <param name="TimeZone">The zone the sending hours are kept in</param>
     /// <param name="TestTo">Where "Send me a test" goes, or null when the site has no address for its owner</param>
     public sealed record EmailStepsModel(IReadOnlyList<EmailStepModel> Steps, IReadOnlyList<EmailTriggerInfo> Triggers, IReadOnlyList<StudioEmailModel> Waiting,
-        IReadOnlyList<StudioEmailModel> Recent, string TimeZone, string? TestTo);
+        IReadOnlyList<StudioEmailModel> Recent, string TimeZone, string? TestTo, IReadOnlyList<EmailStepSessionModel>? Sessions = null);
 
     public static class EmailStepReads
     {
         public const string NotFound = "That email isn't here any more.";
 
-        public static EmailStepModel ToModel(this EmailStep step) => new(step.StepId, step.Trigger, step.Days, step.Enabled, step.Subject, step.Message);
+        public static EmailStepModel ToModel(this EmailStep step) => new(step.StepId, step.Trigger, step.Days, step.Enabled, step.Subject, step.Message, step.SessionProductId);
 
         public static StudioEmailModel ToModel(this StudioEmail row) =>
             new(row.StudioEmailId, row.Trigger, row.ToName, row.ToEmail, row.DueAt, row.Status, row.Note, row.Subject, row.SentAt);
@@ -46,7 +50,9 @@ namespace Elysian.Application.Features.Studio.Commands
             return new EmailStepsModel(
                 [.. steps.OrderBy(s => order.GetValueOrDefault(s.Trigger, 99)).ThenByDescending(s => s.Trigger == EmailTriggers.SessionBefore ? s.Days : -s.Days).ThenBy(s => s.CreatedAt).Select(s => s.ToModel())],
                 StudioEmails.Triggers, [.. waiting.Select(e => e.ToModel())], [.. recent.Select(e => e.ToModel())], zone.Id,
-                await context.OwnerAddressAsync(resend, cancellationToken));
+                await context.OwnerAddressAsync(resend, cancellationToken),
+                [.. (await context.ProductSessions.AsNoTracking().OrderBy(s => s.SortOrder).Select(s => new { s.ProductId, s.Product.Name }).ToListAsync(cancellationToken))
+                    .Select(s => new EmailStepSessionModel(s.ProductId, s.Name))]);
         }
     }
 
@@ -76,7 +82,8 @@ namespace Elysian.Application.Features.Studio.Commands
 
     /// <summary>Adds a step, or changes one. Turning one on starts it for what happens from now.</summary>
     [Authorize(Policy = PolicyNames.ClientWrite)]
-    public record SaveEmailStepCommand(Guid? StepId, string? Trigger, int Days, bool Enabled, string? Subject, string? Message) : IRequest<EmailStepsModel>;
+    public record SaveEmailStepCommand(Guid? StepId, string? Trigger, int Days, bool Enabled, string? Subject, string? Message, int? SessionId = null)
+        : IRequest<EmailStepsModel>;
 
     public class SaveEmailStepCommandValidator : AbstractValidator<SaveEmailStepCommand>
     {
@@ -119,6 +126,9 @@ namespace Elysian.Application.Features.Studio.Commands
             }
             step.Trigger = request.Trigger!;
             step.Days = uses ? request.Days : 0;
+            // Only a session step is about a kind of session, and only one the site has
+            step.SessionProductId = request.Trigger is EmailTriggers.SessionBefore or EmailTriggers.SessionAfter && request.SessionId is { } session
+                && await context.ProductSessions.AnyAsync(s => s.ProductId == session, cancellationToken) ? session : null;
             step.Enabled = request.Enabled;
             step.Subject = request.Subject!.Trim();
             step.Message = request.Message!.Trim().ReplaceLineEndings("\n");

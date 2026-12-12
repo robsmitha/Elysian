@@ -93,6 +93,9 @@ namespace Elysian.Application.Features.Platform
         /// </summary>
         public const string StudioSweep = "studio-sweep";
 
+        /// <summary>Puts scheduled blog posts on the site when their time comes. Every quarter of an hour.</summary>
+        public const string BlogPublish = "blog-publish";
+
         public static readonly IReadOnlyList<TenantJobDefinition> All =
         [
             new(InstagramSync, ModuleNames.Instagram, () => new SyncInstagramPostsCommand()),
@@ -114,6 +117,7 @@ namespace Elysian.Application.Features.Platform
             new(DeliveryDigest, ModuleNames.Delivery, () => new ClientGalleries.Commands.SendClientGalleryDigestCommand()),
             new(DeliveryReminders, ModuleNames.Delivery, () => new ClientGalleries.Commands.QueueClientGalleryRemindersCommand()),
             new(StudioSweep, ModuleNames.Studio, () => new Studio.Commands.RunStudioSweepCommand()),
+            new(BlogPublish, ModuleNames.Photos, () => new Blog.PublishDuePostsCommand()),
         ];
 
         public static TenantJobDefinition? Find(string? key) =>

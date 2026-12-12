@@ -117,6 +117,14 @@ namespace Elysian.Domain.Data
     public class ContractSignature : AuditableEntity
     {
         public const int MaxNameLength = 100;
+        public const int MaxDrawingLength = 40000;
+
+        /// <summary>
+        /// The signature the client drew, when they drew one: its strokes as whole-number points on a fixed
+        /// canvas ("x y x y|x y x y"). Numbers only, so it can be drawn again and is never markup. The typed
+        /// name is the signature either way; this is kept beside it.
+        /// </summary>
+        public string? Drawing { get; set; }
 
         public Guid SignatureId { get; set; }
 
@@ -155,6 +163,7 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.IpAddress).HasMaxLength(64);
                 builder.Property(e => e.UserAgent).HasMaxLength(400);
                 builder.Property(e => e.Consent).IsRequired().HasMaxLength(300);
+                builder.Property(e => e.Drawing).HasMaxLength(MaxDrawingLength);
                 builder.Property(e => e.BodyHash).IsRequired().HasMaxLength(64);
 
                 // One signature per contract: a second attempt to sign finds the first

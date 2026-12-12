@@ -29,7 +29,10 @@ namespace Elysian.Application.Features.SiteContent
     public sealed record SitePreviewLinkModel(string Token, DateTimeOffset ExpiresAt);
 
     /// <param name="TemplateKey">The template the content belongs to, so whoever draws the preview uses the right one</param>
-    public sealed record SiteContentPreviewModel(string TemplateKey, int TemplateVersion, SiteContentDocument Content);
+    /// <param name="Testimonials">The testimonials the site shows, which are no part of the draft: they ride with it so a preview has them too</param>
+    public sealed record SiteContentPreviewModel(string TemplateKey, int TemplateVersion, SiteContentDocument Content,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        IReadOnlyList<Testimonials.PublishedTestimonial>? Testimonials = null);
 
     /// <summary>
     /// The current tenant's site content for editing: its template's schema, the draft, and what is live
@@ -214,7 +217,8 @@ namespace Elysian.Application.Features.SiteContent
                 throw new NotFoundException(NotFound);
             }
 
-            return new SiteContentPreviewModel(template.Key, template.Version, await reader.DraftAsync(template, cancellationToken));
+            var shown = await reader.ShownTestimonialsAsync(cancellationToken);
+            return new SiteContentPreviewModel(template.Key, template.Version, await reader.DraftAsync(template, cancellationToken), shown.Count > 0 ? shown : null);
         }
     }
 
@@ -238,6 +242,10 @@ namespace Elysian.Application.Features.SiteContent
             return catalog.Find(tenant.TemplateKey, tenant.TemplateVersion)
                 ?? throw new ConflictException($"This site uses the {tenant.TemplateKey} template, version {tenant.TemplateVersion}, which this host doesn't have.");
         }
+
+        /// <summary>The testimonials the site shows, as its published content carries them</summary>
+        public async Task<List<Testimonials.PublishedTestimonial>> ShownTestimonialsAsync(CancellationToken cancellationToken) =>
+            await Testimonials.SiteTestimonials.ShownAsync(context, cancellationToken);
 
         /// <summary>
         /// The stored draft, or the template's defaults when nothing has been saved. A draft saved under

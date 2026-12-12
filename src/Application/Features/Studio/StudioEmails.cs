@@ -36,6 +36,8 @@ namespace Elysian.Application.Features.Studio
         public const string DocumentName = "document_name";
         public const string Amount = "amount";
         public const string DueDate = "due_date";
+        public const string GalleryName = "gallery_name";
+        public const string ChooseBy = "choose_by";
 
         /// <summary>Automatic email goes out between these hours in the site's own time zone</summary>
         public const int FirstHour = 9;
@@ -52,6 +54,7 @@ namespace Elysian.Application.Features.Studio
             new(EmailTriggers.ContractUnsigned, "A contract is still unsigned", true, "days after it was sent", [.. Who, DocumentName]),
             new(EmailTriggers.PaymentDue, "A payment is coming due", true, "days before it is due", [.. Who, DocumentName, Amount, DueDate]),
             new(EmailTriggers.PaymentLate, "A payment is late", true, "days after it was due", [.. Who, DocumentName, Amount, DueDate]),
+            new(EmailTriggers.ChoicesDue, "A client hasn’t chosen their photos", true, "days before they must choose", [.. Who, GalleryName, ChooseBy]),
         ];
 
         public static EmailTriggerInfo? Trigger(string? key) => Triggers.FirstOrDefault(t => t.Key == key);
@@ -73,6 +76,8 @@ namespace Elysian.Application.Features.Studio
                 "Hi {{client_name}},\n\nA payment of {{amount}} for {{document_name}} is due on {{due_date}}. The button below opens it.\n\n{{site_name}}"),
             (EmailTriggers.PaymentLate, 3, "A payment of {{amount}} was due on {{due_date}}",
                 "Hi {{client_name}},\n\nA payment of {{amount}} for {{document_name}} was due on {{due_date}} and hasn't arrived yet. The button below opens it. If it is already on its way, thank you.\n\n{{site_name}}"),
+            (EmailTriggers.ChoicesDue, 3, "A reminder to choose your photos by {{choose_by}}",
+                "Hi {{client_name}},\n\nYour gallery, {{gallery_name}}, is waiting for your choices. Please mark your favorites and send me your list by {{choose_by}}. The button below opens it.\n\n{{site_name}}"),
         ];
 
         /// <summary>What is wrong with a step, by field, in plain words. Empty when it can be saved.</summary>
@@ -85,9 +90,9 @@ namespace Elysian.Application.Features.Studio
                 problems["trigger"] = "Choose what starts this email.";
                 return problems;
             }
-            if (info.UsesDays && (days < (trigger == EmailTriggers.SessionBefore || trigger == EmailTriggers.PaymentDue ? 1 : 0) || days > EmailStep.MaxDays))
+            if (info.UsesDays && (days < (trigger is EmailTriggers.SessionBefore or EmailTriggers.PaymentDue or EmailTriggers.ChoicesDue ? 1 : 0) || days > EmailStep.MaxDays))
             {
-                problems["days"] = trigger is EmailTriggers.SessionBefore or EmailTriggers.PaymentDue
+                problems["days"] = trigger is EmailTriggers.SessionBefore or EmailTriggers.PaymentDue or EmailTriggers.ChoicesDue
                     ? $"Choose from 1 to {EmailStep.MaxDays} days."
                     : $"Choose from 0 to {EmailStep.MaxDays} days.";
             }
@@ -146,6 +151,8 @@ namespace Elysian.Application.Features.Studio
             values[DocumentName] = "Portrait session agreement";
             values[Amount] = Money(25000);
             values[DueDate] = Day(DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now.AddDays(3), zone).Date));
+            values[GalleryName] = "The Morgan family";
+            values[ChooseBy] = values[DueDate];
             return values;
         }
 
@@ -271,18 +278,20 @@ namespace Elysian.Application.Features.Studio
                     wanted.AddRange(from b in bookings
                                     let due = b.Start.AddDays(-step.Days)
                                     // Not for a session booked after its reminder's day had gone, nor one whose day went before the step was on
-                                    where b.Start > now && due >= step.EnabledAt && due >= b.CreatedAt
+                                    where b.Start > now && due >= step.EnabledAt && due >= b.CreatedAt && (step.SessionProductId == null || step.SessionProductId == b.ProductId)
                                     select WithBooking(Row(step, $"b:{b.SessionBookingId:N}", due, b.ClientEmail, b.ClientName), b));
                 }
                 foreach (var step in steps.Where(s => s.Trigger == EmailTriggers.SessionAfter))
                 {
                     wanted.AddRange(from b in bookings
                                     where b.End <= now && b.End >= step.EnabledAt && b.End.AddDays(step.Days) >= now.AddDays(-2)
+                                        && (step.SessionProductId == null || step.SessionProductId == b.ProductId)
                                     select WithBooking(Row(step, $"b:{b.SessionBookingId:N}", b.End.AddDays(step.Days), b.ClientEmail, b.ClientName), b));
                 }
             }
 
             wanted.AddRange(await StudioEmailReasons.DocumentRowsAsync(context, steps, now, Row, cancellationToken));
+            wanted.AddRange(await StudioEmailReasons.ChoiceRowsAsync(context, steps, now, Row, cancellationToken));
 
             if (wanted.Count == 0)
             {
@@ -469,7 +478,7 @@ namespace Elysian.Application.Features.Studio
                 case EmailTriggers.SessionBefore or EmailTriggers.SessionAfter:
                 {
                     var booking = await context.SessionBookings.AsNoTracking().FirstOrDefaultAsync(b => b.SessionBookingId == row.BookingId, cancellationToken);
-                    if (booking == null || booking.Status != SessionBookingStatuses.Confirmed)
+                    if (booking == null || booking.Status != SessionBookingStatuses.Confirmed || (step.SessionProductId != null && step.SessionProductId != booking.ProductId))
                     {
                         return new EmailReason(Skip: StudioEmailSweep.ReasonGone);
                     }
@@ -486,6 +495,8 @@ namespace Elysian.Application.Features.Studio
                     }
                     return new EmailReason(values.WithSession(booking.SessionName, booking.Start, zone));
                 }
+                case EmailTriggers.ChoicesDue:
+                    return await CheckChoiceAsync(context, row, now, values, cancellationToken);
                 default:
                     return await CheckDocumentAsync(context, row, step, now, values, zone, cancellationToken);
             }

@@ -32,6 +32,12 @@ namespace Elysian.Domain.Data
         /// <summary>Days before or after what starts it. Not used by a trigger that sends at once.</summary>
         public int Days { get; set; }
 
+        /// <summary>
+        /// The one kind of session (its product) a before-a-session or after-a-session step is for. Null,
+        /// the default, is every kind. Means nothing on any other trigger.
+        /// </summary>
+        public int? SessionProductId { get; set; }
+
         public bool Enabled { get; set; }
 
         /// <summary>When it was last turned on. Nothing that happened before this starts it.</summary>
@@ -169,7 +175,10 @@ namespace Elysian.Domain.Constants
         /// <summary>Days after a payment was due, while it is unpaid</summary>
         public const string PaymentLate = "payment-late";
 
-        public static readonly string[] All = [InquiryReceived, SessionBefore, SessionAfter, ContractUnsigned, PaymentDue, PaymentLate];
+        /// <summary>Days before the day a gallery asks for choices by, to its contacts who have not sent a list</summary>
+        public const string ChoicesDue = "choices-due";
+
+        public static readonly string[] All = [InquiryReceived, SessionBefore, SessionAfter, ContractUnsigned, PaymentDue, PaymentLate, ChoicesDue];
     }
 
     public static class StudioEmailStatuses

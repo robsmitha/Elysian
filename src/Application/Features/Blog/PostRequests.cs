@@ -16,7 +16,7 @@ namespace Elysian.Application.Features.Blog
         public static async Task<PostModel> ToPostModelAsync(this ElysianContext context, Post post, SiteExtrasPublisher? publisher, bool? onSite, CancellationToken cancellationToken) =>
             new(post.PostId, post.Slug, post.Title, post.Excerpt, post.CoverPhotoId, Posts.BlocksOf(post), post.SeoTitle, post.SeoDescription, post.Status,
                 post.PublishedAt, post.ModifiedAt, onSite ?? (publisher == null || await publisher.IsCurrentAsync(cancellationToken)),
-                await context.PrimaryUrlAsync(cancellationToken));
+                await context.PrimaryUrlAsync(cancellationToken), post.PublishAt);
 
         public static async Task<Post> PostAsync(this ElysianContext context, Guid postId, CancellationToken cancellationToken) =>
             await context.Posts.FirstOrDefaultAsync(p => p.PostId == postId, cancellationToken) ?? throw new NotFoundException(Posts.NotFound);
@@ -149,24 +149,47 @@ namespace Elysian.Application.Features.Blog
 
     /// <summary>Puts a post on the site, or takes it down. Its words are whatever was last saved.</summary>
     [Authorize(Policy = PolicyNames.SiteWrite)]
-    public record SetPostStatusCommand(Guid PostId, string? Status) : IRequest<PostModel>;
+    /// <param name="PublishAt">With the status "scheduled": when it is to go on the site</param>
+    public record SetPostStatusCommand(Guid PostId, string? Status, DateTimeOffset? PublishAt = null) : IRequest<PostModel>;
 
     public class SetPostStatusCommandValidator : AbstractValidator<SetPostStatusCommand>
     {
         public SetPostStatusCommandValidator() =>
-            RuleFor(v => v.Status).Must(s => s is PostStatuses.Draft or PostStatuses.Published).WithMessage("Choose to publish it or to take it down.");
+            RuleFor(v => v.Status).Must(s => s is PostStatuses.Draft or PostStatuses.Published or PostStatuses.Scheduled).WithMessage("Choose to publish it, to schedule it or to take it down.");
     }
 
     public class SetPostStatusCommandHandler(ElysianContext context, TimeProvider timeProvider, SiteExtrasPublisher? publisher = null)
         : IRequestHandler<SetPostStatusCommand, PostModel>
     {
         public const string Empty = "This post has nothing in it yet. Add some words or a photo, save, then publish.";
+        public const string NoTime = "Choose a day and time in the next year for it to go on your site.";
 
         public async Task<PostModel> Handle(SetPostStatusCommand request, CancellationToken cancellationToken)
         {
             var post = await context.PostAsync(request.PostId, cancellationToken);
+            var now = timeProvider.GetUtcNow();
+            if (request.Status == PostStatuses.Scheduled)
+            {
+                if (request.PublishAt is not { } at || at <= now || at > now.AddYears(1))
+                {
+                    throw new ConflictException(NoTime);
+                }
+                if (Posts.BlocksOf(post).Count == 0)
+                {
+                    throw new ConflictException(Empty);
+                }
+                var wasOnSite = post.Status == PostStatuses.Published;
+                post.Status = PostStatuses.Scheduled;
+                post.PublishAt = at;
+                post.PublishedAt = null;
+                await context.SaveChangesAsync(cancellationToken);
+                // Scheduling a post that is on the site takes it down until its time
+                bool? shown = wasOnSite && publisher != null ? await publisher.PublishAsync(cancellationToken) : null;
+                return await context.ToPostModelAsync(post, publisher, shown, cancellationToken);
+            }
             if (post.Status != request.Status)
             {
+                post.PublishAt = null;
                 if (request.Status == PostStatuses.Published)
                 {
                     if (Posts.BlocksOf(post).Count == 0)
@@ -184,6 +207,39 @@ namespace Elysian.Application.Features.Blog
             }
             var onSite = publisher == null || await publisher.PublishAsync(cancellationToken);
             return await context.ToPostModelAsync(post, publisher, onSite, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Puts the site's scheduled posts whose time has come on the site. Run every quarter of an hour for each
+    /// site with photos (<see cref="Platform.TenantJobCatalog.BlogPublish"/>). Sent by the host's tenant-jobs
+    /// queue, never from a route, so it carries no [Authorize]. Safe to run twice: a post it published is
+    /// no longer scheduled. A site that can't be republished just now keeps the posts marked published, and
+    /// the admin app says the site isn't showing them yet, as it does for any change.
+    /// </summary>
+    public record PublishDuePostsCommand : IRequest<string>;
+
+    public class PublishDuePostsCommandHandler(ElysianContext context, TimeProvider timeProvider, SiteExtrasPublisher? publisher = null) : IRequestHandler<PublishDuePostsCommand, string>
+    {
+        public async Task<string> Handle(PublishDuePostsCommand request, CancellationToken cancellationToken)
+        {
+            var now = timeProvider.GetUtcNow();
+            var due = await context.Posts.Where(p => p.Status == PostStatuses.Scheduled && p.PublishAt != null && p.PublishAt <= now).OrderBy(p => p.PublishAt).ToListAsync(cancellationToken);
+            if (due.Count == 0)
+            {
+                return "Published 0 posts";
+            }
+            var room = Post.MaxPublished - await context.Posts.CountAsync(p => p.Status == PostStatuses.Published, cancellationToken);
+            var going = due.Take(Math.Max(0, room)).ToList();
+            foreach (var post in going)
+            {
+                post.Status = PostStatuses.Published;
+                post.PublishedAt = post.PublishAt;
+                post.PublishAt = null;
+            }
+            await context.SaveChangesAsync(cancellationToken);
+            var onSite = going.Count == 0 || publisher == null || await publisher.PublishAsync(cancellationToken);
+            return $"Published {going.Count} posts{(onSite ? string.Empty : ", and the site could not be republished")}{(going.Count < due.Count ? $"; {due.Count - going.Count} wait for room" : string.Empty)}";
         }
     }
 

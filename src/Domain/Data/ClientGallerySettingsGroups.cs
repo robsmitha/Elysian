@@ -189,6 +189,20 @@ namespace Elysian.Domain.Data
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool ExtrasAllowed { get; init; }
 
+        /// <summary>The most an extra photo can cost, in cents</summary>
+        public const int MaxExtraPriceCents = 100_000;
+
+        /// <summary>
+        /// What each photo past <see cref="Included"/> costs, in cents, or null when no price is shown. Shown to
+        /// the client beside their list; nothing is charged by it. Means nothing unless extras are allowed.
+        /// </summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public int? ExtraPriceCents { get; init; }
+
+        /// <summary>The price of an extra photo where it means something: a gallery that counts and lets a list go past the number</summary>
+        [JsonIgnore]
+        public int? ExtraPriceShown => Included != null && ExtrasAllowed ? ExtraPriceCents : null;
+
         /// <summary>The day the photographer asks for choices by. Shown to the client; nothing closes on it.</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public DateOnly? ChooseBy { get; init; }

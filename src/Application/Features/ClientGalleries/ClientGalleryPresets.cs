@@ -172,6 +172,11 @@ namespace Elysian.Application.Features.ClientGalleries
                 replaced.Add("favorites.included");
                 favorites = favorites with { Included = null };
             }
+            if (favorites.ExtraPriceCents is < 1 or > ClientGalleryFavorites.MaxExtraPriceCents)
+            {
+                replaced.Add("favorites.extraPriceCents");
+                favorites = favorites with { ExtraPriceCents = null };
+            }
             if (favorites.MaxLists is < 1 or > ClientGalleryFavorites.MaxListsCeiling)
             {
                 replaced.Add("favorites.maxLists");

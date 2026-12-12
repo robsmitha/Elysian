@@ -24,7 +24,8 @@ namespace Elysian.Application.Features.Invoices
 
     public sealed record InvoiceModel(Guid InvoiceId, int Number, string Title, string Status, Guid ContactId, string ClientName, string ClientEmail, Guid? BookingId,
         string? Notes, IReadOnlyList<InvoiceLineModel> Lines, IReadOnlyList<InvoicePaymentModel> Payments, long Total, long Paid,
-        DateTimeOffset? SentAt, DateTimeOffset? ViewedAt, DateTimeOffset? PaidAt, DateTimeOffset? VoidedAt, DateTimeOffset ModifiedAt, bool CanSend);
+        DateTimeOffset? SentAt, DateTimeOffset? ViewedAt, DateTimeOffset? PaidAt, DateTimeOffset? VoidedAt, DateTimeOffset ModifiedAt, bool CanSend,
+        long Subtotal = 0, int TaxBasisPoints = 0, long Tax = 0, string? SessionOn = null, string? SessionName = null);
 
     /// <param name="Outstanding">What is with clients and not yet paid, in cents</param>
     public sealed record InvoicesModel(IReadOnlyList<InvoiceSummaryModel> Items, long Outstanding, bool CanSend);
@@ -34,7 +35,8 @@ namespace Elysian.Application.Features.Invoices
 
     /// <summary>An invoice as the client's page shows it. Nothing here but what the client is party to.</summary>
     public sealed record ClientInvoiceModel(string SiteName, int Number, string Title, string Status, string ClientName, string? Notes,
-        IReadOnlyList<InvoiceLineModel> Lines, IReadOnlyList<ClientInvoicePaymentModel> Payments, long Total, long Paid, DateTimeOffset? SentAt);
+        IReadOnlyList<InvoiceLineModel> Lines, IReadOnlyList<ClientInvoicePaymentModel> Payments, long Total, long Paid, DateTimeOffset? SentAt,
+        long Subtotal = 0, int TaxBasisPoints = 0, long Tax = 0);
 
     /// <summary>A line or a payment as it is sent in to be saved</summary>
     public sealed record InvoiceLineInput(string? Description, int Quantity, long UnitAmount);
@@ -57,6 +59,10 @@ namespace Elysian.Application.Features.Invoices
             DateOnly.TryParseExact(value, DayFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out var day) ? day : null;
 
         public static long TotalOf(IEnumerable<InvoiceLineModel> lines) => lines.Sum(l => l.Quantity * l.UnitAmount);
+
+        /// <summary>The tax on a subtotal at a rate in hundredths of a percent, to the nearest cent (a half goes up)</summary>
+        public static long TaxOf(long subtotal, int basisPoints) =>
+            basisPoints <= 0 ? 0 : (long)Math.Round(subtotal * (decimal)basisPoints / 10000m, MidpointRounding.AwayFromZero);
 
         public static IReadOnlyList<InvoiceLineModel> LinesOf(Invoice invoice)
         {
@@ -153,14 +159,23 @@ namespace Elysian.Application.Features.Invoices
         public static async Task<bool> CanSendAsync(this ElysianContext context, CancellationToken cancellationToken) =>
             await context.TenantDomains.AnyAsync(d => d.Status == TenantDomainStatuses.Active, cancellationToken);
 
-        public static async Task<InvoiceModel> ToInvoiceModelAsync(this ElysianContext context, Invoice invoice, CancellationToken cancellationToken)
+        /// <param name="zone">The site's own time zone, for the day of the session the invoice is for</param>
+        public static async Task<InvoiceModel> ToInvoiceModelAsync(this ElysianContext context, Invoice invoice, CancellationToken cancellationToken, TimeZoneInfo? zone = null)
         {
+            // The session it is for, so a payment can be asked for so many days before it. One that was declined or ran out has no day to count from.
+            var session = invoice.BookingId is { } bookingId
+                ? await context.SessionBookings.AsNoTracking()
+                    .Where(b => b.SessionBookingId == bookingId && b.Status != SessionBookingStatuses.Declined && b.Status != SessionBookingStatuses.Expired)
+                    .Select(b => new { b.Start, b.SessionName }).FirstOrDefaultAsync(cancellationToken)
+                : null;
             var contact = await context.StudioContacts.AsNoTracking().FirstOrDefaultAsync(c => c.ContactId == invoice.ContactId, cancellationToken);
             var payments = await context.PaymentsAsync(invoice.InvoiceId, cancellationToken);
             return new InvoiceModel(invoice.InvoiceId, invoice.Number, invoice.Title, invoice.Status, invoice.ContactId, invoice.ClientName ?? contact?.Name ?? string.Empty,
                 invoice.ClientEmail ?? contact?.Email ?? string.Empty, invoice.BookingId, invoice.Notes, LinesOf(invoice), [.. payments.Select(p => p.ToModel())],
                 invoice.Total, PaidOf(payments), invoice.SentAt, invoice.ViewedAt, invoice.PaidAt, invoice.VoidedAt, invoice.ModifiedAt,
-                await context.CanSendAsync(cancellationToken));
+                await context.CanSendAsync(cancellationToken),
+                invoice.Total - TaxOf(TotalOf(LinesOf(invoice)), invoice.TaxBasisPoints), invoice.TaxBasisPoints, TaxOf(TotalOf(LinesOf(invoice)), invoice.TaxBasisPoints),
+                session == null ? null : Day(DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(session.Start, zone ?? TimeZoneInfo.Utc).Date)), session?.SessionName);
         }
 
         public static async Task<InvoicesModel> ToInvoicesModelAsync(this ElysianContext context, CancellationToken cancellationToken)

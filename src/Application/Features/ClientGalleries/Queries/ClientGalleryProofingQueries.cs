@@ -64,7 +64,7 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
                         photos.Where(p => !string.IsNullOrEmpty(p.Note)).ToDictionary(p => p.MediaId, p => p.Note!));
                 })],
                 proofing.MaxPerList(gallery), proofing.MaxLists(gallery), favoritesOf.Notes, favoritesOf.LockOnSubmit,
-                favoritesOf.Included, favoritesOf.Included != null && favoritesOf.ExtrasAllowed, favoritesOf.ChooseBy));
+                favoritesOf.Included, favoritesOf.Included != null && favoritesOf.ExtrasAllowed, favoritesOf.ChooseBy, favoritesOf.ExtraPriceShown));
         }
     }
 

@@ -28,6 +28,13 @@ namespace Elysian.Application.Features.Testimonials.Commands
 
     public static class TestimonialRules
     {
+        public const string NoPhoto = "That photo isn't in your library any more. Choose another.";
+
+        /// <summary>The photo to keep beside a testimonial: one of this site's, or none</summary>
+        public static async Task<Guid?> PhotoAsync(ElysianContext context, Guid? photoId, CancellationToken cancellationToken) =>
+            photoId is not { } id ? null
+                : await context.Photos.AnyAsync(p => p.PhotoId == id, cancellationToken) ? id : throw new ConflictException(NoPhoto);
+
         public static void Apply<T>(AbstractValidator<T> validator) where T : ITestimonialWords
         {
             validator.RuleFor(v => v.Quote)
@@ -81,7 +88,7 @@ namespace Elysian.Application.Features.Testimonials.Commands
 
     /// <summary>A testimonial the photographer types in themselves. Shown at once unless they say otherwise.</summary>
     [Authorize(Policy = PolicyNames.SiteWrite)]
-    public record CreateTestimonialCommand(string? Quote, string? Name, string? Detail = null, bool Show = true) : IRequest<TestimonialsModel>, ITestimonialWords;
+    public record CreateTestimonialCommand(string? Quote, string? Name, string? Detail = null, bool Show = true, Guid? PhotoId = null) : IRequest<TestimonialsModel>, ITestimonialWords;
 
     public class CreateTestimonialCommandValidator : AbstractValidator<CreateTestimonialCommand>
     {
@@ -105,6 +112,7 @@ namespace Elysian.Application.Features.Testimonials.Commands
                 SortOrder = await TestimonialRules.NextOrderAsync(Context, cancellationToken),
             };
             TestimonialRules.Set(testimonial, request);
+            testimonial.PhotoId = await TestimonialRules.PhotoAsync(Context, request.PhotoId, cancellationToken);
             Context.Testimonials.Add(testimonial);
             return await SavedAsync(cancellationToken);
         }
@@ -112,7 +120,7 @@ namespace Elysian.Application.Features.Testimonials.Commands
 
     /// <summary>Changes the words. A client's own may be tidied before they are shown.</summary>
     [Authorize(Policy = PolicyNames.SiteWrite)]
-    public record UpdateTestimonialCommand(Guid TestimonialId, string? Quote, string? Name, string? Detail = null) : IRequest<TestimonialsModel>, ITestimonialWords;
+    public record UpdateTestimonialCommand(Guid TestimonialId, string? Quote, string? Name, string? Detail = null, Guid? PhotoId = null) : IRequest<TestimonialsModel>, ITestimonialWords;
 
     public class UpdateTestimonialCommandValidator : AbstractValidator<UpdateTestimonialCommand>
     {
@@ -124,7 +132,9 @@ namespace Elysian.Application.Features.Testimonials.Commands
     {
         public async Task<TestimonialsModel> Handle(UpdateTestimonialCommand request, CancellationToken cancellationToken)
         {
-            TestimonialRules.Set(await RequireAsync(request.TestimonialId, cancellationToken), request);
+            var testimonial = await RequireAsync(request.TestimonialId, cancellationToken);
+            TestimonialRules.Set(testimonial, request);
+            testimonial.PhotoId = await TestimonialRules.PhotoAsync(Context, request.PhotoId, cancellationToken);
             return await SavedAsync(cancellationToken);
         }
     }

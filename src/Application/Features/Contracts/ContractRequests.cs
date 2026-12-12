@@ -324,7 +324,7 @@ namespace Elysian.Application.Features.Contracts
                 ? await context.ContractSignatures.AsNoTracking().FirstOrDefaultAsync(s => s.ContractId == contract.ContractId, cancellationToken)
                 : null;
             return new ClientContractModel(siteName, contract.Title, contract.Body, contract.Status, contract.ClientName!, contract.OwnerName, contract.SentAt,
-                signature?.Name, signature?.SignedAt, Contracts.Consent);
+                signature?.Name, signature?.SignedAt, Contracts.Consent, ContractDrawings.Unpack(signature?.Drawing));
         }
     }
 
@@ -355,7 +355,7 @@ namespace Elysian.Application.Features.Contracts
     /// The client signs: they tick the box and type their name. What is recorded is written first and in one
     /// save; the copies emailed afterwards can fail without undoing it. Signing twice finds the first.
     /// </summary>
-    public record SignClientContractCommand(string? Token, string? Name, bool Agree) : IRequest<ClientContractModel>
+    public record SignClientContractCommand(string? Token, string? Name, bool Agree, IReadOnlyList<IReadOnlyList<int>>? Drawing = null) : IRequest<ClientContractModel>
     {
         /// <summary>Set by the host from the connection, never from what was sent</summary>
         public string? RemoteIp { get; init; }
@@ -372,6 +372,13 @@ namespace Elysian.Application.Features.Contracts
             RuleFor(v => v.Name)
                 .Must(n => ContractParts.Line(n) is { Length: >= 2 and <= ContractSignature.MaxNameLength }).WithMessage("Type your full name.")
                 .Must(n => !(n ?? string.Empty).Any(char.IsControl)).WithMessage("Type your full name on one line.");
+            RuleFor(v => v.Drawing).Custom((drawing, validation) =>
+            {
+                if (ContractDrawings.Problem(drawing) is { } problem)
+                {
+                    validation.AddFailure(nameof(SignClientContractCommand.Drawing), problem);
+                }
+            });
         }
     }
 
@@ -400,6 +407,7 @@ namespace Elysian.Application.Features.Contracts
                 UserAgent = Cut(request.UserAgent, 400),
                 Consent = Contracts.Consent,
                 BodyHash = contract.BodyHash!,
+                Drawing = ContractDrawings.Pack(request.Drawing),
             };
             context.ContractSignatures.Add(signature);
             contract.Status = ContractStatuses.Signed;

@@ -99,6 +99,7 @@ namespace Elysian.Infrastructure.Context
         public DbSet<SiteManifest> SiteManifests { get; set; }
         public DbSet<Story> Stories { get; set; }
         public DbSet<StudioContact> StudioContacts { get; set; }
+        public DbSet<SavedReply> SavedReplies { get; set; }
         public DbSet<StudioInquiry> StudioInquiries { get; set; }
         public DbSet<StudioInquiryMessage> StudioInquiryMessages { get; set; }
         public DbSet<Testimonial> Testimonials { get; set; }

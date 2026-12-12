@@ -25,14 +25,16 @@ namespace Elysian.Application.Features.Blog
     public sealed record PostBlock(string Type, string? Text = null, Guid? PhotoId = null, string? Caption = null, string? By = null,
         string? Label = null, string? Href = null);
 
-    public sealed record PostSummaryModel(Guid PostId, string Slug, string Title, string Status, Guid? CoverPhotoId, DateTimeOffset? PublishedAt, DateTimeOffset ModifiedAt);
+    public sealed record PostSummaryModel(Guid PostId, string Slug, string Title, string Status, Guid? CoverPhotoId, DateTimeOffset? PublishedAt, DateTimeOffset ModifiedAt,
+        DateTimeOffset? PublishAt = null);
 
     /// <param name="OnSite">False when a change is saved and the live site doesn't show it yet</param>
     /// <param name="Address">The site's address, for a link to the post, or null for a site with none</param>
     public sealed record PostsModel(IReadOnlyList<PostSummaryModel> Items, bool OnSite, string? Address);
 
     public sealed record PostModel(Guid PostId, string Slug, string Title, string? Excerpt, Guid? CoverPhotoId, IReadOnlyList<PostBlock> Blocks,
-        string? SeoTitle, string? SeoDescription, string Status, DateTimeOffset? PublishedAt, DateTimeOffset ModifiedAt, bool OnSite, string? Address);
+        string? SeoTitle, string? SeoDescription, string Status, DateTimeOffset? PublishedAt, DateTimeOffset ModifiedAt, bool OnSite, string? Address,
+        DateTimeOffset? PublishAt = null);
 
     /// <summary>A photo as a page needs it to draw an image with no layout shift</summary>
     public sealed record PublishedPhoto(Guid Id, int Version, IReadOnlyList<int> Widths, int Width, int Height, string? Alt);
@@ -175,7 +177,7 @@ namespace Elysian.Application.Features.Blog
             }
         }
 
-        public static PostSummaryModel ToSummary(this Post post) => new(post.PostId, post.Slug, post.Title, post.Status, post.CoverPhotoId, post.PublishedAt, post.ModifiedAt);
+        public static PostSummaryModel ToSummary(this Post post) => new(post.PostId, post.Slug, post.Title, post.Status, post.CoverPhotoId, post.PublishedAt, post.ModifiedAt, post.PublishAt);
 
         /// <summary>
         /// Every published post as the edge draws it, newest first. A photo that has since been deleted or

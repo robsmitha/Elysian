@@ -18,7 +18,9 @@ namespace Elysian.Application.Features.Contracts
         DateTimeOffset? SentAt, DateTimeOffset? SignedAt, DateTimeOffset ModifiedAt);
 
     /// <summary>What was recorded when the client signed</summary>
-    public sealed record ContractSignatureModel(string Name, string Email, DateTimeOffset SignedAt, string? IpAddress, string? UserAgent, string Consent, string BodyHash);
+    /// <param name="Drawing">The signature as drawn, when one was: strokes of x, y, x, y on a 600 by 200 canvas</param>
+    public sealed record ContractSignatureModel(string Name, string Email, DateTimeOffset SignedAt, string? IpAddress, string? UserAgent, string Consent, string BodyHash,
+        IReadOnlyList<IReadOnlyList<int>>? Drawing = null);
 
     public sealed record ContractModel(Guid ContractId, string Title, string Body, string Status, Guid ContactId, string ClientName, string ClientEmail, Guid? BookingId,
         string? OwnerName, DateTimeOffset? SentAt, DateTimeOffset? ViewedAt, DateTimeOffset? SignedAt, DateTimeOffset? VoidedAt, string? BodyHash,
@@ -29,7 +31,40 @@ namespace Elysian.Application.Features.Contracts
 
     /// <summary>A contract as the client's page shows it. Nothing here but what the client is party to.</summary>
     public sealed record ClientContractModel(string SiteName, string Title, string Body, string Status, string ClientName, string? OwnerName,
-        DateTimeOffset? SentAt, string? SignedName, DateTimeOffset? SignedAt, string Consent);
+        DateTimeOffset? SentAt, string? SignedName, DateTimeOffset? SignedAt, string Consent, IReadOnlyList<IReadOnlyList<int>>? SignedDrawing = null);
+
+    /// <summary>
+    /// A signature drawn with a finger or a mouse: strokes, each a run of x, y pairs on a canvas of
+    /// <see cref="Width"/> by <see cref="Height"/>. Only whole numbers inside the canvas are ever kept.
+    /// </summary>
+    public static class ContractDrawings
+    {
+        public const int Width = 600;
+        public const int Height = 200;
+        public const int MaxStrokes = 100;
+        public const int MaxPoints = 4000;
+        public const string Unreadable = "That signature couldn't be read. Clear it and draw it again, or leave it empty.";
+
+        /// <summary>What is wrong with a drawing as sent, or null. None at all is fine: drawing is optional.</summary>
+        public static string? Problem(IReadOnlyList<IReadOnlyList<int>>? strokes)
+        {
+            if (strokes == null || strokes.Count == 0)
+            {
+                return null;
+            }
+            return strokes.Count > MaxStrokes || strokes.Sum(s => s?.Count ?? 0) > MaxPoints * 2
+                || strokes.Any(s => s == null || s.Count < 2 || s.Count % 2 != 0 || s.Where((v, i) => v < 0 || v > (i % 2 == 0 ? Width : Height)).Any())
+                ? Unreadable : null;
+        }
+
+        public static string? Pack(IReadOnlyList<IReadOnlyList<int>>? strokes) =>
+            strokes == null || strokes.Count == 0 ? null : string.Join('|', strokes.Select(s => string.Join(' ', s)));
+
+        /// <summary>The strokes of a kept drawing. Anything that isn't a number is left out, so nothing kept can become markup.</summary>
+        public static IReadOnlyList<IReadOnlyList<int>>? Unpack(string? drawing) =>
+            string.IsNullOrEmpty(drawing) ? null
+                : [.. drawing.Split('|').Select(s => (IReadOnlyList<int>)[.. s.Split(' ').Select(v => int.TryParse(v, out var n) ? n : -1).Where(n => n >= 0)]).Where(s => s.Count >= 2)];
+    }
 
     /// <summary>
     /// Contracts: the wording a contract starts from, what freezes when it is sent, and what is recorded when
@@ -131,7 +166,8 @@ namespace Elysian.Application.Features.Contracts
                 contract.ClientEmail ?? contact?.Email ?? string.Empty, contract.SentAt, contract.SignedAt, contract.ModifiedAt);
 
         public static ContractSignatureModel ToModel(this ContractSignature signature) =>
-            new(signature.Name, signature.Email, signature.SignedAt, signature.IpAddress, signature.UserAgent, signature.Consent, signature.BodyHash);
+            new(signature.Name, signature.Email, signature.SignedAt, signature.IpAddress, signature.UserAgent, signature.Consent, signature.BodyHash,
+                ContractDrawings.Unpack(signature.Drawing));
 
         public static async Task<Contract> ContractAsync(this ElysianContext context, Guid contractId, CancellationToken cancellationToken) =>
             await context.Contracts.FirstOrDefaultAsync(c => c.ContractId == contractId, cancellationToken) ?? throw new Exceptions.NotFoundException(NotFound);

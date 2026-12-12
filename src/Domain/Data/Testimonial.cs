@@ -35,6 +35,9 @@ namespace Elysian.Domain.Data
         /// <summary>A short line under the name, such as "Wedding, May 2026". Optional.</summary>
         public string? Detail { get; set; }
 
+        /// <summary>A photo of the site's shown beside the words, chosen by the photographer. Null for none.</summary>
+        public Guid? PhotoId { get; set; }
+
         /// <summary>One of <see cref="Constants.TestimonialStatuses"/></summary>
         public string Status { get; set; }
 
