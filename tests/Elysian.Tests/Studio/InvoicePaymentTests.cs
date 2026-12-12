@@ -339,5 +339,51 @@ namespace Elysian.Tests.Studio
             Assert.EndsWith("; Asked about 1 invoices, 0 failed", said);
             Assert.Equal(10_000L, (await Open(token)).Paid);
         }
+
+        [Fact]
+        public async Task A_refund_made_in_Stripe_shows_beside_the_payment_and_un_pays_nothing()
+        {
+            var (invoice, token) = await SentInvoice();
+            await Pay(token);
+            gateway.CheckoutStates["cs_test_1"] = CheckoutStatus.Paid;
+            await Open(token);
+            var refunds = new CheckInvoiceRefundsCommandHandler(Online());
+
+            // Nothing given back yet
+            Assert.Equal("1 invoice payment(s) checked, 0 changed", await refunds.Handle(new CheckInvoiceRefundsCommand(), CancellationToken.None));
+
+            gateway.Refunds["pi_cs_test_1"] = 4_000;
+            Assert.Equal("1 invoice payment(s) checked, 1 changed", await refunds.Handle(new CheckInvoiceRefundsCommand(), CancellationToken.None));
+            var checkout = await host.Context.InvoiceCheckouts.SingleAsync();
+            Assert.Equal((4_000L, now), (checkout.RefundedCents, checkout.RefundedAt));
+
+            var seen = await new GetInvoiceQueryHandler(host.Context, null, Online()).Handle(new GetInvoiceQuery(invoice.InvoiceId), CancellationToken.None);
+            Assert.Equal((4_000L, 10_000L, InvoiceStatuses.Sent), (seen.Refunded, seen.Paid, seen.Status));
+            Assert.Equal([4_000L, 0L], seen.Payments.Select(p => p.Refunded));
+            // The client sees it too, and the payment still reads as paid
+            var theirs = (await Open(token)).Payments[0];
+            Assert.Equal((true, 4_000L), (theirs.Paid, theirs.Refunded));
+
+            // The photographer opening the invoice is a reason to ask, in case Stripe never said
+            gateway.Refunds["pi_cs_test_1"] = 10_000;
+            seen = await new GetInvoiceQueryHandler(host.Context, null, Online()).Handle(new GetInvoiceQuery(invoice.InvoiceId), CancellationToken.None);
+            Assert.Equal(10_000L, seen.Refunded);
+
+            // Stripe not answering fails the job, so it is run again, and never the page
+            gateway.FailRefundReads = true;
+            await Assert.ThrowsAsync<PaymentGatewayException>(() => refunds.Handle(new CheckInvoiceRefundsCommand(), CancellationToken.None));
+            seen = await new GetInvoiceQueryHandler(host.Context, null, Online()).Handle(new GetInvoiceQuery(invoice.InvoiceId), CancellationToken.None);
+            Assert.Equal(10_000L, seen.Refunded);
+            gateway.FailRefundReads = false;
+
+            // Taken back at Stripe (a refund that failed): it is no longer shown
+            gateway.Refunds.Clear();
+            await refunds.Handle(new CheckInvoiceRefundsCommand(), CancellationToken.None);
+            Assert.Null((await host.Context.InvoiceCheckouts.SingleAsync()).RefundedCents);
+
+            var job = TenantJobCatalog.Find(TenantJobCatalog.InvoiceRefundCheck)!;
+            Assert.Equal((ModuleNames.Studio, true), (job.Module, job.OnRequest));
+            Assert.IsType<CheckInvoiceRefundsCommand>(job.CreateRequest());
+        }
     }
 }

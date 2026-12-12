@@ -190,6 +190,27 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 {
                     return new ClientGalleryFavoriteChangeResult(null, Reason: fits.Reason, Max: proofing.MaxPerList(gallery));
                 }
+
+                // A set with a limit of its own: what the list would hold of it, with what is being taken out already gone
+                var addingSets = await context.ClientGalleryMedia.AsNoTracking().Where(m => adding.Contains(m.MediaId))
+                    .Select(m => new { m.MediaId, m.SetId }).ToListAsync(cancellationToken);
+                var setIds = addingSets.Select(m => m.SetId).Distinct().ToList();
+                var limited = await context.ClientGallerySets.AsNoTracking().Where(s => setIds.Contains(s.SetId) && s.FavoriteLimit != null)
+                    .Select(s => new { s.SetId, s.FavoriteLimit }).ToListAsync(cancellationToken);
+                var leaving = removing.Select(r => r.MediaId).ToList();
+                foreach (var set in limited)
+                {
+                    var holds = made
+                        ? 0
+                        : await (from favorite in proofing.ListedFavorites(visit)
+                                 join media in context.ClientGalleryMedia on favorite.MediaId equals media.MediaId
+                                 where favorite.ListId == theList && media.SetId == set.SetId && !leaving.Contains(favorite.MediaId)
+                                 select favorite.MediaId).CountAsync(cancellationToken);
+                    if (holds + addingSets.Count(m => m.SetId == set.SetId) > set.FavoriteLimit)
+                    {
+                        return new ClientGalleryFavoriteChangeResult(null, Reason: ClientGalleryProofingReasons.SetFull, Max: set.FavoriteLimit, Set: set.SetId);
+                    }
+                }
             }
 
             if (made)

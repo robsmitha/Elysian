@@ -2523,6 +2523,9 @@ namespace Elysian.Migrations
                         .HasMaxLength(1000)
                         .HasColumnType("nvarchar(1000)");
 
+                    b.Property<int?>("FavoriteLimit")
+                        .HasColumnType("int");
+
                     b.Property<Guid>("GalleryId")
                         .HasColumnType("uniqueidentifier");
 
@@ -2990,6 +2993,16 @@ namespace Elysian.Migrations
 
                     b.Property<string>("Name")
                         .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<bool>("SendOnBooking")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset?>("SendOnBookingSince")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("SignAs")
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
 
@@ -4110,6 +4123,12 @@ namespace Elysian.Migrations
                     b.Property<Guid>("PaymentId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<DateTimeOffset?>("RefundedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<long?>("RefundedCents")
+                        .HasColumnType("bigint");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(16)
@@ -4248,12 +4267,29 @@ namespace Elysian.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("PhotoAlt")
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<Guid?>("PhotoId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("PhotoUrl")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<Guid?>("PostId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<string>("PostalAddress")
                         .HasMaxLength(300)
                         .HasColumnType("nvarchar(300)");
 
                     b.Property<int>("Recipients")
                         .HasColumnType("int");
+
+                    b.Property<DateTimeOffset?>("SendAt")
+                        .HasColumnType("datetimeoffset");
 
                     b.Property<DateTimeOffset?>("SendRequestedAt")
                         .HasColumnType("datetimeoffset");

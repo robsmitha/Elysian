@@ -49,7 +49,7 @@ namespace Elysian.Tests.Contracts
                     && t.GetInterfaces().Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(MediatR.IRequest<>))
                     && t.GetCustomAttribute<AuthorizeAttribute>() == null)
                 .Select(t => t.Name).Order();
-            Assert.Equal([nameof(OpenClientContractCommand), nameof(SignClientContractCommand)], open);
+            Assert.Equal([nameof(OpenClientContractCommand), nameof(SendBookingContractsCommand), nameof(SignClientContractCommand)], open);
             // Neither ever prints a token
             Assert.DoesNotContain("tok", new SignClientContractCommand("tok-secret", "A", true).ToString());
             Assert.DoesNotContain("tok", new OpenClientContractCommand("tok-secret").ToString());

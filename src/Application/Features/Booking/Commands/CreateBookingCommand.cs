@@ -50,7 +50,8 @@ namespace Elysian.Application.Features.Booking.Commands
         string? TurnstileToken,
         string? Website,
         string? ReferralSource = null,
-        string? SocialHandle = null) : IRequest<CreateBookingResult>
+        string? SocialHandle = null,
+        bool Subscribe = false) : IRequest<CreateBookingResult>
     {
         /// <summary>
         /// Session slug from the route. Set by the host.
@@ -136,7 +137,7 @@ namespace Elysian.Application.Features.Booking.Commands
         IGoogleCalendarService calendarService, IHumanVerificationService humanVerificationService, BookingMailer mailer,
         Deposits deposits, BookingPayments payments, PaymentConnections connections, IPaymentGateway gateway,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, TimeProvider timeProvider,
-        ILogger<CreateBookingCommandHandler> logger)
+        ILogger<CreateBookingCommandHandler> logger, MailingList.MailingListInvites? invites = null)
         : IRequestHandler<CreateBookingCommand, CreateBookingResult>
     {
         /// <summary>
@@ -166,6 +167,17 @@ namespace Elysian.Application.Features.Booking.Commands
         }
 
         public async Task<CreateBookingResult> Handle(CreateBookingCommand request, CancellationToken cancellationToken)
+        {
+            var result = await BookAsync(request, cancellationToken);
+            // The box ticked on the form: they are emailed a button to confirm, whatever became of the time they asked for
+            if (request.Subscribe && !request.IsBot && invites != null && result.Status is not (BookingStatus.Conflict or BookingStatus.Unavailable))
+            {
+                await invites.AskQuietlyAsync(request.Email, request.Name, MailingList.MailingListInvites.FromBooking, cancellationToken);
+            }
+            return result;
+        }
+
+        private async Task<CreateBookingResult> BookAsync(CreateBookingCommand request, CancellationToken cancellationToken)
         {
             if (request.IsBot)
             {

@@ -383,6 +383,7 @@ namespace Elysian.Tests.ClientGalleries
                 (ClientGalleryProofingReasons.Off, ClientGalleryProofingReasons.Contact, ClientGalleryProofingReasons.Email, ClientGalleryProofingReasons.Locked,
                     ClientGalleryProofingReasons.Full, ClientGalleryProofingReasons.Lists, ClientGalleryProofingReasons.Empty, ClientGalleryProofingReasons.Wait,
                     ClientGalleryProofingReasons.Late, ClientGalleryProofingReasons.Replied));
+            Assert.Equal("set", ClientGalleryProofingReasons.SetFull);
         }
 
         // ---- What may be typed

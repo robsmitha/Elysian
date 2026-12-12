@@ -12,7 +12,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Elysian.Application.Features.Contracts
 {
-    public sealed record ContractTemplateModel(Guid TemplateId, string Name, string Body);
+    /// <param name="SendOnBooking">A contract from this template goes to whoever books a session, signed for the photographer as <paramref name="SignAs"/></param>
+    public sealed record ContractTemplateModel(Guid TemplateId, string Name, string Body, bool SendOnBooking = false, string? SignAs = null);
 
     public sealed record ContractSummaryModel(Guid ContractId, string Title, string Status, Guid ContactId, string ClientName, string ClientEmail,
         DateTimeOffset? SentAt, DateTimeOffset? SignedAt, DateTimeOffset ModifiedAt);
@@ -159,7 +160,8 @@ namespace Elysian.Application.Features.Contracts
                     : match.Value);
         }
 
-        public static ContractTemplateModel ToModel(this ContractTemplate template) => new(template.TemplateId, template.Name, template.Body);
+        public static ContractTemplateModel ToModel(this ContractTemplate template) =>
+            new(template.TemplateId, template.Name, template.Body, template.SendOnBooking, template.SendOnBooking ? template.SignAs : null);
 
         public static ContractSummaryModel ToSummary(this Contract contract, StudioContact? contact) =>
             new(contract.ContractId, contract.Title, contract.Status, contract.ContactId, contract.ClientName ?? contact?.Name ?? string.Empty,

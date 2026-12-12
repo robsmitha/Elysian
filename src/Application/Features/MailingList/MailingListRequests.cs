@@ -154,66 +154,8 @@ namespace Elysian.Application.Features.MailingList
                 ]);
             }
 
-            var now = timeProvider.GetUtcNow();
-            var email = ClientGalleryEmailAddresses.Normalize(request.Email);
-            var name = SiteTestimonials.CleanLine(request.Name);
-            var subscriber = await context.Subscribers.FirstOrDefaultAsync(s => s.Email == email, cancellationToken);
-
-            // Already on the list: nothing to do, and nothing in the answer says so
-            if (subscriber is { Status: SubscriberStatuses.Confirmed })
-            {
-                return true;
-            }
-            // An address that is waiting is written to a few times at most, and not in quick succession
-            if (subscriber is { Status: SubscriberStatuses.Waiting }
-                && (subscriber.ConfirmEmails >= Subscriber.MaxConfirmEmails || subscriber.ConfirmSentAt > now.AddMinutes(-Subscriber.MinutesBetweenConfirmEmails)))
-            {
-                return true;
-            }
-
-            var site = await context.PrimaryUrlAsync(cancellationToken);
-            if (site == null)
-            {
-                logger.LogWarning("Someone asked to join a mailing list on a site with no address");
-                return true;
-            }
-
-            var token = BookingLinkTokens.New();
-            if (subscriber == null)
-            {
-                subscriber = new Subscriber { SubscriberId = Guid.NewGuid(), Email = email, Source = "site" };
-                context.Subscribers.Add(subscriber);
-            }
-            else if (subscriber.Status == SubscriberStatuses.Left)
-            {
-                // Someone who left and asks again starts over, and must confirm again
-                subscriber.ConfirmEmails = 0;
-                subscriber.LeftAt = null;
-            }
-            subscriber.Name = name ?? subscriber.Name;
-            subscriber.Status = SubscriberStatuses.Waiting;
-            subscriber.ConsentText = settings.Text;
-            subscriber.TokenHash = BookingLinkTokens.Hash(token);
-            subscriber.ConfirmSentAt = now;
-            subscriber.ConfirmEmails++;
-            // Kept first, so the button in the email always has something to find
-            await context.SaveChangesAsync(cancellationToken);
-
-            var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!;
-            var siteName = string.IsNullOrWhiteSpace(tenant.Name) ? tenant.Identifier! : tenant.Name.Trim();
-            try
-            {
-                var replyTo = await context.OwnerAddressAsync(resendSettings.Value, cancellationToken);
-                await emailService.SendAsync(MailingLists.ConfirmEmail(siteName, email, $"{site}{MailingLists.PagePath}#c.{token}", replyTo), cancellationToken);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                // The visitor is told to check their email either way; asking again sends another
-                logger.LogError(ex, "A mailing list confirmation could not be sent");
-                subscriber.ConfirmSentAt = now.AddMinutes(-Subscriber.MinutesBetweenConfirmEmails);
-                subscriber.ConfirmEmails--;
-                await context.SaveChangesAsync(cancellationToken);
-            }
+            await MailingListInvites.AskAsync(context, emailService, resendSettings.Value, multiTenantContextAccessor, timeProvider.GetUtcNow(), logger,
+                settings, request.Email, request.Name, "site", cancellationToken);
             return true;
         }
     }
@@ -268,6 +210,104 @@ namespace Elysian.Application.Features.MailingList
                 await context.SaveChangesAsync(cancellationToken);
             }
             return new SubscriptionModel(subscriber.Status);
+        }
+    }
+
+    /// <summary>
+    /// Asking someone whether they want to be on a site's mailing list: the email with the button. Nobody
+    /// is on the list until they press it, wherever the asking began (the sign-up page, or a box ticked on
+    /// the contact or booking form).
+    /// </summary>
+    public class MailingListInvites(ElysianContext context, IEmailService emailService, ITenantSettings<ResendSettings> resendSettings,
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, TimeProvider timeProvider, ILogger<MailingListInvites> logger)
+    {
+        public const string FromContact = "contact";
+        public const string FromBooking = "booking";
+
+        /// <summary>
+        /// For a box ticked on another form. Does nothing on a site whose list is off, and never throws:
+        /// the message or booking the box came with matters more than the list.
+        /// </summary>
+        public async Task AskQuietlyAsync(string? address, string? named, string source, CancellationToken cancellationToken)
+        {
+            try
+            {
+                var settings = await context.MailingListSettings.AsNoTracking().FirstOrDefaultAsync(cancellationToken);
+                if (settings is not { Enabled: true } || string.IsNullOrWhiteSpace(address))
+                {
+                    return;
+                }
+                await AskAsync(context, emailService, resendSettings.Value, multiTenantContextAccessor, timeProvider.GetUtcNow(), logger, settings, address, named, source, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogError(ex, "Someone ticked the mailing list box on a form and couldn't be asked to confirm");
+            }
+        }
+
+        public static async Task AskAsync(ElysianContext context, IEmailService emailService, ResendSettings resend,
+            IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, DateTimeOffset now, ILogger logger,
+            MailingListSettings settings, string? address, string? named, string source, CancellationToken cancellationToken)
+        {
+            var email = ClientGalleryEmailAddresses.Normalize(address);
+            var name = SiteTestimonials.CleanLine(named);
+            var subscriber = await context.Subscribers.FirstOrDefaultAsync(s => s.Email == email, cancellationToken);
+
+            // Already on the list: nothing to do, and nothing in the answer says so
+            if (subscriber is { Status: SubscriberStatuses.Confirmed })
+            {
+                return;
+            }
+            // An address that is waiting is written to a few times at most, and not in quick succession
+            if (subscriber is { Status: SubscriberStatuses.Waiting }
+                && (subscriber.ConfirmEmails >= Subscriber.MaxConfirmEmails || subscriber.ConfirmSentAt > now.AddMinutes(-Subscriber.MinutesBetweenConfirmEmails)))
+            {
+                return;
+            }
+
+            var site = await context.PrimaryUrlAsync(cancellationToken);
+            if (site == null)
+            {
+                logger.LogWarning("Someone asked to join a mailing list on a site with no address");
+                return;
+            }
+
+            var token = BookingLinkTokens.New();
+            if (subscriber == null)
+            {
+                subscriber = new Subscriber { SubscriberId = Guid.NewGuid(), Email = email, Source = source };
+                context.Subscribers.Add(subscriber);
+            }
+            else if (subscriber.Status == SubscriberStatuses.Left)
+            {
+                // Someone who left and asks again starts over, and must confirm again
+                subscriber.ConfirmEmails = 0;
+                subscriber.LeftAt = null;
+            }
+            subscriber.Name = name ?? subscriber.Name;
+            subscriber.Status = SubscriberStatuses.Waiting;
+            subscriber.ConsentText = settings.Text;
+            subscriber.TokenHash = BookingLinkTokens.Hash(token);
+            subscriber.ConfirmSentAt = now;
+            subscriber.ConfirmEmails++;
+            // Kept first, so the button in the email always has something to find
+            await context.SaveChangesAsync(cancellationToken);
+
+            var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!;
+            var siteName = string.IsNullOrWhiteSpace(tenant.Name) ? tenant.Identifier! : tenant.Name.Trim();
+            try
+            {
+                var replyTo = await context.OwnerAddressAsync(resend, cancellationToken);
+                await emailService.SendAsync(MailingLists.ConfirmEmail(siteName, email, $"{site}{MailingLists.PagePath}#c.{token}", replyTo), cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // The visitor is told to check their email either way; asking again sends another
+                logger.LogError(ex, "A mailing list confirmation could not be sent");
+                subscriber.ConfirmSentAt = now.AddMinutes(-Subscriber.MinutesBetweenConfirmEmails);
+                subscriber.ConfirmEmails--;
+                await context.SaveChangesAsync(cancellationToken);
+            }
         }
     }
 }

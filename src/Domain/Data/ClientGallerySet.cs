@@ -27,6 +27,12 @@ namespace Elysian.Domain.Data
 
         public bool CanDownload { get; set; } = true;
 
+        /// <summary>
+        /// The most photos of this set one favorites list may hold, 1 to 2,000, or null for no limit of the
+        /// set's own. The gallery's own limits still apply.
+        /// </summary>
+        public int? FavoriteLimit { get; set; }
+
         public class Configuration : AuditableEntityConfiguration<ClientGallerySet>
         {
             public override void Configure(EntityTypeBuilder<ClientGallerySet> builder)

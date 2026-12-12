@@ -83,6 +83,11 @@ namespace Elysian.Application.Features.Platform.Commands
             {
                 await queue.EnqueueAsync(new TenantJobMessage(identifier, TenantJobCatalog.InvoicePaymentSettle), cancellationToken);
             }
+            // The same for a refund: it may be a deposit's or an invoice payment's
+            if (job == TenantJobCatalog.PaymentRefundCheck)
+            {
+                await queue.EnqueueAsync(new TenantJobMessage(identifier, TenantJobCatalog.InvoiceRefundCheck), cancellationToken);
+            }
             logger.LogInformation("Stripe event {Event} ({Type}): queued {Job} for {Tenant}", paymentEvent.Id, paymentEvent.Type, job, identifier);
             return WebhookResult.Accepted;
         }

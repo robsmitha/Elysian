@@ -89,7 +89,9 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     public sealed record ClientGalleryStarModel(bool Starred);
 
     /// <param name="Photos">Photos in the set, whatever state they are in</param>
-    public sealed record ClientGallerySetModel(Guid Id, string Name, string? Description, int SortOrder, string Visibility, bool CanDownload, int Photos);
+    /// <param name="FavoriteLimit">The most photos of this set one favorites list may hold; null for no limit of the set's own</param>
+    public sealed record ClientGallerySetModel(Guid Id, string Name, string? Description, int SortOrder, string Visibility, bool CanDownload, int Photos,
+        int? FavoriteLimit = null);
 
     /// <param name="UsedBytes">Measured bytes of every gallery, plus what is still being uploaded</param>
     /// <param name="LimitBytes">The most the site's galleries may hold, or null when there is no limit</param>
@@ -246,8 +248,10 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// Only contacts are listed this set. Written, as "private": true, only then, and only ever to a contact:
     /// a guest is not listed such a set at all, so a guest's answer never has the key.
     /// </param>
+    /// <param name="Limit">The most photos of this set a favorites list may hold. Left out when the set has no limit, so a gallery without one answers as it did.</param>
     public sealed record ClientGalleryPublicSetModel(Guid Id, string Name, string? Description,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Private = false);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Private = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Limit = null);
 
     /// <summary>
     /// One photo in a visitor's list. Written as an array, not an object, to keep a 2,000-photo list small:
@@ -580,11 +584,12 @@ namespace Elysian.Application.Features.ClientGalleries.Models
     /// and the visitor has no list to take them from (nothing was changed, and that is not an error).
     /// </param>
     /// <param name="Skipped">Ids that were not added because they are not photos this visitor is listed; null when refused</param>
-    /// <param name="Reason">One of "off", "contact", "email", "locked", "full", "lists"; the host answers 403 with it</param>
-    /// <param name="Max">With "full": the most photos the list may hold</param>
+    /// <param name="Reason">One of "off", "contact", "email", "locked", "full", "set", "lists"; the host answers 403 with it</param>
+    /// <param name="Max">With "full": the most photos the list may hold. With "set": the most it may hold of that set.</param>
+    /// <param name="Set">With "set": the set whose limit the list would pass</param>
     /// <param name="Requires">The gates still to pass; the host answers 401 with these. Null when there are none.</param>
     public sealed record ClientGalleryFavoriteChangeResult(ClientGalleryFavoriteListModel? List, IReadOnlyList<Guid>? Skipped = null, string? Reason = null,
-        int? Max = null, IReadOnlyList<string>? Requires = null);
+        int? Max = null, IReadOnlyList<string>? Requires = null, Guid? Set = null);
 
     /// <summary>
     /// The answer to a visitor writing, changing or clearing the note on a favorite

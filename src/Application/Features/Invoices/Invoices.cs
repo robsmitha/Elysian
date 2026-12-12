@@ -15,24 +15,30 @@ namespace Elysian.Application.Features.Invoices
 
     /// <param name="DueOn">The day it is due, as yyyy-MM-dd</param>
     /// <param name="Amount">In cents</param>
-    public sealed record InvoicePaymentModel(Guid PaymentId, string DueOn, long Amount, DateTimeOffset? PaidAt, string? Method, string? Note);
+    /// <param name="Refunded">How much of a payment made by card was since given back in Stripe, in cents</param>
+    public sealed record InvoicePaymentModel(Guid PaymentId, string DueOn, long Amount, DateTimeOffset? PaidAt, string? Method, string? Note, long Refunded = 0);
 
     /// <param name="Paid">How much of it has been recorded as paid, in cents</param>
     /// <param name="NextDueOn">When the earliest unpaid payment is due, as yyyy-MM-dd</param>
     public sealed record InvoiceSummaryModel(Guid InvoiceId, int Number, string Title, string Status, Guid ContactId, string ClientName, string ClientEmail,
         long Total, long Paid, string? NextDueOn, DateTimeOffset? SentAt, DateTimeOffset ModifiedAt);
 
+    /// <param name="Refunded">How much of what was paid by card was since given back in Stripe, in cents</param>
+    /// <param name="Deposit">
+    /// What the client paid as a deposit when booking the session this invoice is for, in cents, when it
+    /// can be counted on this invoice: null when there is none, or another invoice already counts it
+    /// </param>
     public sealed record InvoiceModel(Guid InvoiceId, int Number, string Title, string Status, Guid ContactId, string ClientName, string ClientEmail, Guid? BookingId,
         string? Notes, IReadOnlyList<InvoiceLineModel> Lines, IReadOnlyList<InvoicePaymentModel> Payments, long Total, long Paid,
         DateTimeOffset? SentAt, DateTimeOffset? ViewedAt, DateTimeOffset? PaidAt, DateTimeOffset? VoidedAt, DateTimeOffset ModifiedAt, bool CanSend,
         long Subtotal = 0, int TaxBasisPoints = 0, long Tax = 0, string? SessionOn = null, string? SessionName = null,
-        string OnlinePayments = InvoiceOnlineModes.Off);
+        string OnlinePayments = InvoiceOnlineModes.Off, long Refunded = 0, long? Deposit = null);
 
     /// <param name="Outstanding">What is with clients and not yet paid, in cents</param>
     public sealed record InvoicesModel(IReadOnlyList<InvoiceSummaryModel> Items, long Outstanding, bool CanSend);
 
     /// <summary>One payment as the client sees it: no note, no method</summary>
-    public sealed record ClientInvoicePaymentModel(string DueOn, long Amount, bool Paid);
+    public sealed record ClientInvoicePaymentModel(string DueOn, long Amount, bool Paid, long Refunded = 0, bool Deposit = false);
 
     /// <summary>An invoice as the client's page shows it. Nothing here but what the client is party to.</summary>
     public sealed record ClientInvoiceModel(string SiteName, int Number, string Title, string Status, string ClientName, string? Notes,
@@ -41,7 +47,15 @@ namespace Elysian.Application.Features.Invoices
 
     /// <summary>A line or a payment as it is sent in to be saved</summary>
     public sealed record InvoiceLineInput(string? Description, int Quantity, long UnitAmount);
-    public sealed record InvoicePaymentInput(string? DueOn, long Amount);
+    /// <param name="Deposit">
+    /// True for the deposit paid at booking. Its amount and day come from the booking, never from what is sent in.
+    /// </param>
+    public sealed record InvoicePaymentInput(string? DueOn, long Amount, bool Deposit = false);
+
+    /// <summary>A deposit a client paid when booking, as far as it is still with the photographer</summary>
+    public sealed record BookingDeposit(long Amount, DateTimeOffset PaidAt);
+
+    public sealed record InvoicePaymentsFileModel(string FileName, string Text);
 
     /// <summary>
     /// Invoices: what the lines add up to, what a plan must add up to before it can go out, and where an
@@ -118,11 +132,17 @@ namespace Elysian.Application.Features.Invoices
             {
                 return $"A payment plan can have up to {Invoice.MaxPayments} payments.";
             }
-            if (payments.Any(p => ParseDay(p.DueOn) == null))
+            if (payments.Count(p => p.Deposit) > 1)
+            {
+                return "A deposit is counted once.";
+            }
+            // The deposit's day and amount are the booking's, so nothing typed for it is looked at
+            var typed = payments.Where(p => !p.Deposit).ToList();
+            if (typed.Any(p => ParseDay(p.DueOn) == null))
             {
                 return "Give each payment the day it is due.";
             }
-            return payments.Any(p => p.Amount <= 0) ? "Each payment is for more than $0." : null;
+            return typed.Any(p => p.Amount <= 0) ? "Each payment is for more than $0." : null;
         }
 
         /// <summary>What stops an invoice going out, or null</summary>
@@ -143,8 +163,51 @@ namespace Elysian.Application.Features.Invoices
 
         public static long PaidOf(IEnumerable<InvoicePayment> payments) => payments.Where(p => p.PaidAt != null).Sum(p => p.Amount);
 
-        public static InvoicePaymentModel ToModel(this InvoicePayment payment) =>
-            new(payment.PaymentId, Day(payment.DueOn), payment.Amount, payment.PaidAt, payment.Method, payment.Note);
+        public static InvoicePaymentModel ToModel(this InvoicePayment payment, long refunded = 0) =>
+            new(payment.PaymentId, Day(payment.DueOn), payment.Amount, payment.PaidAt, payment.Method, payment.Note, refunded);
+
+        /// <summary>What was given back in Stripe of each payment made by card, in cents, by payment</summary>
+        public static async Task<Dictionary<Guid, long>> RefundsAsync(this ElysianContext context, Guid invoiceId, CancellationToken cancellationToken) =>
+            (await context.InvoiceCheckouts.AsNoTracking()
+                .Where(c => c.InvoiceId == invoiceId && c.Status == InvoiceCheckoutStatuses.Paid && c.RefundedCents != null)
+                .Select(c => new { c.PaymentId, c.RefundedCents }).ToListAsync(cancellationToken))
+            .GroupBy(c => c.PaymentId).ToDictionary(g => g.Key, g => g.Sum(c => c.RefundedCents ?? 0));
+
+        /// <summary>
+        /// The deposit paid for a booking, online or straight to the photographer, less what was given back
+        /// of it. Null when the booking asked for none, isn't confirmed, or all of it was refunded.
+        /// </summary>
+        public static async Task<BookingDeposit?> DepositAsync(this ElysianContext context, Guid? bookingId, CancellationToken cancellationToken)
+        {
+            if (bookingId is not { } id)
+            {
+                return null;
+            }
+            var booking = await context.SessionBookings.AsNoTracking()
+                .FirstOrDefaultAsync(b => b.SessionBookingId == id && b.Status == SessionBookingStatuses.Confirmed, cancellationToken);
+            if (booking?.DepositCents is not { } cents || cents <= 0)
+            {
+                return null;
+            }
+            if (booking.PaidOutsideAt is { } outside)
+            {
+                return new BookingDeposit(cents, outside);
+            }
+            var paid = await context.BookingPayments.AsNoTracking()
+                .Where(p => p.SessionBookingId == id && p.Status == BookingPaymentStatuses.Paid)
+                .OrderByDescending(p => p.PaidAt).FirstOrDefaultAsync(cancellationToken);
+            var kept = paid == null ? 0 : paid.AmountCents - (paid.RefundedCents ?? 0);
+            return kept > 0 ? new BookingDeposit(kept, paid!.PaidAt ?? booking.CreatedAt) : null;
+        }
+
+        /// <summary>Whether another invoice for the same session already counts its deposit. A withdrawn one doesn't.</summary>
+        public static async Task<bool> DepositCountedElsewhereAsync(this ElysianContext context, Invoice invoice, CancellationToken cancellationToken) =>
+            invoice.BookingId != null && await (
+                from other in context.Invoices
+                join payment in context.InvoicePayments on other.InvoiceId equals payment.InvoiceId
+                where other.BookingId == invoice.BookingId && other.InvoiceId != invoice.InvoiceId && other.Status != InvoiceStatuses.Void
+                    && payment.Method == InvoicePaymentMethods.Deposit
+                select payment.PaymentId).AnyAsync(cancellationToken);
 
         public static InvoiceSummaryModel ToSummary(this Invoice invoice, StudioContact? contact, IReadOnlyList<InvoicePayment> payments) =>
             new(invoice.InvoiceId, invoice.Number, invoice.Title, invoice.Status, invoice.ContactId, invoice.ClientName ?? contact?.Name ?? string.Empty,
@@ -171,12 +234,18 @@ namespace Elysian.Application.Features.Invoices
                 : null;
             var contact = await context.StudioContacts.AsNoTracking().FirstOrDefaultAsync(c => c.ContactId == invoice.ContactId, cancellationToken);
             var payments = await context.PaymentsAsync(invoice.InvoiceId, cancellationToken);
+            var refunds = await context.RefundsAsync(invoice.InvoiceId, cancellationToken);
+            // Offered while it can still be put in the plan (a draft), and shown for as long as the plan holds it
+            var deposit = invoice.Status == InvoiceStatuses.Draft && !await context.DepositCountedElsewhereAsync(invoice, cancellationToken)
+                ? await context.DepositAsync(invoice.BookingId, cancellationToken) : null;
             return new InvoiceModel(invoice.InvoiceId, invoice.Number, invoice.Title, invoice.Status, invoice.ContactId, invoice.ClientName ?? contact?.Name ?? string.Empty,
-                invoice.ClientEmail ?? contact?.Email ?? string.Empty, invoice.BookingId, invoice.Notes, LinesOf(invoice), [.. payments.Select(p => p.ToModel())],
+                invoice.ClientEmail ?? contact?.Email ?? string.Empty, invoice.BookingId, invoice.Notes, LinesOf(invoice),
+                [.. payments.Select(p => p.ToModel(refunds.GetValueOrDefault(p.PaymentId)))],
                 invoice.Total, PaidOf(payments), invoice.SentAt, invoice.ViewedAt, invoice.PaidAt, invoice.VoidedAt, invoice.ModifiedAt,
                 await context.CanSendAsync(cancellationToken),
                 invoice.Total - TaxOf(TotalOf(LinesOf(invoice)), invoice.TaxBasisPoints), invoice.TaxBasisPoints, TaxOf(TotalOf(LinesOf(invoice)), invoice.TaxBasisPoints),
-                session == null ? null : Day(DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(session.Start, zone ?? TimeZoneInfo.Utc).Date)), session?.SessionName);
+                session == null ? null : Day(DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(session.Start, zone ?? TimeZoneInfo.Utc).Date)), session?.SessionName,
+                Refunded: refunds.Values.Sum(), Deposit: deposit?.Amount);
         }
 
         public static async Task<InvoicesModel> ToInvoicesModelAsync(this ElysianContext context, CancellationToken cancellationToken)

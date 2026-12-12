@@ -27,10 +27,11 @@ namespace Elysian.Application.Features.MailingList
     /// <param name="Waiting">How many are still to go out</param>
     /// <param name="Failed">How many couldn't be sent after every try</param>
     public sealed record MailingSummaryModel(Guid MailingId, string Subject, string Status, int Recipients, int Sent, int Waiting, int Failed,
-        DateTimeOffset? SendRequestedAt, DateTimeOffset? FinishedAt, DateTimeOffset ModifiedAt);
+        DateTimeOffset? SendRequestedAt, DateTimeOffset? FinishedAt, DateTimeOffset ModifiedAt, DateTimeOffset? SendAt = null, Guid? PostId = null);
 
     public sealed record MailingModel(Guid MailingId, string Subject, string Body, string? ButtonLabel, string? ButtonUrl, string Status, int Recipients, int Sent,
-        int Waiting, int Failed, DateTimeOffset? SendRequestedAt, DateTimeOffset? FinishedAt, DateTimeOffset ModifiedAt);
+        int Waiting, int Failed, DateTimeOffset? SendRequestedAt, DateTimeOffset? FinishedAt, DateTimeOffset ModifiedAt,
+        Guid? PhotoId = null, string? PhotoUrl = null, DateTimeOffset? SendAt = null, Guid? PostId = null);
 
     /// <param name="OnList">How many people an email sent now would go to</param>
     /// <param name="DailyLimit">The most copies that go out in a day; a longer list takes more than one</param>
@@ -49,6 +50,14 @@ namespace Elysian.Application.Features.MailingList
         public const string NoOwnerAddress = "There is no email address for you to send a test to. Add one under Contact.";
         public const string TooMany = "You have as many emails as can be kept. Delete an old draft first.";
         public const string NotToday = "Emails to your list are switched off for now.";
+        public const string IsScheduled = "This email is set to go out later. Cancel that first to change it.";
+        public const string NotScheduled = "This email isn't waiting to go out.";
+        public const string BadTime = "Choose a time that is still to come, within the next year.";
+        public const string NoPhoto = "That photo isn't ready or was deleted. Choose another.";
+        public const string PostNotOut = "Publish the post first, so the email has somewhere to lead.";
+
+        /// <summary>The width of the photo an email shows: wide enough for a sharp picture, no wider than a mail app draws</summary>
+        public const int PhotoWidth = 1000;
 
         /// <summary>Where the "leave the list" button of a mail app posts: the token is in the path, and it only ever takes that one person off</summary>
         public const string OneClickPath = "/api/subscribe/leave/";
@@ -66,6 +75,51 @@ namespace Elysian.Application.Features.MailingList
             return text.Length is > 0 and <= Mailing.MaxButtonUrlLength && !text.Any(c => char.IsControl(c) || char.IsWhiteSpace(c))
                 && Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps && uri.Host.Contains('.') && string.IsNullOrEmpty(uri.UserInfo)
                 ? uri.AbsoluteUri : null;
+        }
+
+        /// <summary>
+        /// The link to a page of the site itself, which the backend made. It is https everywhere but on a
+        /// developer's own machine, where a site is plain http on localhost; any other http address is refused.
+        /// </summary>
+        public static string? OwnUrl(string? value)
+        {
+            if (CleanUrl(value) is { } https)
+            {
+                return https;
+            }
+            return Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttp && string.IsNullOrEmpty(uri.UserInfo)
+                && (uri.Host is "localhost" or "127.0.0.1" || uri.Host.EndsWith(".localhost", StringComparison.Ordinal)) && value!.Length <= Mailing.MaxButtonUrlLength
+                ? uri.AbsoluteUri : null;
+        }
+
+        /// <summary>
+        /// Puts everyone on the list, as it stands now, down for a copy. Returns how many; with nobody on
+        /// the list nothing is changed. Nothing is saved here.
+        /// </summary>
+        public static async Task<int> StartAsync(this ElysianContext context, Mailing mailing, string postalAddress, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            // Only people who pressed the button in the email sent to their address. Never one who left.
+            var subscriberIds = await context.Subscribers.AsNoTracking().Where(s => s.Status == SubscriberStatuses.Confirmed)
+                .OrderBy(s => s.ConfirmedAt).Select(s => s.SubscriberId).ToListAsync(cancellationToken);
+            if (subscriberIds.Count == 0)
+            {
+                return 0;
+            }
+
+            mailing.Status = MailingStatuses.Sending;
+            mailing.SendRequestedAt = now;
+            mailing.Recipients = subscriberIds.Count;
+            mailing.PostalAddress = postalAddress;
+            foreach (var subscriberId in subscriberIds)
+            {
+                context.MailingRecipients.Add(new MailingRecipient
+                {
+                    MailingRecipientId = Guid.NewGuid(), MailingId = mailing.MailingId, SubscriberId = subscriberId, Status = MailingRecipientStatuses.Queued,
+                    // Replaced by the hash of the token in their copy at the moment it goes out
+                    TokenHash = BookingLinkTokens.Hash(BookingLinkTokens.New()),
+                });
+            }
+            return subscriberIds.Count;
         }
 
         public static async Task<Mailing> MailingAsync(this ElysianContext context, Guid mailingId, CancellationToken cancellationToken) =>
@@ -106,7 +160,8 @@ namespace Elysian.Application.Features.MailingList
             var settings = await context.MailingListSettings.AsNoTracking().FirstOrDefaultAsync(cancellationToken);
             return new MailingsModel(
                 [.. mailings.Select(m => new MailingSummaryModel(m.MailingId, m.Subject, m.Status, m.Recipients, counts.Of(m.MailingId, MailingRecipientStatuses.Sent),
-                    counts.Of(m.MailingId, MailingRecipientStatuses.Queued), counts.Of(m.MailingId, MailingRecipientStatuses.Failed), m.SendRequestedAt, m.FinishedAt, m.ModifiedAt))],
+                    counts.Of(m.MailingId, MailingRecipientStatuses.Queued), counts.Of(m.MailingId, MailingRecipientStatuses.Failed), m.SendRequestedAt, m.FinishedAt, m.ModifiedAt,
+                    m.SendAt, m.PostId))],
                 await context.Subscribers.CountAsync(s => s.Status == SubscriberStatuses.Confirmed, cancellationToken),
                 Math.Max(0, dailyLimit), await context.SentTodayAsync(now, cancellationToken), settings?.PostalAddress,
                 await context.PrimaryUrlAsync(cancellationToken) != null);
@@ -117,7 +172,8 @@ namespace Elysian.Application.Features.MailingList
             var counts = (await context.CountsAsync(cancellationToken));
             return new MailingModel(mailing.MailingId, mailing.Subject, mailing.Body, mailing.ButtonLabel, mailing.ButtonUrl, mailing.Status, mailing.Recipients,
                 counts.Of(mailing.MailingId, MailingRecipientStatuses.Sent), counts.Of(mailing.MailingId, MailingRecipientStatuses.Queued),
-                counts.Of(mailing.MailingId, MailingRecipientStatuses.Failed), mailing.SendRequestedAt, mailing.FinishedAt, mailing.ModifiedAt);
+                counts.Of(mailing.MailingId, MailingRecipientStatuses.Failed), mailing.SendRequestedAt, mailing.FinishedAt, mailing.ModifiedAt,
+                mailing.PhotoId, mailing.PhotoUrl, mailing.SendAt, mailing.PostId);
         }
 
         /// <summary>
@@ -136,7 +192,10 @@ namespace Elysian.Application.Features.MailingList
             var address = string.Join(", ", postalAddress.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
             var why = $"You are getting this because you joined the mailing list of {siteName}.";
 
-            var html = $"""<div style="{font} white-space: pre-wrap;">{Encode(mailing.Body)}</div>"""
+            // The photo's address was made by the backend from the site's own library; its words are the photographer's, and encoded
+            var photo = mailing.PhotoUrl == null ? string.Empty
+                : $"""<p style="margin: 0 0 20px;"><img src="{Encode(mailing.PhotoUrl)}" width="560" alt="{Encode(mailing.PhotoAlt ?? string.Empty)}" style="display: block; width: 100%; max-width: 560px; height: auto; border: 0;"></p>""";
+            var html = photo + $"""<div style="{font} white-space: pre-wrap;">{Encode(mailing.Body)}</div>"""
                 + (mailing.ButtonLabel == null || mailing.ButtonUrl == null ? string.Empty
                     : $"""<p style="{font}"><a href="{Encode(mailing.ButtonUrl)}" style="display: inline-block; padding: 10px 18px; background: #222222; color: #ffffff; text-decoration: none; border-radius: 4px;">{Encode(mailing.ButtonLabel)}</a></p>""")
                 + $"""<hr style="border: 0; border-top: 1px solid #dddddd; margin: 28px 0 12px;"><p style="{small}">{Encode(why)} <a href="{Encode(leave)}" style="color: #666666;">Leave the list</a></p><p style="{small}">{Encode(siteName)} · {Encode(address)}</p>""";
@@ -212,7 +271,7 @@ namespace Elysian.Application.Features.MailingList
 
     /// <summary>Starts an email to the list, or changes one that hasn't been sent</summary>
     [Authorize(Policy = PolicyNames.SiteWrite)]
-    public record SaveMailingCommand(Guid? MailingId, string? Subject, string? Body, string? ButtonLabel, string? ButtonUrl) : IRequest<MailingModel>
+    public record SaveMailingCommand(Guid? MailingId, string? Subject, string? Body, string? ButtonLabel, string? ButtonUrl, Guid? PhotoId = null) : IRequest<MailingModel>
     {
         // What a photographer writes to their list is theirs, not for a log
         public override string ToString() => nameof(SaveMailingCommand);
@@ -232,19 +291,52 @@ namespace Elysian.Application.Features.MailingList
                 .Must(l => (ContractParts.Line(l)?.Length ?? 0) <= Mailing.MaxButtonLabelLength).WithMessage($"A button's words must be {Mailing.MaxButtonLabelLength} characters or fewer.")
                 .Must((v, l) => ContractParts.Line(l) != null || string.IsNullOrWhiteSpace(v.ButtonUrl)).WithMessage("Say what the button reads, or clear its link.");
             RuleFor(v => v.ButtonUrl)
-                .Must(u => string.IsNullOrWhiteSpace(u) || Mailings.CleanUrl(u) != null).WithMessage("A button's link must be a full address starting with https://")
+                .Must(u => string.IsNullOrWhiteSpace(u) || Mailings.OwnUrl(u) != null).WithMessage("A button's link must be a full address starting with https://")
                 .Must((v, u) => !string.IsNullOrWhiteSpace(u) || ContractParts.Line(v.ButtonLabel) == null).WithMessage("Say where the button leads, or clear its words.");
         }
     }
 
-    public class SaveMailingCommandHandler(ElysianContext context) : IRequestHandler<SaveMailingCommand, MailingModel>
+    public class SaveMailingCommandHandler(ElysianContext context, IPhotoStorage? photoStorage = null,
+        IMultiTenantContextAccessor<ElysianTenantInfo>? multiTenantContextAccessor = null) : IRequestHandler<SaveMailingCommand, MailingModel>
     {
+        /// <summary>
+        /// Sets the photo an email shows from the site's own library, or clears it. The address is built
+        /// here from the photo's record: the smallest rendition at least <see cref="Mailings.PhotoWidth"/>
+        /// wide, or the widest there is.
+        /// </summary>
+        public static async Task SetPhotoAsync(ElysianContext context, Mailing mailing, Guid? photoId, IPhotoStorage? photoStorage, string? tenantIdentifier, CancellationToken cancellationToken)
+        {
+            if (photoId == null)
+            {
+                (mailing.PhotoId, mailing.PhotoUrl, mailing.PhotoAlt) = (null, null, null);
+                return;
+            }
+            var photo = await context.Photos.AsNoTracking().FirstOrDefaultAsync(p => p.PhotoId == photoId && p.Status == PhotoStatus.Ready, cancellationToken);
+            var widths = photo?.VariantWidths.Order().ToList() ?? [];
+            if (photo == null || photoStorage == null || string.IsNullOrEmpty(tenantIdentifier) || photo.Version <= 0 || widths.Count == 0)
+            {
+                throw new ConflictException(Mailings.NoPhoto);
+            }
+            var width = widths.FirstOrDefault(w => w >= Mailings.PhotoWidth, widths[^1]);
+            var url = photoStorage.GetPublicUrl(Elysian.Application.Features.Photos.PhotoPaths.Variant(tenantIdentifier, photo.PhotoId, photo.Version, width));
+            if (url.Length > Mailing.MaxPhotoUrlLength)
+            {
+                throw new ConflictException(Mailings.NoPhoto);
+            }
+            var alt = photo.AltText?.Trim();
+            (mailing.PhotoId, mailing.PhotoUrl, mailing.PhotoAlt) = (photo.PhotoId, url, alt is { Length: > Mailing.MaxPhotoAltLength } ? alt[..Mailing.MaxPhotoAltLength] : alt);
+        }
+
         public async Task<MailingModel> Handle(SaveMailingCommand request, CancellationToken cancellationToken)
         {
             Mailing mailing;
             if (request.MailingId is { } id)
             {
                 mailing = await context.MailingAsync(id, cancellationToken);
+                if (mailing.Status == MailingStatuses.Scheduled)
+                {
+                    throw new ConflictException(Mailings.IsScheduled);
+                }
                 if (mailing.Status != MailingStatuses.Draft)
                 {
                     throw new ConflictException(Mailings.AlreadySent);
@@ -263,7 +355,86 @@ namespace Elysian.Application.Features.MailingList
             mailing.Subject = ContractParts.Line(request.Subject)!;
             mailing.Body = Mailings.CleanText(request.Body)!;
             mailing.ButtonLabel = ContractParts.Line(request.ButtonLabel);
-            mailing.ButtonUrl = Mailings.CleanUrl(request.ButtonUrl);
+            mailing.ButtonUrl = Mailings.OwnUrl(request.ButtonUrl);
+            if (request.PhotoId != mailing.PhotoId)
+            {
+                await SetPhotoAsync(context, mailing, request.PhotoId, photoStorage, multiTenantContextAccessor?.MultiTenantContext?.TenantInfo?.Identifier, cancellationToken);
+            }
+            await context.SaveChangesAsync(cancellationToken);
+            return await context.ToMailingModelAsync(mailing, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Starts an email to the list about a published blog post: its title as the subject, its summary as
+    /// the words, its cover as the photo and a button to the post. A draft: nothing is sent, and the
+    /// photographer changes whatever they like before sending it.
+    /// </summary>
+    [Authorize(Policy = PolicyNames.SiteWrite)]
+    public record CreateMailingFromPostCommand(Guid PostId) : IRequest<MailingModel>;
+
+    public class CreateMailingFromPostCommandHandler(ElysianContext context, IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor,
+        IPhotoStorage? photoStorage = null) : IRequestHandler<CreateMailingFromPostCommand, MailingModel>
+    {
+        public async Task<MailingModel> Handle(CreateMailingFromPostCommand request, CancellationToken cancellationToken)
+        {
+            var post = await context.Posts.AsNoTracking().FirstOrDefaultAsync(p => p.PostId == request.PostId, cancellationToken)
+                ?? throw new NotFoundException(Blog.Posts.NotFound);
+            if (post.Status != PostStatuses.Published)
+            {
+                throw new ConflictException(Mailings.PostNotOut);
+            }
+            var site = await context.PrimaryUrlAsync(cancellationToken) ?? throw new ConflictException(Mailings.NoSite);
+            if (await context.Mailings.CountAsync(cancellationToken) >= Mailing.MaxPerSite)
+            {
+                throw new ConflictException(Mailings.TooMany);
+            }
+
+            var subject = ContractParts.Line(post.Title) ?? "A new post";
+            var mailing = new Mailing
+            {
+                MailingId = Guid.NewGuid(),
+                Status = MailingStatuses.Draft,
+                PostId = post.PostId,
+                Subject = subject.Length > Mailing.MaxSubjectLength ? subject[..Mailing.MaxSubjectLength] : subject,
+                Body = Mailings.CleanText(post.Excerpt) ?? $"There is a new post on {multiTenantContextAccessor.SiteName()}: {subject}.",
+                ButtonLabel = "Read the post",
+                ButtonUrl = Mailings.OwnUrl($"{site}/blog/{post.Slug}"),
+            };
+            if (mailing.ButtonUrl == null)
+            {
+                mailing.ButtonLabel = null;
+            }
+            try
+            {
+                await SaveMailingCommandHandler.SetPhotoAsync(context, mailing, post.CoverPhotoId, photoStorage,
+                    multiTenantContextAccessor.MultiTenantContext?.TenantInfo?.Identifier, cancellationToken);
+            }
+            catch (ConflictException)
+            {
+                // A cover that can't be shown is no reason not to write the email
+            }
+            context.Mailings.Add(mailing);
+            await context.SaveChangesAsync(cancellationToken);
+            return await context.ToMailingModelAsync(mailing, cancellationToken);
+        }
+    }
+
+    /// <summary>Takes back an email set to go out later. It is a draft again, and nothing was sent.</summary>
+    [Authorize(Policy = PolicyNames.SiteWrite)]
+    public record CancelMailingScheduleCommand(Guid MailingId) : IRequest<MailingModel>;
+
+    public class CancelMailingScheduleCommandHandler(ElysianContext context) : IRequestHandler<CancelMailingScheduleCommand, MailingModel>
+    {
+        public async Task<MailingModel> Handle(CancelMailingScheduleCommand request, CancellationToken cancellationToken)
+        {
+            var mailing = await context.MailingAsync(request.MailingId, cancellationToken);
+            if (mailing.Status != MailingStatuses.Scheduled)
+            {
+                throw new ConflictException(Mailings.NotScheduled);
+            }
+            mailing.Status = MailingStatuses.Draft;
+            mailing.SendAt = null;
             await context.SaveChangesAsync(cancellationToken);
             return await context.ToMailingModelAsync(mailing, cancellationToken);
         }
@@ -279,7 +450,8 @@ namespace Elysian.Application.Features.MailingList
         public async Task<MailingsModel> Handle(DeleteMailingCommand request, CancellationToken cancellationToken)
         {
             var mailing = await context.MailingAsync(request.MailingId, cancellationToken);
-            if (mailing.Status != MailingStatuses.Draft)
+            // One waiting to go out has gone to nobody yet: deleting it is how it is called off for good
+            if (mailing.Status is not (MailingStatuses.Draft or MailingStatuses.Scheduled))
             {
                 throw new ConflictException(Mailings.AlreadySent);
             }
@@ -313,7 +485,8 @@ namespace Elysian.Application.Features.MailingList
     /// be called back; the copies go out a few at a time, and over more than one day for a long list.
     /// </summary>
     [Authorize(Policy = PolicyNames.SiteWrite)]
-    public record SendMailingCommand(Guid MailingId) : IRequest<MailingModel>;
+    /// <param name="SendAt">When to send it, for later. Null, or a time already here, sends it now.</param>
+    public record SendMailingCommand(Guid MailingId, DateTimeOffset? SendAt = null) : IRequest<MailingModel>;
 
     public class SendMailingCommandHandler(ElysianContext context, IOptions<PlatformEmailSettings> platform, IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor,
         TimeProvider timeProvider, ILogger<SendMailingCommandHandler> logger, ITenantJobQueue? queue = null) : IRequestHandler<SendMailingCommand, MailingModel>
@@ -321,7 +494,8 @@ namespace Elysian.Application.Features.MailingList
         public async Task<MailingModel> Handle(SendMailingCommand request, CancellationToken cancellationToken)
         {
             var mailing = await context.MailingAsync(request.MailingId, cancellationToken);
-            if (mailing.Status != MailingStatuses.Draft)
+            // One waiting to go out can be given another time, or sent now
+            if (mailing.Status is not (MailingStatuses.Draft or MailingStatuses.Scheduled))
             {
                 throw new ConflictException(Mailings.AlreadySent);
             }
@@ -339,28 +513,29 @@ namespace Elysian.Application.Features.MailingList
                 throw new ConflictException(Mailings.NoSite);
             }
 
-            // Only people who pressed the button in the email sent to their address. Never one who left.
-            var subscriberIds = await context.Subscribers.AsNoTracking().Where(s => s.Status == SubscriberStatuses.Confirmed)
-                .OrderBy(s => s.ConfirmedAt).Select(s => s.SubscriberId).ToListAsync(cancellationToken);
-            if (subscriberIds.Count == 0)
+            var now = timeProvider.GetUtcNow();
+            if (request.SendAt is { } sendAt && sendAt > now)
+            {
+                if (sendAt > now.AddDays(Mailing.MaxDaysAhead))
+                {
+                    throw new ConflictException(Mailings.BadTime);
+                }
+                if (!await context.Subscribers.AnyAsync(s => s.Status == SubscriberStatuses.Confirmed, cancellationToken))
+                {
+                    throw new ConflictException(Mailings.NobodyOnList);
+                }
+                // Who gets it is whoever is on the list when its time comes, not now
+                mailing.Status = MailingStatuses.Scheduled;
+                mailing.SendAt = sendAt;
+                await context.SaveChangesAsync(cancellationToken);
+                return await context.ToMailingModelAsync(mailing, cancellationToken);
+            }
+
+            if (await context.StartAsync(mailing, settings!.PostalAddress!, now, cancellationToken) == 0)
             {
                 throw new ConflictException(Mailings.NobodyOnList);
             }
-
-            var now = timeProvider.GetUtcNow();
-            mailing.Status = MailingStatuses.Sending;
-            mailing.SendRequestedAt = now;
-            mailing.Recipients = subscriberIds.Count;
-            mailing.PostalAddress = settings!.PostalAddress;
-            foreach (var subscriberId in subscriberIds)
-            {
-                context.MailingRecipients.Add(new MailingRecipient
-                {
-                    MailingRecipientId = Guid.NewGuid(), MailingId = mailing.MailingId, SubscriberId = subscriberId, Status = MailingRecipientStatuses.Queued,
-                    // Replaced by the hash of the token in their copy at the moment it goes out
-                    TokenHash = BookingLinkTokens.Hash(BookingLinkTokens.New()),
-                });
-            }
+            mailing.SendAt = null;
             await context.SaveChangesAsync(cancellationToken);
 
             try
@@ -399,6 +574,9 @@ namespace Elysian.Application.Features.MailingList
 
         public async Task<string> Handle(SendDueMailingsCommand request, CancellationToken cancellationToken)
         {
+            var now = timeProvider.GetUtcNow();
+            await StartDueAsync(now, cancellationToken);
+
             var mailings = await context.Mailings.Where(m => m.Status == MailingStatuses.Sending).OrderBy(m => m.SendRequestedAt).ToListAsync(cancellationToken);
             if (mailings.Count == 0)
             {
@@ -410,7 +588,6 @@ namespace Elysian.Application.Features.MailingList
                 return "the site has no address";
             }
 
-            var now = timeProvider.GetUtcNow();
             var room = Math.Min(BatchSize, platform.Value.DailyListEmailsPerTenant - await context.SentTodayAsync(now, cancellationToken));
             var siteName = multiTenantContextAccessor.SiteName();
             var replyTo = await context.OwnerAddressAsync(resendSettings.Value, cancellationToken);
@@ -497,6 +674,30 @@ namespace Elysian.Application.Features.MailingList
         }
 
         /// <summary>
+        /// Starts the emails set to go out later whose time has come. One that can't go out (the address
+        /// was cleared, or everyone left) is a draft again, so the photographer finds it unsent.
+        /// </summary>
+        private async Task StartDueAsync(DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var due = await context.Mailings.Where(m => m.Status == MailingStatuses.Scheduled && m.SendAt <= now).ToListAsync(cancellationToken);
+            if (due.Count == 0)
+            {
+                return;
+            }
+            var address = (await context.MailingListSettings.AsNoTracking().FirstOrDefaultAsync(cancellationToken))?.PostalAddress;
+            foreach (var mailing in due)
+            {
+                if (string.IsNullOrWhiteSpace(address) || await context.StartAsync(mailing, address, now, cancellationToken) == 0)
+                {
+                    logger.LogWarning("An email set to go out to a mailing list couldn't: there is no postal address, or nobody is on the list");
+                    mailing.Status = MailingStatuses.Draft;
+                }
+                mailing.SendAt = null;
+                await context.SaveChangesAsync(cancellationToken);
+            }
+        }
+
+        /// <summary>
         /// Takes a copy for sending: it reads as sent from this moment, so two runs at once, or a run that
         /// dies half way, can never send it twice. A copy lost that way is not sent at all.
         /// </summary>
@@ -535,12 +736,15 @@ namespace Elysian.Application.Features.MailingList
     /// </summary>
     public record EnqueueDueMailingsCommand : IRequest<EnqueueTenantJobsResult>;
 
-    public class EnqueueDueMailingsCommandHandler(PlatformContext platform, ITenantJobQueue queue, ILogger<EnqueueDueMailingsCommandHandler> logger)
-        : IRequestHandler<EnqueueDueMailingsCommand, EnqueueTenantJobsResult>
+    public class EnqueueDueMailingsCommandHandler(PlatformContext platform, ITenantJobQueue queue, ILogger<EnqueueDueMailingsCommandHandler> logger,
+        TimeProvider? timeProvider = null) : IRequestHandler<EnqueueDueMailingsCommand, EnqueueTenantJobsResult>
     {
         public async Task<EnqueueTenantJobsResult> Handle(EnqueueDueMailingsCommand request, CancellationToken cancellationToken)
         {
-            var tenantIds = await platform.Mailings.AsNoTracking().Where(m => m.Status == MailingStatuses.Sending).Select(m => m.TenantId).Distinct().ToListAsync(cancellationToken);
+            var now = (timeProvider ?? TimeProvider.System).GetUtcNow();
+            var tenantIds = await platform.Mailings.AsNoTracking()
+                .Where(m => m.Status == MailingStatuses.Sending || (m.Status == MailingStatuses.Scheduled && m.SendAt <= now))
+                .Select(m => m.TenantId).Distinct().ToListAsync(cancellationToken);
             if (tenantIds.Count == 0)
             {
                 return new EnqueueTenantJobsResult(0, 0);

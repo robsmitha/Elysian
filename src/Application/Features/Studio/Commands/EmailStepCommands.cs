@@ -225,8 +225,22 @@ namespace Elysian.Application.Features.Studio.Commands
                 }
             }
 
+            // The contract that goes with a booking, for sessions booked since the last run
+            var contracts = string.Empty;
+            if (sender != null && await context.ContractTemplates.AnyAsync(t => t.SendOnBooking, cancellationToken))
+            {
+                try
+                {
+                    contracts = $"; {await sender.Send(new Contracts.SendBookingContractsCommand(), cancellationToken)}";
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    contracts = "; booking contracts couldn't be sent";
+                }
+            }
+
             var planned = await sweep.PlanAsync(cancellationToken);
-            return $"planned {planned}; {await sweep.SendDueAsync(cancellationToken)}{invoices}";
+            return $"planned {planned}; {await sweep.SendDueAsync(cancellationToken)}{invoices}{contracts}";
         }
     }
 }

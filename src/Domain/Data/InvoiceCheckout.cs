@@ -53,6 +53,12 @@ namespace Elysian.Domain.Data
 
         public DateTimeOffset? PaidAt { get; set; }
 
+        /// <summary>In cents: how much of it the photographer has since given back in Stripe; null when none</summary>
+        public long? RefundedCents { get; set; }
+
+        /// <summary>When a refund was first seen here</summary>
+        public DateTimeOffset? RefundedAt { get; set; }
+
         public class Configuration : AuditableEntityConfiguration<InvoiceCheckout>
         {
             public override void Configure(EntityTypeBuilder<InvoiceCheckout> builder)

@@ -174,6 +174,9 @@ namespace Elysian.Domain.Constants
         /// <summary>The list would hold more photos than it may</summary>
         public const string Full = "full";
 
+        /// <summary>The list holds as many photos of one set as that set allows</summary>
+        public const string SetFull = "set";
+
         /// <summary>The visitor has as many lists as one person may</summary>
         public const string Lists = "lists";
 
