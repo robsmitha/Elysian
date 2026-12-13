@@ -53,7 +53,11 @@ namespace Elysian.Application.Features.SiteContent
                 .FirstOrDefaultAsync(cancellationToken);
 
             return new SiteContentModel(template, draft, published?.Version, published?.CreatedAt,
-                HasUnpublishedChanges: published == null || published.Json != draft.ToJson()
+                // What was published carries the testimonials, the sign-up and the blog's mark beside the wording, so
+                // the draft is given today's before the two are compared: without them a site that has any of the
+                // three would look changed for ever
+                HasUnpublishedChanges: published == null
+                    || !SiteExtras.Same(published.Json, await context.WithExtrasAsync(draft.ToJson(), cancellationToken))
                     || published.TemplateKey != template.Key || published.TemplateVersion != template.Version,
                 Templates: changer?.Options() ?? [],
                 TemplateChange: changer == null ? null : await changer.PendingAsync(cancellationToken),

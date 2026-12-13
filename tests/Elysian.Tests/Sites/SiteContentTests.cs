@@ -461,6 +461,22 @@ namespace Elysian.Tests.Sites
         }
 
         [Fact]
+        public async Task A_site_with_a_sign_up_form_says_it_is_published_once_it_is()
+        {
+            // The published document carries the sign-up beside the wording; the draft never does
+            host.Context.MailingListSettings.Add(new Elysian.Domain.Data.MailingListSettings { Enabled = true, Heading = "Stay in touch", Text = "News now and then." });
+            await host.Context.SaveChangesAsync();
+            await SaveAsync(Content(text: new() { ["home.heading"] = "Hello" }));
+
+            await PublishAsync();
+            Assert.Contains("\"signup\"", edge.Written[1]);
+            Assert.False((await GetAsync()).HasUnpublishedChanges);
+
+            await SaveAsync(Content(text: new() { ["home.heading"] = "Hello again" }));
+            Assert.True((await GetAsync()).HasUnpublishedChanges);
+        }
+
+        [Fact]
         public async Task Formatted_wording_is_saved_given_back_and_published_to_the_edge_with_its_plain_words()
         {
             var body = Docs.Doc(Docs.P(Docs.T("I am "), Docs.T("Ana", "italic"), Docs.T(".")));
