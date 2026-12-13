@@ -46,6 +46,9 @@ namespace Elysian.Application.Features.Financial.Models
         /// <summary>Plaid's detailed category code</summary>
         public string? PlaidCategory { get; set; }
         public string? MerchantKey { get; set; }
+        /// <summary>The account this category is meant to be paid from, when a different one was used and nobody has said that's fine</summary>
+        public string? ExpectedAccount { get; set; }
+        public bool AccountChecked { get; set; }
 
         /// <summary>Counted in budgets: spending or a refund, on an account that counts as spending</summary>
         public bool IsCounted => AccountRole == AccountBudgetRole.Spending && Treatment is Treatment.Spending or Treatment.Refund;

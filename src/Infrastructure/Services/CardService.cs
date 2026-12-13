@@ -95,8 +95,11 @@ namespace Elysian.Infrastructure.Services
         {
             var card = await MyCards(userId).FirstOrDefaultAsync(a => a.FinancialAccountId == financialAccountId, cancellationToken)
                 ?? throw Invalid("FinancialAccountId", "That card wasn't found.");
+            if (card.CardJob == job) return;
             card.CardJob = job;
             await context.SaveChangesAsync(cancellationToken);
+            // Interest on a card being paid down is part of the debt; on any other card it's a fee that was spent
+            await new PaydayReader(context).PlaceAgainAsync(userId, cancellationToken);
         }
 
         private static CustomValidationException Invalid(string field, string message) =>

@@ -6,12 +6,12 @@ using System.Text.Json;
 namespace Elysian.Infrastructure.Assistant
 {
     /// <summary>
-    /// The system prompt (a versioned file, Prompts/budget-assistant-v2.md) and the answer format. Both are the same on
+    /// The system prompt (a versioned file, Prompts/budget-assistant-v3.md) and the answer format. Both are the same on
     /// every request so they're cached; everything that changes per request goes in the user turn (<see cref="Context"/>).
     /// </summary>
     public static class AssistantPrompt
     {
-        public const string Version = "budget-assistant-v2";
+        public const string Version = "budget-assistant-v3";
 
         public static readonly string System = Load($"{Version}.md");
 
@@ -54,11 +54,13 @@ namespace Elysian.Infrastructure.Assistant
 
         private static readonly Dictionary<string, string> Pages = new()
         {
-            ["dashboard"] = "Dashboard",
+            ["payday"] = "Payday",
             ["budget"] = "Budget",
             ["transactions"] = "Transactions",
             ["goals"] = "Goals",
             ["debt"] = "Debt",
+            ["months"] = "Months",
+            ["plan"] = "Plan settings",
         };
 
         /// <summary>The short block at the top of the question: today, where the drawer was opened, the person's accounts and categories</summary>

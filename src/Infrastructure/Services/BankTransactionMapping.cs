@@ -42,7 +42,8 @@ namespace Elysian.Infrastructure.Services
             }).ToList(),
             AccountRole = t.FinancialAccount.BudgetRole,
             PlaidCategory = t.PfcDetailed,
-            MerchantKey = t.MerchantKey
+            MerchantKey = t.MerchantKey,
+            AccountChecked = t.AccountChecked
         };
 
         public static AccountModel ToAccountModel(FinancialAccount a) => new()

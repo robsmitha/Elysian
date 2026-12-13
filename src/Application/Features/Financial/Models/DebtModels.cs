@@ -36,6 +36,11 @@ namespace Elysian.Application.Features.Financial.Models
         public decimal? PlannedPayment { get; set; }
         /// <summary>New spending expected on this card each month until it's first paid off</summary>
         public decimal? ExpectedMonthlyCharges { get; set; }
+        /// <summary>A linked card's job; a pay-in-full card isn't a debt on the payday plan</summary>
+        [JsonConverter(typeof(JsonStringEnumConverter))]
+        public CardJob? CardJob { get; set; }
+        /// <summary>"credit" or "loan" for a linked one</summary>
+        public string? AccountType { get; set; }
     }
 
     /// <summary>The per-debt settings the payoff planner edits. All four are replaced together; null clears one.</summary>
@@ -122,7 +127,9 @@ namespace Elysian.Application.Features.Financial.Models
         /// <summary>Dated one-off payments from today on, soonest first</summary>
         List<DebtPaymentModel>? Payments = null,
         /// <summary>True when the plan uses something the Debt page's form can't show: a dated payment, a start month, a deadline, a planned payment or expected charges</summary>
-        bool HasPlannerSettings = false);
+        bool HasPlannerSettings = false,
+        /// <summary>Set on the payday plan, where each debt has its own payment and what's left goes to the most expensive one</summary>
+        PaydayDebtModel? Payday = null);
 
     public record SaveDebtPlanModel(decimal MonthlyAmount,
         [property: JsonConverter(typeof(JsonStringEnumConverter))] DebtStrategy Strategy,

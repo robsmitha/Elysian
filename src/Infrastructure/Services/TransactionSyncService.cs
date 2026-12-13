@@ -372,6 +372,7 @@ namespace Elysian.Infrastructure.Services
                 posted.TreatmentSource = ClassificationSource.User;
             }
             posted.Notes ??= pending.Notes;
+            posted.AccountChecked |= pending.AccountChecked;
         }
 
         // Classifies the new and changed rows for each person who linked this bank

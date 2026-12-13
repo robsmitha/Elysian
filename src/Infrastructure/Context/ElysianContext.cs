@@ -65,6 +65,8 @@ namespace Elysian.Infrastructure.Context
         public DbSet<BillingAction> BillingActions { get; set; }
         public DbSet<DebtPlan> DebtPlans { get; set; }
         public DbSet<DebtPlanPayment> DebtPlanPayments { get; set; }
+        public DbSet<PaydaySettings> PaydaySettings { get; set; }
+        public DbSet<PaydayStep> PaydaySteps { get; set; }
         public DbSet<AssistantDraft> AssistantDrafts { get; set; }
         public DbSet<AssistantUserSetting> AssistantUserSettings { get; set; }
         public DbSet<AssistantConversation> AssistantConversations { get; set; }

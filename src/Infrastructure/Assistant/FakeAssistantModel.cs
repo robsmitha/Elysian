@@ -106,6 +106,8 @@ namespace Elysian.Infrastructure.Assistant
             if (Has(lower, "on track", "budget", "left to spend", "safe to spend", "can i still")) return ("get_budget_month", "{}");
             if (Has(lower, "goal")) return ("get_goals", "{}");
             if (Has(lower, "debt", "pay off", "paid off", "payoff")) return ("get_debt_plan", "{}");
+            if (Has(lower, "payday", "this paycheck")) return ("get_payday", "{}");
+            if (Has(lower, "come out ahead", "left over", "month by month")) return ("get_money_months", "{}");
             if (Has(lower, "paycheck", "income", "earn", "paid me")) return ("get_income", "{}");
             if (Has(lower, "unusual", "twice", "double", "weird", "strange")) return ("find_unusual", "{}");
             if (Has(lower, "where did", "breakdown", "top ", "most on")) return ("summarize_spending", "{\"group_by\": \"category\"}");

@@ -60,6 +60,12 @@ namespace Elysian.Infrastructure.Services
                     && (t.Treatment == Treatment.Spending || t.Treatment == Treatment.Refund)), cancellationToken),
                 Review: await counted.CountAsync(t => t.CategoryId == null && !t.Splits.Any(), cancellationToken),
                 Pending: await query.CountAsync(t => t.Pending, cancellationToken));
+            // Charges on a different account than their category's, from the day the payday plan began
+            var from0 = await PlanStartAsync(userId, cancellationToken);
+            var needsCategory = counted.Where(t => t.CategoryId == null && !t.Splits.Any());
+            var wrong = counted.Where(WrongAccount(from0));
+            var wrongCount = from0 == null ? 0 : await wrong.CountAsync(cancellationToken);
+            counts = counts with { WrongAccount = wrongCount, NeedsLook = counts.Review + wrongCount };
             var countedTotal = await counted.SumAsync(t => (decimal?)t.Amount, cancellationToken) ?? 0;
 
             var view = search.View switch
@@ -69,6 +75,7 @@ namespace Elysian.Infrastructure.Services
                     && (t.Treatment == Treatment.Spending || t.Treatment == Treatment.Refund))),
                 TransactionView.Review => counted.Where(t => t.CategoryId == null && !t.Splits.Any()),
                 TransactionView.Pending => query.Where(t => t.Pending),
+                TransactionView.NeedsLook => from0 == null ? needsCategory : counted.Where(t => (t.CategoryId == null && !t.Splits.Any()) || wrong.Any(w => w.BankTransactionId == t.BankTransactionId)),
                 _ => query
             };
 
@@ -80,7 +87,33 @@ namespace Elysian.Infrastructure.Services
                 .Skip((page - 1) * pageSize).Take(pageSize)
                 .ToListAsync(cancellationToken);
 
-            return new TransactionSearchResult(rows.Select(BankTransactionMapping.ToModel).ToList(), total, counts, countedTotal);
+            return new TransactionSearchResult(await ToModelsAsync(userId, rows, from0, cancellationToken), total, counts, countedTotal);
+        }
+
+        /// <summary>The day charges start being checked for the right account; null when the person isn't on the payday plan</summary>
+        private async Task<DateOnly?> PlanStartAsync(string userId, CancellationToken cancellationToken) =>
+            (await context.PaydaySettings.AsNoTracking().FirstOrDefaultAsync(s => s.UserId == userId, cancellationToken))?.StartDate;
+
+        /// <summary>A charge (never a refund) in a category that's meant to be paid from another account that's still linked</summary>
+        private System.Linq.Expressions.Expression<Func<BankTransaction, bool>> WrongAccount(DateOnly? from) => t =>
+            t.BudgetDate >= from && t.Amount > 0 && !t.AccountChecked && t.Category != null && t.Category.PaidFromAccountId != null
+            && t.Category.PaidFromAccountId != t.FinancialAccountId
+            && context.FinancialAccounts.Any(a => a.FinancialAccountId == t.Category.PaidFromAccountId && a.InstitutionAccessItem.RemovedAt == null);
+
+        private async Task<List<TransactionModel>> ToModelsAsync(string userId, List<BankTransaction> rows, DateOnly? from, CancellationToken cancellationToken)
+        {
+            var ids = rows.Select(t => t.BankTransactionId).ToList();
+            var expected = from == null ? [] : await Mine(userId).Where(t => ids.Contains(t.BankTransactionId)
+                    && t.FinancialAccount.BudgetRole == AccountBudgetRole.Spending && (t.Treatment == Treatment.Spending || t.Treatment == Treatment.Refund))
+                .Where(WrongAccount(from))
+                .Select(t => new { t.BankTransactionId, Account = context.FinancialAccounts.Where(a => a.FinancialAccountId == t.Category.PaidFromAccountId).Select(a => new { a.Name, a.Mask }).First() })
+                .ToDictionaryAsync(t => t.BankTransactionId, t => t.Account.Mask != null ? $"{t.Account.Name} ••{t.Account.Mask}" : t.Account.Name, cancellationToken);
+            return rows.Select(t =>
+            {
+                var model = BankTransactionMapping.ToModel(t);
+                model.ExpectedAccount = expected.GetValueOrDefault(t.BankTransactionId);
+                return model;
+            }).ToList();
         }
 
         public async Task<TransactionModel> UpdateAsync(string userId, TransactionUpdate update, CancellationToken cancellationToken = default)
@@ -122,6 +155,8 @@ namespace Elysian.Infrastructure.Services
                 t.Notes = string.IsNullOrWhiteSpace(update.Notes) ? null : update.Notes.Trim();
             }
 
+            t.AccountChecked = update.AccountChecked ?? t.AccountChecked;
+
             if (update.Splits != null)
             {
                 await ReplaceSplitsAsync(userId, t, update.Splits, cancellationToken);
@@ -146,7 +181,8 @@ namespace Elysian.Infrastructure.Services
             {
                 await classifier.ClassifyAsync(userId, cancellationToken: cancellationToken);
             }
-            return BankTransactionMapping.ToModel(await WithDetails(Mine(userId)).FirstAsync(x => x.BankTransactionId == t.BankTransactionId, cancellationToken));
+            var saved = await WithDetails(Mine(userId)).FirstAsync(x => x.BankTransactionId == t.BankTransactionId, cancellationToken);
+            return (await ToModelsAsync(userId, [saved], await PlanStartAsync(userId, cancellationToken), cancellationToken))[0];
         }
 
         public async Task<int> BulkUpdateAsync(string userId, IReadOnlyCollection<long> ids, int? categoryId, Treatment? treatment, CancellationToken cancellationToken = default)

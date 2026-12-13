@@ -17,7 +17,7 @@ namespace Elysian.Application.Features.Financial.Commands
     }
 
     [Authorize(Policy = PolicyNames.BudgetWrite)]
-    public record SaveBudgetTargetsCommand(int Year, int Month, List<BudgetTargetSave> Targets) : IRequest<Unit>;
+    public record SaveBudgetTargetsCommand(int Year, int Month, List<BudgetTargetSave> Targets, bool AndLater = false) : IRequest<Unit>;
 
     public class SaveBudgetTargetsCommandValidator : AbstractValidator<SaveBudgetTargetsCommand>
     {
@@ -31,7 +31,7 @@ namespace Elysian.Application.Features.Financial.Commands
     {
         public async Task<Unit> Handle(SaveBudgetTargetsCommand request, CancellationToken cancellationToken)
         {
-            await budgets.SaveTargetsAsync(principal.UserId!, request.Year, request.Month, request.Targets, cancellationToken);
+            await budgets.SaveTargetsAsync(principal.UserId!, request.Year, request.Month, request.Targets, cancellationToken, request.AndLater);
             return Unit.Value;
         }
     }

@@ -7,8 +7,8 @@ namespace Elysian.Application.Interfaces
     {
         /// <summary>The month's numbers. Opening this month or a later one for the first time copies the latest earlier month's targets.</summary>
         Task<BudgetMonthModel> GetMonthAsync(string userId, int year, int month, DateOnly? today = null, CancellationToken cancellationToken = default);
-        /// <summary>Replaces the month's targets with this list</summary>
-        Task SaveTargetsAsync(string userId, int year, int month, IReadOnlyList<BudgetTargetSave> targets, CancellationToken cancellationToken = default);
+        /// <summary>Replaces the month's targets with this list. andLater makes the same changes in later months that already have targets.</summary>
+        Task SaveTargetsAsync(string userId, int year, int month, IReadOnlyList<BudgetTargetSave> targets, CancellationToken cancellationToken = default, bool andLater = false);
         /// <summary>Copies another month's targets, or sets each target to the average spending of the 3 months before</summary>
         Task CopyTargetsAsync(string userId, int year, int month, int? fromYear, int? fromMonth, bool averageOfLast3, CancellationToken cancellationToken = default);
         /// <summary>Income typed in for the month (null goes back to paychecks)</summary>

@@ -13,7 +13,9 @@ namespace Elysian.Application.Features.Financial.Models
         NotCounted,
         /// <summary>Counted but with no category yet</summary>
         Review,
-        Pending
+        Pending,
+        /// <summary>Needs a category, or was paid from a different account than its category's</summary>
+        NeedsLook
     }
 
     public record TransactionSearch(
@@ -27,7 +29,11 @@ namespace Elysian.Application.Features.Financial.Models
         int Page = 1,
         int PageSize = 50);
 
-    public record TransactionViewCounts(int All, int Spending, int NotCounted, int Review, int Pending);
+    public record TransactionViewCounts(int All, int Spending, int NotCounted, int Review, int Pending,
+        /// <summary>Paid from a different account than its category's, and not marked fine</summary>
+        int WrongAccount = 0,
+        /// <summary>Review and WrongAccount together</summary>
+        int NeedsLook = 0);
 
     public record TransactionSearchResult(List<TransactionModel> Items, int Total, TransactionViewCounts Counts, decimal CountedTotal);
 
@@ -51,7 +57,9 @@ namespace Elysian.Application.Features.Financial.Models
         string? Notes = null,
         /// <summary>Replaces the splits; an empty list removes them</summary>
         List<SplitInput>? Splits = null,
-        RuleFromTransaction? CreateRule = null);
+        RuleFromTransaction? CreateRule = null,
+        /// <summary>True: paying with this account was fine, so stop flagging it</summary>
+        bool? AccountChecked = null);
 
     public class CategoryRuleModel
     {

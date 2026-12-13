@@ -24,7 +24,7 @@ namespace Elysian.Infrastructure.Assistant
     /// worked out here (or in <see cref="SpendingMath"/>) so the model never does arithmetic.
     /// </summary>
     public partial class AssistantTools(ElysianContext context, IBudgetMonthService budgets, IGoalService goals, IDebtService debts,
-        ITransactionService transactions, TimeProvider clock, ICardService? cardService = null)
+        ITransactionService transactions, TimeProvider clock, ICardService? cardService = null, IPaydayService? payday = null)
     {
         private readonly ICardService cards = cardService ?? new Services.CardService(context, clock);
 
@@ -114,8 +114,11 @@ namespace Elysian.Infrastructure.Assistant
                 "Savings goals: target, saved, due date, monthly amount needed, months left, status (OnTrack, Ahead, Behind, Funded, Overdue) and how far ahead or behind.",
                 ""),
             Def("get_debt_plan",
-                "Debts and the payoff plan: each debt's balance, APR, minimum and payoff month under the chosen strategy, plus totals, the debt-free month and total interest, and how the strategies compare.",
-                ""),
+                "Debts and when each is paid off: balance, rate, any 0% rate and when it ends, the monthly payment and payoff month, the smallest payment that meets a deadline, which debt gets the extra, the debt-free month and total interest. To answer 'what if I paid X a month on this debt', give try_debt_id (an id from an earlier call) and try_monthly_payment; nothing is saved.",
+                """
+                "try_debt_id": { "type": "integer", "description": "A debt's id, for a what-if." },
+                "try_monthly_payment": { "type": "number", "description": "The monthly payment to try on it." }
+                """),
             Def("find_unusual",
                 "Charges worth a second look in a date range (default this month): well above that merchant's usual amount, the same merchant and amount twice within 3 days, and merchants not seen in the year before.",
                 """
@@ -125,7 +128,7 @@ namespace Elysian.Infrastructure.Assistant
         ];
 
         /// <summary>The read-only lookups, then the propose_* tools (which only save a proposal for the person to confirm)</summary>
-        public static readonly IReadOnlyList<ToolDefinition> Definitions = [.. ReadDefinitions, .. ActionDefinitions()];
+        public static readonly IReadOnlyList<ToolDefinition> Definitions = [.. ReadDefinitions, .. PaydayDefinitions(), .. ActionDefinitions()];
 
         // ---- running a call ----
 
@@ -161,7 +164,9 @@ namespace Elysian.Infrastructure.Assistant
                     "get_recurring" => await RecurringAsync(userId, today, cancellationToken),
                     "get_income" => await IncomeAsync(userId, today, input, cancellationToken),
                     "get_goals" => await GoalsAsync(userId, today, cancellationToken),
-                    "get_debt_plan" => await DebtAsync(userId, today, cancellationToken),
+                    "get_debt_plan" => await DebtAsync(userId, today, input, cancellationToken),
+                    "get_payday" => await PaydayAsync(userId, today, cancellationToken),
+                    "get_money_months" => await MoneyMonthsAsync(userId, today, input, cancellationToken),
                     "find_unusual" => await UnusualAsync(userId, today, input, cancellationToken),
                     _ => throw new ToolInputException($"There's no tool called {call.Name}.")
                 };
@@ -649,6 +654,10 @@ namespace Elysian.Infrastructure.Assistant
                     status = l.Status.ToString(),
                     even_pace_by_today = l.ExpectedByNow,
                     projected_over = l.ProjectedOver,
+                    paid_from = l.PaidFrom,
+                    due_day = l.DueDay,
+                    hard_limit = l.MonthlyLimit,
+                    over_hard_limit_by = l.OverLimit,
                     link = TransactionsLink(new DateOnly(m.Year, m.Month, 1), EndOfMonth(new DateOnly(m.Year, m.Month, 1)), l.CategoryId),
                 }).ToList(),
                 uncategorized = new { count = m.Uncategorized.Count, amount = m.Uncategorized.Amount },
@@ -757,9 +766,17 @@ namespace Elysian.Infrastructure.Assistant
             }, "Your savings goals", null);
         }
 
-        private async Task<(object, string, AssistantChart?)> DebtAsync(string userId, DateOnly today, CancellationToken ct)
+        private async Task<(object, string, AssistantChart?)> DebtAsync(string userId, DateOnly today, ToolInput input, CancellationToken ct)
         {
-            var p = await debts.GetPlanAsync(userId, 0, today, ct);
+            var (tryDebt, tryPayment) = (input.Int("try_debt_id"), input.Decimal("try_monthly_payment"));
+            if (tryDebt.HasValue != tryPayment.HasValue) throw new ToolInputException("A what-if needs both try_debt_id and try_monthly_payment.");
+            if (tryPayment is < 0 or > 1_000_000) throw new ToolInputException("try_monthly_payment must be $0 or more.");
+            var p = await debts.GetPlanAsync(userId, 0, today, ct, tryDebt, tryPayment);
+            if (tryDebt is int id && !(p.Payday?.DebtIds.Contains(id) ?? false))
+            {
+                throw new ToolInputException(p.Payday == null ? "What-ifs need the payday plan, which isn't set up yet." : $"Unknown debt id {id}. Call get_debt_plan without a what-if to see the ids.");
+            }
+            if (p.Payday != null) return PaydayDebts(p, tryDebt, tryPayment);
             return (new
             {
                 total_balance = p.TotalBalance,

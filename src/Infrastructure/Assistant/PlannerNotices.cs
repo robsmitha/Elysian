@@ -82,7 +82,7 @@ namespace Elysian.Infrastructure.Assistant
                     var owed = plan.Selected.Schedule.FirstOrDefault(m => m.Month == endMonth)?.Debts.FirstOrDefault(l => l.DebtId == d.DebtId)?.End ?? d.Balance;
                     notices.Add(new PlannerNoticeModel($"promo:{d.DebtId}:{end:yyyy-MM-dd}", "promo", "warning", $"{d.Name}’s promo rate ends {end.ToString("MMM d", Us)}",
                         $"At the current plan about {Money(owed)} would still be owed, and it starts charging {d.Apr.ToString("0.##", CultureInfo.InvariantCulture)}%.",
-                        $"{d.Name}’s promo rate ends on {end:yyyy-MM-dd}. What would it take to pay it off before then?", new AssistantLink("Open the payoff planner", "/plan/debt")));
+                        $"{d.Name}’s promo rate ends on {end:yyyy-MM-dd}. What would it take to pay it off before then?", new AssistantLink("See your debts", "/debt")));
                 }
 
                 // 5. Behind for two finished months running, by what actually came off the debt
@@ -109,7 +109,7 @@ namespace Elysian.Infrastructure.Assistant
                 {
                     var when = p.Date == now ? "today" : p.Date == now.AddDays(1) ? "tomorrow" : p.Date.ToString("dddd", Us);
                     notices.Add(new PlannerNoticeModel($"due:{p.DebtPlanPaymentId}", "payment_due", "info", $"{amount} to {p.DebtName} is planned for {when}",
-                        $"It’s part of your payoff plan for {p.Date.ToString("MMM d", Us)}.", null, new AssistantLink("Open the payoff planner", "/plan/debt")));
+                        $"It’s part of your payoff plan for {p.Date.ToString("MMM d", Us)}.", null, new AssistantLink("See your debts", "/debt")));
                     continue;
                 }
                 // Only a linked card shows whether the payment arrived, and only once the bank has had time to post it
