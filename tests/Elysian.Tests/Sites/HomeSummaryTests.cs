@@ -182,6 +182,31 @@ namespace Elysian.Tests.Sites
             Assert.Equal(new HomeWebsiteModel(Photos: 4, Collections: 2, Stories: 2, StoryDrafts: 1), website);
         }
 
+        [Fact]
+        public async Task Testimonials_a_client_sent_are_counted_until_the_photographer_has_decided_on_them()
+        {
+            await AddTestimonial(mine, TestimonialStatuses.Waiting);
+            await AddTestimonial(mine, TestimonialStatuses.Waiting);
+            await AddTestimonial(mine, TestimonialStatuses.Shown);
+            await AddTestimonial(mine, TestimonialStatuses.Hidden);
+            var deleted = await AddTestimonial(mine, TestimonialStatuses.Waiting);
+            deleted.IsDeleted = true;
+            await mine.Context.SaveChangesAsync();
+            // Another site's are its own
+            await AddTestimonial(theirs, TestimonialStatuses.Waiting);
+
+            Assert.Equal(2, (await Summary(mine, Every)).Website!.TestimonialsWaiting);
+            Assert.Equal(1, (await Summary(theirs, Every)).Website!.TestimonialsWaiting);
+        }
+
+        [Fact]
+        public async Task With_no_testimonials_waiting_the_count_is_zero()
+        {
+            await AddTestimonial(mine, TestimonialStatuses.Shown);
+
+            Assert.Equal(0, (await Summary(mine, Every)).Website!.TestimonialsWaiting);
+        }
+
         // ---- Bookings
 
         [Fact]
@@ -501,6 +526,18 @@ namespace Elysian.Tests.Sites
             kit.Context.Stories.Add(story);
             await kit.Context.SaveChangesAsync();
             return story.StoryId;
+        }
+
+        internal static async Task<Testimonial> AddTestimonial(GalleryKit kit, string status)
+        {
+            var testimonial = new Testimonial
+            {
+                TestimonialId = Guid.NewGuid(), Quote = "Lovely.", Name = "Ana", Status = status,
+                Source = status == TestimonialStatuses.Waiting ? TestimonialSources.Client : TestimonialSources.Owner,
+            };
+            kit.Context.Testimonials.Add(testimonial);
+            await kit.Context.SaveChangesAsync();
+            return testimonial;
         }
 
         internal static async Task Place(GalleryKit kit, string key, Guid photoId)

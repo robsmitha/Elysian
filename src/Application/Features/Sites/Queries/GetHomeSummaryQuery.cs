@@ -28,7 +28,11 @@ namespace Elysian.Application.Features.Sites.Queries
     /// <param name="Collections">The site's collections that hold at least one of those photos</param>
     /// <param name="Stories">Published, so listed on the site</param>
     /// <param name="StoryDrafts">Not public yet</param>
-    public sealed record HomeWebsiteModel(int Photos, int Collections, int Stories, int StoryDrafts);
+    /// <param name="TestimonialsWaiting">
+    /// What clients have written that the photographer hasn't looked at yet. Nothing else tells them one has
+    /// arrived, and it is not shown on the site until they say so.
+    /// </param>
+    public sealed record HomeWebsiteModel(int Photos, int Collections, int Stories, int StoryDrafts, int TestimonialsWaiting = 0);
 
     /// <summary>The booking module, from the bookings made through the site</summary>
     /// <param name="Upcoming">Starting in the next <see cref="GetHomeSummaryQueryHandler.UpcomingDays"/> days, and not declined or let go</param>
@@ -182,11 +186,15 @@ namespace Elysian.Application.Features.Sites.Queries
                 .Select(g => new { Status = g.Key, Count = g.Count() })
                 .ToListAsync(cancellationToken);
 
+            var testimonialsWaiting = await context.Testimonials.AsNoTracking()
+                .CountAsync(t => t.Status == TestimonialStatuses.Waiting, cancellationToken);
+
             return new HomeWebsiteModel(
                 byCategory.Sum(c => c.Count),
                 byCategory.Count(c => c.Count > 0 && collections.Contains(c.Category)),
                 stories.Where(s => s.Status == StoryStatus.Published).Sum(s => s.Count),
-                stories.Where(s => s.Status == StoryStatus.Draft).Sum(s => s.Count));
+                stories.Where(s => s.Status == StoryStatus.Draft).Sum(s => s.Count),
+                testimonialsWaiting);
         }
 
         /// <summary>
