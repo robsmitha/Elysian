@@ -21,6 +21,9 @@ namespace Elysian.Infrastructure.Services
 
         public Task PointToVersionAsync(string tenantIdentifier, int version, CancellationToken cancellationToken) =>
             throw new InvalidOperationException(Message);
+
+        public Task WriteExtrasAsync(string tenantIdentifier, int version, string headJson, string? blogJson, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException(Message);
     }
 
     /// <summary>

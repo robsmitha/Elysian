@@ -7,6 +7,7 @@ using Elysian.Application.Features.SiteContent;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
+using Elysian.Domain.Platforms;
 using Elysian.Infrastructure.Context;
 using Finbuckle.MultiTenant.Abstractions;
 using Microsoft.EntityFrameworkCore;
@@ -136,6 +137,10 @@ namespace Elysian.Application.Features.Testimonials
     /// Puts what rides in the published content (<see cref="SiteExtras"/>: the testimonials that are shown,
     /// the mailing list's invitation) onto the live site. It makes a new version: the content visitors see
     /// now, with today's extras in it. The draft the owner may be editing is not touched and not published.
+    ///
+    /// A site with its own code has no published content to carry them. Its extras are written to the edge
+    /// on their own (<c>EdgeKeys.Extras</c>), where the site's own Worker reads them, so "on your site"
+    /// means the same thing on both kinds of site.
     /// </summary>
     public class SiteExtrasPublisher(ElysianContext context, PlatformContext platform, ISiteContentEdge edge,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, ILogger<SiteExtrasPublisher> logger)
@@ -150,6 +155,11 @@ namespace Elysian.Application.Features.Testimonials
             var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!;
             try
             {
+                if (HasOwnCode(tenant))
+                {
+                    return await PublishOwnAsync(tenant, cancellationToken);
+                }
+
                 var live = await context.SiteContentVersions.AsNoTracking().OrderByDescending(v => v.Version).FirstOrDefaultAsync(cancellationToken);
                 if (live == null || live.TemplateKey != tenant.TemplateKey || live.TemplateVersion != tenant.TemplateVersion)
                 {
@@ -188,9 +198,63 @@ namespace Elysian.Application.Features.Testimonials
             }
         }
 
+        /// <summary>A site with its own code: not drawn with a shared template, so it has no published content</summary>
+        private static bool HasOwnCode(ElysianTenantInfo tenant) =>
+            string.IsNullOrEmpty(tenant.TemplateKey) && !string.Equals(tenant.Runtime, RuntimeNames.Cloud, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>Whether the site has the Clients add-on right now, which its pages show a sign-in link for</summary>
+        private Task<bool> HasClientsAsync(ElysianTenantInfo tenant, CancellationToken cancellationToken) =>
+            platform.TenantModules.AsNoTracking().AnyAsync(m => m.TenantId == tenant.Id && m.ModuleKey == ModuleNames.Studio && m.Status != TenantModuleStatus.Suspended, cancellationToken);
+
+        /// <summary>
+        /// A site with its own code: writes today's extras to the edge under the next number. The number
+        /// and the mark are recorded only after the edge has them, so a write that fails is tried again.
+        /// </summary>
+        private async Task<bool> PublishOwnAsync(ElysianTenantInfo tenant, CancellationToken cancellationToken)
+        {
+            var row = await platform.Tenants.FirstOrDefaultAsync(t => t.Id == tenant.Id, cancellationToken);
+            if (row == null)
+            {
+                return false;
+            }
+            var version = (row.ExtrasVersion ?? 0) + 1;
+            var (head, blogJson, mark) = await context.ExtrasAsync(tenant.Identifier!, await HasClientsAsync(tenant, cancellationToken), version, cancellationToken);
+            if (row.ExtrasMark == mark)
+            {
+                return true;
+            }
+
+            await edge.WriteExtrasAsync(tenant.Identifier!, version, head.ToJson(), blogJson, cancellationToken);
+
+            row.ExtrasVersion = version;
+            row.ExtrasMark = mark;
+            await platform.SaveChangesAsync(cancellationToken);
+            return true;
+        }
+
+        /// <summary>
+        /// For the job that runs every few minutes: puts a site with its own code back in step when its
+        /// extras are not what the edge was last given (a write that failed, the Clients add-on given or
+        /// taken away). A site drawn with a shared template is left as it is: it catches up when it is
+        /// next published, as it always has.
+        /// </summary>
+        /// <returns>False only when it was out of step and still is</returns>
+        public async Task<bool> CatchUpAsync(CancellationToken cancellationToken)
+        {
+            var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!;
+            return !HasOwnCode(tenant) || await IsCurrentAsync(cancellationToken) || await PublishAsync(cancellationToken);
+        }
+
         /// <summary>Whether the live site already shows exactly today's extras</summary>
         public async Task<bool> IsCurrentAsync(CancellationToken cancellationToken)
         {
+            var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!;
+            if (HasOwnCode(tenant))
+            {
+                var written = await platform.Tenants.AsNoTracking().Where(t => t.Id == tenant.Id).Select(t => t.ExtrasMark).FirstOrDefaultAsync(cancellationToken);
+                var (_, _, mark) = await context.ExtrasAsync(tenant.Identifier!, await HasClientsAsync(tenant, cancellationToken), 0, cancellationToken);
+                return written == mark;
+            }
             var live = await context.SiteContentVersions.AsNoTracking().OrderByDescending(v => v.Version).Select(v => v.Json).FirstOrDefaultAsync(cancellationToken);
             return live != null && SiteExtras.Same(await context.WithExtrasAsync(live, cancellationToken), live);
         }

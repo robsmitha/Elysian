@@ -118,6 +118,20 @@ namespace Elysian.Tests.Sites
         }
 
         [Fact]
+        public void A_site_with_its_own_code_says_which_extras_its_pages_draw()
+        {
+            var manifest = SiteManifestDocument.FromJson("""{ "site": { "name": "Own", "publicUrl": "https://own.example.com" }, "draws": ["blog", "testimonials", "mailingList"] }""");
+
+            Assert.Equal(["blog", "testimonials", "mailingList"], manifest.Draws);
+            // A site that says nothing draws nothing: the admin app offers no page that leads nowhere
+            Assert.Empty(SiteManifestDocument.FromJson("""{ "site": { "name": "Own", "publicUrl": "https://own.example.com" } }""").Draws);
+
+            var ex = Assert.Throws<InvalidOperationException>(() =>
+                SiteManifestDocument.FromJson("""{ "site": { "name": "Own", "publicUrl": "https://own.example.com" }, "draws": ["shop"] }"""));
+            Assert.Contains("shop", ex.Message);
+        }
+
+        [Fact]
         public void A_site_with_no_featured_spots_needs_no_placements()
         {
             var manifest = SiteManifestDocument.FromJson("""{ "site": { "name": "Plain", "publicUrl": "https://plain.example.com" } }""");

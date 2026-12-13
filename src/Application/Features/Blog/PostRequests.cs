@@ -231,7 +231,9 @@ namespace Elysian.Application.Features.Blog
             var due = await context.Posts.Where(p => p.Status == PostStatuses.Scheduled && p.PublishAt != null && p.PublishAt <= now).OrderBy(p => p.PublishAt).ToListAsync(cancellationToken);
             if (due.Count == 0)
             {
-                return "Published 0 posts";
+                // Nothing is due. This is also the one job that visits every site with photos every few
+                // minutes, so it is where a site with its own code is put back in step with the edge.
+                return publisher == null || await publisher.CatchUpAsync(cancellationToken) ? "Published 0 posts" : "Published 0 posts, and the site could not be brought up to date";
             }
             var room = Post.MaxPublished - await context.Posts.CountAsync(p => p.Status == PostStatuses.Published, cancellationToken);
             var going = due.Take(Math.Max(0, room)).ToList();
