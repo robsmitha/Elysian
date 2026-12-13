@@ -333,7 +333,7 @@ namespace Elysian.Tests.Financial
 
             var result = await service.SearchAsync(Me, new TransactionSearch(View: TransactionView.All));
 
-            Assert.Equal(new TransactionViewCounts(All: 4, Spending: 3, NotCounted: 1, Review: 1, Pending: 0), result.Counts);
+            Assert.Equal(new TransactionViewCounts(All: 4, Spending: 3, NotCounted: 1, Review: 1, Pending: 0, NeedsLook: 1), result.Counts);
             Assert.Equal(86.42m + 60m - 32.50m, result.CountedTotal);
 
             var review = await service.SearchAsync(Me, new TransactionSearch(View: TransactionView.Review));

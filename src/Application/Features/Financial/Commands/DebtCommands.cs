@@ -7,12 +7,14 @@ namespace Elysian.Application.Features.Financial.Commands
 {
     /// <summary>Debts, both strategies, the chosen schedule and plan vs. actual. Extra adds a what-if amount per month.</summary>
     [Authorize(Policy = PolicyNames.BudgetRead)]
-    public record GetDebtPlanQuery(decimal Extra = 0, DateOnly? Today = null) : IRequest<DebtPlanModel>;
+    public record GetDebtPlanQuery(decimal Extra = 0, DateOnly? Today = null,
+        // On the payday plan: what if this debt's monthly payment were this instead
+        int? TryDebtId = null, decimal? TryPayment = null) : IRequest<DebtPlanModel>;
 
     public class GetDebtPlanQueryHandler(IDebtService debts, IClaimsPrincipalAccessor principal) : IRequestHandler<GetDebtPlanQuery, DebtPlanModel>
     {
         public Task<DebtPlanModel> Handle(GetDebtPlanQuery request, CancellationToken cancellationToken) =>
-            debts.GetPlanAsync(principal.UserId!, Math.Clamp(request.Extra, 0, 1_000_000), request.Today, cancellationToken);
+            debts.GetPlanAsync(principal.UserId!, Math.Clamp(request.Extra, 0, 1_000_000), request.Today, cancellationToken, request.TryDebtId, request.TryPayment);
     }
 
     [Authorize(Policy = PolicyNames.BudgetWrite)]

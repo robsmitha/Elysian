@@ -37,10 +37,13 @@ namespace Elysian.Infrastructure.Services
         {
             var now = Today(today);
             var goals = await LoadAsync(userId, now, cancellationToken);
+            var paused = await PausedAsync(userId, FirstOf(now), now, cancellationToken);
             var models = new List<GoalModel>();
             foreach (var g in goals)
             {
-                models.Add(await ToModelAsync(g, now, FirstOf(now), cancellationToken));
+                var model = await ToModelAsync(g, now, FirstOf(now), cancellationToken);
+                model.IsPaused = paused && !g.KeepDuringPayoff;
+                models.Add(model);
             }
 
             // D10: shared goals kept in one account shouldn't claim more than the account holds
@@ -57,7 +60,7 @@ namespace Elysian.Infrastructure.Services
 
             return new GoalsModel(
                 Goals: models,
-                NeededThisMonth: models.Sum(m => m.RequiredMonthly),
+                NeededThisMonth: models.Where(m => !m.IsPaused).Sum(m => m.RequiredMonthly),
                 TotalSaved: models.Sum(m => m.Saved),
                 OnTrack: models.Count(m => m.Status is GoalStatus.OnTrack or GoalStatus.Ahead or GoalStatus.Funded),
                 Accounts: accounts,
@@ -97,6 +100,8 @@ namespace Elysian.Infrastructure.Services
             goal.FundingMode = model.FundingMode;
             goal.LinkedAccountId = model.LinkedAccountId;
             goal.StartingBalance = Math.Round(model.StartingBalance, 2);
+            // Left out by a page that doesn't know it: unchanged
+            goal.KeepDuringPayoff = model.KeepDuringPayoff ?? goal.KeepDuringPayoff;
             await context.SaveChangesAsync(cancellationToken);
 
             var loaded = (await LoadAsync(userId, now, cancellationToken)).First(g => g.SavingsGoalId == goal.SavingsGoalId);
@@ -179,16 +184,33 @@ namespace Elysian.Infrastructure.Services
             await context.SaveChangesAsync(cancellationToken);
         }
 
-        public async Task<decimal> CommittedForMonthAsync(string userId, DateOnly firstOfMonth, DateOnly today, CancellationToken cancellationToken = default)
+        public async Task<decimal> CommittedForMonthAsync(string userId, DateOnly firstOfMonth, DateOnly today, CancellationToken cancellationToken = default) =>
+            (await MonthlyAsync(userId, [firstOfMonth], await PausedAsync(userId, firstOfMonth, today, cancellationToken), today, cancellationToken))[0];
+
+        /// <summary>What the goals need in each of these months; keptOnly leaves out the ones that wait for a debt</summary>
+        public async Task<List<decimal>> MonthlyAsync(string userId, IReadOnlyList<DateOnly> months, bool keptOnly, DateOnly today, CancellationToken cancellationToken)
         {
-            var last = firstOfMonth.AddMonths(1).AddDays(-1);
             var goals = await LoadAsync(userId, today, cancellationToken);
-            var total = 0m;
-            foreach (var g in goals.Where(g => g.CycleStart <= last && g.DueDate >= firstOfMonth))
+            var totals = new List<decimal>();
+            foreach (var first in months)
             {
-                total += (await ToModelAsync(g, firstOfMonth, firstOfMonth, cancellationToken)).RequiredMonthly;
+                var last = first.AddMonths(1).AddDays(-1);
+                var total = 0m;
+                foreach (var g in goals.Where(g => g.CycleStart <= last && g.DueDate >= first && (!keptOnly || g.KeepDuringPayoff)))
+                {
+                    total += (await ToModelAsync(g, first, first, cancellationToken)).RequiredMonthly;
+                }
+                totals.Add(total);
             }
-            return total;
+            return totals;
+        }
+
+        /// <summary>On the payday plan, goals wait while what's left on payday is going to a debt that charges interest</summary>
+        private async Task<bool> PausedAsync(string userId, DateOnly month, DateOnly today, CancellationToken cancellationToken)
+        {
+            var settings = await new PaydayReader(context).SettingsAsync(userId, cancellationToken);
+            if (settings is not { PauseGoals: true } || month < FirstOf(settings.StartDate)) return false;
+            return await new DebtService(context, clock).ExtraUntilAsync(userId, settings, today, cancellationToken) is DateOnly until && month <= until;
         }
 
         // ---- loading and cycles ----
@@ -272,6 +294,7 @@ namespace Elysian.Infrastructure.Services
                 LinkedAccountId = g.LinkedAccountId,
                 LinkedAccountName = g.LinkedAccount == null ? null : g.LinkedAccount.Mask != null ? $"{g.LinkedAccount.Name} ••{g.LinkedAccount.Mask}" : g.LinkedAccount.Name,
                 StartingBalance = g.StartingBalance,
+                KeepDuringPayoff = g.KeepDuringPayoff,
                 IsArchived = g.IsArchived,
                 Saved = saved,
                 SavedAtMonthStart = atMonthStart,

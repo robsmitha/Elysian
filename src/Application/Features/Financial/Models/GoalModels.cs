@@ -38,6 +38,8 @@ namespace Elysian.Application.Features.Financial.Models
         public string? LinkedAccountName { get; set; }
         public decimal StartingBalance { get; set; }
         public bool IsArchived { get; set; }
+        /// <summary>Keep saving for this while the others wait for a debt. Left out when saving means unchanged.</summary>
+        public bool? KeepDuringPayoff { get; set; }
 
         // Worked out (read-only)
         public decimal Saved { get; set; }
@@ -48,6 +50,8 @@ namespace Elysian.Application.Features.Financial.Models
         public int MonthsLeft { get; set; }
         public decimal ContributedThisMonth { get; set; }
         public GoalStatus Status { get; set; }
+        /// <summary>Waiting until the debts that charge interest are gone (the payday plan)</summary>
+        public bool IsPaused { get; set; }
         /// <summary>Saved − expected by now: positive is ahead</summary>
         public decimal Difference { get; set; }
         public List<GoalContributionModel> Contributions { get; set; } = [];

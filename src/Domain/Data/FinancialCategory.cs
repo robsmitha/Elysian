@@ -24,6 +24,17 @@ namespace Elysian.Domain.Data
         /// <summary>Hidden from pickers; past transactions keep it</summary>
         public bool IsArchived { get; set; }
 
+        // The payday plan (robsmitha.com docs/payday-plan.md)
+        /// <summary>
+        /// The account this is expected to be paid from; null until the person picks. A plain id with no foreign key, so
+        /// removing a bank never has to touch the category: readers ignore an account that's gone.
+        /// </summary>
+        public int? PaidFromAccountId { get; set; }
+        /// <summary>The day of the month a bill leaves the account (1-31); null means any time in the month</summary>
+        public int? DueDay { get; set; }
+        /// <summary>A hard limit above the target ("$175, never more than $200"); null means the target is the only line</summary>
+        public decimal? MonthlyLimit { get; set; }
+
         public class Configuration : AuditableEntityConfiguration<FinancialCategory>
         {
             public override void Configure(EntityTypeBuilder<FinancialCategory> builder)
@@ -36,6 +47,8 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.SystemKey).HasMaxLength(40);
                 builder.Property(e => e.Icon).HasMaxLength(60);
                 builder.Property(e => e.Group).HasConversion<string>().HasMaxLength(16).IsRequired();
+
+                builder.Property(e => e.MonthlyLimit).HasColumnType("decimal(18,2)");
 
                 builder.HasIndex(e => new { e.UserId, e.SystemKey });
 

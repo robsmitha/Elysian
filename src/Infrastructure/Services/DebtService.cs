@@ -10,7 +10,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Elysian.Infrastructure.Services
 {
-    public class DebtService(ElysianContext context, TimeProvider clock) : IDebtService
+    public partial class DebtService(ElysianContext context, TimeProvider clock) : IDebtService
     {
         /// <summary>Months of schedule sent to the page (a plan that never ends would otherwise be 600 rows)</summary>
         private const int ScheduleRowsReturned = 360;
@@ -26,11 +26,17 @@ namespace Elysian.Infrastructure.Services
 
         private static DateOnly FirstOf(DateOnly d) => new(d.Year, d.Month, 1);
 
-        public async Task<DebtPlanModel> GetPlanAsync(string userId, decimal extra = 0, DateOnly? today = null, CancellationToken cancellationToken = default)
+        public async Task<DebtPlanModel> GetPlanAsync(string userId, decimal extra = 0, DateOnly? today = null, CancellationToken cancellationToken = default,
+            int? tryDebtId = null, decimal? tryPayment = null)
         {
             var now = Today(today);
             var month = FirstOf(now);
             await AddLinkedDebtsAsync(userId, cancellationToken);
+            if (await Payday.SettingsAsync(userId, cancellationToken) is PaydaySettings settings)
+            {
+                if (tryPayment is < 0 or > 1_000_000) throw Invalid("TryPayment", "Enter a monthly payment of $0 or more.");
+                return await GetPaydayPlanAsync(userId, settings, extra, tryDebtId is int id && tryPayment is decimal payment ? (id, payment) : null, now, cancellationToken);
+            }
             var debts = await LoadAsync(userId, cancellationToken);
             var plan = await context.DebtPlans.FirstOrDefaultAsync(p => p.UserId == userId, cancellationToken);
             var customOrder = plan?.CustomOrderJson is string json ? JsonSerializer.Deserialize<List<int>>(json) ?? [] : [];
@@ -115,9 +121,11 @@ namespace Elysian.Infrastructure.Services
             debt.PromoApr = model.PromoApr;
             debt.PromoEndsOn = model.PromoApr == null ? null : model.PromoEndsOn;
             debt.IsDeferredInterest = model.PromoApr != null && model.IsDeferredInterest;
+            var joined = debt.IsActive != model.IsActive || !debt.DetailsConfirmed;
             debt.IsActive = model.IsActive;
             debt.DetailsConfirmed = true;
             await context.SaveChangesAsync(cancellationToken);
+            if (joined && debt.Source == DebtSource.Linked) await Payday.PlaceAgainAsync(userId, cancellationToken);
 
             var loaded = (await LoadAsync(userId, cancellationToken)).First(d => d.Debt.DebtId == debt.DebtId);
             return ToModel(loaded, null);
@@ -130,6 +138,7 @@ namespace Elysian.Infrastructure.Services
             if (debt.Source == DebtSource.Manual) context.Debts.Remove(debt);
             else debt.IsActive = false;
             await context.SaveChangesAsync(cancellationToken);
+            if (debt.Source == DebtSource.Linked) await Payday.PlaceAgainAsync(userId, cancellationToken);
         }
 
         public async Task SavePlanAsync(string userId, SaveDebtPlanModel model, DateOnly? today = null, CancellationToken cancellationToken = default)
@@ -365,6 +374,11 @@ namespace Elysian.Infrastructure.Services
         public async Task<decimal> CommittedForMonthAsync(string userId, DateOnly month, DateOnly today, CancellationToken cancellationToken = default)
         {
             month = FirstOf(month);
+            // Months before the payday plan keep what the older plan set aside
+            if (await Payday.SettingsAsync(userId, cancellationToken) is PaydaySettings settings && month >= FirstOf(settings.StartDate))
+            {
+                return await PaydayCommittedAsync(userId, settings, month, today, cancellationToken);
+            }
             var committed = await CommittedBeforeChargesAsync(userId, month, today, cancellationToken);
             var thisMonth = FirstOf(today);
             if (month < thisMonth || !await context.Debts.AnyAsync(d => d.UserId == userId && d.IsActive && d.ExpectedMonthlyCharges > 0, cancellationToken))
@@ -427,7 +441,11 @@ namespace Elysian.Infrastructure.Services
 
         // ---- loading ----
 
-        private record Loaded(Debt Debt, decimal Balance, DateOnly? BalanceAsOf, bool IsStale, string? Detail);
+        private record Loaded(Debt Debt, decimal Balance, DateOnly? BalanceAsOf, bool IsStale, string? Detail, CardJob? CardJob = null, string? AccountType = null)
+        {
+            /// <summary>What the bank (or the person) says is owed, before allowing for payments on the way</summary>
+            public decimal BankBalance { get; } = Balance;
+        }
 
         private IQueryable<FinancialAccount> MyAccounts(string userId) =>
             context.FinancialAccounts.Where(a => a.InstitutionAccessItem.RemovedAt == null
@@ -468,6 +486,8 @@ namespace Elysian.Infrastructure.Services
                         d.FinancialAccount.CurrentBalance,
                         d.FinancialAccount.BalanceAsOf,
                         d.FinancialAccount.Mask,
+                        d.FinancialAccount.CardJob,
+                        d.FinancialAccount.Type,
                         d.FinancialAccount.InstitutionAccessItem.InstitutionName,
                         d.FinancialAccount.InstitutionAccessItem.Status,
                         d.FinancialAccount.InstitutionAccessItem.RemovedAt,
@@ -483,7 +503,8 @@ namespace Elysian.Infrastructure.Services
                     : new Loaded(r.Debt, Math.Max(0, r.Account.CurrentBalance ?? 0),
                         r.Account.BalanceAsOf is DateTimeOffset at ? DateOnly.FromDateTime(at.UtcDateTime) : null,
                         r.Account.Status != ItemStatus.Healthy,
-                        r.Account.Mask != null ? $"{r.Account.InstitutionName} ••{r.Account.Mask}" : r.Account.InstitutionName))
+                        r.Account.Mask != null ? $"{r.Account.InstitutionName} ••{r.Account.Mask}" : r.Account.InstitutionName,
+                        r.Account.CardJob, r.Account.Type))
                 .OrderByDescending(r => r.Debt.IsActive).ThenByDescending(r => r.Balance)
                 .ToList();
         }
@@ -541,6 +562,8 @@ namespace Elysian.Infrastructure.Services
             PayoffBy = d.Debt.PayoffBy,
             PlannedPayment = d.Debt.PlannedPayment,
             ExpectedMonthlyCharges = d.Debt.ExpectedMonthlyCharges,
+            CardJob = d.CardJob,
+            AccountType = d.AccountType,
         };
 
         // ---- plan vs. actual ----

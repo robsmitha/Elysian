@@ -189,6 +189,7 @@ namespace Elysian.Infrastructure
             services.AddTransient<IDebtService, DebtService>();
             services.AddTransient<ICardService, CardService>();
             services.AddTransient<IGoalService, GoalService>();
+            services.AddTransient<IPaydayService, PaydayService>();
             services.AddTransient<PlaidWebhookVerifier>();
             services.AddTransient<IPlaidWebhookService, PlaidWebhookService>();
             return services;

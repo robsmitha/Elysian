@@ -223,7 +223,7 @@ namespace Elysian.Infrastructure.Assistant
                     return new ViewBlockModel(b.Type, title,
                         p.Selected.Summary.NeverPaysOff ? "At this pace the debt is never paid off."
                         : p.Selected.Summary.DebtFreeMonth is DateOnly free ? $"Debt-free in {free.ToString("MMMM yyyy", Us)}" : "Nothing owed.",
-                        numbers, chart, null, null, new AssistantLink("Open the payoff planner", "/plan/debt"), null);
+                        numbers, chart, null, null, new AssistantLink("See your debts", "/debt"), null);
                 }
                 case "cards":
                 {

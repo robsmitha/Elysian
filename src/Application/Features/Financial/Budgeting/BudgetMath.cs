@@ -12,7 +12,8 @@ namespace Elysian.Application.Features.Financial.Budgeting
     /// <summary>Money out. Amount is positive.</summary>
     public record Charge(DateOnly Date, decimal Amount, string MerchantKey, string Name, int? CategoryId, string? CategoryName, Treatment Treatment, bool Counted);
 
-    public record CategoryInfo(int Id, string Name, string? Icon, CategoryGroup Group, int SortOrder);
+    public record CategoryInfo(int Id, string Name, string? Icon, CategoryGroup Group, int SortOrder,
+        int? PaidFromAccountId = null, string? PaidFrom = null, int? DueDay = null, decimal? MonthlyLimit = null);
 
     public record TargetInput(int CategoryId, decimal Amount, bool Rollover, decimal Carry);
 
@@ -88,6 +89,10 @@ namespace Elysian.Application.Features.Financial.Budgeting
     {
         /// <summary>A deposit this many days either side of a payday is that paycheck</summary>
         public const int MatchWindowDays = 4;
+        /// <summary>How a paycheck typed in by hand is keyed, rather than by who pays it</summary>
+        public const string EnteredKeyPrefix = "entered:";
+        /// <summary>How far a deposit can be from a typed-in paycheck's usual amount and still be it</summary>
+        private const decimal EnteredAmountTolerance = 0.25m;
 
         /// <summary>
         /// Paychecks count in the month of their scheduled payday (D3). Received ones count at their actual amount; ones still
@@ -101,10 +106,14 @@ namespace Elysian.Application.Features.Financial.Budgeting
             var used = new HashSet<long>();
             var paychecks = new List<PaycheckModel>();
             var paydays = 0;
+            var known = streams.Select(s => s.MerchantKey).ToHashSet();
 
             foreach (var s in streams)
             {
-                var candidates = deposits.Where(d => d.MerchantKey == s.MerchantKey).ToList();
+                var candidates = deposits.Where(d => s.MerchantKey.StartsWith(EnteredKeyPrefix, StringComparison.Ordinal)
+                    // Typed in by hand, so there's no payer to go by: a deposit of about the right size that no other paycheck claims
+                    ? !known.Contains(d.MerchantKey) && Math.Abs(d.Amount - s.ExpectedAmount) <= s.ExpectedAmount * EnteredAmountTolerance
+                    : d.MerchantKey == s.MerchantKey).ToList();
                 // Paydays just outside the month claim their own deposits first, so a deposit near the 1st isn't counted twice
                 foreach (var payday in PaySchedule.Paydays(s.Frequency, s.Anchor, first.AddDays(-14), last.AddDays(14)))
                 {
@@ -318,7 +327,9 @@ namespace Elysian.Application.Features.Financial.Budgeting
             decimal CommittedDebt,
             decimal CommittedGoals,
             IReadOnlyList<UpcomingChargeModel> Upcoming,
-            NotCountedModel NotCounted);
+            NotCountedModel NotCounted,
+            IReadOnlyList<CommitmentModel>? Commitments = null,
+            string? ExtraTo = null);
 
         public static BudgetMonthModel Calculate(Input input)
         {
@@ -374,7 +385,12 @@ namespace Elysian.Application.Features.Financial.Budgeting
                     ExpectedByNow: expected,
                     Status: status,
                     ProjectedOver: projectedOver,
-                    NextCharge: still.FirstOrDefault()));
+                    NextCharge: still.FirstOrDefault(),
+                    PaidFromAccountId: c.PaidFromAccountId,
+                    PaidFrom: c.PaidFrom,
+                    DueDay: c.DueDay,
+                    MonthlyLimit: c.MonthlyLimit,
+                    OverLimit: c.MonthlyLimit is decimal limit && s.Spent > limit + 0.005m ? s.Spent - limit : null));
             }
             lines = lines
                 .OrderBy(l => l.Group)
@@ -418,13 +434,20 @@ namespace Elysian.Application.Features.Financial.Budgeting
                 Uncategorized: new UncategorizedModel(uncategorized.Count, uncategorized.Sum(s => s.Amount), example?.Merchant, example?.Amount),
                 NotCounted: input.NotCounted,
                 Upcoming: input.Upcoming.Where(u => u.Date >= input.Today).ToList(),
-                Alerts: Alerts(lines, uncategorized.Count, isCurrent));
+                Alerts: Alerts(lines, uncategorized.Count, isCurrent),
+                Commitments: input.Commitments?.ToList(),
+                ExtraTo: input.ExtraTo);
         }
 
         private static List<BudgetAlertModel> Alerts(List<BudgetLineModel> lines, int uncategorized, bool isCurrent)
         {
             var alerts = new List<BudgetAlertModel>();
-            foreach (var l in lines.Where(l => l.Status == PaceStatus.OverBudget))
+            foreach (var l in lines.Where(l => l.OverLimit != null))
+            {
+                alerts.Add(new("OverLimit", "error", l.CategoryId, $"{l.Name} is {Money(l.OverLimit!.Value)} over its {Money(l.MonthlyLimit!.Value)} hard limit."));
+            }
+            // One message for each: the hard limit matters more than the target under it
+            foreach (var l in lines.Where(l => l.Status == PaceStatus.OverBudget && l.OverLimit == null))
             {
                 alerts.Add(new("OverBudget", "error", l.CategoryId, $"{l.Name} is {Money(l.Spent - l.Available)} over its {Money(l.Available)} target."));
             }

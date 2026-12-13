@@ -29,6 +29,8 @@ namespace Elysian.Domain.Data
         /// <summary>Already saved when the cycle began (or the surplus rolled over)</summary>
         public decimal StartingBalance { get; set; }
         public bool IsArchived { get; set; }
+        /// <summary>Keep saving for this one while the rest are paused for a debt: a bill that's known to be coming</summary>
+        public bool KeepDuringPayoff { get; set; }
         /// <summary>Finished cycles: start, due, target and saved</summary>
         public string PastCyclesJson { get; set; } = "[]";
 

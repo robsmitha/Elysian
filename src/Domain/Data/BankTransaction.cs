@@ -45,6 +45,8 @@ namespace Elysian.Domain.Data
         public Treatment Treatment { get; set; }
         public ClassificationSource TreatmentSource { get; set; }
         public string? Notes { get; set; }
+        /// <summary>The person said it's fine that this wasn't on the account its category is expected on</summary>
+        public bool AccountChecked { get; set; }
         /// <summary>When the classifier last looked at it; null means "classify me" (new or changed by Plaid)</summary>
         public DateTimeOffset? ClassifiedAt { get; set; }
 

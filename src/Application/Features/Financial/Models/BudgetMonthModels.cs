@@ -73,9 +73,23 @@ namespace Elysian.Application.Features.Financial.Models
         PaceStatus Status,
         /// <summary>How far over the target the month will end, counting recurring charges still to come</summary>
         decimal? ProjectedOver,
-        UpcomingChargeModel? NextCharge);
+        UpcomingChargeModel? NextCharge,
+        /// <summary>The account this category is meant to be paid from</summary>
+        int? PaidFromAccountId = null,
+        string? PaidFrom = null,
+        int? DueDay = null,
+        /// <summary>The most to ever spend in a month; the target is what's planned</summary>
+        decimal? MonthlyLimit = null,
+        /// <summary>How far past the limit; null when it isn't</summary>
+        decimal? OverLimit = null);
+
+    /// <summary>One thing set aside before budgeting. Kind is "Debt" or "Goals".</summary>
+    public record CommitmentModel(string Kind, string Name, decimal Amount);
 
     public record BudgetGroupModel([property: JsonConverter(typeof(JsonStringEnumConverter))] CategoryGroup Group, decimal Spent, decimal Available);
+
+    /// <summary>What an account is meant to pay for this month, checking first. AccountId is null for categories with none chosen.</summary>
+    public record BudgetAccountModel(int? AccountId, string? Name, decimal Spent, decimal Available);
 
     public record UncategorizedModel(int Count, decimal Amount, string? Example, decimal? ExampleAmount);
 
@@ -107,7 +121,13 @@ namespace Elysian.Application.Features.Financial.Models
         UncategorizedModel Uncategorized,
         NotCountedModel NotCounted,
         List<UpcomingChargeModel> Upcoming,
-        List<BudgetAlertModel> Alerts);
+        List<BudgetAlertModel> Alerts,
+        /// <summary>What Committed is made of, on the payday plan</summary>
+        List<CommitmentModel>? Commitments = null,
+        /// <summary>On the payday plan, the debt that gets what isn't assigned</summary>
+        string? ExtraTo = null,
+        /// <summary>The same lines as Groups, totaled by the account that pays for them</summary>
+        List<BudgetAccountModel>? Accounts = null);
 
     public record BudgetTargetSave(int CategoryId, decimal Amount, bool Rollover);
 

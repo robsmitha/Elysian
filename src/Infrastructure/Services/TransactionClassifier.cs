@@ -1,3 +1,4 @@
+using Elysian.Application.Features.Financial.Budgeting;
 using Elysian.Application.Features.Financial.Categories;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Constants;
@@ -16,6 +17,8 @@ namespace Elysian.Infrastructure.Services
     /// 4. Plaid's category;
     /// 5. a refund: money in from a merchant they bought from nets against that merchant's category;
     /// 6. a default: money out is spending, money in is income (a credit on a card is a refund).
+    /// On the payday plan, a debt's whole payment is set aside, so from the month the plan began its interest isn't spending
+    /// too, and neither is a payment to a loan in the plan. A loan that isn't in the plan (a mortgage) stays a monthly bill.
     /// </summary>
     public class TransactionClassifier(ElysianContext context, ICategoryService categoryService, TimeProvider timeProvider) : ITransactionClassifier
     {
@@ -26,7 +29,7 @@ namespace Elysian.Infrastructure.Services
         {
             var accounts = await context.FinancialAccounts
                 .Where(a => a.InstitutionAccessItem.AccessUsers.Any(u => u.User.ExternalUserId == userId))
-                .Select(a => new { a.FinancialAccountId, a.Type, a.BudgetRole })
+                .Select(a => new { a.FinancialAccountId, a.Type, a.BudgetRole, a.CardJob })
                 .ToDictionaryAsync(a => a.FinancialAccountId, cancellationToken);
             if (accounts.Count == 0)
             {
@@ -66,6 +69,13 @@ namespace Elysian.Infrastructure.Services
                 .Where(r => r.UserId == userId)
                 .OrderBy(r => r.Priority).ThenBy(r => r.CategoryRuleId)
                 .ToListAsync(cancellationToken);
+
+            var plan = await context.PaydaySettings.AsNoTracking().FirstOrDefaultAsync(s => s.UserId == userId, cancellationToken);
+            var planFrom = plan == null ? DateOnly.MaxValue : new DateOnly(plan.StartDate.Year, plan.StartDate.Month, 1);
+            var planLoans = plan == null ? [] : (await context.Debts
+                    .Where(d => d.UserId == userId && d.IsActive && d.DetailsConfirmed && d.FinancialAccountId != null)
+                    .Select(d => d.FinancialAccountId!.Value).ToListAsync(cancellationToken))
+                .Where(id => accounts.TryGetValue(id, out var a) && a.Type == "loan").ToHashSet();
 
             var legacy = await LoadLegacyChoicesAsync(candidates, cancellationToken);
             var neighbors = await LoadNeighborsAsync(accountIds, candidates, cancellationToken);
@@ -108,6 +118,18 @@ namespace Elysian.Infrastructure.Services
                     }
                 }
 
+                var onPlan = t.BudgetDate >= planFrom;
+                if (treatment.Value == null && onPlan && account.CardJob == CardJob.PayingDown
+                    && CardMath.IsInterest(new CardTransaction(t.Date, t.Amount, Treatment.Spending, t.PfcPrimary, t.PfcDetailed, t.Name)))
+                {
+                    treatment = (Treatment.Hidden, ClassificationSource.Auto);
+                }
+                // A loan's own side of a payment
+                if (treatment.Value == null && onPlan && account.Type == "loan" && t.Amount < 0)
+                {
+                    treatment = (planLoans.Contains(t.FinancialAccountId) ? Treatment.CardPayment : Treatment.Transfer, ClassificationSource.Auto);
+                }
+
                 // 3. Transfer pair
                 if (treatment.Value == null && pairedTreatment.TryGetValue(t.BankTransactionId, out var fromPair))
                 {
@@ -116,7 +138,14 @@ namespace Elysian.Infrastructure.Services
                 else if (treatment.Value == null && CategoryCatalog.IsTransferLike(t.PfcDetailed))
                 {
                     var other = FindPair(t, neighbors, paired);
-                    if (other != null)
+                    var loan = other != null && onPlan && accounts.TryGetValue(other.FinancialAccountId, out var lender) && lender.Type == "loan" ? other : null;
+                    if (loan != null && planLoans.Contains(loan.FinancialAccountId))
+                    {
+                        treatment = (Treatment.CardPayment, ClassificationSource.Auto);
+                        paired.Add(t.BankTransactionId);
+                        paired.Add(loan.BankTransactionId);
+                    }
+                    else if (loan == null && other != null)
                     {
                         paired.Add(t.BankTransactionId);
                         paired.Add(other.BankTransactionId);

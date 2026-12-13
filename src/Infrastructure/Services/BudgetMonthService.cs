@@ -48,8 +48,12 @@ namespace Elysian.Infrastructure.Services
             var last = first.AddMonths(1).AddDays(-1);
 
             var categories = await context.FinancialCategories.Where(c => c.UserId == userId)
-                .Select(c => new CategoryInfo(c.FinancialCategoryId, c.Name, c.Icon, c.Group, c.SortOrder))
+                .Select(c => new CategoryInfo(c.FinancialCategoryId, c.Name, c.Icon, c.Group, c.SortOrder, c.PaidFromAccountId, null, c.DueDay, c.MonthlyLimit))
                 .ToListAsync(cancellationToken);
+            var accounts = (await new PaydayReader(context).MyAccounts(userId).Select(a => new { a.FinancialAccountId, a.Name, a.Mask, IsBank = a.Type == "depository" }).ToListAsync(cancellationToken))
+                .ToDictionary(a => a.FinancialAccountId, a => (Label: a.Mask != null ? $"{a.Name} ••{a.Mask}" : a.Name, a.IsBank));
+            categories = categories.Select(c => c.PaidFromAccountId is not int id ? c
+                : accounts.TryGetValue(id, out var account) ? c with { PaidFrom = account.Label } : c with { PaidFromAccountId = null }).ToList();
 
             // Spending from the oldest month a rollover could come from, through this month
             var spending = await CountedAsync(userId, first.AddMonths(-RolloverMonths), last, cancellationToken);
@@ -65,9 +69,13 @@ namespace Elysian.Infrastructure.Services
             var upcoming = RecurringDetector.Upcoming(recurring, now > first ? now : first, upcomingTo);
 
             // The debt plan's monthly amount from the month it started, plus planned and dated payments for this month
-            var debtPlan = await new DebtService(context, clock).CommittedForMonthAsync(userId, first, now, cancellationToken);
+            var debts = new DebtService(context, clock);
+            var debtPlan = await debts.CommittedForMonthAsync(userId, first, now, cancellationToken);
+            var saving = await new GoalService(context, clock).CommittedForMonthAsync(userId, first, now, cancellationToken);
+            var (commitments, extraTo) = await debts.PaydayCommitmentsAsync(userId, first, now, cancellationToken);
+            if (saving > 0) commitments?.Add(new CommitmentModel("Goals", "Savings goals", saving));
 
-            return BudgetCalculator.Calculate(new BudgetCalculator.Input(
+            var result = BudgetCalculator.Calculate(new BudgetCalculator.Input(
                 Year: year,
                 Month: month,
                 Today: now,
@@ -77,12 +85,21 @@ namespace Elysian.Infrastructure.Services
                 Spending: thisMonth,
                 Income: income,
                 CommittedDebt: debtPlan,
-                CommittedGoals: await new GoalService(context, clock).CommittedForMonthAsync(userId, first, now, cancellationToken),
+                CommittedGoals: saving,
                 Upcoming: upcoming,
-                NotCounted: await NotCountedAsync(userId, first, last, cancellationToken)));
+                NotCounted: await NotCountedAsync(userId, first, last, cancellationToken),
+                Commitments: commitments,
+                ExtraTo: extraTo));
+            return result with
+            {
+                Accounts = result.Lines.GroupBy(l => (l.PaidFromAccountId, l.PaidFrom))
+                    .Select(g => new BudgetAccountModel(g.Key.PaidFromAccountId, g.Key.PaidFrom, g.Sum(l => l.Spent), g.Sum(l => l.Available)))
+                    .OrderBy(a => a.AccountId is not int id ? 2 : accounts[id].IsBank ? 0 : 1).ThenBy(a => a.Name)
+                    .ToList()
+            };
         }
 
-        public async Task SaveTargetsAsync(string userId, int year, int month, IReadOnlyList<BudgetTargetSave> targets, CancellationToken cancellationToken = default)
+        public async Task SaveTargetsAsync(string userId, int year, int month, IReadOnlyList<BudgetTargetSave> targets, CancellationToken cancellationToken = default, bool andLater = false)
         {
             CheckMonth(year, month);
             if (targets.Any(t => t.Amount < 0 || t.Amount > 10_000_000)) throw Invalid("Amount", "Targets must be between $0 and $10,000,000.");
@@ -92,7 +109,21 @@ namespace Elysian.Infrastructure.Services
             if (mine != ids.Count) throw Invalid("CategoryId", "That category wasn't found.");
 
             var budget = await GetOrCreateAsync(userId, year, month, cancellationToken);
+            var before = budget.Targets.ToDictionary(t => t.CategoryId, t => (t.Amount, t.Rollover));
             Replace(budget, targets);
+            if (andLater)
+            {
+                // Only what changed here changes in the months after, so a target someone set for one of them stays
+                var after = budget.Targets.ToDictionary(t => t.CategoryId, t => (t.Amount, t.Rollover));
+                var changed = before.Keys.Union(after.Keys).Where(id => before.GetValueOrDefault(id) != after.GetValueOrDefault(id)).ToHashSet();
+                var key = year * 12 + month;
+                var later = await context.BudgetMonths.Include(b => b.Targets).Where(b => b.UserId == userId && b.Year * 12 + b.Month > key).ToListAsync(cancellationToken);
+                foreach (var b in later)
+                {
+                    Replace(b, b.Targets.Where(t => !changed.Contains(t.CategoryId)).Select(t => new BudgetTargetSave(t.CategoryId, t.Amount, t.Rollover))
+                        .Concat(changed.Where(after.ContainsKey).Select(id => new BudgetTargetSave(id, after[id].Amount, after[id].Rollover))).ToList());
+                }
+            }
             await context.SaveChangesAsync(cancellationToken);
         }
 

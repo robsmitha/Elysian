@@ -514,7 +514,7 @@ namespace Elysian.Infrastructure.Assistant
             var warnings = new List<string>();
             if (isNew && after.Apr == 0) warnings.Add("No regular APR was given, so interest after any promo isn’t counted.");
             var card = Card(AssistantActionKind.Debt, summary, isNew ? "Entered by hand. If you link this card later, remove this one so it isn’t counted twice." : null,
-                [], 0, warnings, null, new AssistantLink("Open the payoff planner", "/plan/debt"), ["debt", "budget"]) with { Changes = changes };
+                [], 0, warnings, null, new AssistantLink("See your debts", "/debt"), ["debt", "budget"]) with { Changes = changes };
             return new Proposal(AssistantActionKind.Debt, new ActionChange { Debt = after }, new ActionBefore { Debt = before },
                 Hash(before == null ? $"new|{after.NewKey}" : ActionJson.Write(before)), summary, 1, true, card,
                 new { summary, new_debt = isNew ? after.Name : null, debt_id = after.DebtId, changes = changes.Select(c => new { c.Label, was = c.Before, now = c.After }).ToList() },
@@ -645,7 +645,7 @@ namespace Elysian.Infrastructure.Assistant
             else if (before != null && !before.Order.SequenceEqual(after.Order)) changes.Add(new AssistantActionChange("Order", "your order", "a new order"));
             var card = Card(AssistantActionKind.DebtPlan, summary,
                 monthly == 0 ? "Nothing shared: every payment in this plan is a planned or dated one." : "Shared by the debts that don’t have a monthly payment of their own.",
-                [], 0, [], null, new AssistantLink("Open the payoff planner", "/plan/debt"), ["debt", "budget"]) with { Changes = changes };
+                [], 0, [], null, new AssistantLink("See your debts", "/debt"), ["debt", "budget"]) with { Changes = changes };
             return new Proposal(AssistantActionKind.DebtPlan, new ActionChange { Plan = after }, new ActionBefore { Plan = before },
                 Hash(before == null ? "none" : ActionJson.Write(before)), summary, 1, true, card,
                 new { summary, monthly_amount = monthly, strategy = strategy.ToString(), monthly_amount_now = before?.MonthlyAmount }, "plan");
