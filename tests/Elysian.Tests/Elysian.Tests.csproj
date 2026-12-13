@@ -36,6 +36,8 @@
   <ItemGroup>
     <!-- The admin app's case file for the watermark's placement, copied unchanged -->
     <None Include="ClientGalleries\watermark-layout-cases.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The platform reader's case file for formatted words (packages/ui/test), copied unchanged -->
+    <None Include="RichText\richtext-cases.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

@@ -1,6 +1,8 @@
+using System.Text.Json;
 using Elysian.Application.Behaviors;
 using Elysian.Application.Exceptions;
 using Elysian.Application.Features.ClientGalleries;
+using Elysian.Application.Features.RichText;
 using Elysian.Application.Features.Sites;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Constants;
@@ -17,7 +19,8 @@ using Microsoft.EntityFrameworkCore;
 namespace Elysian.Application.Features.Studio.Commands
 {
     /// <param name="SessionId">The one kind of session a session step is for, or null for every kind</param>
-    public sealed record EmailStepModel(Guid StepId, string Trigger, int Days, bool Enabled, string Subject, string Message, int? SessionId = null);
+    /// <param name="Message">The wording as a document (the "email" kind of formatted words, with this trigger's tags)</param>
+    public sealed record EmailStepModel(Guid StepId, string Trigger, int Days, bool Enabled, string Subject, JsonElement? Message, int? SessionId = null);
 
     /// <summary>A kind of session a step can be kept to</summary>
     public sealed record EmailStepSessionModel(int Id, string Name);
@@ -36,7 +39,7 @@ namespace Elysian.Application.Features.Studio.Commands
     {
         public const string NotFound = "That email isn't here any more.";
 
-        public static EmailStepModel ToModel(this EmailStep step) => new(step.StepId, step.Trigger, step.Days, step.Enabled, step.Subject, step.Message, step.SessionProductId);
+        public static EmailStepModel ToModel(this EmailStep step) => new(step.StepId, step.Trigger, step.Days, step.Enabled, step.Subject, RichText.RichText.ElementOf(StudioEmails.MessageOf(step)), step.SessionProductId);
 
         public static StudioEmailModel ToModel(this StudioEmail row) =>
             new(row.StudioEmailId, row.Trigger, row.ToName, row.ToEmail, row.DueAt, row.Status, row.Note, row.Subject, row.SentAt);
@@ -72,7 +75,7 @@ namespace Elysian.Application.Features.Studio.Commands
             {
                 context.EmailSteps.AddRange(StudioEmails.Defaults.Select(d => new EmailStep
                 {
-                    StepId = Guid.NewGuid(), Trigger = d.Trigger, Days = d.Days, Subject = d.Subject, Message = d.Message, Enabled = false,
+                    StepId = Guid.NewGuid(), Trigger = d.Trigger, Days = d.Days, Subject = d.Subject, Message = StudioEmails.DefaultMessage(d.Trigger, d.Message), Enabled = false,
                 }));
                 await context.SaveChangesAsync(cancellationToken);
             }
@@ -82,7 +85,8 @@ namespace Elysian.Application.Features.Studio.Commands
 
     /// <summary>Adds a step, or changes one. Turning one on starts it for what happens from now.</summary>
     [Authorize(Policy = PolicyNames.ClientWrite)]
-    public record SaveEmailStepCommand(Guid? StepId, string? Trigger, int Days, bool Enabled, string? Subject, string? Message, int? SessionId = null)
+    /// <param name="Message">The wording as a document; words sent as a string are read as paragraphs</param>
+    public record SaveEmailStepCommand(Guid? StepId, string? Trigger, int Days, bool Enabled, string? Subject, JsonElement? Message, int? SessionId = null)
         : IRequest<EmailStepsModel>;
 
     public class SaveEmailStepCommandValidator : AbstractValidator<SaveEmailStepCommand>
@@ -131,7 +135,8 @@ namespace Elysian.Application.Features.Studio.Commands
                 && await context.ProductSessions.AnyAsync(s => s.ProductId == session, cancellationToken) ? session : null;
             step.Enabled = request.Enabled;
             step.Subject = request.Subject!.Trim();
-            step.Message = request.Message!.Trim().ReplaceLineEndings("\n");
+            step.Message = RichText.RichText.ParseTagged(request.Message, RichTextPreset.Email, StudioEmails.MessageOptions(StudioEmails.Trigger(request.Trigger)!)).Doc?.Json
+                ?? throw new ConflictException("Write a message.");
             await context.SaveChangesAsync(cancellationToken);
             return await context.ToEmailStepsModelAsync(resendSettings.Value, StudioEmails.Zone(bookingSettings?.Value), cancellationToken);
         }
@@ -163,7 +168,7 @@ namespace Elysian.Application.Features.Studio.Commands
     /// client: the address is the owner's own, read here and not taken from the request.
     /// </summary>
     [Authorize(Policy = PolicyNames.ClientWrite)]
-    public record SendTestEmailStepCommand(string? Trigger, int Days, string? Subject, string? Message) : IRequest<bool>;
+    public record SendTestEmailStepCommand(string? Trigger, int Days, string? Subject, JsonElement? Message) : IRequest<bool>;
 
     public class SendTestEmailStepCommandValidator : AbstractValidator<SendTestEmailStepCommand>
     {
@@ -191,8 +196,9 @@ namespace Elysian.Application.Features.Studio.Commands
             var info = StudioEmails.Trigger(request.Trigger)!;
             var button = info.Tags.Contains(StudioEmails.DocumentName) ? new EmailButton("Open it", await context.PrimaryUrlOrSampleAsync(cancellationToken)) : null;
 
+            var message = RichText.RichText.ParseTagged(request.Message, RichTextPreset.Email, StudioEmails.MessageOptions(info)).Doc;
             await emailService.SendAsync(StudioEmails.Build(to, $"[Test] {ClientGalleryEmails.FillSubject(request.Subject!.Trim(), values)}",
-                ClientGalleryEmails.FillMessage(request.Message!.Trim(), values), button, null,
+                message, values, button, null,
                 "This is a test of one of your automatic emails, sent only to you. The names and dates in it are made up."), cancellationToken);
             return true;
         }

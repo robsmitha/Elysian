@@ -11,10 +11,15 @@ using Finbuckle.MultiTenant.Abstractions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using System.Text.Json;
+using Elysian.Application.Features.RichText;
+using Elysian.Tests.RichText;
 using Moq;
 
 namespace Elysian.Tests.Sites
 {
+    using RichText = Elysian.Application.Features.RichText.RichText;
+
     public sealed class SiteContentTests : IDisposable
     {
         private const string Schema = """
@@ -29,7 +34,8 @@ namespace Elysian.Tests.Sites
               "fields": [
                 { "key": "home.heading", "label": "Home heading", "group": "Home", "maxLength": 60, "required": true, "default": "Photographs you will want on the wall." },
                 { "key": "home.intro", "label": "Home introduction", "group": "Home", "type": "multiline", "maxLength": 200 },
-                { "key": "footer.line", "label": "Footer line", "group": "Footer", "maxLength": 40 }
+                { "key": "footer.line", "label": "Footer line", "group": "Footer", "maxLength": 40 },
+                { "key": "about.body", "label": "About you", "group": "Home", "type": "richtext", "maxLength": 100 }
               ],
               "links": [ "instagram", "facebook" ],
               "categories": [ { "slug": "weddings", "name": "Weddings" }, { "slug": "families", "name": "Families" } ]
@@ -76,7 +82,7 @@ namespace Elysian.Tests.Sites
         [InlineData("\"accent\": \"#1f5f4f\"", "\"accent\": \"#f4f4f4\"", "its own accent fails")]
         [InlineData("\"key\": \"night\"", "\"key\": \"paper\"", "listed twice")]
         [InlineData("\"key\": \"footer.line\"", "\"key\": \"Footer Line\"", "the key must be")]
-        [InlineData("\"type\": \"multiline\"", "\"type\": \"html\"", "text or multiline")]
+        [InlineData("\"type\": \"multiline\"", "\"type\": \"html\"", "text, multiline or richtext")]
         [InlineData("\"required\": true, \"default\": \"Photographs you will want on the wall.\"", "\"required\": true", "needs a default")]
         [InlineData("\"maxLength\": 60, \"required\": true", "\"maxLength\": 10, \"required\": true", "default breaks its own rules")]
         [InlineData("\"version\": 1", "\"version\": 0", "version must be 1 or more")]
@@ -234,6 +240,65 @@ namespace Elysian.Tests.Sites
 
             Assert.Equal(["text.footer.line", "text.home.heading", "text.home.secret"], problems.Select(p => p.Field).Order());
             Assert.Contains("60 characters or fewer", problems.Single(p => p.Field == "text.home.heading").Message);
+        }
+
+        [Fact]
+        public void Formatted_wording_is_a_checked_document_with_its_plain_words_written_beside_it()
+        {
+            var body = Docs.Doc(Docs.H(3, Docs.T("Hello")), Docs.P(Docs.T("I am "), Docs.T("Ana", "bold"), Docs.T(". "), Docs.T("Write to me", "https://example.com/contact")),
+                Docs.Ul(Docs.P(Docs.T("<script>alert(1)</script>"))));
+            // What a request sends under the same key in text is never taken: the words are made from the document
+            var content = Content(text: new() { ["about.body"] = "<b>anything</b>", ["home.heading"] = "Hi" }, rich: new() { ["about.body"] = Docs.Json(body) }).Normalize();
+
+            Assert.Empty(content.Validate(Template));
+            Assert.Equal(body, content.Rich!["about.body"].GetRawText());
+            Assert.Equal("Hello\n\nI am Ana. Write to me\n\n- <script>alert(1)</script>", content.Text["about.body"]);
+            // Said twice it is the same document, and it reads back as it was written
+            var again = SiteContentDocument.FromJson(content.ToJson()).Normalize();
+            Assert.Equal(content.ToJson(), again.ToJson());
+            Assert.Contains("\"rich\":{\"about.body\":{\"type\":\"doc\"", content.ToJson());
+
+            // Content with no formatted wording has no "rich" at all, as before there was any
+            Assert.DoesNotContain("\"rich\"", Content(text: new() { ["home.heading"] = "Hi" }).Normalize().ToJson());
+            Assert.Null(SiteContentDocument.FromJson("""{"theme":{"palette":"paper","font":"sans"},"text":{"home.heading":"Hi"},"links":{},"categories":[]}""").Normalize().Rich);
+
+            // Emptied, the field goes back to the template's default: neither the document nor old words are kept
+            var emptied = Content(text: new() { ["about.body"] = "Old words" }, rich: new() { ["about.body"] = Docs.Of(Docs.P()) }).Normalize();
+            Assert.Null(emptied.Rich);
+            Assert.False(emptied.Text.ContainsKey("about.body"));
+        }
+
+        [Fact]
+        public void A_formatted_field_with_only_plain_words_is_held_to_what_a_multiline_field_is()
+        {
+            // A draft from before the field had an editor, or from an admin app that has none yet
+            var old = Content(text: new() { ["about.body"] = "  One.\r\n\r\nTwo.  " }).Normalize();
+            Assert.Empty(old.Validate(Template));
+            Assert.Equal("One.\n\nTwo.", old.Text["about.body"]);
+            Assert.Null(old.Rich);
+
+            var problem = Assert.Single(Content(text: new() { ["about.body"] = new string('a', 101) }).Normalize().Validate(Template));
+            Assert.Equal("text.about.body", problem.Field);
+            Assert.Contains("100 characters or fewer", problem.Message);
+        }
+
+        [Fact]
+        public void Formatted_wording_is_refused_where_the_template_has_no_formatted_field_or_the_document_cannot_be_drawn()
+        {
+            (string Field, string Message)[] Problems(string key, JsonElement value) =>
+                [.. Content(rich: new() { [key] = value }).Normalize().Validate(Template).Select(p => (p.Field, p.Message))];
+
+            Assert.Equal([("rich.home.secret", "This isn't one of the template's fields.")], Problems("home.secret", Docs.Words("Hello")));
+            Assert.Equal([("rich.home.intro", "Home introduction is plain wording in this template, so it can't have formatting.")], Problems("home.intro", Docs.Words("Hello")));
+            Assert.Equal([("rich.about.body", RichText.NotHere("Underline"))], Problems("about.body", Docs.Of(Docs.P(Docs.T("x", "underline")))));
+            Assert.Equal([("rich.about.body", RichText.Broken)], Problems("about.body", Docs.Json("""{"type":"html","html":"<script>"}""")));
+            Assert.Equal([("rich.about.body", RichText.LinkRule(RichTextPreset.Site.Links))], Problems("about.body", Docs.Of(Docs.P(Docs.T("x", "javascript:alert(1)")))));
+            Assert.Equal([("rich.about.body", RichText.NotHere("A photo"))], Problems("about.body", Docs.Of(Docs.Photo(Guid.NewGuid()))));
+            Assert.Equal([("rich.about.body", RichText.NotHere("A filled-in detail"))], Problems("about.body", Docs.Of(Docs.P(Docs.Tag("client_name")))));
+            // The field's length is counted in the document's words; the plain words beside it are not held to it again
+            Assert.Equal([("rich.about.body", RichText.TooLong(101, 100))], Problems("about.body", Docs.Words(new string('a', 101))));
+            // Paragraphs of 50 each make 100 in the document and 102 as plain words, with the blank line between them
+            Assert.Empty(Problems("about.body", Docs.Words(new string('a', 50), new string('b', 50))));
         }
 
         [Fact]
@@ -396,6 +461,33 @@ namespace Elysian.Tests.Sites
         }
 
         [Fact]
+        public async Task Formatted_wording_is_saved_given_back_and_published_to_the_edge_with_its_plain_words()
+        {
+            var body = Docs.Doc(Docs.P(Docs.T("I am "), Docs.T("Ana", "italic"), Docs.T(".")));
+            var saved = await SaveAsync(Content(text: new() { ["home.heading"] = "Hello" }, rich: new() { ["about.body"] = Docs.Json(body) }));
+            Assert.Equal((body, "I am Ana."), (saved.Rich!["about.body"].GetRawText(), saved.Text["about.body"]));
+
+            var draft = (await GetAsync()).Draft;
+            Assert.Equal((body, "I am Ana."), (draft.Rich!["about.body"].GetRawText(), draft.Text["about.body"]));
+
+            await PublishAsync();
+            Assert.Contains($"\"rich\":{{\"about.body\":{body}}}", edge.Written[1]);
+            Assert.Contains("\"about.body\":\"I am Ana.\"", edge.Written[1]);
+            Assert.False((await GetAsync()).HasUnpublishedChanges);
+
+            // A bad document stores nothing, and says which field
+            var error = await Assert.ThrowsAsync<CustomValidationException>(() => SaveAsync(Content(rich: new() { ["about.body"] = Docs.Of(Docs.Button("Go", "/contact")) })));
+            Assert.Equal(["rich.about.body"], error.Errors.Keys);
+            Assert.Equal(body, (await GetAsync()).Draft.Rich!["about.body"].GetRawText());
+
+            // A site published before there was formatted wording goes on publishing exactly what it did
+            await SaveAsync(Content(text: new() { ["home.heading"] = "Hello", ["about.body"] = "Plain.\n\nWords." }));
+            await PublishAsync();
+            Assert.DoesNotContain("\"rich\"", edge.Written[2]);
+            Assert.Contains("\"about.body\":\"Plain.\\n\\nWords.\"", edge.Written[2]);
+        }
+
+        [Fact]
         public async Task A_site_can_be_published_with_the_defaults()
         {
             Assert.Equal(1, (await PublishAsync()).Version);
@@ -524,8 +616,9 @@ namespace Elysian.Tests.Sites
         // ---- Helpers
 
         private static SiteContentDocument Content(SiteContentTheme? theme = null, Dictionary<string, string>? text = null,
-            Dictionary<string, string>? links = null, List<SiteContentCategory>? categories = null) => new()
+            Dictionary<string, string>? links = null, List<SiteContentCategory>? categories = null, Dictionary<string, JsonElement>? rich = null) => new()
         {
+            Rich = rich,
             Theme = theme ?? new SiteContentTheme("paper", null, "sans"),
             Text = text ?? [],
             Links = links ?? [],

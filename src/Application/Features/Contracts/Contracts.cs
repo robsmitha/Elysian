@@ -1,8 +1,11 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Elysian.Application.Features.ClientGalleries;
 using Elysian.Application.Features.Payments;
+using Elysian.Application.Features.RichText;
 using Elysian.Application.Features.Studio;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
@@ -13,7 +16,8 @@ using Microsoft.EntityFrameworkCore;
 namespace Elysian.Application.Features.Contracts
 {
     /// <param name="SendOnBooking">A contract from this template goes to whoever books a session, signed for the photographer as <paramref name="SignAs"/></param>
-    public sealed record ContractTemplateModel(Guid TemplateId, string Name, string Body, bool SendOnBooking = false, string? SignAs = null);
+    /// <param name="Body">The words as a document (the "contract" kind of formatted words), tags and all</param>
+    public sealed record ContractTemplateModel(Guid TemplateId, string Name, JsonElement? Body, bool SendOnBooking = false, string? SignAs = null);
 
     public sealed record ContractSummaryModel(Guid ContractId, string Title, string Status, Guid ContactId, string ClientName, string ClientEmail,
         DateTimeOffset? SentAt, DateTimeOffset? SignedAt, DateTimeOffset ModifiedAt);
@@ -23,7 +27,8 @@ namespace Elysian.Application.Features.Contracts
     public sealed record ContractSignatureModel(string Name, string Email, DateTimeOffset SignedAt, string? IpAddress, string? UserAgent, string Consent, string BodyHash,
         IReadOnlyList<IReadOnlyList<int>>? Drawing = null);
 
-    public sealed record ContractModel(Guid ContractId, string Title, string Body, string Status, Guid ContactId, string ClientName, string ClientEmail, Guid? BookingId,
+    /// <param name="Body">The words as a document, or null while there are none</param>
+    public sealed record ContractModel(Guid ContractId, string Title, JsonElement? Body, string Status, Guid ContactId, string ClientName, string ClientEmail, Guid? BookingId,
         string? OwnerName, DateTimeOffset? SentAt, DateTimeOffset? ViewedAt, DateTimeOffset? SignedAt, DateTimeOffset? VoidedAt, string? BodyHash,
         ContractSignatureModel? Signature, bool CanSend);
 
@@ -31,7 +36,8 @@ namespace Elysian.Application.Features.Contracts
     public sealed record ContractsModel(IReadOnlyList<ContractSummaryModel> Items, IReadOnlyList<ContractTemplateModel> Templates, IReadOnlyList<string> Tags, bool CanSend);
 
     /// <summary>A contract as the client's page shows it. Nothing here but what the client is party to.</summary>
-    public sealed record ClientContractModel(string SiteName, string Title, string Body, string Status, string ClientName, string? OwnerName,
+    /// <param name="Body">The words as a document, exactly as they were sent</param>
+    public sealed record ClientContractModel(string SiteName, string Title, JsonElement? Body, string Status, string ClientName, string? OwnerName,
         DateTimeOffset? SentAt, string? SignedName, DateTimeOffset? SignedAt, string Consent, IReadOnlyList<IReadOnlyList<int>>? SignedDrawing = null);
 
     /// <summary>
@@ -69,8 +75,8 @@ namespace Elysian.Application.Features.Contracts
 
     /// <summary>
     /// Contracts: the wording a contract starts from, what freezes when it is sent, and what is recorded when
-    /// it is signed. A contract's words are plain text with a few marks (headings, lists, bold), drawn as text
-    /// everywhere. No I/O except the queries at the foot.
+    /// it is signed. A contract's words are a checked document (headings, lists, bold, italic, underline; no
+    /// links), never HTML, kept as canonical JSON. No I/O except the queries at the foot.
     /// </summary>
     public static class Contracts
     {
@@ -89,58 +95,92 @@ namespace Elysian.Application.Features.Contracts
 
         public static readonly string[] Tags = [ClientFullName, SiteName, SessionName, SessionDate, Today];
 
+        /// <summary>What a contract's words may hold: a document's formatting, no links, and the tags a contract can fill</summary>
+        public static readonly RichTextOptions TemplateOptions = new(Tags, ContractTemplate.MaxBodyLength);
+
         public const string SampleName = "Portrait session agreement (sample)";
 
-        /// <summary>A starting point, said plainly to be one</summary>
-        public const string SampleBody =
-            "## Portrait session agreement\n\n" +
-            "This agreement is between {{site_name}} (\"the photographer\") and {{client_full_name}} (\"the client\"), made on {{today}}.\n\n" +
-            "## The session\n\n" +
-            "The photographer will photograph the client's {{session_name}} on {{session_date}}.\n\n" +
-            "## Payment\n\n" +
-            "- A deposit holds the date and is not refunded if the client cancels.\n" +
-            "- The balance is due before the session.\n\n" +
-            "## Moving or cancelling\n\n" +
-            "The client may move the session once, with at least 48 hours' notice. If the photographer has to cancel, everything paid is refunded.\n\n" +
-            "## The photographs\n\n" +
-            "The photographer keeps the copyright. The client may print and share the delivered photographs for personal use.\n\n" +
-            "**This sample is a starting point, not legal advice. Have your own contract checked before you rely on it.**";
+        /// <summary>A starting point, said plainly to be one: the sample template's words, as the document that is kept</summary>
+        public static readonly string SampleBody = Sample();
 
-        public static string Hash(string body) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body))).ToLowerInvariant();
-
-        /// <summary>Words as they are kept: one kind of line ending, nothing trailing</summary>
-        public static string Clean(string? body) => (body ?? string.Empty).ReplaceLineEndings("\n").Trim();
-
-        /// <summary>What is wrong with a contract's or a template's words, or null</summary>
-        public static string? BodyProblem(string? body, bool forTemplate)
+        private static string Sample()
         {
-            var text = Clean(body);
-            if (text.Length == 0)
+            static JsonObject Words(string text, bool bold = false) => bold
+                ? new JsonObject { ["type"] = "text", ["text"] = text, ["marks"] = new JsonArray(new JsonObject { ["type"] = "bold" }) }
+                : new JsonObject { ["type"] = "text", ["text"] = text };
+            static JsonObject Tag(string name) => new() { ["type"] = "mergeTag", ["attrs"] = new JsonObject { ["name"] = name } };
+            static JsonObject Paragraph(params JsonNode[] inline) => new() { ["type"] = "paragraph", ["content"] = new JsonArray(inline) };
+            static JsonObject Heading(int level, string text) =>
+                new() { ["type"] = "heading", ["attrs"] = new JsonObject { ["level"] = level }, ["content"] = new JsonArray(Words(text)) };
+            static JsonObject Item(string text) => new() { ["type"] = "listItem", ["content"] = new JsonArray(Paragraph(Words(text))) };
+
+            var doc = new JsonObject
             {
-                return "Write the contract's words.";
-            }
-            if (text.Length > ContractTemplate.MaxBodyLength)
-            {
-                return $"Keep it to {ContractTemplate.MaxBodyLength:N0} characters.";
-            }
-            if (text.Any(c => char.IsControl(c) && c is not ('\n' or '\t')))
-            {
-                return "It has characters that can't be shown.";
-            }
-            // A template may hold the tags a contract can fill; a contract about to go out may hold none at all
-            var unknown = ClientGalleryEmails.TagsIn(text).FirstOrDefault(tag => !forTemplate || !Tags.Contains(tag));
-            if (unknown != null)
-            {
-                return forTemplate
-                    ? $"{{{{{unknown}}}}} isn't something a contract can fill in. It can use: {string.Join(", ", Tags.Select(t => $"{{{{{t}}}}}"))}."
-                    : $"{{{{{unknown}}}}} is still in the words and would be sent as it is. Replace it with what it should say.";
-            }
-            return null;
+                ["type"] = "doc",
+                ["content"] = new JsonArray(
+                    Heading(2, "Portrait session agreement"),
+                    Paragraph(Words("This agreement is between "), Tag(SiteName), Words(" (\"the photographer\") and "), Tag(ClientFullName), Words(" (\"the client\"), made on "), Tag(Today), Words(".")),
+                    Heading(3, "The session"),
+                    Paragraph(Words("The photographer will photograph the client's "), Tag(SessionName), Words(" on "), Tag(SessionDate), Words(".")),
+                    Heading(3, "Payment"),
+                    new JsonObject
+                    {
+                        ["type"] = "bulletList",
+                        ["content"] = new JsonArray(Item("A deposit holds the date and is not refunded if the client cancels."), Item("The balance is due before the session.")),
+                    },
+                    Heading(3, "Moving or cancelling"),
+                    Paragraph(Words("The client may move the session once, with at least 48 hours' notice. If the photographer has to cancel, everything paid is refunded.")),
+                    Heading(3, "The photographs"),
+                    Paragraph(Words("The photographer keeps the copyright. The client may print and share the delivered photographs for personal use.")),
+                    Paragraph(Words("This sample is a starting point, not legal advice. Have your own contract checked before you rely on it.", bold: true))),
+            };
+            // Through the check every template goes through, so what a new site starts with is what it could have saved
+            var checkedDoc = RichText.RichText.Parse(JsonSerializer.Deserialize<JsonElement>(doc.ToJsonString()), RichTextPreset.Contract, TemplateOptions).Doc
+                ?? throw new InvalidOperationException("The sample contract is not a document a template may hold.");
+            return checkedDoc.Json;
         }
 
-        /// <summary>A template's words with its tags filled for one client. A tag with nothing to say stays, so the owner sees it and fills it by hand.</summary>
+        public const string NoWords = "Write the contract's words.";
+
+        /// <summary>
+        /// The fingerprint of a contract's words: of <see cref="Contract.Body"/> exactly as it is stored when
+        /// it is sent (a document's canonical JSON), which is what the client is shown.
+        /// </summary>
+        public static string Hash(string body) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body))).ToLowerInvariant();
+
+        /// <summary>Stored words as a document: canonical JSON, or, from before there was an editor, plain text read as paragraphs. Null when there are none.</summary>
+        public static RichDoc? BodyOf(string? stored) => RichText.RichText.Read(stored, RichTextPreset.Contract, Tags);
+
+        public static string StillThere(string tag) => $"{{{{{tag}}}}} is still in the words and would be sent as it is. Replace it with what it should say.";
+
+        /// <summary>
+        /// What is wrong with stored words, or null. A template may hold the tags a contract can fill; a
+        /// contract about to go out may hold none at all, as a tag or typed as words.
+        /// </summary>
+        public static string? BodyProblem(string? stored, bool forTemplate)
+        {
+            var doc = BodyOf(stored);
+            if (doc == null)
+            {
+                return NoWords;
+            }
+            if (forTemplate)
+            {
+                return RichText.RichText.TagProblem(doc, Tags);
+            }
+            return RichText.RichText.Tags(doc).Concat(RichText.RichText.TypedTags(doc)).FirstOrDefault() is { } left ? StillThere(left) : null;
+        }
+
+        /// <summary>
+        /// A template's words with its tags filled for one client, as the document a contract keeps. A tag
+        /// with nothing to say stays a tag, so the owner sees it and replaces it by hand.
+        /// </summary>
         public static string Fill(string body, string siteName, string clientName, SessionBooking? booking, TimeZoneInfo zone, DateTimeOffset now)
         {
+            if (BodyOf(body) is not { } template)
+            {
+                return string.Empty;
+            }
             var english = CultureInfo.GetCultureInfo("en-US");
             var values = new Dictionary<string, string>
             {
@@ -153,15 +193,12 @@ namespace Elysian.Application.Features.Contracts
                 values[SessionName] = booking.SessionName;
                 values[SessionDate] = TimeZoneInfo.ConvertTime(booking.Start, zone).ToString("dddd, MMMM d, yyyy", english);
             }
-            // A value is one line whatever it holds, so it can never add a heading or a list to the words
-            return System.Text.RegularExpressions.Regex.Replace(body, @"\{\{\s*([a-z_]+)\s*\}\}", match =>
-                values.TryGetValue(match.Groups[1].Value, out var value)
-                    ? new string([.. value.Select(c => char.IsControl(c) ? ' ' : c)]).Trim()
-                    : match.Value);
+            // A value becomes words in the line it is in, whatever it holds: it can never add a heading or a list
+            return RichText.RichText.Fill(template, values.ToDictionary(v => v.Key, v => v.Value.Trim())).Json;
         }
 
         public static ContractTemplateModel ToModel(this ContractTemplate template) =>
-            new(template.TemplateId, template.Name, template.Body, template.SendOnBooking, template.SendOnBooking ? template.SignAs : null);
+            new(template.TemplateId, template.Name, RichText.RichText.ElementOf(BodyOf(template.Body)), template.SendOnBooking, template.SendOnBooking ? template.SignAs : null);
 
         public static ContractSummaryModel ToSummary(this Contract contract, StudioContact? contact) =>
             new(contract.ContractId, contract.Title, contract.Status, contract.ContactId, contract.ClientName ?? contact?.Name ?? string.Empty,
@@ -180,7 +217,7 @@ namespace Elysian.Application.Features.Contracts
             var signature = contract.Status == ContractStatuses.Signed
                 ? await context.ContractSignatures.AsNoTracking().FirstOrDefaultAsync(s => s.ContractId == contract.ContractId, cancellationToken)
                 : null;
-            return new ContractModel(contract.ContractId, contract.Title, contract.Body, contract.Status, contract.ContactId, contract.ClientName ?? contact?.Name ?? string.Empty,
+            return new ContractModel(contract.ContractId, contract.Title, RichText.RichText.ElementOf(BodyOf(contract.Body)), contract.Status, contract.ContactId, contract.ClientName ?? contact?.Name ?? string.Empty,
                 contract.ClientEmail ?? contact?.Email ?? string.Empty, contract.BookingId, contract.OwnerName, contract.SentAt, contract.ViewedAt, contract.SignedAt,
                 contract.VoidedAt, contract.BodyHash, signature?.ToModel(), await context.TenantDomains.AnyAsync(d => d.Status == TenantDomainStatuses.Active, cancellationToken));
         }

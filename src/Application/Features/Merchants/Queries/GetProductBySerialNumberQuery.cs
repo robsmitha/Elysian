@@ -51,7 +51,7 @@ namespace Elysian.Application.Features.Merchants.Queries
                 sasUris.Add(sasUri);
             }
 
-            return new GetProductBySerialNumberQueryResponse(product, sasUris);
+            return new GetProductBySerialNumberQueryResponse(Commands.ProductDescriptions.WithDescriptionDoc(product), sasUris);
         }
 
         private async Task<(Product, List<ProductImage>)> GetProductExtensionsAsync(Expression<Func<Product, bool>> predicate)

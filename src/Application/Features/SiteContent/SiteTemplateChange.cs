@@ -196,13 +196,15 @@ namespace Elysian.Application.Features.SiteContent
                     keepsPalette ? content.Theme.Accent : null,
                     target.FindFont(content.Theme.Font) != null ? content.Theme.Font : target.Fonts[0].Key),
                 Text = content.Text,
+                // Formatting goes only where the new template has a formatted field of that name; its plain words stay either way
+                Rich = content.Rich?.Where(r => target.FindField(r.Key)?.Type == SiteTemplateFieldTypes.RichText).ToDictionary(r => r.Key, r => r.Value) is { Count: > 0 } rich ? rich : null,
                 Links = content.Links,
                 Categories = content.Categories,
                 Logo = content.Logo,
             };
 
             return fitted.Validate(target).Any(p => p.Field == "theme.accent")
-                ? new SiteContentDocument { Theme = fitted.Theme with { Accent = null }, Text = fitted.Text, Links = fitted.Links, Categories = fitted.Categories, Logo = fitted.Logo }
+                ? new SiteContentDocument { Theme = fitted.Theme with { Accent = null }, Text = fitted.Text, Rich = fitted.Rich, Links = fitted.Links, Categories = fitted.Categories, Logo = fitted.Logo }
                 : fitted;
         }
 

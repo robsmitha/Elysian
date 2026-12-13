@@ -53,7 +53,7 @@ namespace Elysian.Application.Features.Merchants.Queries
                     s.CoverPhotoId, s.SortOrder, s.IsBookable, s.DepositCents))
                 .SingleOrDefaultAsync(cancellationToken);
 
-            return new GetProductQueryResponse(product, images) { Session = session };
+            return new GetProductQueryResponse(Commands.ProductDescriptions.WithDescriptionDoc(product), images) { Session = session };
         }
 
         private async Task<(Product, List<ProductImage>)> GetProductExtensionsAsync(Expression<Func<Product, bool>> predicate)

@@ -1,5 +1,8 @@
+using System.Text.Json;
+using Elysian.Tests.RichText;
 using Elysian.Application.Exceptions;
 using Elysian.Application.Features.MailingList;
+using Elysian.Application.Features.RichText;
 using Elysian.Application.Features.Payments;
 using Elysian.Application.Features.Platform;
 using Elysian.Application.Interfaces;
@@ -15,6 +18,8 @@ using Moq;
 
 namespace Elysian.Tests.MailingList
 {
+    using RichText = Elysian.Application.Features.RichText.RichText;
+
     /// <summary>Writing to a site's mailing list: who gets it, how many a day, the way off it in every copy, and never twice</summary>
     public class MailingTests : IDisposable
     {
@@ -64,8 +69,8 @@ namespace Elysian.Tests.MailingList
             return subscriber;
         }
 
-        private Task<MailingModel> Save(Guid? id = null, string subject = "Spring dates", string body = "Hello,\n\nMy <spring> dates are open.", string? label = null, string? url = null) =>
-            new SaveMailingCommandHandler(host.Context).Handle(new SaveMailingCommand(id, subject, body, label, url), CancellationToken.None);
+        private Task<MailingModel> Save(Guid? id = null, string subject = "Spring dates", string body = "Hello,\n\nMy <spring> dates are open.", string? label = null, string? url = null, JsonElement? doc = null) =>
+            new SaveMailingCommandHandler(host.Context).Handle(new SaveMailingCommand(id, subject, doc ?? Docs.Str(body), label, url), CancellationToken.None);
 
         private Task<MailingsModel> Address(string address = "12 Mill Lane\nSpringfield, IL 62701") =>
             new SaveMailingAddressCommandHandler(host.Context, Limits, Clock()).Handle(new SaveMailingAddressCommand(address), CancellationToken.None);
@@ -84,33 +89,80 @@ namespace Elysian.Tests.MailingList
         public async Task A_draft_is_checked_kept_changed_and_deleted_and_says_nothing_to_a_log()
         {
             var validator = new SaveMailingCommandValidator();
-            Assert.False(validator.Validate(new SaveMailingCommand(null, " ", "Body", null, null)).IsValid);
-            Assert.False(validator.Validate(new SaveMailingCommand(null, "Subject", " ", null, null)).IsValid);
-            Assert.False(validator.Validate(new SaveMailingCommand(null, "Subject", new string('x', Mailing.MaxBodyLength + 1), null, null)).IsValid);
+            Assert.False(validator.Validate(new SaveMailingCommand(null, " ", Docs.Str("Body"), null, null)).IsValid);
+            Assert.False(validator.Validate(new SaveMailingCommand(null, "Subject", Docs.Str(" "), null, null)).IsValid);
+            Assert.False(validator.Validate(new SaveMailingCommand(null, "Subject", Docs.Str(new string('x', Mailing.MaxBodyLength + 1)), null, null)).IsValid);
             // A button needs both halves, and leads only to an https address
-            Assert.False(validator.Validate(new SaveMailingCommand(null, "Subject", "Body", "Book now", null)).IsValid);
-            Assert.False(validator.Validate(new SaveMailingCommand(null, "Subject", "Body", null, "https://example.com")).IsValid);
+            Assert.False(validator.Validate(new SaveMailingCommand(null, "Subject", Docs.Str("Body"), "Book now", null)).IsValid);
+            Assert.False(validator.Validate(new SaveMailingCommand(null, "Subject", Docs.Str("Body"), null, "https://example.com")).IsValid);
             foreach (var bad in new[] { "http://example.com", "javascript:alert(1)", "example.com", "https://localhost", "https://user@example.com/", "https://exa mple.com" })
             {
-                Assert.False(validator.Validate(new SaveMailingCommand(null, "Subject", "Body", "Book now", bad)).IsValid, bad);
+                Assert.False(validator.Validate(new SaveMailingCommand(null, "Subject", Docs.Str("Body"), "Book now", bad)).IsValid, bad);
             }
-            Assert.True(validator.Validate(new SaveMailingCommand(null, "Subject", "Body", "Book now", "https://example.com/book")).IsValid);
-            Assert.True(validator.Validate(new SaveMailingCommand(null, "Subject", "Body", null, null)).IsValid);
-            Assert.DoesNotContain("Subject", new SaveMailingCommand(null, "Subject", "Body", null, null).ToString());
+            Assert.True(validator.Validate(new SaveMailingCommand(null, "Subject", Docs.Str("Body"), "Book now", "https://example.com/book")).IsValid);
+            Assert.True(validator.Validate(new SaveMailingCommand(null, "Subject", Docs.Str("Body"), null, null)).IsValid);
+            Assert.DoesNotContain("Subject", new SaveMailingCommand(null, "Subject", Docs.Str("Body"), null, null).ToString());
 
             var draft = await Save(subject: "  Spring\n dates ", label: " Book now ", url: "https://example.com/book");
             Assert.Equal(("Spring dates", MailingStatuses.Draft, "Book now", "https://example.com/book"), (draft.Subject, draft.Status, draft.ButtonLabel, draft.ButtonUrl));
             var changed = await Save(draft.MailingId, "Summer dates", "Now summer.");
-            Assert.Equal(("Summer dates", "Now summer.", (string?)null), (changed.Subject, changed.Body, changed.ButtonUrl));
+            Assert.Equal(("Summer dates", "Now summer.", (string?)null), (changed.Subject, Docs.Text(changed.Body), changed.ButtonUrl));
             Assert.Single((await All()).Items);
 
             // Another site sees none of it and can change none of it
             var (other, _) = host.AsTenant(new ElysianTenantInfo { Id = "tenant-2", Identifier = "other", Name = "Another Site" });
             Assert.Empty((await new GetMailingsQueryHandler(other, Limits, Clock()).Handle(new GetMailingsQuery(), CancellationToken.None)).Items);
-            await Assert.ThrowsAsync<NotFoundException>(() => new SaveMailingCommandHandler(other).Handle(new SaveMailingCommand(draft.MailingId, "Theirs", "x", null, null), CancellationToken.None));
+            await Assert.ThrowsAsync<NotFoundException>(() => new SaveMailingCommandHandler(other).Handle(new SaveMailingCommand(draft.MailingId, "Theirs", Docs.Str("x"), null, null), CancellationToken.None));
             await Assert.ThrowsAsync<NotFoundException>(() => new DeleteMailingCommandHandler(other, Limits, Clock()).Handle(new DeleteMailingCommand(draft.MailingId), CancellationToken.None));
 
             Assert.Empty((await new DeleteMailingCommandHandler(host.Context, Limits, Clock()).Handle(new DeleteMailingCommand(draft.MailingId), CancellationToken.None)).Items);
+        }
+
+        [Fact]
+        public async Task An_emails_words_are_kept_as_a_document_and_sent_with_their_formatting_and_nothing_typed_as_markup()
+        {
+            var validator = new SaveMailingCommandValidator();
+            string[] Problems(JsonElement? body) => [.. validator.Validate(new SaveMailingCommand(null, "Subject", body, null, null)).Errors
+                .Select(e => { Assert.Equal(nameof(SaveMailingCommand.Body), e.PropertyName); return e.ErrorMessage; })];
+            Assert.Equal(["Write your message."], Problems(null));
+            Assert.Equal(["Write your message."], Problems(Docs.Of(Docs.P())));
+            Assert.Equal([RichText.Broken], Problems(Docs.Json("""{"type":"doc","content":[{"type":"html","html":"<b>"}]}""")));
+            Assert.Equal([RichText.NotHere("A photo")], Problems(Docs.Of(Docs.Photo(Guid.NewGuid()))));
+            Assert.Equal([RichText.UnknownTag("client_name")], Problems(Docs.Of(Docs.P(Docs.Tag("client_name")))));
+            Assert.Equal([RichText.LinkRule(RichTextPreset.Email.Links)], Problems(Docs.Of(Docs.P(Docs.T("x", "javascript:alert(1)")))));
+            Assert.Equal([RichText.TooLong(Mailing.MaxBodyLength + 1, Mailing.MaxBodyLength)], Problems(Docs.Words(new string('x', Mailing.MaxBodyLength + 1))));
+            // Braces are only words in an email to the list: nothing fills anything in
+            Assert.Empty(Problems(Docs.Words("Use {{braces}} freely.")));
+
+            var body = Docs.Doc(Docs.H(2, Docs.T("Spring dates")), Docs.P(Docs.T("My "), Docs.T("<spring>", "bold"), Docs.T(" dates are "), Docs.T("open", "https://example.com/book?a=1&b=2"), Docs.T(".")),
+                Docs.Ul(Docs.P(Docs.T("<script>alert(1)</script>"))));
+            var draft = await Save(doc: Docs.Json(body));
+            Assert.Equal(body, Docs.Stored(draft.Body));
+            Assert.Equal(body, (await host.Context.Mailings.AsNoTracking().SingleAsync()).Body);
+
+            Join("ana@example.com");
+            await Address();
+            await Send(draft.MailingId);
+            await Run();
+            var email = Assert.Single(sent);
+            Assert.Contains("<strong>&lt;spring&gt;</strong>", email.HtmlBody);
+            Assert.Contains("href=\"https://example.com/book?a=1&amp;b=2\"", email.HtmlBody);
+            Assert.Contains("&lt;script&gt;alert(1)&lt;/script&gt;", email.HtmlBody);
+            Assert.DoesNotContain("<script", email.HtmlBody);
+            Assert.DoesNotContain("\"type\"", email.HtmlBody + email.TextBody);
+            Assert.Contains("Spring dates\n\nMy <spring> dates are open (https://example.com/book?a=1&b=2).\n\n- <script>alert(1)</script>", email.TextBody);
+        }
+
+        [Fact]
+        public async Task A_draft_written_before_there_was_an_editor_reads_as_paragraphs()
+        {
+            var id = Guid.NewGuid();
+            host.Context.Mailings.Add(new Mailing { MailingId = id, Subject = "Old", Body = "Hello,\n\nMy <b>spring</b> dates\nare open.", Status = MailingStatuses.Draft });
+            await host.Context.SaveChangesAsync();
+
+            var read = await new GetMailingQueryHandler(host.Context).Handle(new GetMailingQuery(id), CancellationToken.None);
+
+            Assert.Equal(Docs.Doc(Docs.P(Docs.T("Hello,")), Docs.P(Docs.T("My <b>spring</b> dates"), Docs.Break, Docs.T("are open."))), Docs.Stored(read.Body));
         }
 
         [Fact]

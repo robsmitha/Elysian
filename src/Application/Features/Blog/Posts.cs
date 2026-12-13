@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using Elysian.Application.Features.RichText;
 using Elysian.Application.Features.SiteContent;
 using Elysian.Application.Features.Stories;
 using Elysian.Application.Features.Testimonials;
@@ -15,14 +16,10 @@ using Microsoft.EntityFrameworkCore;
 namespace Elysian.Application.Features.Blog
 {
     /// <summary>
-    /// One piece of a post's body. <see cref="Type"/> says which of the other values matter:
-    /// "text" (<see cref="Text"/>: paragraphs, with a few marks the site's pages understand),
-    /// "photo" (<see cref="PhotoId"/> from the site's library, and a <see cref="Caption"/>),
-    /// "quote" (<see cref="Text"/> and who said it, <see cref="By"/>),
-    /// "button" (<see cref="Label"/> and where it leads, <see cref="Href"/>).
-    /// Everything is plain text. Nothing here is ever HTML.
+    /// One piece of a post's body as it was kept before a body was one document: "text", "photo", "quote" or
+    /// "button". Only read, never written: <see cref="Posts.BodyOf"/> turns a list of these into a document.
     /// </summary>
-    public sealed record PostBlock(string Type, string? Text = null, Guid? PhotoId = null, string? Caption = null, string? By = null,
+    internal sealed record PostBlock(string Type, string? Text = null, Guid? PhotoId = null, string? Caption = null, string? By = null,
         string? Label = null, string? Href = null);
 
     public sealed record PostSummaryModel(Guid PostId, string Slug, string Title, string Status, Guid? CoverPhotoId, DateTimeOffset? PublishedAt, DateTimeOffset ModifiedAt,
@@ -32,18 +29,20 @@ namespace Elysian.Application.Features.Blog
     /// <param name="Address">The site's address, for a link to the post, or null for a site with none</param>
     public sealed record PostsModel(IReadOnlyList<PostSummaryModel> Items, bool OnSite, string? Address);
 
-    public sealed record PostModel(Guid PostId, string Slug, string Title, string? Excerpt, Guid? CoverPhotoId, IReadOnlyList<PostBlock> Blocks,
+    /// <param name="Body">The post's words and photos as one document (Features/RichText, the "blog" kind), or null when it has none</param>
+    public sealed record PostModel(Guid PostId, string Slug, string Title, string? Excerpt, Guid? CoverPhotoId, JsonElement? Body,
         string? SeoTitle, string? SeoDescription, string Status, DateTimeOffset? PublishedAt, DateTimeOffset ModifiedAt, bool OnSite, string? Address,
         DateTimeOffset? PublishAt = null);
 
     /// <summary>A photo as a page needs it to draw an image with no layout shift</summary>
     public sealed record PublishedPhoto(Guid Id, int Version, IReadOnlyList<int> Widths, int Width, int Height, string? Alt);
 
-    public sealed record PublishedBlock(string Type, string? Text = null, PublishedPhoto? Photo = null, string? Caption = null, string? By = null,
-        string? Label = null, string? Href = null);
-
+    /// <param name="Body">
+    /// The post's document with each photo's <c>attrs</c> replaced by what a page needs to draw it:
+    /// <c>{ id, version, widths, width, height, alt, caption }</c>. Null when nothing in it can be shown.
+    /// </param>
     public sealed record PublishedPost(string Slug, string Title, string? Excerpt, DateTimeOffset PublishedAt, PublishedPhoto? Cover,
-        string? SeoTitle, string? SeoDescription, IReadOnlyList<PublishedBlock> Blocks);
+        string? SeoTitle, string? SeoDescription, JsonElement? Body);
 
     /// <summary>Every published post of a site, newest first: what the edge draws the blog from</summary>
     public sealed record PublishedBlog(IReadOnlyList<PublishedPost> Posts);
@@ -56,7 +55,7 @@ namespace Elysian.Application.Features.Blog
         /// <summary>The key the published content says "there is a blog" under: how many posts, and a mark that changes when any of them does</summary>
         public const string ContentKey = "blog";
 
-        public static readonly string[] BlockTypes = ["text", "photo", "quote", "button"];
+        public static readonly RichTextOptions BodyOptions = new(MaxLength: Post.MaxBodyLength, MaxPhotos: Post.MaxBodyPhotos);
 
         private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
@@ -89,99 +88,68 @@ namespace Elysian.Application.Features.Blog
             }
         }
 
-        /// <summary>Where a button may lead: a page of this site ("/booking") or an https address</summary>
-        public static bool IsLink(string? href)
-        {
-            if (string.IsNullOrWhiteSpace(href) || href.Length > 300 || href.Any(char.IsControl) || href.Any(char.IsWhiteSpace))
-            {
-                return false;
-            }
-            if (href.StartsWith('/'))
-            {
-                return !href.StartsWith("//") && !href.Contains('\\');
-            }
-            return Uri.TryCreate(href, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps && uri.Host.Contains('.') && string.IsNullOrEmpty(uri.UserInfo);
-        }
+        /// <summary>
+        /// A post's body as a document, or null when it has none. A post written before there was an editor
+        /// has no <see cref="Post.Body"/>; its old blocks are read as the document they would have been.
+        /// </summary>
+        public static RichDoc? BodyOf(Post post) => post.Body != null ? RichText.RichText.Read(post.Body, RichTextPreset.Blog) : FromBlocks(post.BlocksJson);
 
-        /// <summary>What is wrong with a post's blocks, in words for the owner. Empty when they can be saved.</summary>
-        public static IReadOnlyList<string> Problems(IReadOnlyList<PostBlock>? blocks)
+        /// <summary>
+        /// Old blocks as one document: a text block's paragraphs, a photo with its caption, a quote whose
+        /// last line is who said it, a button. The marks a text block once had ("##", "**") stay as typed.
+        /// </summary>
+        internal static RichDoc? FromBlocks(string? blocksJson)
         {
-            var problems = new List<string>();
-            if (blocks == null)
-            {
-                return problems;
-            }
-            if (blocks.Count > Post.MaxBlocks)
-            {
-                problems.Add($"A post can have up to {Post.MaxBlocks} blocks.");
-            }
-            foreach (var (block, index) in blocks.Select((b, i) => (b, i + 1)))
-            {
-                static bool Bad(string? value, bool lines) => (value ?? string.Empty).Any(c => char.IsControl(c) && !(lines && c is '\n' or '\r' or '\t'));
-                if (block == null || !BlockTypes.Contains(block.Type))
-                {
-                    problems.Add($"Block {index} isn't a kind of block a post can have.");
-                    continue;
-                }
-                if ((block.Text?.Length ?? 0) > Post.MaxBlockTextLength)
-                {
-                    problems.Add($"Block {index} is too long. Keep a block to {Post.MaxBlockTextLength:N0} characters, or split it in two.");
-                }
-                if (Bad(block.Text, true) || Bad(block.Caption, false) || Bad(block.By, false) || Bad(block.Label, false))
-                {
-                    problems.Add($"Block {index} has characters that can't be shown.");
-                }
-                if ((block.Caption?.Length ?? 0) > 200 || (block.By?.Length ?? 0) > 80 || (block.Label?.Length ?? 0) > 40)
-                {
-                    problems.Add($"Block {index} has a caption, a name or a button label that is too long.");
-                }
-                switch (block.Type)
-                {
-                    case "text" or "quote" when string.IsNullOrWhiteSpace(block.Text):
-                        problems.Add($"Block {index} is empty. Write something in it or remove it.");
-                        break;
-                    case "photo" when block.PhotoId is null:
-                        problems.Add($"Block {index} has no photo. Choose one or remove the block.");
-                        break;
-                    case "button" when string.IsNullOrWhiteSpace(block.Label):
-                        problems.Add($"Block {index} is a button with no words on it.");
-                        break;
-                    case "button" when !IsLink(block.Href):
-                        problems.Add($"Block {index} is a button that leads nowhere. Give it a page of your site, such as /booking, or an address that starts with https://.");
-                        break;
-                }
-            }
-            return problems;
-        }
-
-        /// <summary>Blocks as they are kept: only the values each kind uses, trimmed</summary>
-        public static List<PostBlock> Clean(IReadOnlyList<PostBlock>? blocks) => [.. (blocks ?? []).Select(block => block.Type switch
-        {
-            "text" => new PostBlock("text", Text: SiteTestimonials.CleanQuote(block.Text)),
-            "photo" => new PostBlock("photo", PhotoId: block.PhotoId, Caption: SiteTestimonials.CleanLine(block.Caption)),
-            "quote" => new PostBlock("quote", Text: SiteTestimonials.CleanQuote(block.Text), By: SiteTestimonials.CleanLine(block.By)),
-            _ => new PostBlock("button", Label: SiteTestimonials.CleanLine(block.Label), Href: block.Href!.Trim()),
-        })];
-
-        public static string ToJson(IReadOnlyList<PostBlock> blocks) => JsonSerializer.Serialize(blocks, Json);
-
-        public static List<PostBlock> BlocksOf(Post post)
-        {
+            List<PostBlock?> blocks;
             try
             {
-                return JsonSerializer.Deserialize<List<PostBlock>>(post.BlocksJson, Json) ?? [];
+                blocks = string.IsNullOrWhiteSpace(blocksJson) ? [] : JsonSerializer.Deserialize<List<PostBlock?>>(blocksJson, Json) ?? [];
             }
             catch (JsonException)
             {
-                return [];
+                return null;
             }
+            static IEnumerable<JsonNode> Paragraphs(string? text) =>
+                RichText.RichText.FromText(text)?.Root["content"]!.AsArray().Select(node => node!.DeepClone()) ?? [];
+
+            var content = new JsonArray();
+            foreach (var block in blocks.OfType<PostBlock>())
+            {
+                switch (block.Type)
+                {
+                    case "text":
+                        foreach (var paragraph in Paragraphs(block.Text))
+                        {
+                            content.Add(paragraph);
+                        }
+                        break;
+                    case "photo" when block.PhotoId is { } photoId:
+                        content.Add(new JsonObject { ["type"] = "photo", ["attrs"] = new JsonObject { ["photoId"] = photoId.ToString(), ["caption"] = SiteTestimonials.CleanLine(block.Caption) } });
+                        break;
+                    case "quote":
+                    {
+                        var by = SiteTestimonials.CleanLine(block.By);
+                        var quote = new JsonArray([.. Paragraphs(block.Text), .. Paragraphs(by == null ? null : $"- {by}")]);
+                        if (quote.Count > 0)
+                        {
+                            content.Add(new JsonObject { ["type"] = "blockquote", ["content"] = quote });
+                        }
+                        break;
+                    }
+                    case "button":
+                        content.Add(new JsonObject { ["type"] = "button", ["attrs"] = new JsonObject { ["label"] = SiteTestimonials.CleanLine(block.Label), ["href"] = block.Href?.Trim() } });
+                        break;
+                }
+            }
+            // Through the forgiving reader, so a block that could never be drawn is left out and the rest is canonical
+            return RichText.RichText.Read(new JsonObject { ["type"] = "doc", ["content"] = content }.ToJsonString(RichText.RichText.Canonical), RichTextPreset.Blog);
         }
 
         public static PostSummaryModel ToSummary(this Post post) => new(post.PostId, post.Slug, post.Title, post.Status, post.CoverPhotoId, post.PublishedAt, post.ModifiedAt, post.PublishAt);
 
         /// <summary>
         /// Every published post as the edge draws it, newest first. A photo that has since been deleted or
-        /// isn't ready is left out, block and all, so a page never shows a broken image.
+        /// isn't ready is left out of the body, so a page never shows a broken image.
         /// </summary>
         public static async Task<PublishedBlog> PublishedAsync(this ElysianContext context, CancellationToken cancellationToken)
         {
@@ -195,18 +163,58 @@ namespace Elysian.Application.Features.Blog
                 return new PublishedBlog([]);
             }
 
-            var bodies = posts.ToDictionary(p => p.PostId, BlocksOf);
-            var photoIds = posts.Select(p => p.CoverPhotoId).Concat(bodies.Values.SelectMany(b => b).Select(b => b.PhotoId)).OfType<Guid>().Distinct().ToList();
+            var bodies = posts.ToDictionary(p => p.PostId, BodyOf);
+            var photoIds = posts.Select(p => p.CoverPhotoId).OfType<Guid>().Concat(bodies.Values.SelectMany(RichText.RichText.PhotoIds)).Distinct().ToList();
+            // Only this site's photos: the tenant filter leaves out everyone else's
             var photos = (await context.Photos.AsNoTracking().Where(p => photoIds.Contains(p.PhotoId) && p.Status == PhotoStatus.Ready).ToListAsync(cancellationToken))
                 .Where(p => p.Version > 0 && p.Width > 0 && p.Height > 0 && p.VariantWidths.Count > 0)
                 .ToDictionary(p => p.PhotoId, p => new PublishedPhoto(p.PhotoId, p.Version, [.. p.VariantWidths.Order()], p.Width!.Value, p.Height!.Value, p.AltText));
             PublishedPhoto? Photo(Guid? id) => id is { } known && photos.TryGetValue(known, out var photo) ? photo : null;
 
             return new PublishedBlog([.. posts.Select(post => new PublishedPost(post.Slug, post.Title, post.Excerpt, post.PublishedAt!.Value, Photo(post.CoverPhotoId),
-                post.SeoTitle, post.SeoDescription,
-                [.. bodies[post.PostId]
-                    .Where(block => block.Type != "photo" || Photo(block.PhotoId) != null)
-                    .Select(block => new PublishedBlock(block.Type, block.Text, Photo(block.PhotoId), block.Caption, block.By, block.Label, block.Href))]))]);
+                post.SeoTitle, post.SeoDescription, PublishedBody(bodies[post.PostId], photos)))]);
+        }
+
+        /// <summary>
+        /// A body for a page: the same document, but a photo says where its renditions are and how large it
+        /// is instead of naming a row, and one that can't be drawn is gone.
+        /// </summary>
+        internal static JsonElement? PublishedBody(RichDoc? doc, IReadOnlyDictionary<Guid, PublishedPhoto> photos)
+        {
+            if (doc == null)
+            {
+                return null;
+            }
+            var content = new JsonArray();
+            // A photo is only ever a block of the document itself, never inside a list or a quote
+            foreach (var block in doc.Root["content"]!.AsArray().OfType<JsonObject>())
+            {
+                if ((string?)block["type"] != "photo")
+                {
+                    content.Add(block.DeepClone());
+                    continue;
+                }
+                if (!photos.TryGetValue(Guid.Parse((string)block["attrs"]!["photoId"]!), out var photo))
+                {
+                    continue;
+                }
+                var attrs = new JsonObject
+                {
+                    ["id"] = photo.Id.ToString(), ["version"] = photo.Version, ["widths"] = new JsonArray([.. photo.Widths.Select(width => (JsonNode)width)]),
+                    ["width"] = photo.Width, ["height"] = photo.Height,
+                };
+                if (photo.Alt != null)
+                {
+                    attrs["alt"] = photo.Alt;
+                }
+                if ((string?)block["attrs"]!["caption"] is { Length: > 0 } caption)
+                {
+                    attrs["caption"] = caption;
+                }
+                content.Add(new JsonObject { ["type"] = "photo", ["attrs"] = attrs });
+            }
+            return content.Count == 0 ? null
+                : JsonSerializer.Deserialize<JsonElement>(new JsonObject { ["type"] = "doc", ["content"] = content }.ToJsonString(RichText.RichText.Canonical));
         }
 
         public static string ToJson(this PublishedBlog blog) => JsonSerializer.Serialize(blog, Json);

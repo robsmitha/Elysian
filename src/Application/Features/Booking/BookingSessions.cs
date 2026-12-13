@@ -61,7 +61,8 @@ namespace Elysian.Application.Features.Booking
                 row.Session.SortOrder,
                 row.CoverPhoto?.ToPortfolioModel(photoStorage, tenantIdentifier, NoPlacements),
                 depositCents,
-                depositCents == null ? null : deposit!.Mode);
+                depositCents == null ? null : deposit!.Mode,
+                Merchants.Commands.ProductDescriptions.DocOf(row.Product));
         }
 
         private static readonly ILookup<Guid, string> NoPlacements = Array.Empty<(Guid, string)>().ToLookup(p => p.Item1, p => p.Item2);

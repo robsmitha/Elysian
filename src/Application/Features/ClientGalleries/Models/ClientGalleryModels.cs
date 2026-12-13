@@ -455,7 +455,10 @@ namespace Elysian.Application.Features.ClientGalleries.Models
 
     /// <param name="IsDefault">True while the site has no wording of its own for this kind</param>
     /// <param name="Button">The words on the email's button, which are fixed; null when it has none</param>
-    public sealed record ClientGalleryMailTemplateModel(string Kind, string Subject, string Message, bool IsDefault, string DefaultSubject, string DefaultMessage,
+    /// <param name="Message">The wording as a document (the "email" kind of formatted words)</param>
+    /// <param name="DefaultMessage">The standard wording, as a document</param>
+    public sealed record ClientGalleryMailTemplateModel(string Kind, string Subject, System.Text.Json.JsonElement? Message, bool IsDefault, string DefaultSubject,
+        System.Text.Json.JsonElement? DefaultMessage,
         string? Button);
 
     /// <param name="Tags">Every tag, with the kinds of email that may use it</param>

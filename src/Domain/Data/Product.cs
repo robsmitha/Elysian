@@ -19,7 +19,26 @@ namespace Elysian.Domain.Data
         /// Name of the item
         /// </summary>
         public string Name { get; set; }
+        /// <summary>
+        /// What it is, as plain text. For a product whose description was written with formatting
+        /// (<see cref="DescriptionJson"/>), this is that document's words, kept beside it for everything
+        /// that reads plain text.
+        /// </summary>
         public string Description { get; set; }
+
+        /// <summary>
+        /// The description as a checked document (Features/RichText), as canonical JSON. Null for a product
+        /// whose description is only plain text. Never HTML. A response carries it as <see cref="DescriptionDoc"/>.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string? DescriptionJson { get; set; }
+
+        /// <summary>
+        /// <see cref="DescriptionJson"/> as a response carries it: the document, read again through its
+        /// rules. Not a column: set by the requests that return a product.
+        /// </summary>
+        public System.Text.Json.JsonElement? DescriptionDoc { get; set; }
+
         public string Grade { get; set; }
 
         /// <summary>
@@ -81,6 +100,7 @@ namespace Elysian.Domain.Data
 
                 builder.Property(e => e.Name).IsRequired();
                 builder.Property(e => e.Grade).IsRequired();
+                builder.Ignore(e => e.DescriptionDoc);
 
                 builder.HasOne(b => b.Merchant)
                     .WithMany()

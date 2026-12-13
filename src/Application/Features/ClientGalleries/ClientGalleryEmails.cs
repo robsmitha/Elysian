@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
+using Elysian.Application.Features.RichText;
 using Elysian.Domain.Constants;
 
 namespace Elysian.Application.Features.ClientGalleries
@@ -11,7 +13,10 @@ namespace Elysian.Application.Features.ClientGalleries
     /// <param name="Kinds">The kinds of email that may use it</param>
     public sealed record ClientGalleryEmailTag(string Tag, string Meaning, IReadOnlyList<string> Kinds);
 
-    /// <summary>A subject and a message as written: tags not yet filled</summary>
+    /// <summary>
+    /// A subject and a message as written: tags not yet filled. The message is as it is stored: a document's
+    /// canonical JSON, or plain words from before there was an editor (<see cref="ClientGalleryEmails.Document"/> reads both).
+    /// </summary>
     public sealed record ClientGalleryEmailWording(string Subject, string Message);
 
     public sealed record ClientGalleryEmailButton(string Label, string Url);
@@ -29,16 +34,20 @@ namespace Elysian.Application.Features.ClientGalleries
     /// <param name="Heading">The gallery's title</param>
     /// <param name="Text">The message with its tags filled, as plain text; blank lines part its paragraphs</param>
     /// <param name="Note">A last, smaller line under the button, as plain text; null for none</param>
+    /// <param name="Message">The message as a document, drawn with its formatting; null to draw <paramref name="Text"/> as paragraphs</param>
+    /// <param name="Values">What each tag of <paramref name="Message"/> becomes for this person</param>
     public sealed record ClientGalleryEmailParts(string SiteName, string? LogoUrl, int LogoWidth, int LogoHeight, string Accent, ClientGalleryEmailCover? Cover,
-        string Heading, string Subject, string Text, ClientGalleryEmailButton? Button, string? Note = null);
+        string Heading, string Subject, string Text, ClientGalleryEmailButton? Button, string? Note = null, RichDoc? Message = null,
+        IReadOnlyDictionary<string, string>? Values = null);
 
     /// <summary>
     /// The wording and the look of client-gallery email. One fixed layout for every kind; per kind a subject
     /// and a message a photographer may change, with tags that are filled in when the email is sent.
     ///
-    /// Nothing typed by anyone is ever markup. The message is filled as plain text and then HTML-encoded
-    /// whole, so neither the wording nor a value (a gallery called &lt;script&gt;) can add a tag, and a
-    /// subject is one line whatever its values hold. No I/O.
+    /// Nothing typed by anyone is ever markup. The message is a checked document; its words and the values
+    /// its tags are filled with are HTML-encoded one by one as they are written, so neither the wording nor
+    /// a value (a gallery called &lt;script&gt;) can add a tag, and a subject is one line whatever its values
+    /// hold. No I/O.
     /// </summary>
     public static partial class ClientGalleryEmails
     {
@@ -133,15 +142,26 @@ namespace Elysian.Application.Features.ClientGalleries
         /// What is wrong with wording for a kind, by field ("subject", "message"), in plain words; empty when
         /// nothing is. A tag must be one the kind has, and a sign-in code email must show the code.
         /// </summary>
-        public static IReadOnlyList<(string Field, string Message)> Problems(string kind, string? subject, string? message)
+        /// <param name="message">A document, or words as a string (read as paragraphs, their tags as tags)</param>
+        /// <param name="messageGiven">False when the message was left out for the site's own to be used: only the subject is checked</param>
+        public static IReadOnlyList<(string Field, string Message)> Problems(string kind, string? subject, JsonElement? message, bool messageGiven = true)
         {
             var problems = new List<(string, string)>();
             var allowed = TagsFor(kind);
 
             Check("subject", subject, MaxSubject, "Write a subject.", $"The subject can be up to {MaxSubject} characters.");
-            Check("message", message, MaxMessage, "Write a message.", $"The message can be up to {MaxMessage:N0} characters.");
+            if (!messageGiven)
+            {
+                return problems;
+            }
 
-            if (kind == ClientGalleryEmailKinds.Verification && !string.IsNullOrWhiteSpace(message) && !TagsIn(message).Contains(Code))
+            var words = RichText.RichText.ParseTagged(message, RichTextPreset.Email, MessageOptions(kind));
+            problems.AddRange(words.Problems.Select(problem => ("message", problem)));
+            if (words.Ok && words.Doc == null)
+            {
+                problems.Add(("message", "Write a message."));
+            }
+            else if (words.Ok && kind == ClientGalleryEmailKinds.Verification && !RichText.RichText.Tags(words.Doc).Contains(Code))
             {
                 problems.Add(("message", "The message must include {{code}}, or nobody can read their code."));
             }
@@ -169,6 +189,26 @@ namespace Elysian.Application.Features.ClientGalleries
             }
         }
 
+        /// <summary>What a kind's message may hold: an email's formatting and that kind's tags</summary>
+        public static RichTextOptions MessageOptions(string kind) => new(TagsFor(kind), MaxMessage);
+
+        /// <summary>
+        /// A stored message as a document: canonical JSON, or words from before there was an editor read as
+        /// paragraphs with the kind's tags as tags. Null when there is nothing to say.
+        /// </summary>
+        public static RichDoc? Document(string kind, string? stored) => RichText.RichText.Read(stored, RichTextPreset.Email, TagsFor(kind));
+
+        /// <summary>A message for one send, as the request gave it: a document or words. Null when it is wrong or empty; <see cref="Problems"/> says why.</summary>
+        public static RichDoc? Document(string kind, JsonElement? message) => RichText.RichText.ParseTagged(message, RichTextPreset.Email, MessageOptions(kind)).Doc;
+
+        /// <summary>
+        /// A document's message filled for one person, as plain text: the text part of the email, and what
+        /// the row keeps once it is sent. A line whose tags are all empty for this person is left out, so
+        /// "Access code: {{access_code}}" vanishes for a gallery with no code.
+        /// </summary>
+        public static string FilledText(RichDoc? message, IReadOnlyDictionary<string, string> values) =>
+            RichText.RichText.PlainText(message, values, dropEmptyTagLines: true);
+
         /// <summary>Wording as it is kept: line endings made one kind, nothing around it</summary>
         public static ClientGalleryEmailWording Clean(string subject, string message) =>
             new(subject.ReplaceLineEndings(" ").Trim(), message.ReplaceLineEndings("\n").Trim());
@@ -186,39 +226,6 @@ namespace Elysian.Application.Features.ClientGalleries
                 line = line[..(char.IsHighSurrogate(line[MaxSubject - 1]) ? MaxSubject - 1 : MaxSubject)].TrimEnd();
             }
             return line;
-        }
-
-        /// <summary>
-        /// A message with its tags filled, as plain text. A line that has tags, all of them empty, is left
-        /// out, so "Access code: {{access_code}}" vanishes for a gallery with no code. Blank lines that are
-        /// left side by side become one.
-        /// </summary>
-        public static string FillMessage(string message, IReadOnlyDictionary<string, string> values)
-        {
-            var lines = new List<string>();
-            foreach (var line in message.ReplaceLineEndings("\n").Split('\n'))
-            {
-                var known = TagPattern().Matches(line).Select(m => m.Groups[1].Value.Trim()).Where(values.ContainsKey).ToList();
-                if (known.Count > 0 && known.All(tag => string.IsNullOrWhiteSpace(values[tag])))
-                {
-                    continue;
-                }
-
-                // A value is one line: it can't start a paragraph of its own
-                var filled = TagPattern().Replace(line, match => values.TryGetValue(match.Groups[1].Value.Trim(), out var value)
-                    ? value.ReplaceLineEndings(" ")
-                    : match.Value).TrimEnd();
-                if (filled.Length == 0 && (lines.Count == 0 || lines[^1].Length == 0))
-                {
-                    continue;
-                }
-                lines.Add(filled);
-            }
-            while (lines.Count > 0 && lines[^1].Length == 0)
-            {
-                lines.RemoveAt(lines.Count - 1);
-            }
-            return string.Join("\n", lines);
         }
 
         /// <summary>"3 October 2026"</summary>
@@ -311,11 +318,11 @@ namespace Elysian.Application.Features.ClientGalleries
             html.Append("<tr><td style=\"padding: 30px 32px 6px; ").Append(font).Append(" color: #222222;\">\n")
                 .Append("<h1 style=\"margin: 0 0 18px; font-family: Georgia, 'Times New Roman', serif; font-weight: normal; font-size: 26px; line-height: 1.25;\">")
                 .Append(heading).Append("</h1>\n");
-            foreach (var paragraph in Paragraphs(parts.Text))
-            {
-                html.Append("<p style=\"margin: 0 0 16px; font-size: 16px; line-height: 1.55;\">")
-                    .Append(string.Join("<br>", paragraph.Select(Encode))).Append("</p>\n");
-            }
+            // The same paragraphs a plain message always had (margin 0 0 16px, 16px on 1.55), now with whatever
+            // formatting the document holds. Text with no document (the day's summary) is read as paragraphs.
+            html.Append(parts.Message != null
+                ? RichTextEmail.Html(parts.Message, parts.Values, MessageStyle)
+                : RichTextEmail.Html(RichText.RichText.FromText(parts.Text), null, MessageStyle));
             html.Append("</td></tr>\n");
 
             if (parts.Button is { } button && Link(button.Url) is { } url)
@@ -342,30 +349,7 @@ namespace Elysian.Application.Features.ClientGalleries
             return html.ToString();
         }
 
-        /// <summary>A message as paragraphs of lines: blank lines part the paragraphs</summary>
-        public static IReadOnlyList<IReadOnlyList<string>> Paragraphs(string text)
-        {
-            var paragraphs = new List<IReadOnlyList<string>>();
-            var current = new List<string>();
-            foreach (var line in text.ReplaceLineEndings("\n").Split('\n'))
-            {
-                if (string.IsNullOrWhiteSpace(line))
-                {
-                    if (current.Count > 0)
-                    {
-                        paragraphs.Add(current);
-                        current = [];
-                    }
-                    continue;
-                }
-                current.Add(line.TrimEnd());
-            }
-            if (current.Count > 0)
-            {
-                paragraphs.Add(current);
-            }
-            return paragraphs;
-        }
+        private static readonly RichTextEmailStyle MessageStyle = new(Text: "font-size: 16px; line-height: 1.55;", Link: "color: #222222; text-decoration: underline;");
 
         private static string Encode(string? value) => WebUtility.HtmlEncode(value ?? string.Empty);
     }

@@ -1,5 +1,7 @@
+using System.Text.Json;
 using Elysian.Application.Behaviors;
 using Elysian.Application.Exceptions;
+using Elysian.Application.Features.RichText;
 using Elysian.Application.Features.Sites;
 using Elysian.Application.Features.Testimonials;
 using Elysian.Domain.Data;
@@ -14,7 +16,7 @@ namespace Elysian.Application.Features.Blog
     public static class PostReads
     {
         public static async Task<PostModel> ToPostModelAsync(this ElysianContext context, Post post, SiteExtrasPublisher? publisher, bool? onSite, CancellationToken cancellationToken) =>
-            new(post.PostId, post.Slug, post.Title, post.Excerpt, post.CoverPhotoId, Posts.BlocksOf(post), post.SeoTitle, post.SeoDescription, post.Status,
+            new(post.PostId, post.Slug, post.Title, post.Excerpt, post.CoverPhotoId, RichText.RichText.ElementOf(Posts.BodyOf(post)), post.SeoTitle, post.SeoDescription, post.Status,
                 post.PublishedAt, post.ModifiedAt, onSite ?? (publisher == null || await publisher.IsCurrentAsync(cancellationToken)),
                 await context.PrimaryUrlAsync(cancellationToken), post.PublishAt);
 
@@ -89,8 +91,9 @@ namespace Elysian.Application.Features.Blog
     /// Saves a post's words and photos. A published post is on the site as soon as this returns; a draft
     /// changes nothing a visitor sees.
     /// </summary>
+    /// <param name="Body">The body as one document (the "blog" kind of formatted words); null or empty for none yet</param>
     [Authorize(Policy = PolicyNames.SiteWrite)]
-    public record UpdatePostCommand(Guid PostId, string? Title, string? Slug, string? Excerpt, Guid? CoverPhotoId, IReadOnlyList<PostBlock>? Blocks,
+    public record UpdatePostCommand(Guid PostId, string? Title, string? Slug, string? Excerpt, Guid? CoverPhotoId, JsonElement? Body,
         string? SeoTitle = null, string? SeoDescription = null) : IRequest<PostModel>;
 
     public class UpdatePostCommandValidator : AbstractValidator<UpdatePostCommand>
@@ -102,13 +105,7 @@ namespace Elysian.Application.Features.Blog
             PostRules.Line(RuleFor(v => v.Excerpt), Post.MaxExcerptLength, "The summary");
             PostRules.Line(RuleFor(v => v.SeoTitle), Post.MaxSeoTitleLength, "The search title");
             PostRules.Line(RuleFor(v => v.SeoDescription), Post.MaxSeoDescriptionLength, "The search description");
-            RuleFor(v => v.Blocks).Custom((blocks, validation) =>
-            {
-                foreach (var problem in Posts.Problems(blocks))
-                {
-                    validation.AddFailure(nameof(UpdatePostCommand.Blocks), problem);
-                }
-            });
+            RuleFor(v => v.Body).Document(RichTextPreset.Blog, Posts.BodyOptions);
         }
     }
 
@@ -120,14 +117,19 @@ namespace Elysian.Application.Features.Blog
         public async Task<PostModel> Handle(UpdatePostCommand request, CancellationToken cancellationToken)
         {
             var post = await context.PostAsync(request.PostId, cancellationToken);
-            var blocks = Posts.Clean(request.Blocks);
+            var body = RichText.RichText.Parse(request.Body, RichTextPreset.Blog, Posts.BodyOptions);
+            if (!body.Ok)
+            {
+                // The validator says why; this is for a caller that came round it
+                throw new ConflictException(body.Problems[0]);
+            }
 
             if (request.Slug != post.Slug && await context.Posts.AnyAsync(p => p.PostId != post.PostId && p.Slug == request.Slug, cancellationToken))
             {
                 throw new ConflictException(SlugTaken);
             }
             // Only this site's photos: the tenant filter leaves out everyone else's
-            var photoIds = blocks.Select(b => b.PhotoId).Append(request.CoverPhotoId).OfType<Guid>().Distinct().ToList();
+            var photoIds = RichText.RichText.PhotoIds(body.Doc).Select(id => (Guid?)id).Append(request.CoverPhotoId).OfType<Guid>().Distinct().ToList();
             if (photoIds.Count > 0 && await context.Photos.CountAsync(p => photoIds.Contains(p.PhotoId), cancellationToken) != photoIds.Count)
             {
                 throw new ConflictException(NoSuchPhoto);
@@ -137,7 +139,9 @@ namespace Elysian.Application.Features.Blog
             post.Slug = request.Slug!;
             post.Excerpt = SiteTestimonials.CleanLine(request.Excerpt);
             post.CoverPhotoId = request.CoverPhotoId;
-            post.BlocksJson = Posts.ToJson(blocks);
+            post.Body = body.Doc?.Json;
+            // Its old blocks, if it had any, were read into the document that was just saved
+            post.BlocksJson = "[]";
             post.SeoTitle = SiteTestimonials.CleanLine(request.SeoTitle);
             post.SeoDescription = SiteTestimonials.CleanLine(request.SeoDescription);
             await context.SaveChangesAsync(cancellationToken);
@@ -174,7 +178,7 @@ namespace Elysian.Application.Features.Blog
                 {
                     throw new ConflictException(NoTime);
                 }
-                if (Posts.BlocksOf(post).Count == 0)
+                if (Posts.BodyOf(post) == null)
                 {
                     throw new ConflictException(Empty);
                 }
@@ -192,7 +196,7 @@ namespace Elysian.Application.Features.Blog
                 post.PublishAt = null;
                 if (request.Status == PostStatuses.Published)
                 {
-                    if (Posts.BlocksOf(post).Count == 0)
+                    if (Posts.BodyOf(post) == null)
                     {
                         throw new ConflictException(Empty);
                     }

@@ -277,7 +277,7 @@ namespace Elysian.Tests.Studio
             var post = await new CreatePostCommandHandler(host.Context).Handle(new CreatePostCommand("Spring sessions"), CancellationToken.None);
             var set = new SetPostStatusCommandHandler(host.Context, Clock());
             // Nothing in it yet, no time, or a time that has gone
-            await new UpdatePostCommandHandler(host.Context).Handle(new UpdatePostCommand(post.PostId, "Spring sessions", post.Slug, null, null, [new PostBlock("text", Text: "Hello")]), CancellationToken.None);
+            await new UpdatePostCommandHandler(host.Context).Handle(new UpdatePostCommand(post.PostId, "Spring sessions", post.Slug, null, null, Elysian.Tests.RichText.Docs.Words("Hello")), CancellationToken.None);
             Assert.Equal(SetPostStatusCommandHandler.NoTime, (await Assert.ThrowsAsync<ConflictException>(() => set.Handle(new SetPostStatusCommand(post.PostId, PostStatuses.Scheduled), CancellationToken.None))).Message);
             await Assert.ThrowsAsync<ConflictException>(() => set.Handle(new SetPostStatusCommand(post.PostId, PostStatuses.Scheduled, now.AddMinutes(-1)), CancellationToken.None));
 

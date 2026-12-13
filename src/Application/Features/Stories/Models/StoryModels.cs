@@ -8,6 +8,8 @@ namespace Elysian.Application.Features.Stories.Models
     /// <summary>
     /// A story in its category's public list. <see cref="Cover"/> is the hero photo, else the first ready photo.
     /// </summary>
+    /// <param name="Description">The description as plain text. Always there, for a page that draws plain text.</param>
+    /// <param name="DescriptionDoc">The same as formatted words (a document of the "inline" kind), or null when it is only plain text</param>
     public record StorySummaryModel(
         Guid Id,
         string Slug,
@@ -19,7 +21,8 @@ namespace Elysian.Application.Features.Stories.Models
         string? City,
         string? State,
         PortfolioPhotoModel? Cover,
-        int PhotoCount);
+        int PhotoCount,
+        System.Text.Json.JsonElement? DescriptionDoc = null);
 
     /// <summary>
     /// A story's public page: hero details plus every ready photo in order
@@ -38,7 +41,8 @@ namespace Elysian.Application.Features.Stories.Models
         string? SeoTitle,
         string? SeoDescription,
         PortfolioPhotoModel? Hero,
-        List<PortfolioPhotoModel> Photos);
+        List<PortfolioPhotoModel> Photos,
+        System.Text.Json.JsonElement? DescriptionDoc = null);
 
     public record ManagedStorySummaryModel(
         Guid Id,
@@ -73,7 +77,8 @@ namespace Elysian.Application.Features.Stories.Models
         DateTimeOffset? PublishedAt,
         string? SeoTitle,
         string? SeoDescription,
-        List<PhotoModel> Photos);
+        List<PhotoModel> Photos,
+        System.Text.Json.JsonElement? DescriptionDoc = null);
 
     /// <summary>
     /// A token that opens one story's preview until <see cref="ExpiresAt"/>
@@ -100,7 +105,7 @@ namespace Elysian.Application.Features.Stories.Models
             var photos = story.ReadyPhotos();
             return new(story.StoryId, story.Slug, story.Category, story.Title, story.Description, story.EventDate,
                 story.VenueName, story.City, story.State,
-                story.CoverFrom(photos)?.ToPortfolioModel(photoStorage, tenantIdentifier, placements), photos.Count);
+                story.CoverFrom(photos)?.ToPortfolioModel(photoStorage, tenantIdentifier, placements), photos.Count, StoryDescriptions.DocOf(story));
         }
 
         public static StoryModel ToModel(this Story story, IPhotoStorage photoStorage, string tenantIdentifier,
@@ -110,7 +115,7 @@ namespace Elysian.Application.Features.Stories.Models
             return new(story.StoryId, story.Slug, story.Category, story.Title, story.Description, story.EventDate,
                 story.VenueName, story.City, story.State, story.Status.ToString(), story.SeoTitle, story.SeoDescription,
                 story.CoverFrom(photos)?.ToPortfolioModel(photoStorage, tenantIdentifier, placements),
-                photos.Select(p => p.ToPortfolioModel(photoStorage, tenantIdentifier, placements)).ToList());
+                photos.Select(p => p.ToPortfolioModel(photoStorage, tenantIdentifier, placements)).ToList(), StoryDescriptions.DocOf(story));
         }
 
         public static ManagedStorySummaryModel ToManagedSummaryModel(this Story story, IPhotoStorage photoStorage,
@@ -128,6 +133,6 @@ namespace Elysian.Application.Features.Stories.Models
             new(story.StoryId, story.Slug, story.Category, story.Title, story.Description, story.EventDate,
                 story.VenueName, story.City, story.State, story.HeroPhotoId, story.Status.ToString(), story.PublishedAt,
                 story.SeoTitle, story.SeoDescription,
-                story.Photos.InStoryOrder().Select(p => p.ToModel(photoStorage, tenantIdentifier, placements)).ToList());
+                story.Photos.InStoryOrder().Select(p => p.ToModel(photoStorage, tenantIdentifier, placements)).ToList(), StoryDescriptions.DocOf(story));
     }
 }

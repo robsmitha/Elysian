@@ -1,0 +1,3051 @@
+[
+ {
+  "name": "nothing",
+  "preset": "site",
+  "input": null,
+  "ok": true,
+  "canonical": null,
+  "length": 0,
+  "text": "",
+  "words": "",
+  "first": ""
+ },
+ {
+  "name": "an empty document",
+  "preset": "site",
+  "input": {
+   "type": "doc",
+   "content": []
+  },
+  "ok": true,
+  "canonical": null,
+  "length": 0,
+  "text": "",
+  "words": "",
+  "first": ""
+ },
+ {
+  "name": "only empty paragraphs",
+  "preset": "site",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph"
+    },
+    {
+     "type": "paragraph"
+    }
+   ]
+  },
+  "ok": true,
+  "canonical": null,
+  "length": 0,
+  "text": "",
+  "words": "",
+  "first": ""
+ },
+ {
+  "name": "a paragraph",
+  "preset": "inline",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "Hello there."
+      }
+     ]
+    }
+   ]
+  },
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "Hello there."
+      }
+     ]
+    }
+   ]
+  },
+  "length": 12,
+  "text": "Hello there.",
+  "words": "Hello there.",
+  "first": "Hello there."
+ },
+ {
+  "name": "marks are put in order and joined",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "a",
+       "marks": [
+        {
+         "type": "italic"
+        },
+        {
+         "type": "bold"
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": "b",
+       "marks": [
+        {
+         "type": "bold"
+        },
+        {
+         "type": "italic"
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": " plain"
+      },
+      {
+       "type": "text",
+       "text": " text"
+      }
+     ]
+    }
+   ]
+  },
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "ab",
+       "marks": [
+        {
+         "type": "bold"
+        },
+        {
+         "type": "italic"
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": " plain text"
+      }
+     ]
+    }
+   ]
+  },
+  "length": 13,
+  "text": "ab plain text",
+  "words": "ab plain text",
+  "first": "ab plain text"
+ },
+ {
+  "name": "an empty text node is dropped",
+  "preset": "site",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "a"
+      },
+      {
+       "type": "text",
+       "text": ""
+      },
+      {
+       "type": "text",
+       "text": "b"
+      }
+     ]
+    }
+   ]
+  },
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "ab"
+      }
+     ]
+    }
+   ]
+  },
+  "length": 2,
+  "text": "ab",
+  "words": "ab",
+  "first": "ab"
+ },
+ {
+  "name": "every block a post has",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "heading",
+     "attrs": {
+      "level": 2
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "Title"
+      }
+     ]
+    },
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "Words "
+      },
+      {
+       "type": "text",
+       "text": "bold",
+       "marks": [
+        {
+         "type": "bold"
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": " and "
+      },
+      {
+       "type": "text",
+       "text": "a link",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "https://example.com/a?b=1#c"
+         }
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "bulletList",
+     "content": [
+      {
+       "type": "listItem",
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "one"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "listItem",
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "two"
+          }
+         ]
+        },
+        {
+         "type": "orderedList",
+         "content": [
+          {
+           "type": "listItem",
+           "content": [
+            {
+             "type": "paragraph",
+             "content": [
+              {
+               "type": "text",
+               "text": "inner"
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "orderedList",
+     "content": [
+      {
+       "type": "listItem",
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "first"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "listItem",
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "second"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "blockquote",
+     "content": [
+      {
+       "type": "paragraph",
+       "content": [
+        {
+         "type": "text",
+         "text": "Said so."
+        }
+       ]
+      },
+      {
+       "type": "paragraph",
+       "content": [
+        {
+         "type": "text",
+         "text": "- Ann"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "horizontalRule"
+    },
+    {
+     "type": "photo",
+     "attrs": {
+      "photoId": "3F2504E0-4F89-11D3-9A0C-0305E82C3301",
+      "caption": "By the lake"
+     }
+    },
+    {
+     "type": "photo",
+     "attrs": {
+      "photoId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+     }
+    },
+    {
+     "type": "button",
+     "attrs": {
+      "label": "Book a session",
+      "href": "/booking"
+     }
+    },
+    {
+     "type": "heading",
+     "attrs": {
+      "level": 3
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "Small"
+      }
+     ]
+    }
+   ]
+  },
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "heading",
+     "attrs": {
+      "level": 2
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "Title"
+      }
+     ]
+    },
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "Words "
+      },
+      {
+       "type": "text",
+       "text": "bold",
+       "marks": [
+        {
+         "type": "bold"
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": " and "
+      },
+      {
+       "type": "text",
+       "text": "a link",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "https://example.com/a?b=1#c"
+         }
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "bulletList",
+     "content": [
+      {
+       "type": "listItem",
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "one"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "listItem",
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "two"
+          }
+         ]
+        },
+        {
+         "type": "orderedList",
+         "content": [
+          {
+           "type": "listItem",
+           "content": [
+            {
+             "type": "paragraph",
+             "content": [
+              {
+               "type": "text",
+               "text": "inner"
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "orderedList",
+     "content": [
+      {
+       "type": "listItem",
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "first"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "listItem",
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "second"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "blockquote",
+     "content": [
+      {
+       "type": "paragraph",
+       "content": [
+        {
+         "type": "text",
+         "text": "Said so."
+        }
+       ]
+      },
+      {
+       "type": "paragraph",
+       "content": [
+        {
+         "type": "text",
+         "text": "- Ann"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "horizontalRule"
+    },
+    {
+     "type": "photo",
+     "attrs": {
+      "photoId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+      "caption": "By the lake"
+     }
+    },
+    {
+     "type": "photo",
+     "attrs": {
+      "photoId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+     }
+    },
+    {
+     "type": "button",
+     "attrs": {
+      "label": "Book a session",
+      "href": "/booking"
+     }
+    },
+    {
+     "type": "heading",
+     "attrs": {
+      "level": 3
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "Small"
+      }
+     ]
+    }
+   ]
+  },
+  "length": 70,
+  "text": "Title\n\nWords bold and a link (https://example.com/a?b=1#c)\n\n- one\n- two\n  1. inner\n\n1. first\n2. second\n\n> Said so.\n>\n> - Ann\n\n----\n\nBy the lake\n\nBook a session: /booking\n\nSmall",
+  "words": "Title\n\nWords bold and a link\n\n- one\n- two\n  1. inner\n\n1. first\n2. second\n\n> Said so.\n>\n> - Ann\n\n----\n\nBy the lake\n\nBook a session: /booking\n\nSmall",
+  "first": "Words bold and a link"
+ },
+ {
+  "name": "a line break and a tab",
+  "preset": "site",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "one\ttwo"
+      },
+      {
+       "type": "hardBreak"
+      },
+      {
+       "type": "text",
+       "text": "three"
+      }
+     ]
+    }
+   ]
+  },
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "one\ttwo"
+      },
+      {
+       "type": "hardBreak"
+      },
+      {
+       "type": "text",
+       "text": "three"
+      }
+     ]
+    }
+   ]
+  },
+  "length": 13,
+  "text": "one\ttwo\nthree",
+  "words": "one\ttwo\nthree",
+  "first": "one two three"
+ },
+ {
+  "name": "a heading level the preset lacks",
+  "preset": "site",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "heading",
+     "attrs": {
+      "level": 2
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "Big"
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a heading in inline",
+  "preset": "inline",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "heading",
+     "attrs": {
+      "level": 3
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "No"
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a level 3 heading in site",
+  "preset": "site",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "heading",
+     "attrs": {
+      "level": 3
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "Yes"
+      }
+     ]
+    }
+   ]
+  },
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "heading",
+     "attrs": {
+      "level": 3
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "Yes"
+      }
+     ]
+    }
+   ]
+  },
+  "length": 3,
+  "text": "Yes",
+  "words": "Yes",
+  "first": ""
+ },
+ {
+  "name": "heading level 1",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "heading",
+     "attrs": {
+      "level": 1
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "No"
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "underline in site",
+  "preset": "site",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "underline"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "underline in a contract",
+  "preset": "contract",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "underline"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "underline"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "length": 1,
+  "text": "x",
+  "words": "x",
+  "first": "x"
+ },
+ {
+  "name": "a link in a contract",
+  "preset": "contract",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "https://example.com"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a photo in an email",
+  "preset": "email",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "photo",
+     "attrs": {
+      "photoId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+     }
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a quote in site",
+  "preset": "site",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "blockquote",
+     "content": [
+      {
+       "type": "paragraph",
+       "content": [
+        {
+         "type": "text",
+         "text": "x"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "an unknown node",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "iframe",
+     "attrs": {
+      "src": "https://example.com"
+     }
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "an unknown inline node",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "image",
+       "attrs": {
+        "src": "https://example.com/x.png"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "an unknown mark",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "code"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "an unknown attribute on a link",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "https://example.com",
+          "target": "_blank"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "an unknown key on a paragraph",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "attrs": {
+      "style": "color:red"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "x"
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "an unknown key on text",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "html": "<b>x</b>"
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "markup is only ever words",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "<script>alert(1)</script><img src=x onerror=alert(1)>"
+      }
+     ]
+    }
+   ]
+  },
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "<script>alert(1)</script><img src=x onerror=alert(1)>"
+      }
+     ]
+    }
+   ]
+  },
+  "length": 53,
+  "text": "<script>alert(1)</script><img src=x onerror=alert(1)>",
+  "words": "<script>alert(1)</script><img src=x onerror=alert(1)>",
+  "first": "<script>alert(1)</script><img src=x onerror=alert(1)>"
+ },
+ {
+  "name": "a javascript link",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "javascript:alert(1)"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a javascript link in capitals",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "JaVaScRiPt:alert(1)"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a data link",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "data:text/html,<script>alert(1)</script>"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a vbscript link",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "vbscript:msgbox(1)"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "an http link",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "http://example.com"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a link to another host written as a path",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "//evil.example.com"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a path with a backslash",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "/\\evil.example.com"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a link with a space",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "https://example.com/a b"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a link with a line break",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "https://example.com/\njavascript:alert(1)"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a link with a name and password",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "https://user:pass@example.com"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a link that hides its host behind an @",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "https://example.com@evil.example"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a link with no dot in its host",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "https://localhost/"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a link in capitals",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "HTTPS://Example.COM/Page"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "HTTPS://Example.COM/Page"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "length": 1,
+  "text": "x (HTTPS://Example.COM/Page)",
+  "words": "x",
+  "first": "x"
+ },
+ {
+  "name": "a link that is too long",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "an email link",
+  "preset": "email",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "Write to me",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "mailto:ann@example.com"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "Write to me",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "mailto:ann@example.com"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "length": 11,
+  "text": "Write to me (ann@example.com)",
+  "words": "Write to me",
+  "first": "Write to me"
+ },
+ {
+  "name": "an email link with a subject",
+  "preset": "email",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "mailto:ann@example.com?subject=hi"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a path link in an email",
+  "preset": "email",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "/contact"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a path link on a site",
+  "preset": "site",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "Get in touch",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "/contact"
+         }
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": "."
+      }
+     ]
+    }
+   ]
+  },
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "Get in touch",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "/contact"
+         }
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": "."
+      }
+     ]
+    }
+   ]
+  },
+  "length": 13,
+  "text": "Get in touch (/contact).",
+  "words": "Get in touch.",
+  "first": "Get in touch."
+ },
+ {
+  "name": "a link whose words are its address",
+  "preset": "site",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "https://example.com",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "https://example.com"
+         }
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": " and "
+      },
+      {
+       "type": "text",
+       "text": "ann@example.com",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "mailto:ann@example.com"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "https://example.com",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "https://example.com"
+         }
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": " and "
+      },
+      {
+       "type": "text",
+       "text": "ann@example.com",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "mailto:ann@example.com"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "length": 39,
+  "text": "https://example.com and ann@example.com",
+  "words": "https://example.com and ann@example.com",
+  "first": "https://example.com and ann@example.com"
+ },
+ {
+  "name": "a link with bold words inside",
+  "preset": "site",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "See ",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "https://example.com"
+         }
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": "this",
+       "marks": [
+        {
+         "type": "bold"
+        },
+        {
+         "type": "link",
+         "attrs": {
+          "href": "https://example.com"
+         }
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": " now"
+      }
+     ]
+    }
+   ]
+  },
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "See ",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "https://example.com"
+         }
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": "this",
+       "marks": [
+        {
+         "type": "bold"
+        },
+        {
+         "type": "link",
+         "attrs": {
+          "href": "https://example.com"
+         }
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": " now"
+      }
+     ]
+    }
+   ]
+  },
+  "length": 12,
+  "text": "See this (https://example.com) now",
+  "words": "See this now",
+  "first": "See this now"
+ },
+ {
+  "name": "a mark twice",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "x",
+       "marks": [
+        {
+         "type": "bold"
+        },
+        {
+         "type": "bold"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a control character",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "a\u0000b"
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a line break inside text",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "a\nb"
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a tag the field has",
+  "preset": "email",
+  "tags": [
+   "client_name",
+   "site_name"
+  ],
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "Hi "
+      },
+      {
+       "type": "mergeTag",
+       "attrs": {
+        "name": "client_name"
+       }
+      },
+      {
+       "type": "text",
+       "text": ","
+      }
+     ]
+    }
+   ]
+  },
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "Hi "
+      },
+      {
+       "type": "mergeTag",
+       "attrs": {
+        "name": "client_name"
+       }
+      },
+      {
+       "type": "text",
+       "text": ","
+      }
+     ]
+    }
+   ]
+  },
+  "length": 5,
+  "text": "Hi {{client_name}},",
+  "words": "Hi {{client_name}},",
+  "first": "Hi {{client_name}},"
+ },
+ {
+  "name": "a tag the field lacks",
+  "preset": "email",
+  "tags": [
+   "client_name"
+  ],
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "mergeTag",
+       "attrs": {
+        "name": "amount"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a tag with no tags given",
+  "preset": "email",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "mergeTag",
+       "attrs": {
+        "name": "client_name"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a tag in a post",
+  "preset": "blog",
+  "tags": [
+   "client_name"
+  ],
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "mergeTag",
+       "attrs": {
+        "name": "client_name"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a tag with a bad name",
+  "preset": "email",
+  "tags": [
+   "client_name"
+  ],
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "mergeTag",
+       "attrs": {
+        "name": "Client Name"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a photo with a bad id",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "photo",
+     "attrs": {
+      "photoId": "../../etc"
+     }
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a photo with an address",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "photo",
+     "attrs": {
+      "photoId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+      "src": "https://evil.example/x.png"
+     }
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a photo with a caption that is too long",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "photo",
+     "attrs": {
+      "photoId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+      "caption": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     }
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a button to a javascript address",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "button",
+     "attrs": {
+      "label": "Go",
+      "href": "javascript:alert(1)"
+     }
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a button to an email address",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "button",
+     "attrs": {
+      "label": "Go",
+      "href": "mailto:ann@example.com"
+     }
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a button with no words",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "button",
+     "attrs": {
+      "label": "  ",
+      "href": "/booking"
+     }
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a button with too many words",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "button",
+     "attrs": {
+      "label": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "href": "/booking"
+     }
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a list item that starts with a list",
+  "preset": "site",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "bulletList",
+     "content": [
+      {
+       "type": "listItem",
+       "content": [
+        {
+         "type": "bulletList",
+         "content": [
+          {
+           "type": "listItem",
+           "content": [
+            {
+             "type": "paragraph",
+             "content": [
+              {
+               "type": "text",
+               "text": "x"
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a list with no items",
+  "preset": "site",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "bulletList",
+     "content": []
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a quote holding a heading",
+  "preset": "blog",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "blockquote",
+     "content": [
+      {
+       "type": "heading",
+       "attrs": {
+        "level": 2
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "x"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "lists three deep",
+  "preset": "site",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "bulletList",
+     "content": [
+      {
+       "type": "listItem",
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "level 3"
+          }
+         ]
+        },
+        {
+         "type": "bulletList",
+         "content": [
+          {
+           "type": "listItem",
+           "content": [
+            {
+             "type": "paragraph",
+             "content": [
+              {
+               "type": "text",
+               "text": "level 2"
+              }
+             ]
+            },
+            {
+             "type": "bulletList",
+             "content": [
+              {
+               "type": "listItem",
+               "content": [
+                {
+                 "type": "paragraph",
+                 "content": [
+                  {
+                   "type": "text",
+                   "text": "level 1"
+                  }
+                 ]
+                }
+               ]
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "bulletList",
+     "content": [
+      {
+       "type": "listItem",
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "level 3"
+          }
+         ]
+        },
+        {
+         "type": "bulletList",
+         "content": [
+          {
+           "type": "listItem",
+           "content": [
+            {
+             "type": "paragraph",
+             "content": [
+              {
+               "type": "text",
+               "text": "level 2"
+              }
+             ]
+            },
+            {
+             "type": "bulletList",
+             "content": [
+              {
+               "type": "listItem",
+               "content": [
+                {
+                 "type": "paragraph",
+                 "content": [
+                  {
+                   "type": "text",
+                   "text": "level 1"
+                  }
+                 ]
+                }
+               ]
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "length": 21,
+  "text": "- level 3\n  - level 2\n    - level 1",
+  "words": "- level 3\n  - level 2\n    - level 1",
+  "first": ""
+ },
+ {
+  "name": "lists four deep",
+  "preset": "site",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "bulletList",
+     "content": [
+      {
+       "type": "listItem",
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "level 4"
+          }
+         ]
+        },
+        {
+         "type": "bulletList",
+         "content": [
+          {
+           "type": "listItem",
+           "content": [
+            {
+             "type": "paragraph",
+             "content": [
+              {
+               "type": "text",
+               "text": "level 3"
+              }
+             ]
+            },
+            {
+             "type": "bulletList",
+             "content": [
+              {
+               "type": "listItem",
+               "content": [
+                {
+                 "type": "paragraph",
+                 "content": [
+                  {
+                   "type": "text",
+                   "text": "level 2"
+                  }
+                 ]
+                },
+                {
+                 "type": "bulletList",
+                 "content": [
+                  {
+                   "type": "listItem",
+                   "content": [
+                    {
+                     "type": "paragraph",
+                     "content": [
+                      {
+                       "type": "text",
+                       "text": "level 1"
+                      }
+                     ]
+                    }
+                   ]
+                  }
+                 ]
+                }
+               ]
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "at the length limit",
+  "preset": "site",
+  "maxLength": 10,
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "12345"
+      },
+      {
+       "type": "hardBreak"
+      },
+      {
+       "type": "text",
+       "text": "6789"
+      }
+     ]
+    }
+   ]
+  },
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "12345"
+      },
+      {
+       "type": "hardBreak"
+      },
+      {
+       "type": "text",
+       "text": "6789"
+      }
+     ]
+    }
+   ]
+  },
+  "length": 10,
+  "text": "12345\n6789",
+  "words": "12345\n6789",
+  "first": "12345 6789"
+ },
+ {
+  "name": "over the length limit",
+  "preset": "site",
+  "maxLength": 10,
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "12345"
+      },
+      {
+       "type": "hardBreak"
+      },
+      {
+       "type": "text",
+       "text": "67890"
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "at the photo limit",
+  "preset": "blog",
+  "maxPhotos": 2,
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "photo",
+     "attrs": {
+      "photoId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+     }
+    },
+    {
+     "type": "photo",
+     "attrs": {
+      "photoId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+     }
+    }
+   ]
+  },
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "photo",
+     "attrs": {
+      "photoId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+     }
+    },
+    {
+     "type": "photo",
+     "attrs": {
+      "photoId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+     }
+    }
+   ]
+  },
+  "length": 2,
+  "text": "",
+  "words": "",
+  "first": ""
+ },
+ {
+  "name": "over the photo limit",
+  "preset": "blog",
+  "maxPhotos": 1,
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "photo",
+     "attrs": {
+      "photoId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+     }
+    },
+    {
+     "type": "photo",
+     "attrs": {
+      "photoId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+     }
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "a surrogate pair counts as two",
+  "preset": "site",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "a😀b"
+      }
+     ]
+    }
+   ]
+  },
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "a😀b"
+      }
+     ]
+    }
+   ]
+  },
+  "length": 4,
+  "text": "a😀b",
+  "words": "a😀b",
+  "first": "a😀b"
+ },
+ {
+  "name": "not a document",
+  "preset": "site",
+  "input": {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "x"
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "an array",
+  "preset": "site",
+  "input": [
+   {
+    "type": "doc",
+    "content": [
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "x"
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "ok": false
+ },
+ {
+  "name": "a number",
+  "preset": "site",
+  "input": 7,
+  "ok": false
+ },
+ {
+  "name": "content that is not a list",
+  "preset": "site",
+  "input": {
+   "type": "doc",
+   "content": "x"
+  },
+  "ok": false
+ },
+ {
+  "name": "text that is not a string",
+  "preset": "site",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": 5
+      }
+     ]
+    }
+   ]
+  },
+  "ok": false
+ },
+ {
+  "name": "old text: paragraphs and line breaks",
+  "preset": "site",
+  "input": "One.\r\nStill one.\n\n\nTwo.  \n\n   \n",
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "One."
+      },
+      {
+       "type": "hardBreak"
+      },
+      {
+       "type": "text",
+       "text": "Still one."
+      }
+     ]
+    },
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "Two."
+      }
+     ]
+    }
+   ]
+  },
+  "length": 19,
+  "text": "One.\nStill one.\n\nTwo.",
+  "words": "One.\nStill one.\n\nTwo.",
+  "first": "One. Still one."
+ },
+ {
+  "name": "old text: tags the field has",
+  "preset": "email",
+  "tags": [
+   "client_name"
+  ],
+  "input": "Hi {{client_name}},\n\nYour {{ amount }} is due, {{ client_name }}.",
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "Hi "
+      },
+      {
+       "type": "mergeTag",
+       "attrs": {
+        "name": "client_name"
+       }
+      },
+      {
+       "type": "text",
+       "text": ","
+      }
+     ]
+    },
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "Your {{ amount }} is due, "
+      },
+      {
+       "type": "mergeTag",
+       "attrs": {
+        "name": "client_name"
+       }
+      },
+      {
+       "type": "text",
+       "text": "."
+      }
+     ]
+    }
+   ]
+  },
+  "length": 33,
+  "text": "Hi {{client_name}},\n\nYour {{ amount }} is due, {{client_name}}.",
+  "words": "Hi {{client_name}},\n\nYour {{ amount }} is due, {{client_name}}.",
+  "first": "Hi {{client_name}},"
+ },
+ {
+  "name": "old text: tags in a field without them",
+  "preset": "site",
+  "tags": [
+   "client_name"
+  ],
+  "input": "Hi {{client_name}}",
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "Hi {{client_name}}"
+      }
+     ]
+    }
+   ]
+  },
+  "length": 18,
+  "text": "Hi {{client_name}}",
+  "words": "Hi {{client_name}}",
+  "first": "Hi {{client_name}}"
+ },
+ {
+  "name": "old text: old marks stay as typed",
+  "preset": "blog",
+  "input": "## Heading\n\n- one\n- two\n\n**bold** <b>x</b>",
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "## Heading"
+      }
+     ]
+    },
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "- one"
+      },
+      {
+       "type": "hardBreak"
+      },
+      {
+       "type": "text",
+       "text": "- two"
+      }
+     ]
+    },
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "**bold** <b>x</b>"
+      }
+     ]
+    }
+   ]
+  },
+  "length": 38,
+  "text": "## Heading\n\n- one\n- two\n\n**bold** <b>x</b>",
+  "words": "## Heading\n\n- one\n- two\n\n**bold** <b>x</b>",
+  "first": "## Heading"
+ },
+ {
+  "name": "old text: nothing",
+  "preset": "site",
+  "input": "  \n\n ",
+  "ok": true,
+  "canonical": null,
+  "length": 0,
+  "text": "",
+  "words": "",
+  "first": ""
+ },
+ {
+  "name": "plain text of nested and numbered lists",
+  "preset": "site",
+  "input": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "orderedList",
+     "content": [
+      {
+       "type": "listItem",
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "one"
+          },
+          {
+           "type": "hardBreak"
+          },
+          {
+           "type": "text",
+           "text": "more"
+          }
+         ]
+        },
+        {
+         "type": "bulletList",
+         "content": [
+          {
+           "type": "listItem",
+           "content": [
+            {
+             "type": "paragraph",
+             "content": [
+              {
+               "type": "text",
+               "text": "inner"
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "listItem",
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "two"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "paragraph",
+     "content": []
+    },
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "after"
+      }
+     ]
+    }
+   ]
+  },
+  "ok": true,
+  "canonical": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "orderedList",
+     "content": [
+      {
+       "type": "listItem",
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "one"
+          },
+          {
+           "type": "hardBreak"
+          },
+          {
+           "type": "text",
+           "text": "more"
+          }
+         ]
+        },
+        {
+         "type": "bulletList",
+         "content": [
+          {
+           "type": "listItem",
+           "content": [
+            {
+             "type": "paragraph",
+             "content": [
+              {
+               "type": "text",
+               "text": "inner"
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "listItem",
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "two"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "paragraph"
+    },
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "after"
+      }
+     ]
+    }
+   ]
+  },
+  "length": 21,
+  "text": "1. one\n   more\n  - inner\n2. two\n\nafter",
+  "words": "1. one\n   more\n  - inner\n2. two\n\nafter",
+  "first": "after"
+ }
+]

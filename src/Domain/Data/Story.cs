@@ -25,7 +25,15 @@ namespace Elysian.Domain.Data
         public string Category { get; set; }
 
         public string Title { get; set; }
+
+        /// <summary>
+        /// The description as plain text. For one written with formatting (<see cref="DescriptionJson"/>) this is
+        /// that document's words, kept beside it for everything that reads plain text.
+        /// </summary>
         public string? Description { get; set; }
+
+        /// <summary>The description as a checked document (Features/RichText), as canonical JSON. Null when it is only plain text. Never HTML.</summary>
+        public string? DescriptionJson { get; set; }
         public DateOnly? EventDate { get; set; }
         public string? VenueName { get; set; }
         public string? City { get; set; }
@@ -70,7 +78,8 @@ namespace Elysian.Domain.Data
                 builder.HasIndex(["Category", "Status"]).HasDatabaseName("IX_Story_Category_Status");
 
                 builder.Property(e => e.Title).IsRequired().HasMaxLength(160);
-                builder.Property(e => e.Description).HasMaxLength(2000);
+                // Not capped here: the plain text of a 2,000-character document is a little longer, by the blank lines between its paragraphs
+                builder.Property(e => e.Description);
                 builder.Property(e => e.VenueName).HasMaxLength(160);
                 builder.Property(e => e.City).HasMaxLength(100);
                 builder.Property(e => e.State).HasMaxLength(64);

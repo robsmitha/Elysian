@@ -1,6 +1,8 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Elysian.Application.Features.ClientGalleries.Models;
+using Elysian.Application.Features.RichText;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
@@ -31,9 +33,14 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
         public static ClientGalleryMailTemplateModel ToModel(string kind, ClientGalleryEmailTemplate? row)
         {
             var standard = ClientGalleryEmails.Default(kind);
-            return new ClientGalleryMailTemplateModel(kind, row?.Subject ?? standard.Subject, row?.Message ?? standard.Message, row == null,
-                standard.Subject, standard.Message, ClientGalleryEmails.ButtonLabel(kind));
+            var standardMessage = RichText.RichText.ElementOf(ClientGalleryEmails.Document(kind, standard.Message));
+            return new ClientGalleryMailTemplateModel(kind, row?.Subject ?? standard.Subject,
+                row == null ? standardMessage : RichText.RichText.ElementOf(ClientGalleryEmails.Document(kind, row.Message)), row == null,
+                standard.Subject, standardMessage, ClientGalleryEmails.ButtonLabel(kind));
         }
+
+        /// <summary>Whether a request carried a message at all (a document or words), or left it out for the site's own to be used</summary>
+        public static bool Given(JsonElement? message) => message is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) };
 
         public static ClientGalleryEmailItemModel ToModel(this ClientGalleryEmail email) =>
             new(email.EmailId, email.Kind, email.ToEmail, email.ToName, email.Subject, email.Status, email.DueAt, email.SentAt, email.Error);
@@ -94,7 +101,8 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
     /// </summary>
     /// <param name="Kind">"invitation", "verification", "download-ready" or "reminder"</param>
     [Authorize(Policy = PolicyNames.DeliveryRead)]
-    public record GetClientGalleryMailPreviewQuery(string? Kind, string? Subject = null, string? Message = null, Guid? GalleryId = null, Guid? ContactId = null)
+    /// <param name="Message">A document, or words as a string. Left out: the site's wording</param>
+    public record GetClientGalleryMailPreviewQuery(string? Kind, string? Subject = null, JsonElement? Message = null, Guid? GalleryId = null, Guid? ContactId = null)
         : IRequest<ClientGalleryMailPreviewModel>;
 
     public class GetClientGalleryMailPreviewQueryValidator : AbstractValidator<GetClientGalleryMailPreviewQuery>
@@ -103,7 +111,18 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
         {
             ClientGalleryMail.KindRule(RuleFor(v => v.Kind));
             RuleFor(v => v.Subject).MaximumLength(ClientGalleryEmails.MaxSubject).WithMessage($"The subject can be up to {ClientGalleryEmails.MaxSubject} characters.");
-            RuleFor(v => v.Message).MaximumLength(ClientGalleryEmails.MaxMessage).WithMessage($"The message can be up to {ClientGalleryEmails.MaxMessage:N0} characters.");
+            // What is being typed is shown as it stands, an unfinished message too: only what could never be drawn is refused
+            RuleFor(v => v.Message).Custom((message, context) =>
+            {
+                var kind = ClientGalleryMail.Kind(context.InstanceToValidate.Kind);
+                if (ClientGalleryEmails.IsKind(kind) && ClientGalleryMail.Given(message))
+                {
+                    foreach (var problem in RichText.RichText.Parse(message, RichTextPreset.Email, ClientGalleryEmails.MessageOptions(kind)).Problems)
+                    {
+                        context.AddFailure(problem);
+                    }
+                }
+            });
             RuleFor(v => v.ContactId).Must((v, contactId) => contactId == null || v.GalleryId != null).WithMessage("Choose the gallery the contact belongs to.");
         }
     }
@@ -131,7 +150,9 @@ namespace Elysian.Application.Features.ClientGalleries.Queries
 
             var site = await mailer.SiteAsync(cancellationToken);
             var standard = await mailer.WordingAsync(kind, cancellationToken);
-            var wording = new ClientGalleryEmailWording(request.Subject ?? standard.Subject, request.Message ?? standard.Message);
+            var wording = new ClientGalleryEmailWording(request.Subject ?? standard.Subject, ClientGalleryMail.Given(request.Message)
+                ? RichText.RichText.Parse(request.Message, RichTextPreset.Email, ClientGalleryEmails.MessageOptions(kind)).Doc?.Json ?? string.Empty
+                : standard.Message);
 
             var values = mailer.Values(site, gallery, contact?.Name ?? SampleName,
                 kind == ClientGalleryEmailKinds.Verification ? SampleCode : null,

@@ -33,7 +33,10 @@ namespace Elysian.Domain.Data
 
         public string Subject { get; set; }
 
-        /// <summary>Plain text the photographer typed. Encoded wherever it is drawn.</summary>
+        /// <summary>
+        /// The message: a checked document (Features/RichText) as canonical JSON, or, from before there was an
+        /// editor, plain text. Never HTML. <see cref="MaxBodyLength"/> counts its words, not the JSON.
+        /// </summary>
         public string Body { get; set; }
 
         public string? ButtonLabel { get; set; }
@@ -89,7 +92,7 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.MailingId).ValueGeneratedNever();
                 builder.Property(e => e.TenantId).IsRequired().HasMaxLength(64);
                 builder.Property(e => e.Subject).IsRequired().HasMaxLength(MaxSubjectLength);
-                builder.Property(e => e.Body).IsRequired().HasMaxLength(MaxBodyLength);
+                builder.Property(e => e.Body).IsRequired();
                 builder.Property(e => e.ButtonLabel).HasMaxLength(MaxButtonLabelLength);
                 builder.Property(e => e.ButtonUrl).HasMaxLength(MaxButtonUrlLength);
                 builder.Property(e => e.PhotoUrl).HasMaxLength(MaxPhotoUrlLength);

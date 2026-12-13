@@ -24,7 +24,7 @@ namespace Elysian.Application.Features.Merchants.Queries
             {
                 query = query.Where(p => p.ProductTypeId == request.ProductTypeId);
             }
-            return await query.ToListAsync(cancellationToken);
+            return [.. (await query.ToListAsync(cancellationToken)).Select(Commands.ProductDescriptions.WithDescriptionDoc)];
         }
     }
 }

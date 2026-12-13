@@ -5,7 +5,11 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace Elysian.Domain.Data
 {
-    /// <summary>Wording a photographer keeps to start contracts from. Plain text with a few marks and {{tags}}; never HTML.</summary>
+    /// <summary>
+    /// Wording a photographer keeps to start contracts from: a checked document (Features/RichText) as
+    /// canonical JSON, with tags a contract fills, or, from before there was an editor, plain text. Never HTML.
+    /// <see cref="MaxBodyLength"/> counts its words, not the JSON.
+    /// </summary>
     public class ContractTemplate : AuditableEntity
     {
         public const int MaxNameLength = 100;
@@ -42,7 +46,7 @@ namespace Elysian.Domain.Data
                 builder.HasKey(k => k.TemplateId);
                 builder.Property(e => e.TemplateId).ValueGeneratedNever();
                 builder.Property(e => e.Name).IsRequired().HasMaxLength(MaxNameLength);
-                builder.Property(e => e.Body).IsRequired().HasMaxLength(MaxBodyLength);
+                builder.Property(e => e.Body).IsRequired();
                 builder.Property(e => e.SignAs).HasMaxLength(Contract.MaxOwnerNameLength);
                 builder.IsMultiTenant();
                 builder.ToTable("ContractTemplate");
@@ -78,7 +82,10 @@ namespace Elysian.Domain.Data
 
         public string Title { get; set; }
 
-        /// <summary>The words. Plain text with a few marks; frozen once sent.</summary>
+        /// <summary>
+        /// The words: a checked document as canonical JSON (or, from before there was an editor, plain text).
+        /// Frozen once sent, and never rewritten after that, whatever form it is in: <see cref="BodyHash"/> is of this string.
+        /// </summary>
         public string Body { get; set; }
 
         /// <summary>SHA-256 of <see cref="Body"/> as it was sent, in hex. What both signatures are over.</summary>
@@ -107,7 +114,7 @@ namespace Elysian.Domain.Data
                 builder.HasKey(k => k.ContractId);
                 builder.Property(e => e.ContractId).ValueGeneratedNever();
                 builder.Property(e => e.Title).IsRequired().HasMaxLength(MaxTitleLength);
-                builder.Property(e => e.Body).IsRequired().HasMaxLength(ContractTemplate.MaxBodyLength);
+                builder.Property(e => e.Body).IsRequired();
                 builder.Property(e => e.BodyHash).HasMaxLength(64);
                 builder.Property(e => e.Status).IsRequired().HasMaxLength(16);
                 builder.Property(e => e.ClientName).HasMaxLength(100);

@@ -1,5 +1,7 @@
+using System.Text.Json;
 using Elysian.Application.Features.Photos;
 using Elysian.Application.Features.Photos.Models;
+using Elysian.Application.Features.RichText;
 using Elysian.Application.Features.Stories.Models;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
@@ -29,7 +31,8 @@ namespace Elysian.Application.Features.Stories.Commands
         string? State,
         Guid? HeroPhotoId,
         string? SeoTitle,
-        string? SeoDescription) : IRequest<ManagedStoryModel>;
+        string? SeoDescription,
+        JsonElement? DescriptionDoc = null) : IRequest<ManagedStoryModel>;
 
     public class UpdateStoryCommandValidator : AbstractValidator<UpdateStoryCommand>
     {
@@ -64,7 +67,10 @@ namespace Elysian.Application.Features.Stories.Commands
                     .WithMessage("Give the story a title.")
                 .MaximumLength(StoryValidation.TitleMaxLength);
 
-            RuleFor(v => v.Description).MaximumLength(StoryValidation.DescriptionMaxLength);
+            // The description comes one of two ways. As a document (paragraphs with bold, italic and links): it is
+            // what is kept, and the plain text is made from it. Or, from an older client, as plain text alone.
+            RuleFor(v => v.Description).MaximumLength(StoryValidation.DescriptionMaxLength).When(v => !StoryDescriptions.Given(v.DescriptionDoc));
+            RuleFor(v => v.DescriptionDoc).Document(RichTextPreset.Inline, StoryDescriptions.Options);
             RuleFor(v => v.VenueName).MaximumLength(StoryValidation.VenueNameMaxLength);
             RuleFor(v => v.City).MaximumLength(StoryValidation.CityMaxLength);
             RuleFor(v => v.State).MaximumLength(StoryValidation.StateMaxLength);
@@ -112,7 +118,7 @@ namespace Elysian.Application.Features.Stories.Commands
             story.Slug = request.Slug;
             story.Category = request.Category;
             story.Title = request.Title.Trim();
-            story.Description = Clean(request.Description);
+            StoryDescriptions.Keep(story, request.Description, request.DescriptionDoc);
             story.EventDate = request.EventDate;
             story.VenueName = Clean(request.VenueName);
             story.City = Clean(request.City);

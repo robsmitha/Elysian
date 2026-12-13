@@ -26,7 +26,8 @@ namespace Elysian.Application.Features.SiteContent
     /// <summary>
     /// What a site's owner chose within their template: colours and fonts, wording, links, and which categories
     /// show. JSON shape: <c>{ theme: { palette, accent, font }, text: { "home.heading": "…" },
-    /// links: { instagram: "https://…" }, categories: [{ slug, name, enabled }] }</c>.
+    /// rich: { "about.body": { type: "doc", … } }, links: { instagram: "https://…" },
+    /// categories: [{ slug, name, enabled }] }</c>.
     ///
     /// The same document is the draft an owner edits and, once published, what the edge serves. Everything in
     /// it ends up in pages served to visitors, so nothing is stored that wasn't checked against the template.
@@ -36,7 +37,7 @@ namespace Elysian.Application.Features.SiteContent
         /// <summary>
         /// Far more than a template's fields add up to; keeps a mistaken or hostile save from being stored
         /// </summary>
-        public const int MaxLength = 64 * 1024;
+        public const int MaxLength = 128 * 1024;
 
         public SiteContentTheme Theme { get; init; } = new(null, null, null);
 
@@ -44,6 +45,16 @@ namespace Elysian.Application.Features.SiteContent
         /// Wording by field key. A field left out shows the template's default.
         /// </summary>
         public IReadOnlyDictionary<string, string> Text { get; init; } = new Dictionary<string, string>();
+
+        /// <summary>
+        /// Formatted wording by field key, for the template's "richtext" fields: each a checked document
+        /// (Features/RichText, the "site" kind). The same words are always in <see cref="Text"/> under the
+        /// same key as plain text, written here and never taken from a request, so a page that only knows
+        /// plain text still draws them. Left out of the JSON when there is none, so content from before
+        /// formatted wording reads and compares unchanged.
+        /// </summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyDictionary<string, JsonElement>? Rich { get; init; }
 
         public IReadOnlyDictionary<string, string> Links { get; init; } = new Dictionary<string, string>();
 
@@ -64,7 +75,7 @@ namespace Elysian.Application.Features.SiteContent
         /// <summary>The same content with another logo, or none</summary>
         public SiteContentDocument WithLogo(SiteContentLogo? logo) => new()
         {
-            Theme = Theme, Text = Text, Links = Links, Categories = Categories, Logo = logo,
+            Theme = Theme, Text = Text, Rich = Rich, Links = Links, Categories = Categories, Logo = logo,
         };
 
         /// <summary>
@@ -107,18 +118,44 @@ namespace Elysian.Application.Features.SiteContent
         /// a fixed order. Two documents that say the same thing normalize to the same JSON, which is how "has
         /// anything changed since it was published" is answered.
         /// </summary>
-        public SiteContentDocument Normalize() => new()
+        public SiteContentDocument Normalize()
         {
-            Theme = new SiteContentTheme(
-                Theme?.Palette?.Trim(),
-                string.IsNullOrWhiteSpace(Theme?.Accent) ? null : Theme.Accent.Trim().ToLowerInvariant(),
-                Theme?.Font?.Trim()),
-            Text = Clean(Text, SiteContentRules.NormalizeText),
-            Links = Clean(Links, value => value.Trim()),
-            Categories = [.. (Categories ?? []).Select(c => new SiteContentCategory(
-                (c.Slug ?? string.Empty).Trim(), string.IsNullOrWhiteSpace(c.Name) ? null : c.Name.Trim(), c.Enabled))],
-            Logo = Logo,
-        };
+            var text = Clean(Text, SiteContentRules.NormalizeText);
+            var rich = new SortedDictionary<string, JsonElement>(StringComparer.Ordinal);
+            foreach (var (key, value) in Rich ?? new Dictionary<string, JsonElement>())
+            {
+                var parsed = RichText.RichText.Parse(value, RichText.RichTextPreset.Site);
+                if (!parsed.Ok)
+                {
+                    // Kept as it came, for Validate to say what is wrong with it. It is never stored.
+                    rich[key] = value;
+                }
+                else if (parsed.Doc == null)
+                {
+                    // Emptied: the field shows the template's default again, as an emptied plain field does
+                    text.Remove(key);
+                }
+                else
+                {
+                    rich[key] = parsed.Doc.Element;
+                    // The plain words beside it are always made from it, whatever a request sent under that key
+                    text[key] = RichText.RichText.PlainText(parsed.Doc, links: false);
+                }
+            }
+            return new()
+            {
+                Theme = new SiteContentTheme(
+                    Theme?.Palette?.Trim(),
+                    string.IsNullOrWhiteSpace(Theme?.Accent) ? null : Theme.Accent.Trim().ToLowerInvariant(),
+                    Theme?.Font?.Trim()),
+                Text = text,
+                Rich = rich.Count == 0 ? null : rich,
+                Links = Clean(Links, value => value.Trim()),
+                Categories = [.. (Categories ?? []).Select(c => new SiteContentCategory(
+                    (c.Slug ?? string.Empty).Trim(), string.IsNullOrWhiteSpace(c.Name) ? null : c.Name.Trim(), c.Enabled))],
+                Logo = Logo,
+            };
+        }
 
         private static SortedDictionary<string, string> Clean(IReadOnlyDictionary<string, string>? values, Func<string, string> clean)
         {
@@ -164,7 +201,31 @@ namespace Elysian.Application.Features.SiteContent
             foreach (var (key, value) in Text)
             {
                 var field = template.FindField(key);
-                Add($"text.{key}", field == null ? "This isn't one of the template's fields." : SiteContentRules.TextProblem(field, value, checkRequired: false));
+                // Words made from a formatted field's document are not held to the field's length: the document is, below
+                // (and whatever is wrong with where that document was put is said once, about the document)
+                var derived = Rich?.ContainsKey(key) == true;
+                Add($"text.{key}", derived ? null
+                    : field == null ? "This isn't one of the template's fields."
+                    : SiteContentRules.TextProblem(field, value, checkRequired: false));
+            }
+            foreach (var (key, value) in Rich ?? new Dictionary<string, JsonElement>())
+            {
+                var field = template.FindField(key);
+                if (field == null)
+                {
+                    Add($"rich.{key}", "This isn't one of the template's fields.");
+                }
+                else if (field.Type != SiteTemplateFieldTypes.RichText)
+                {
+                    Add($"rich.{key}", $"{field.Label} is plain wording in this template, so it can't have formatting.");
+                }
+                else
+                {
+                    foreach (var problem in RichText.RichText.Parse(value, RichText.RichTextPreset.Site, new RichText.RichTextOptions(MaxLength: field.MaxLength)).Problems)
+                    {
+                        Add($"rich.{key}", problem);
+                    }
+                }
             }
             // A required field left out falls back to its default, so only one that was emptied on purpose
             // could be missing, and normalizing has already dropped that. Nothing more to check here.
@@ -236,7 +297,7 @@ namespace Elysian.Application.Features.SiteContent
             {
                 return $"{field.Label} must be {field.MaxLength} characters or fewer.";
             }
-            if (field.Type != SiteTemplateFieldTypes.Multiline && value.Contains('\n'))
+            if (field.Type == SiteTemplateFieldTypes.Text && value.Contains('\n'))
             {
                 return $"{field.Label} must be a single line.";
             }

@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace Elysian.Domain.Data
 {
     /// <summary>
-    /// A blog post: a title, a cover photo and a body made of a few kinds of block. Not a <see cref="Story"/>,
+    /// A blog post: a title, a cover photo and a body of formatted words with photos among them. Not a <see cref="Story"/>,
     /// which is a set of photos under a portfolio category with no body. Published posts are written to the
     /// edge with the site's content, so their pages are drawn there with no script and no request here.
     /// </summary>
@@ -18,9 +18,9 @@ namespace Elysian.Domain.Data
         public const int MaxSeoTitleLength = 70;
         public const int MaxSeoDescriptionLength = 200;
 
-        /// <summary>The most blocks in one post, and the most characters in one block's text</summary>
-        public const int MaxBlocks = 60;
-        public const int MaxBlockTextLength = 5000;
+        /// <summary>The most characters in a post's body, and the most photos</summary>
+        public const int MaxBodyLength = 60000;
+        public const int MaxBodyPhotos = 40;
 
         /// <summary>The most posts a site has published at once. Keeps what the edge holds small.</summary>
         public const int MaxPublished = 200;
@@ -43,7 +43,16 @@ namespace Elysian.Domain.Data
         /// <summary>A photo from the site's library, shown at the top of the post and in the list</summary>
         public Guid? CoverPhotoId { get; set; }
 
-        /// <summary>The body: a JSON array of blocks (PostBlock). Never HTML.</summary>
+        /// <summary>
+        /// The body: one checked document (Features/RichText), as canonical JSON. Never HTML. Null on a post
+        /// with no words yet, and on one written before there was an editor, whose body is in <see cref="BlocksJson"/>.
+        /// </summary>
+        public string? Body { get; set; }
+
+        /// <summary>
+        /// How a body was kept before it was one document: a JSON array of blocks. Read only while
+        /// <see cref="Body"/> is null; "[]" on every post saved since.
+        /// </summary>
         public string BlocksJson { get; set; }
 
         public string? SeoTitle { get; set; }

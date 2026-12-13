@@ -10,9 +10,15 @@ using Elysian.Domain.Data;
 using Elysian.Domain.Platforms;
 using Elysian.Infrastructure.Context;
 using Elysian.Infrastructure.Settings;
+using Elysian.Tests.RichText;
+using Elysian.Application.Features.RichText;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 
 namespace Elysian.Tests.ClientGalleries
 {
+    using RichText = Elysian.Application.Features.RichText.RichText;
+
     /// <summary>
     /// Client-gallery email: the one layout and what can and can't get into it, the site's wording and its
     /// tags, invitations now and later against the day's share, the log, and the job that sends what is due.
@@ -152,7 +158,7 @@ namespace Elysian.Tests.ClientGalleries
             const string message = "Hi {{client_name}},\n\nAccess code: {{access_code}}\nDownload PIN: {{download_pin}}\n\n\nCode and PIN: {{access_code}}{{download_pin}}\n"
                 + "Open until {{expiry_date}} ({{access_code}}).\nA line with no tags stays.\n{{unknown}} stays as written.\n\n{{site_name}}\n\n";
 
-            var filled = ClientGalleryEmails.FillMessage(message, values);
+            var filled = ClientGalleryEmails.FilledText(ClientGalleryEmails.Document(ClientGalleryEmailKinds.Invitation, message), values);
 
             Assert.Equal("Hi {{access_code}} Jo Smith,\n\nOpen until 3 March 2027 ().\nA line with no tags stays.\n{{unknown}} stays as written.\n\nSmith Photo", filled);
         }
@@ -166,7 +172,7 @@ namespace Elysian.Tests.ClientGalleries
 
             Assert.Equal(["invitation", "verification", "download-ready", "reminder"], all.Templates.Select(t => t.Kind));
             Assert.All(all.Templates, t => Assert.True(t.IsDefault));
-            Assert.All(all.Templates, t => Assert.Equal((t.DefaultSubject, t.DefaultMessage), (t.Subject, t.Message)));
+            Assert.All(all.Templates, t => Assert.Equal((t.DefaultSubject, Docs.Stored(t.DefaultMessage)), (t.Subject, Docs.Stored(t.Message))));
             Assert.Equal(["View gallery", null, "Download photos", "View gallery"], all.Templates.Select(t => t.Button));
             Assert.Equal("Your photos are ready: {{gallery_title}}", all.Templates[0].Subject);
 
@@ -177,7 +183,10 @@ namespace Elysian.Tests.ClientGalleries
             Assert.Equal(["invitation", "reminder"], all.Tags.Single(t => t.Tag == "download_pin").Kinds);
             Assert.Equal(["invitation", "download-ready", "reminder"], all.Tags.Single(t => t.Tag == "gallery_link").Kinds);
             // The standard wording passes its own rules
-            Assert.All(ClientGalleryEmails.Kinds, kind => Assert.Empty(ClientGalleryEmails.Problems(kind, ClientGalleryEmails.Default(kind).Subject, ClientGalleryEmails.Default(kind).Message)));
+            Assert.All(ClientGalleryEmails.Kinds, kind => Assert.Empty(ClientGalleryEmails.Problems(kind, ClientGalleryEmails.Default(kind).Subject, Docs.Str(ClientGalleryEmails.Default(kind).Message))));
+            // Each is given as a document, its tags as tags, and reads as the same words it always was
+            Assert.All(all.Templates, t => Assert.Equal(ClientGalleryEmails.Default(t.Kind).Message, Docs.Text(t.Message)));
+            Assert.Contains("""{"type":"mergeTag","attrs":{"name":"client_name"}}""", Docs.Stored(all.Templates[0].Message));
         }
 
         [Fact]
@@ -185,18 +194,24 @@ namespace Elysian.Tests.ClientGalleries
         {
             var saved = await kit.SaveTemplate(" Invitation ", "  Come and see:\r\n{{gallery_title}} ", "Hi {{client_name}},\r\n\r\nThey are ready.\r\n");
 
-            Assert.Equal(("invitation", "Come and see: {{gallery_title}}", "Hi {{client_name}},\n\nThey are ready.", false), (saved.Kind, saved.Subject, saved.Message, saved.IsDefault));
+            Assert.Equal(("invitation", "Come and see: {{gallery_title}}", "Hi {{client_name}},\n\nThey are ready.", false), (saved.Kind, saved.Subject, Docs.Text(saved.Message), saved.IsDefault));
             Assert.Equal("Your photos are ready: {{gallery_title}}", saved.DefaultSubject);
 
             await kit.SaveTemplate("invitation", "Second thoughts", "Hello");
             var row = Assert.Single(host.Context.ClientGalleryEmailTemplates);
-            Assert.Equal(("invitation", "Second thoughts", "Hello"), (row.Kind, row.Subject, row.Message));
+            Assert.Equal(("invitation", "Second thoughts", Docs.Doc(Docs.P(Docs.T("Hello")))), (row.Kind, row.Subject, row.Message));
             Assert.Equal([false, true, true, true], (await kit.Templates()).Templates.Select(t => t.IsDefault));
+
+            // Wording saved before there was an editor is plain text in its row: it reads as paragraphs, its tags as tags
+            row.Message = "Hi {{client_name}},\n\n<b>They</b> are ready.";
+            host.Context.SaveChanges();
+            Assert.Equal(Docs.Doc(Docs.P(Docs.T("Hi "), Docs.Tag("client_name"), Docs.T(",")), Docs.P(Docs.T("<b>They</b> are ready."))),
+                Docs.Stored((await kit.Templates()).Templates[0].Message));
 
             var reset = await kit.ResetTemplate("invitation");
 
             Assert.True(reset.IsDefault);
-            Assert.Equal(reset.DefaultMessage, reset.Message);
+            Assert.Equal(Docs.Stored(reset.DefaultMessage), Docs.Stored(reset.Message));
             Assert.Empty(host.Context.ClientGalleryEmailTemplates);
             // Nothing to reset is not an error, and wording can be saved again afterwards
             await kit.ResetTemplate("invitation");
@@ -206,14 +221,14 @@ namespace Elysian.Tests.ClientGalleries
         public static TheoryData<string?, string?, string?, string, string> BadWording() => new()
         {
             { "invitation", "Hi {{client_nam}}", "Hello", "subject", "{{client_nam}} isn't a tag this email can use. Pick from the ones listed, or take it out." },
-            { "invitation", "Hi", "Your code is {{code}} for {{minutes}}", "message", "{{code}}, {{minutes}} aren't tags this email can use. Pick from the ones listed, or take them out." },
-            { "download-ready", "Hi", "PIN {{download_pin}}", "message", "{{download_pin}} isn't a tag this email can use. Pick from the ones listed, or take it out." },
+            { "invitation", "Hi", "Your code is {{code}} for {{minutes}}", "message", RichText.UnknownTag("code") },
+            { "download-ready", "Hi", "PIN {{download_pin}}", "message", RichText.UnknownTag("download_pin") },
             { "verification", "Your code", "Use the code we sent.", "message", "The message must include {{code}}, or nobody can read their code." },
-            { "verification", "{{code}}", "See {{gallery_link}} {{code}}", "message", "{{gallery_link}} isn't a tag this email can use. Pick from the ones listed, or take it out." },
+            { "verification", "{{code}}", "See {{gallery_link}} {{code}}", "message", RichText.UnknownTag("gallery_link") },
             { "invitation", " ", "Hello", "subject", "Write a subject." },
             { "invitation", "Hi", null, "message", "Write a message." },
             { "invitation", new string('a', 201), "Hello", "subject", "The subject can be up to 200 characters." },
-            { "invitation", "Hi", new string('a', 4001), "message", "The message can be up to 4,000 characters." },
+            { "invitation", "Hi", new string('a', 4001), "message", RichText.TooLong(4001, 4000) },
             { "newsletter", "Hi", "Hello", "Kind", ClientGalleryMail.NoKind },
             { null, "Hi", "Hello", "Kind", ClientGalleryMail.NoKind },
         };
@@ -222,10 +237,67 @@ namespace Elysian.Tests.ClientGalleries
         [MemberData(nameof(BadWording))]
         public void Wording_with_a_tag_the_kind_does_not_have_or_a_code_email_without_its_code_is_refused(string? kind, string? subject, string? message, string field, string says)
         {
-            var result = new SaveClientGalleryMailTemplateCommandValidator().Validate(new SaveClientGalleryMailTemplateCommand(kind, subject, message));
+            var result = new SaveClientGalleryMailTemplateCommandValidator().Validate(new SaveClientGalleryMailTemplateCommand(kind, subject, message == null ? null : Docs.Str(message)));
 
             var error = Assert.Single(result.Errors);
             Assert.Equal((field, says), (error.PropertyName, error.ErrorMessage));
+        }
+
+        [Fact]
+        public void Wording_sent_as_a_document_is_held_to_what_an_email_can_show_and_the_tags_its_kind_has()
+        {
+            var validator = new SaveClientGalleryMailTemplateCommandValidator();
+            string[] Problems(string kind, JsonElement? message) => [.. validator.Validate(new SaveClientGalleryMailTemplateCommand(kind, "Hi", message)).Errors
+                .Select(e => { Assert.Equal("message", e.PropertyName); return e.ErrorMessage; })];
+
+            Assert.Empty(Problems("invitation", Docs.Of(Docs.H(2, Docs.T("Ready")), Docs.P(Docs.T("Hi "), Docs.Tag("client_name"), Docs.T(", "), Docs.T("look", "bold", "https://example.com")),
+                Docs.Ul(Docs.P(Docs.Tag("gallery_link"))))));
+            Assert.Equal([RichText.UnknownTag("code")], Problems("invitation", Docs.Of(Docs.P(Docs.Tag("code")))));
+            Assert.Equal([RichText.UnknownTag("nope")], Problems("invitation", Docs.Words("Hi {{nope}}")));
+            // A tag typed as words inside a document would reach the client as braces
+            Assert.Equal([RichText.TypedTag("client_name")], Problems("invitation", Docs.Words("Hi {{client_name}}")));
+            Assert.Equal(["The message must include {{code}}, or nobody can read their code."], Problems("verification", Docs.Words("Use the code we sent.")));
+            Assert.Equal(["The message must include {{code}}, or nobody can read their code."], Problems("verification", Docs.Words("Your code is 123456")));
+            Assert.Empty(Problems("verification", Docs.Of(Docs.P(Docs.T("Your code is "), Docs.Tag("code")))));
+            Assert.Equal(["Write a message."], Problems("invitation", Docs.Of(Docs.P())));
+            Assert.Equal([RichText.Broken], Problems("invitation", Docs.Json("""{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"x","marks":[{"type":"link","attrs":{"href":"https://example.com","onclick":"x()"}}]}]}]}""")));
+            Assert.Equal([RichText.LinkRule(RichTextPreset.Email.Links)], Problems("invitation", Docs.Of(Docs.P(Docs.T("x", "javascript:alert(1)")))));
+            Assert.Equal([RichText.NotHere("A photo")], Problems("invitation", Docs.Of(Docs.Photo(Guid.NewGuid()))));
+        }
+
+        [Fact]
+        public async Task Wording_is_kept_as_a_document_and_an_email_shows_its_formatting_with_every_value_encoded()
+        {
+            var (gallery, _) = await kit.Published(title: "Smith Wedding");
+            var contact = await kit.AddContact(gallery.Id, "<script>alert(1)</script> Lima", "ana@example.com");
+            var message = Docs.Doc(Docs.H(2, Docs.T("They are ready")),
+                Docs.P(Docs.T("Hi "), Docs.Tag("client_name"), Docs.T(", <img src=x onerror=alert(1)> is only words.")),
+                // This gallery has no access code: the line that is only that detail is left out
+                Docs.P(Docs.T("Access code: "), Docs.Tag("access_code")),
+                Docs.P(Docs.T("Open it "), Docs.T("here", "bold", "https://example.com/a?b=1&c=2"), Docs.T(".")),
+                Docs.P(Docs.Tag("site_name")));
+
+            var saved = await kit.SaveTemplate("invitation", "Ready", "", Docs.Json(message));
+
+            Assert.Equal(message, Docs.Stored(saved.Message));
+            Assert.Equal(message, host.Context.ClientGalleryEmailTemplates.AsNoTracking().Single().Message);
+            Assert.Equal(["paragraph", "paragraph", "paragraph"], Docs.Types(saved.DefaultMessage).Take(3));
+
+            await kit.Invite(gallery.Id, [contact.Id]);
+            var email = Assert.Single(world.Email.Sent);
+
+            Assert.Contains("Hi &lt;script&gt;alert(1)&lt;/script&gt; Lima, &lt;img src=x onerror=alert(1)&gt; is only words.", email.HtmlBody);
+            Assert.DoesNotContain("<script", email.HtmlBody);
+            Assert.DoesNotContain("<img src=x", email.HtmlBody);
+            Assert.Contains("<strong>here</strong>", email.HtmlBody);
+            Assert.Contains("href=\"https://example.com/a?b=1&amp;c=2\"", email.HtmlBody);
+            Assert.DoesNotContain("Access code", email.HtmlBody);
+            Assert.DoesNotContain("Access code", email.TextBody);
+            Assert.DoesNotContain("{{", email.HtmlBody + email.TextBody);
+            Assert.DoesNotContain("mergeTag", email.HtmlBody + email.TextBody);
+            Assert.Contains("Hi <script>alert(1)</script> Lima, <img src=x onerror=alert(1)> is only words.", email.TextBody);
+            // What is kept of the send is the words that went, not a document
+            Assert.StartsWith("They are ready\n\nHi <script>", host.Context.ClientGalleryEmails.AsNoTracking().Single().Message);
         }
 
         [Fact]
@@ -233,9 +305,9 @@ namespace Elysian.Tests.ClientGalleries
         {
             var validator = new SaveClientGalleryMailTemplateCommandValidator();
 
-            Assert.True(validator.Validate(new SaveClientGalleryMailTemplateCommand("invitation", new string('a', 200), new string('a', 4000))).IsValid);
+            Assert.True(validator.Validate(new SaveClientGalleryMailTemplateCommand("invitation", new string('a', 200), Docs.Str(new string('a', 4000)))).IsValid);
             Assert.All(ClientGalleryEmails.Kinds, kind => Assert.True(validator.Validate(new SaveClientGalleryMailTemplateCommand(kind, "Hi",
-                string.Join(" ", ClientGalleryEmails.TagsFor(kind).Select(t => "{{ " + t + " }}")))).IsValid));
+                Docs.Str(string.Join(" ", ClientGalleryEmails.TagsFor(kind).Select(t => "{{ " + t + " }}"))))).IsValid));
             Assert.False(new ResetClientGalleryMailTemplateCommandValidator().Validate(new ResetClientGalleryMailTemplateCommand("newsletter")).IsValid);
             Assert.True(new ResetClientGalleryMailTemplateCommandValidator().Validate(new ResetClientGalleryMailTemplateCommand("download-ready")).IsValid);
         }
@@ -281,7 +353,7 @@ namespace Elysian.Tests.ClientGalleries
             Assert.False(validator.Validate(new GetClientGalleryMailPreviewQuery("invitation", new string('a', 201))).IsValid);
             Assert.False(validator.Validate(new GetClientGalleryMailPreviewQuery("invitation", ContactId: Guid.NewGuid())).IsValid);
             // Half-written wording can be looked at: a tag that is not one is shown as it was typed
-            Assert.True(validator.Validate(new GetClientGalleryMailPreviewQuery("invitation", "{{nope}}", "{{nope}}")).IsValid);
+            Assert.True(validator.Validate(new GetClientGalleryMailPreviewQuery("invitation", "{{nope}}", Docs.Str("{{nope}}"))).IsValid);
             Assert.Equal("{{nope}}", (await kit.Preview("invitation", "{{nope}}", "x")).Subject);
         }
 
@@ -342,7 +414,7 @@ namespace Elysian.Tests.ClientGalleries
             Assert.Empty(host.Context.ClientGalleryEmailTemplates);
 
             var validator = new SendClientGalleryInvitationsCommandValidator();
-            SendClientGalleryInvitationsCommand Send(string? subject = null, string? message = null, params Guid[] ids) => new(gallery.Id, ids, subject, message);
+            SendClientGalleryInvitationsCommand Send(string? subject = null, string? message = null, params Guid[] ids) => new(gallery.Id, ids, subject, message == null ? null : Docs.Str(message));
             Assert.True(validator.Validate(Send(null, null, contacts[0].Id)).IsValid);
             Assert.Equal("subject", Assert.Single(validator.Validate(Send("{{code}}", null, contacts[0].Id)).Errors).PropertyName);
             Assert.Equal("message", Assert.Single(validator.Validate(Send(null, "{{download_expiry}}", contacts[0].Id)).Errors).PropertyName);
@@ -522,7 +594,9 @@ namespace Elysian.Tests.ClientGalleries
             Assert.Empty(host.Context.ClientGalleryActivities.Where(a => a.Kind == ClientGalleryActivityKinds.Invited));
             var rows = host.Context.ClientGalleryEmails.ToList();
             Assert.All(rows, r => Assert.Equal(("scheduled", at, null, 0, "Your photos are ready: {{gallery_title}}"), (r.Status, r.DueAt, r.SentAt, r.Attempts, r.Subject)));
-            Assert.All(rows, r => Assert.Contains("{{client_name}}", r.Message));
+            // As written: a document whose details are still to be filled in
+            Assert.All(rows, r => Assert.Contains("{{client_name}}", Docs.TextOf(r.Message)));
+            Assert.All(rows, r => Assert.StartsWith("{\"type\":\"doc\"", r.Message));
         }
 
         [Fact]
@@ -645,7 +719,7 @@ namespace Elysian.Tests.ClientGalleries
 
             var waiting = host.Context.ClientGalleryEmails.Single(r => r.Status == "scheduled");
             Assert.Equal((Midnight, 1, null, null, "Your photos are ready: {{gallery_title}}"), (waiting.DueAt, waiting.Attempts, waiting.SentAt, waiting.Error, waiting.Subject));
-            Assert.Contains("{{client_name}}", waiting.Message);
+            Assert.Contains("{{client_name}}", Docs.TextOf(waiting.Message));
             Assert.Equal(2, world.Email.Sent.Count);
             // Not due again today, however often the job runs
             Assert.Equal("Sent 0, waiting 0, cancelled 0, failed 0, download-ready 0", await kit.MailJob());
