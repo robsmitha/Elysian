@@ -1,5 +1,7 @@
-﻿using Elysian.Application.Exceptions;
+﻿using System.Text.Json;
+using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Merchants.Models;
+using Elysian.Application.Features.RichText;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
@@ -14,6 +16,50 @@ namespace Elysian.Application.Features.Merchants.Commands
 {
     [Authorize(Policy = PolicyNames.ProductWrite)]
     public record SaveProductCommand(SaveProductRequest SaveProductRequest) : IRequest<Product>;
+
+    /// <summary>A product's description as formatted words: what a session's page shows</summary>
+    public static class ProductDescriptions
+    {
+        public const int MaxLength = 4000;
+
+        public static readonly RichTextOptions Options = new(MaxLength: MaxLength);
+
+        /// <summary>Whether a request carried a document at all. Without one, the plain description is what was edited.</summary>
+        public static bool Given(JsonElement? doc) => doc is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) };
+
+        /// <summary>The stored document, or null for a product whose description is only plain text</summary>
+        public static JsonElement? DocOf(Product product) =>
+            product.DescriptionJson == null ? null : RichText.RichText.ElementOf(RichText.RichText.Read(product.DescriptionJson, RichTextPreset.Site));
+
+        /// <summary>A product as a response carries it: with its description's document, when it has one</summary>
+        public static Product WithDescriptionDoc(this Product product)
+        {
+            product.DescriptionDoc = DocOf(product);
+            return product;
+        }
+
+        /// <summary>
+        /// Keeps a description from a request. With a document: the document, and its plain text beside it
+        /// for everything that reads <see cref="Product.Description"/>. Without: the plain text as it always
+        /// was, and no document, so the two can never disagree.
+        /// </summary>
+        public static void Keep(Product product, SaveProductRequest request)
+        {
+            if (!Given(request.DescriptionDoc))
+            {
+                product.Description = request.Description;
+                product.DescriptionJson = null;
+                return;
+            }
+            var parsed = RichText.RichText.Parse(request.DescriptionDoc, RichTextPreset.Site, Options);
+            if (!parsed.Ok)
+            {
+                throw new ConflictException(parsed.Problems[0]);
+            }
+            product.DescriptionJson = parsed.Doc?.Json;
+            product.Description = parsed.Doc == null ? string.Empty : RichText.RichText.PlainText(parsed.Doc, links: false);
+        }
+    }
 
     public class SaveProductCommandValidator : AbstractValidator<SaveProductCommand>
     {
@@ -33,6 +79,8 @@ namespace Elysian.Application.Features.Merchants.Commands
 
             RuleFor(v => v.SaveProductRequest.Price)
                 .GreaterThanOrEqualTo(0).WithMessage("Price can't be negative.");
+
+            RuleFor(v => v.SaveProductRequest.DescriptionDoc).Document(RichTextPreset.Site, ProductDescriptions.Options);
 
             When(v => v.SaveProductRequest?.ProductTypeId == (int)ProductTypes.Session, () =>
             {
@@ -118,7 +166,6 @@ namespace Elysian.Application.Features.Merchants.Commands
                 {
                     SerialNumber = request.SaveProductRequest.SerialNumber,
                     Name = request.SaveProductRequest.Name,
-                    Description = request.SaveProductRequest.Description,
                     Grade = request.SaveProductRequest.Grade ?? string.Empty,
                     Code = request.SaveProductRequest.Code,
                     Sku = request.SaveProductRequest.Sku,
@@ -137,13 +184,13 @@ namespace Elysian.Application.Features.Merchants.Commands
                 product.SerialNumber = request.SaveProductRequest.SerialNumber;
                 product.Name = request.SaveProductRequest.Name;
                 product.Grade = request.SaveProductRequest.Grade ?? string.Empty;
-                product.Description = request.SaveProductRequest.Description;
                 product.ProductTypeId = request.SaveProductRequest.ProductTypeId;
                 product.PriceTypeId = request.SaveProductRequest.PriceTypeId;
                 product.Price = request.SaveProductRequest.Price;
                 product.ModifiedByUserId = claimsPrincipalAccessor.UserId;
                 product.ModifiedAt = DateTime.UtcNow;
             }
+            ProductDescriptions.Keep(product, request.SaveProductRequest);
             await context.SaveChangesAsync();
 
             foreach (var image in request.SaveProductRequest.AddImages)
@@ -162,7 +209,7 @@ namespace Elysian.Application.Features.Merchants.Commands
             await context.SaveChangesAsync(cancellationToken);
 
             // TODO: mapper
-            return product;
+            return product.WithDescriptionDoc();
         }
 
         /// <summary>

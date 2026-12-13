@@ -1,6 +1,8 @@
+using System.Text.Json;
 using Elysian.Application.Behaviors;
 using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Payments;
+using Elysian.Application.Features.RichText;
 using Elysian.Application.Features.Sites;
 using Elysian.Application.Features.Studio;
 using Elysian.Application.Interfaces;
@@ -66,20 +68,15 @@ namespace Elysian.Application.Features.Contracts
     }
 
     [Authorize(Policy = PolicyNames.ClientWrite)]
-    public record SaveContractTemplateCommand(Guid? TemplateId, string? Name, string? Body) : IRequest<ContractsModel>;
+    /// <param name="Body">The words as a document (the "contract" kind of formatted words); words sent as a string are read as paragraphs</param>
+    public record SaveContractTemplateCommand(Guid? TemplateId, string? Name, JsonElement? Body) : IRequest<ContractsModel>;
 
     public class SaveContractTemplateCommandValidator : AbstractValidator<SaveContractTemplateCommand>
     {
         public SaveContractTemplateCommandValidator()
         {
             RuleFor(v => v.Name).Must(n => ContractParts.Line(n) is { Length: <= ContractTemplate.MaxNameLength }).WithMessage($"Give the template a name of up to {ContractTemplate.MaxNameLength} characters.");
-            RuleFor(v => v.Body).Custom((body, validation) =>
-            {
-                if (Contracts.BodyProblem(body, forTemplate: true) is { } problem)
-                {
-                    validation.AddFailure(nameof(SaveContractTemplateCommand.Body), problem);
-                }
-            });
+            RuleFor(v => v.Body).Document(RichTextPreset.Contract, Contracts.TemplateOptions, whenEmpty: Contracts.NoWords);
         }
     }
 
@@ -104,7 +101,7 @@ namespace Elysian.Application.Features.Contracts
                 context.ContractTemplates.Add(template);
             }
             template.Name = ContractParts.Line(request.Name)!;
-            template.Body = Contracts.Clean(request.Body);
+            template.Body = RichText.RichText.ParseTagged(request.Body, RichTextPreset.Contract, Contracts.TemplateOptions).Doc?.Json ?? throw new ConflictException(Contracts.NoWords);
             await context.SaveChangesAsync(cancellationToken);
             return await context.ToContractsModelAsync(cancellationToken);
         }
@@ -170,14 +167,16 @@ namespace Elysian.Application.Features.Contracts
 
     /// <summary>Changes a draft's words. A contract that has been sent can't be changed: make a new one.</summary>
     [Authorize(Policy = PolicyNames.ClientWrite)]
-    public record UpdateContractCommand(Guid ContractId, string? Title, string? Body) : IRequest<ContractModel>;
+    /// <param name="Body">The words as a document; null or empty while there are none yet</param>
+    public record UpdateContractCommand(Guid ContractId, string? Title, JsonElement? Body) : IRequest<ContractModel>;
 
     public class UpdateContractCommandValidator : AbstractValidator<UpdateContractCommand>
     {
         public UpdateContractCommandValidator()
         {
             RuleFor(v => v.Title).Must(t => ContractParts.Line(t) is { Length: <= Contract.MaxTitleLength }).WithMessage($"Give the contract a title of up to {Contract.MaxTitleLength} characters.");
-            RuleFor(v => v.Body).Must(b => Contracts.Clean(b).Length <= ContractTemplate.MaxBodyLength).WithMessage($"Keep it to {ContractTemplate.MaxBodyLength:N0} characters.");
+            // A draft may still hold a tag nothing filled, or braces typed as words: sending is what refuses those
+            RuleFor(v => v.Body).Document(RichTextPreset.Contract, Contracts.TemplateOptions, typedTags: false);
         }
     }
 
@@ -193,7 +192,12 @@ namespace Elysian.Application.Features.Contracts
                 throw new ConflictException(Frozen);
             }
             contract.Title = ContractParts.Line(request.Title)!;
-            contract.Body = Contracts.Clean(request.Body);
+            var body = RichText.RichText.Parse(request.Body, RichTextPreset.Contract, Contracts.TemplateOptions);
+            if (!body.Ok)
+            {
+                throw new ConflictException(body.Problems[0]);
+            }
+            contract.Body = body.Doc?.Json ?? string.Empty;
             await context.SaveChangesAsync(cancellationToken);
             return await context.ToContractModelAsync(contract, cancellationToken);
         }
@@ -243,6 +247,9 @@ namespace Elysian.Application.Features.Contracts
                     contract.ClientName = contact.Name;
                     contract.ClientEmail = contact.Email;
                     contract.OwnerName = ownerName;
+                    // Words kept from before there was an editor become the document they are shown as, this once,
+                    // before they freeze: from here the stored string is what was sent and what is hashed
+                    contract.Body = Contracts.BodyOf(contract.Body)!.Json;
                     contract.BodyHash = Contracts.Hash(contract.Body);
                     contract.SentAt = now;
                     contract.Status = ContractStatuses.Sent;
@@ -324,7 +331,7 @@ namespace Elysian.Application.Features.Contracts
             var signature = contract.Status == ContractStatuses.Signed
                 ? await context.ContractSignatures.AsNoTracking().FirstOrDefaultAsync(s => s.ContractId == contract.ContractId, cancellationToken)
                 : null;
-            return new ClientContractModel(siteName, contract.Title, contract.Body, contract.Status, contract.ClientName!, contract.OwnerName, contract.SentAt,
+            return new ClientContractModel(siteName, contract.Title, RichText.RichText.ElementOf(Contracts.BodyOf(contract.Body)), contract.Status, contract.ClientName!, contract.OwnerName, contract.SentAt,
                 signature?.Name, signature?.SignedAt, Contracts.Consent, ContractDrawings.Unpack(signature?.Drawing));
         }
     }
@@ -422,7 +429,7 @@ namespace Elysian.Application.Features.Contracts
 
             // A copy for each side to keep. The signature stands whether or not these arrive.
             var owner = await context.OwnerAddressAsync(resendSettings.Value, cancellationToken);
-            var copy = $"{contract.Title}\n\n{contract.Body}\n\n----\n{Contracts.Record(contract, signature)}";
+            var copy = $"{contract.Title}\n\n{RichText.RichText.PlainText(Contracts.BodyOf(contract.Body))}\n\n----\n{Contracts.Record(contract, signature)}";
             foreach (var (to, opening, replyTo) in new[]
             {
                 (contract.ClientEmail!, $"Thank you. Here is your signed copy of your contract with {siteName}. Keep this email for your records.", owner),

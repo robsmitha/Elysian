@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Elysian.Application.Exceptions;
 using Elysian.Application.Features.ClientGalleries.Models;
 using Elysian.Application.Features.ClientGalleries.Queries;
@@ -21,7 +22,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
     /// </summary>
     /// <param name="Kind">"invitation", "verification", "download-ready" or "reminder"</param>
     [Authorize(Policy = PolicyNames.DeliveryWrite)]
-    public record SaveClientGalleryMailTemplateCommand(string? Kind, string? Subject, string? Message) : IRequest<ClientGalleryMailTemplateModel>;
+    /// <param name="Message">The wording as a document (the "email" kind of formatted words, with this kind's tags); words sent as a string are read as paragraphs</param>
+    public record SaveClientGalleryMailTemplateCommand(string? Kind, string? Subject, JsonElement? Message) : IRequest<ClientGalleryMailTemplateModel>;
 
     public class SaveClientGalleryMailTemplateCommandValidator : AbstractValidator<SaveClientGalleryMailTemplateCommand>
     {
@@ -51,7 +53,8 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
         public async Task<ClientGalleryMailTemplateModel> Handle(SaveClientGalleryMailTemplateCommand request, CancellationToken cancellationToken)
         {
             var kind = ClientGalleryMail.Kind(request.Kind);
-            var wording = ClientGalleryEmails.Clean(request.Subject!, request.Message!);
+            var message = ClientGalleryEmails.Document(kind, request.Message) ?? throw new ConflictException("Write a message.");
+            var wording = ClientGalleryEmails.Clean(request.Subject!, message.Json);
 
             var row = await context.ClientGalleryEmailTemplates.FirstOrDefaultAsync(t => t.Kind == kind, cancellationToken);
             if (row == null)
@@ -105,10 +108,10 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
     /// </summary>
     /// <param name="ContactIds">1 to <see cref="ClientGallerySettings.MaxInvitationRecipients"/> contacts of this gallery</param>
     /// <param name="Subject">Left out: the site's wording</param>
-    /// <param name="Message">Left out: the site's wording</param>
+    /// <param name="Message">A document, or words as a string. Left out: the site's wording</param>
     /// <param name="SendAt">Left out: now. Otherwise from 5 minutes to 90 days ahead, and before the gallery expires.</param>
     [Authorize(Policy = PolicyNames.DeliveryWrite)]
-    public record SendClientGalleryInvitationsCommand(Guid GalleryId, IReadOnlyList<Guid>? ContactIds, string? Subject = null, string? Message = null,
+    public record SendClientGalleryInvitationsCommand(Guid GalleryId, IReadOnlyList<Guid>? ContactIds, string? Subject = null, JsonElement? Message = null,
         DateTimeOffset? SendAt = null) : IRequest<ClientGalleryInvitationsResult>;
 
     public class SendClientGalleryInvitationsCommandValidator : AbstractValidator<SendClientGalleryInvitationsCommand>
@@ -125,7 +128,7 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
                 // Wording typed for this one send is held to the same rules as the site's own
                 var standard = ClientGalleryEmails.Default(ClientGalleryEmailKinds.Invitation);
                 foreach (var (field, message) in ClientGalleryEmails.Problems(ClientGalleryEmailKinds.Invitation,
-                    command.Subject ?? standard.Subject, command.Message ?? standard.Message))
+                    command.Subject ?? standard.Subject, command.Message, messageGiven: ClientGalleryMail.Given(command.Message)))
                 {
                     context.AddFailure(new ValidationFailure(field, message));
                 }
@@ -196,7 +199,10 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
 
             // The wording as written, tags and all: typed for this send, or the site's own as it is now
             var standard = await mailer.WordingAsync(ClientGalleryEmailKinds.Invitation, cancellationToken);
-            var wording = ClientGalleryEmails.Clean(request.Subject ?? standard.Subject, request.Message ?? standard.Message);
+            var typed = ClientGalleryMail.Given(request.Message)
+                ? ClientGalleryEmails.Document(ClientGalleryEmailKinds.Invitation, request.Message)?.Json ?? throw Invalid("message", "Write a message.")
+                : null;
+            var wording = ClientGalleryEmails.Clean(request.Subject ?? standard.Subject, typed ?? standard.Message);
 
             if (request.SendAt is DateTimeOffset dueAt)
             {

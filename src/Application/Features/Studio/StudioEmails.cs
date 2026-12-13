@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Net;
+using System.Text.Json;
 using Elysian.Application.Features.Booking;
 using Elysian.Application.Features.ClientGalleries;
+using Elysian.Application.Features.RichText;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
@@ -81,7 +83,7 @@ namespace Elysian.Application.Features.Studio
         ];
 
         /// <summary>What is wrong with a step, by field, in plain words. Empty when it can be saved.</summary>
-        public static Dictionary<string, string> Problems(string? trigger, int days, string? subject, string? message)
+        public static Dictionary<string, string> Problems(string? trigger, int days, string? subject, JsonElement? message)
         {
             var problems = new Dictionary<string, string>();
             var info = Trigger(trigger);
@@ -97,7 +99,15 @@ namespace Elysian.Application.Features.Studio
                     : $"Choose from 0 to {EmailStep.MaxDays} days.";
             }
             Check("subject", subject, EmailStep.MaxSubjectLength, "Write a subject.", oneLine: true);
-            Check("message", message, EmailStep.MaxMessageLength, "Write a message.", oneLine: false);
+            var words = RichText.RichText.ParseTagged(message, RichTextPreset.Email, MessageOptions(info));
+            if (!words.Ok)
+            {
+                problems["message"] = words.Problems[0];
+            }
+            else if (words.Doc == null)
+            {
+                problems["message"] = "Write a message.";
+            }
             return problems;
 
             void Check(string field, string? wording, int max, string empty, bool oneLine)
@@ -121,6 +131,15 @@ namespace Elysian.Application.Features.Studio
                 }
             }
         }
+
+        /// <summary>What a trigger's message may hold: an email's formatting and that trigger's tags</summary>
+        public static RichTextOptions MessageOptions(EmailTriggerInfo info) => new(info.Tags, EmailStep.MaxMessageLength);
+
+        /// <summary>A step's message as a document. One written before there was an editor is read as its paragraphs, its tags as tags.</summary>
+        public static RichDoc? MessageOf(EmailStep step) => RichText.RichText.Read(step.Message, RichTextPreset.Email, Trigger(step.Trigger)?.Tags ?? []);
+
+        /// <summary>A starting step's message, which is written here as plain words, as the document that is kept</summary>
+        public static string DefaultMessage(string trigger, string words) => RichText.RichText.FromText(words, Trigger(trigger)!.Tags)!.Json;
 
         public static string FirstName(string name) => name.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? name;
 
@@ -160,18 +179,34 @@ namespace Elysian.Application.Features.Studio
         /// An email from filled wording. The message is encoded whole and its line breaks kept; the button's
         /// address is the only link, and it is ours.
         /// </summary>
-        public static OutgoingEmail Build(string to, string subject, string message, EmailButton? button, string? replyTo, string? footnote = null)
+        public static OutgoingEmail Build(string to, string subject, string message, EmailButton? button, string? replyTo, string? footnote = null) =>
+            Compose(to, subject, $"""<div style="{Font} white-space: pre-wrap;">{WebUtility.HtmlEncode(message)}</div>""", message, button, replyTo, footnote);
+
+        private const string Font = "font-family: Arial, sans-serif; font-size: 15px; line-height: 1.5; color: #222222;";
+
+        /// <summary>The words, already as HTML and as text, with the button and the footnote every automatic email may have</summary>
+        private static OutgoingEmail Compose(string to, string subject, string wordsHtml, string wordsText, EmailButton? button, string? replyTo, string? footnote)
         {
             static string Encode(string value) => WebUtility.HtmlEncode(value);
-            const string font = "font-family: Arial, sans-serif; font-size: 15px; line-height: 1.5; color: #222222;";
+            const string font = Font;
 
-            var html = $"""<div style="{font} white-space: pre-wrap;">{Encode(message)}</div>"""
+            var html = wordsHtml
                 + (button == null ? string.Empty
                     : $"""<p style="{font}"><a href="{Encode(button.Url)}" style="display: inline-block; padding: 10px 18px; background: #222222; color: #ffffff; text-decoration: none; border-radius: 4px;">{Encode(button.Label)}</a></p>""")
                 + (footnote == null ? string.Empty : $"""<p style="font-family: Arial, sans-serif; font-size: 13px; color: #555555;">{Encode(footnote)}</p>""");
-            var text = message + (button == null ? string.Empty : $"\n\n{button.Label}: {button.Url}") + (footnote == null ? string.Empty : $"\n\n{footnote}");
+            var text = wordsText + (button == null ? string.Empty : $"\n\n{button.Label}: {button.Url}") + (footnote == null ? string.Empty : $"\n\n{footnote}");
             return new OutgoingEmail(to, subject, html, text, ReplyTo: replyTo);
         }
+
+        /// <summary>
+        /// An email from a step's wording, filled for one person. Each word and each value is encoded as it is
+        /// written, so neither can be read as markup; a line whose details are all empty for this person is
+        /// left out. The test an owner sends themselves is built here too, so it is what a client gets.
+        /// </summary>
+        public static OutgoingEmail Build(string to, string subject, RichDoc? message, IReadOnlyDictionary<string, string> values, EmailButton? button, string? replyTo,
+            string? footnote = null) =>
+            Compose(to, subject, RichTextEmail.Html(message, values, new RichTextEmailStyle(Text: Font, Link: "color: #222222; text-decoration: underline;")),
+                RichText.RichText.PlainText(message, values, dropEmptyTagLines: true), button, replyTo, footnote);
 
         /// <summary>Whether automatic email may go out now: 9 am to 8 pm where the site is</summary>
         public static bool InSendingHours(DateTimeOffset now, TimeZoneInfo zone)
@@ -380,7 +415,7 @@ namespace Elysian.Application.Features.Studio
                 try
                 {
                     var button = reason.Button == null ? null : await reason.Button(cancellationToken);
-                    await emailService.SendAsync(StudioEmails.Build(row.ToEmail, subject, ClientGalleryEmails.FillMessage(step.Message, reason.Values!), button, replyTo), cancellationToken);
+                    await emailService.SendAsync(StudioEmails.Build(row.ToEmail, subject, StudioEmails.MessageOf(step), reason.Values!, button, replyTo), cancellationToken);
                     row.Subject = subject.Length > 200 ? subject[..200] : subject;
                     row.SentAt = timeProvider.GetUtcNow();
                     await CloseAsync(row, StudioEmailStatuses.Sent, null, cancellationToken);

@@ -140,11 +140,15 @@ namespace Elysian.Application.Features.ClientGalleries
                 string.IsNullOrWhiteSpace(replyTo) ? null : replyTo);
         }
 
-        /// <summary>The site's own wording for a kind, or the standard wording while it has none</summary>
+        /// <summary>
+        /// The site's own wording for a kind, or the standard wording while it has none. The message is always
+        /// a document's JSON, whatever form it was kept or written in, so a row written from it holds a document.
+        /// </summary>
         public async Task<ClientGalleryEmailWording> WordingAsync(string kind, CancellationToken cancellationToken = default)
         {
             var row = await context.ClientGalleryEmailTemplates.AsNoTracking().FirstOrDefaultAsync(t => t.Kind == kind, cancellationToken);
-            return row == null ? ClientGalleryEmails.Default(kind) : new ClientGalleryEmailWording(row.Subject, row.Message);
+            var wording = row == null ? ClientGalleryEmails.Default(kind) : new ClientGalleryEmailWording(row.Subject, row.Message);
+            return wording with { Message = ClientGalleryEmails.Document(kind, wording.Message)?.Json ?? string.Empty };
         }
 
         /// <summary>"https://{site}/g/{slug}", or null while the site has no address</summary>
@@ -209,8 +213,9 @@ namespace Elysian.Application.Features.ClientGalleries
         {
             var from = await SiteAsync(cancellationToken);
             var cover = kind == ClientGalleryEmailKinds.Verification ? null : await CoverAsync(gallery, cancellationToken);
+            var message = ClientGalleryEmails.Document(kind, wording.Message);
             return new ClientGalleryEmailParts(from.Name, from.LogoUrl, from.LogoWidth, from.LogoHeight, from.Accent, cover, gallery.Title,
-                ClientGalleryEmails.FillSubject(wording.Subject, values), ClientGalleryEmails.FillMessage(wording.Message, values), button);
+                ClientGalleryEmails.FillSubject(wording.Subject, values), ClientGalleryEmails.FilledText(message, values), button, Message: message, Values: values);
         }
 
         private async Task<OutgoingEmail> OutgoingAsync(string to, ClientGalleryEmailParts parts, CancellationToken cancellationToken) =>
@@ -297,11 +302,14 @@ namespace Elysian.Application.Features.ClientGalleries
             return await SendAsync(row, await OutgoingAsync(row.ToEmail, parts, cancellationToken), cancellationToken);
         }
 
-        /// <summary>The row keeps the subject and message as sent. Tracked; saved with the send's outcome.</summary>
+        /// <summary>
+        /// The row keeps the subject and message as sent: the message as the plain words this person got,
+        /// tags filled, no longer a document. Tracked; saved with the send's outcome.
+        /// </summary>
         private static void Keep(ClientGalleryEmail row, ClientGalleryEmailParts parts)
         {
             row.Subject = parts.Subject.Length == 0 ? "(no subject)" : parts.Subject;
-            row.Message = parts.Text.Length > ClientGalleryEmails.MaxMessage ? parts.Text[..ClientGalleryEmails.MaxMessage] : parts.Text;
+            row.Message = parts.Text;
         }
 
         // ---- The record of a send

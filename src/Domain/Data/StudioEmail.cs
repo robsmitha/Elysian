@@ -46,7 +46,11 @@ namespace Elysian.Domain.Data
         /// <summary>Plain text with {{tags}}, filled when the email is sent</summary>
         public string Subject { get; set; }
 
-        /// <summary>Plain text with {{tags}}. Never HTML: it is encoded whole when the email is built.</summary>
+        /// <summary>
+        /// The wording: a checked document (Features/RichText) as canonical JSON, whose tags are filled when the
+        /// email is sent, or, from before there was an editor, plain text with {{tags}}. Never HTML.
+        /// <see cref="MaxMessageLength"/> counts its words, not the JSON.
+        /// </summary>
         public string Message { get; set; }
 
         public class Configuration : AuditableEntityConfiguration<EmailStep>
@@ -60,7 +64,7 @@ namespace Elysian.Domain.Data
 
                 builder.Property(e => e.Trigger).IsRequired().HasMaxLength(32);
                 builder.Property(e => e.Subject).IsRequired().HasMaxLength(MaxSubjectLength);
-                builder.Property(e => e.Message).IsRequired().HasMaxLength(MaxMessageLength);
+                builder.Property(e => e.Message).IsRequired();
 
                 builder.HasIndex(["TenantId", nameof(Trigger)]).HasDatabaseName("IX_EmailStep_Trigger");
 

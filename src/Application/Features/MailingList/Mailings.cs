@@ -1,10 +1,12 @@
 using System.Net;
+using System.Text.Json;
 using Elysian.Application.Behaviors;
 using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Contracts;
 using Elysian.Application.Features.Payments;
 using Elysian.Application.Features.Platform;
 using Elysian.Application.Features.Platform.Commands;
+using Elysian.Application.Features.RichText;
 using Elysian.Application.Features.Sites;
 using Elysian.Application.Features.Studio;
 using Elysian.Application.Interfaces;
@@ -29,7 +31,8 @@ namespace Elysian.Application.Features.MailingList
     public sealed record MailingSummaryModel(Guid MailingId, string Subject, string Status, int Recipients, int Sent, int Waiting, int Failed,
         DateTimeOffset? SendRequestedAt, DateTimeOffset? FinishedAt, DateTimeOffset ModifiedAt, DateTimeOffset? SendAt = null, Guid? PostId = null);
 
-    public sealed record MailingModel(Guid MailingId, string Subject, string Body, string? ButtonLabel, string? ButtonUrl, string Status, int Recipients, int Sent,
+    /// <param name="Body">The message as a document (the "email" kind of formatted words)</param>
+    public sealed record MailingModel(Guid MailingId, string Subject, JsonElement? Body, string? ButtonLabel, string? ButtonUrl, string Status, int Recipients, int Sent,
         int Waiting, int Failed, DateTimeOffset? SendRequestedAt, DateTimeOffset? FinishedAt, DateTimeOffset ModifiedAt,
         Guid? PhotoId = null, string? PhotoUrl = null, DateTimeOffset? SendAt = null, Guid? PostId = null);
 
@@ -61,6 +64,12 @@ namespace Elysian.Application.Features.MailingList
 
         /// <summary>Where the "leave the list" button of a mail app posts: the token is in the path, and it only ever takes that one person off</summary>
         public const string OneClickPath = "/api/subscribe/leave/";
+
+        /// <summary>What a message may hold: an email's formatting, nothing filled in for each person</summary>
+        public static readonly RichTextOptions BodyOptions = new(MaxLength: Mailing.MaxBodyLength);
+
+        /// <summary>A stored message as a document. One written before there was an editor is read as its paragraphs.</summary>
+        public static RichDoc? BodyOf(Mailing mailing) => RichText.RichText.Read(mailing.Body, RichTextPreset.Email);
 
         public static string? CleanText(string? value)
         {
@@ -170,7 +179,7 @@ namespace Elysian.Application.Features.MailingList
         public static async Task<MailingModel> ToMailingModelAsync(this ElysianContext context, Mailing mailing, CancellationToken cancellationToken)
         {
             var counts = (await context.CountsAsync(cancellationToken));
-            return new MailingModel(mailing.MailingId, mailing.Subject, mailing.Body, mailing.ButtonLabel, mailing.ButtonUrl, mailing.Status, mailing.Recipients,
+            return new MailingModel(mailing.MailingId, mailing.Subject, RichText.RichText.ElementOf(BodyOf(mailing)), mailing.ButtonLabel, mailing.ButtonUrl, mailing.Status, mailing.Recipients,
                 counts.Of(mailing.MailingId, MailingRecipientStatuses.Sent), counts.Of(mailing.MailingId, MailingRecipientStatuses.Queued),
                 counts.Of(mailing.MailingId, MailingRecipientStatuses.Failed), mailing.SendRequestedAt, mailing.FinishedAt, mailing.ModifiedAt,
                 mailing.PhotoId, mailing.PhotoUrl, mailing.SendAt, mailing.PostId);
@@ -195,11 +204,13 @@ namespace Elysian.Application.Features.MailingList
             // The photo's address was made by the backend from the site's own library; its words are the photographer's, and encoded
             var photo = mailing.PhotoUrl == null ? string.Empty
                 : $"""<p style="margin: 0 0 20px;"><img src="{Encode(mailing.PhotoUrl)}" width="560" alt="{Encode(mailing.PhotoAlt ?? string.Empty)}" style="display: block; width: 100%; max-width: 560px; height: auto; border: 0;"></p>""";
-            var html = photo + $"""<div style="{font} white-space: pre-wrap;">{Encode(mailing.Body)}</div>"""
+            // The words are written one element at a time, each word encoded: nothing typed is ever read as markup
+            var body = BodyOf(mailing);
+            var html = photo + RichTextEmail.Html(body, style: new RichTextEmailStyle(Text: font, Link: "color: #222222; text-decoration: underline;"))
                 + (mailing.ButtonLabel == null || mailing.ButtonUrl == null ? string.Empty
                     : $"""<p style="{font}"><a href="{Encode(mailing.ButtonUrl)}" style="display: inline-block; padding: 10px 18px; background: #222222; color: #ffffff; text-decoration: none; border-radius: 4px;">{Encode(mailing.ButtonLabel)}</a></p>""")
                 + $"""<hr style="border: 0; border-top: 1px solid #dddddd; margin: 28px 0 12px;"><p style="{small}">{Encode(why)} <a href="{Encode(leave)}" style="color: #666666;">Leave the list</a></p><p style="{small}">{Encode(siteName)} · {Encode(address)}</p>""";
-            var text = mailing.Body
+            var text = RichText.RichText.PlainText(body)
                 + (mailing.ButtonLabel == null || mailing.ButtonUrl == null ? string.Empty : $"\n\n{mailing.ButtonLabel}: {mailing.ButtonUrl}")
                 + $"\n\n--\n{why}\nLeave the list: {leave}\n{siteName} · {address}";
 
@@ -271,7 +282,7 @@ namespace Elysian.Application.Features.MailingList
 
     /// <summary>Starts an email to the list, or changes one that hasn't been sent</summary>
     [Authorize(Policy = PolicyNames.SiteWrite)]
-    public record SaveMailingCommand(Guid? MailingId, string? Subject, string? Body, string? ButtonLabel, string? ButtonUrl, Guid? PhotoId = null) : IRequest<MailingModel>
+    public record SaveMailingCommand(Guid? MailingId, string? Subject, JsonElement? Body, string? ButtonLabel, string? ButtonUrl, Guid? PhotoId = null) : IRequest<MailingModel>
     {
         // What a photographer writes to their list is theirs, not for a log
         public override string ToString() => nameof(SaveMailingCommand);
@@ -284,9 +295,7 @@ namespace Elysian.Application.Features.MailingList
             RuleFor(v => v.Subject)
                 .Must(s => ContractParts.Line(s) != null).WithMessage("Enter a subject.")
                 .Must(s => (ContractParts.Line(s)?.Length ?? 0) <= Mailing.MaxSubjectLength).WithMessage($"A subject must be {Mailing.MaxSubjectLength} characters or fewer.");
-            RuleFor(v => v.Body)
-                .Must(b => Mailings.CleanText(b) != null).WithMessage("Write your message.")
-                .Must(b => (Mailings.CleanText(b)?.Length ?? 0) <= Mailing.MaxBodyLength).WithMessage($"Keep your message to {Mailing.MaxBodyLength:N0} characters or fewer.");
+            RuleFor(v => v.Body).Document(RichTextPreset.Email, Mailings.BodyOptions, whenEmpty: "Write your message.");
             RuleFor(v => v.ButtonLabel)
                 .Must(l => (ContractParts.Line(l)?.Length ?? 0) <= Mailing.MaxButtonLabelLength).WithMessage($"A button's words must be {Mailing.MaxButtonLabelLength} characters or fewer.")
                 .Must((v, l) => ContractParts.Line(l) != null || string.IsNullOrWhiteSpace(v.ButtonUrl)).WithMessage("Say what the button reads, or clear its link.");
@@ -329,6 +338,7 @@ namespace Elysian.Application.Features.MailingList
 
         public async Task<MailingModel> Handle(SaveMailingCommand request, CancellationToken cancellationToken)
         {
+            var body = RichText.RichText.Parse(request.Body, RichTextPreset.Email, Mailings.BodyOptions).Doc ?? throw new ConflictException("Write your message.");
             Mailing mailing;
             if (request.MailingId is { } id)
             {
@@ -353,7 +363,7 @@ namespace Elysian.Application.Features.MailingList
             }
 
             mailing.Subject = ContractParts.Line(request.Subject)!;
-            mailing.Body = Mailings.CleanText(request.Body)!;
+            mailing.Body = body.Json;
             mailing.ButtonLabel = ContractParts.Line(request.ButtonLabel);
             mailing.ButtonUrl = Mailings.OwnUrl(request.ButtonUrl);
             if (request.PhotoId != mailing.PhotoId)
@@ -397,7 +407,7 @@ namespace Elysian.Application.Features.MailingList
                 Status = MailingStatuses.Draft,
                 PostId = post.PostId,
                 Subject = subject.Length > Mailing.MaxSubjectLength ? subject[..Mailing.MaxSubjectLength] : subject,
-                Body = Mailings.CleanText(post.Excerpt) ?? $"There is a new post on {multiTenantContextAccessor.SiteName()}: {subject}.",
+                Body = RichText.RichText.FromText(Mailings.CleanText(post.Excerpt) ?? $"There is a new post on {multiTenantContextAccessor.SiteName()}: {subject}.")!.Json,
                 ButtonLabel = "Read the post",
                 ButtonUrl = Mailings.OwnUrl($"{site}/blog/{post.Slug}"),
             };

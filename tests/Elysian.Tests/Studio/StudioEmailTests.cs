@@ -12,10 +12,14 @@ using Elysian.Infrastructure.Settings;
 using Finbuckle.MultiTenant.Abstractions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using Elysian.Tests.RichText;
+using Elysian.Application.Features.RichText;
 using Moq;
 
 namespace Elysian.Tests.Studio
 {
+    using RichText = Elysian.Application.Features.RichText.RichText;
+
     public class StudioEmailTests : IDisposable
     {
         // 15:00 UTC is 10 am in New York, the zone the booking settings start with: inside sending hours
@@ -181,23 +185,99 @@ namespace Elysian.Tests.Studio
         [Fact]
         public async Task Wording_is_checked_before_it_is_saved()
         {
-            Assert.Contains("{{gallery_link}} isn't something", StudioEmails.Problems(EmailTriggers.SessionBefore, 1, "s", "See {{gallery_link}}")["message"]);
-            Assert.True(StudioEmails.Problems(EmailTriggers.InquiryReceived, 0, "{{session_name}}", "m").ContainsKey("subject"));
-            Assert.True(StudioEmails.Problems(EmailTriggers.SessionBefore, 0, "s", "m").ContainsKey("days"));
-            Assert.True(StudioEmails.Problems(EmailTriggers.SessionAfter, 366, "s", "m").ContainsKey("days"));
-            Assert.True(StudioEmails.Problems("nope", 1, "s", "m").ContainsKey("trigger"));
-            Assert.True(StudioEmails.Problems(EmailTriggers.SessionAfter, 1, "a\nb", " ").Count == 2);
-            Assert.False(new SaveEmailStepCommandValidator().Validate(new SaveEmailStepCommand(null, EmailTriggers.SessionBefore, 1, true, "", "m")).IsValid);
+            var m = Docs.Str("m");
+            // A detail this kind of email can't fill is refused, as the tag it is or typed as words
+            Assert.Equal(RichText.UnknownTag("gallery_link"), StudioEmails.Problems(EmailTriggers.SessionBefore, 1, "s", Docs.Str("See {{gallery_link}}"))["message"]);
+            Assert.Equal(RichText.UnknownTag("gallery_link"), StudioEmails.Problems(EmailTriggers.SessionBefore, 1, "s", Docs.Of(Docs.P(Docs.Tag("gallery_link"))))["message"]);
+            // One it can fill, typed as words inside a document, would go out as braces: say so
+            Assert.Equal(RichText.TypedTag("client_name"), StudioEmails.Problems(EmailTriggers.SessionBefore, 1, "s", Docs.Words("Hi {{client_name}}"))["message"]);
+            Assert.Empty(StudioEmails.Problems(EmailTriggers.SessionBefore, 1, "s", Docs.Of(Docs.H(2, Docs.T("Soon")), Docs.P(Docs.T("Hi "), Docs.Tag("client_name"), Docs.T(", see "), Docs.T("this", "bold", "https://example.com")))));
+            Assert.Equal(RichText.NotHere("A photo"), StudioEmails.Problems(EmailTriggers.SessionBefore, 1, "s", Docs.Of(Docs.Photo(Guid.NewGuid())))["message"]);
+            Assert.Equal(RichText.TooLong(EmailStep.MaxMessageLength + 1, EmailStep.MaxMessageLength),
+                StudioEmails.Problems(EmailTriggers.SessionBefore, 1, "s", Docs.Words(new string('a', EmailStep.MaxMessageLength + 1)))["message"]);
+            Assert.Equal("Write a message.", StudioEmails.Problems(EmailTriggers.SessionBefore, 1, "s", Docs.Of(Docs.P()))["message"]);
+            Assert.True(StudioEmails.Problems(EmailTriggers.InquiryReceived, 0, "{{session_name}}", m).ContainsKey("subject"));
+            Assert.True(StudioEmails.Problems(EmailTriggers.SessionBefore, 0, "s", m).ContainsKey("days"));
+            Assert.True(StudioEmails.Problems(EmailTriggers.SessionAfter, 366, "s", m).ContainsKey("days"));
+            Assert.True(StudioEmails.Problems("nope", 1, "s", m).ContainsKey("trigger"));
+            Assert.True(StudioEmails.Problems(EmailTriggers.SessionAfter, 1, "a\nb", Docs.Str(" ")).Count == 2);
+            Assert.False(new SaveEmailStepCommandValidator().Validate(new SaveEmailStepCommand(null, EmailTriggers.SessionBefore, 1, true, "", m)).IsValid);
+            // The validator puts what is wrong with the words under the message
+            var failure = Assert.Single(new SaveEmailStepCommandValidator().Validate(new SaveEmailStepCommand(null, EmailTriggers.SessionBefore, 1, true, "s", Docs.Words("Hi {{nope}}"))).Errors);
+            Assert.Equal(("message", RichText.UnknownTag("nope")), (failure.PropertyName.ToLowerInvariant(), failure.ErrorMessage));
 
             await Assert.ThrowsAsync<NotFoundException>(() => new SaveEmailStepCommandHandler(host.Context, Resend(), Clock())
-                .Handle(new SaveEmailStepCommand(Guid.NewGuid(), EmailTriggers.SessionAfter, 1, true, "s", "m"), CancellationToken.None));
+                .Handle(new SaveEmailStepCommand(Guid.NewGuid(), EmailTriggers.SessionAfter, 1, true, "s", m), CancellationToken.None));
+        }
+
+        [Fact]
+        public async Task A_steps_words_are_kept_as_a_document_and_sent_with_their_formatting_and_nothing_typed_as_markup()
+        {
+            var booking = Booking(Now.AddDays(3), name: "<script>alert(1)</script> Lima", session: "Mini & Me");
+            var message = Docs.Doc(Docs.H(2, Docs.T("See you soon")),
+                Docs.P(Docs.T("Hi "), Docs.Tag("client_name"), Docs.T(", <img src=x onerror=alert(1)> is only words.")),
+                Docs.P(Docs.T("It is "), Docs.T("tomorrow", "bold"), Docs.T(". "), Docs.T("Directions", "https://example.com/map?a=1&b=2")),
+                Docs.Ul(Docs.P(Docs.T("Bring "), Docs.Tag("session_name"))));
+            var steps = await new SaveEmailStepCommandHandler(host.Context, Resend(), Clock())
+                .Handle(new SaveEmailStepCommand(null, EmailTriggers.SessionBefore, 1, true, "Tomorrow", Docs.Json(message)), CancellationToken.None);
+
+            // Kept in its canonical form and given back as kept
+            Assert.Equal(message, Docs.Stored(steps.Steps.Single(s => s.Enabled).Message));
+            Assert.Equal(message, (await host.Context.EmailSteps.AsNoTracking().SingleAsync(s => s.Enabled)).Message);
+
+            await SweepAsync();
+            now = booking.Start.AddDays(-1).AddMinutes(1);
+            await SweepAsync();
+            var email = Assert.Single(sent);
+
+            // The name is filled in first and encoded after, so what a visitor typed can never be markup
+            Assert.Contains("Hi &lt;script&gt;alert(1)&lt;/script&gt;, &lt;img src=x onerror=alert(1)&gt; is only words.", email.HtmlBody);
+            Assert.DoesNotContain("<script", email.HtmlBody);
+            Assert.DoesNotContain("<img", email.HtmlBody);
+            Assert.Contains("<strong>tomorrow</strong>", email.HtmlBody);
+            Assert.Contains("href=\"https://example.com/map?a=1&amp;b=2\"", email.HtmlBody);
+            Assert.Contains("Bring Mini &amp; Me", email.HtmlBody);
+            Assert.Contains("<li", email.HtmlBody);
+            // No detail goes out as braces, and none as a document
+            Assert.DoesNotContain("{{", email.HtmlBody + email.TextBody);
+            Assert.DoesNotContain("mergeTag", email.HtmlBody + email.TextBody);
+            Assert.Contains("Hi <script>alert(1)</script>, <img src=x onerror=alert(1)> is only words.\n\nIt is tomorrow.", email.TextBody);
+            Assert.Contains("Bring Mini & Me", email.TextBody);
+
+            // A line that is only a detail with nothing to say is left out, not sent as a gap
+            var doc = RichText.Read(Docs.Doc(Docs.P(Docs.T("Hi "), Docs.Tag("client_name"), Docs.T(",")), Docs.P(Docs.Tag("session_name")), Docs.P(Docs.Tag("site_name"))),
+                RichTextPreset.Email, StudioEmails.Trigger(EmailTriggers.SessionBefore)!.Tags);
+            var built = StudioEmails.Build("ana@example.com", "s", doc, new Dictionary<string, string> { ["client_name"] = "Ana", ["session_name"] = " ", ["site_name"] = "Test App" }, null, null);
+            Assert.Contains("Hi Ana,\n\nTest App", built.TextBody);
+            Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(built.HtmlBody!, "<p[ >]").Count);
+        }
+
+        [Fact]
+        public async Task A_step_written_before_there_was_an_editor_reads_and_sends_as_it_did()
+        {
+            var booking = Booking(Now.AddDays(3));
+            host.Context.EmailSteps.Add(new EmailStep { StepId = Guid.NewGuid(), Trigger = EmailTriggers.SessionBefore, Days = 1, Enabled = true, EnabledAt = Now.AddMinutes(-1), Subject = "Tomorrow", Message = "Hi {{client_name}},\n\nSee you <soon>.\n{{site_name}}" });
+            await host.Context.SaveChangesAsync();
+
+            var read = (await StepsAsync()).Steps.Single(s => s.Enabled);
+            Assert.Equal(Docs.Doc(Docs.P(Docs.T("Hi "), Docs.Tag("client_name"), Docs.T(",")),
+                Docs.P(Docs.T("See you <soon>."), Docs.Break, Docs.Tag("site_name"))), Docs.Stored(read.Message));
+            Assert.Empty(StudioEmails.Problems(read.Trigger, read.Days, read.Subject, read.Message));
+
+            await SweepAsync();
+            now = booking.Start.AddDays(-1).AddMinutes(1);
+            await SweepAsync();
+            var email = Assert.Single(sent);
+            Assert.Contains("Hi Ana,\n\nSee you <soon>.\nTest App", email.TextBody);
+            Assert.Contains("See you &lt;soon&gt;.", email.HtmlBody);
+            Assert.DoesNotContain("{{", email.HtmlBody + email.TextBody);
         }
 
         [Fact]
         public async Task A_test_goes_only_to_the_owner_with_made_up_values()
         {
             var handler = new SendTestEmailStepCommandHandler(host.Context, Emails(), Resend(), Accessor(), Clock());
-            await handler.Handle(new SendTestEmailStepCommand(EmailTriggers.PaymentLate, 3, "{{amount}} late", "Hi {{client_name}}, {{document_name}} was due {{due_date}}."), CancellationToken.None);
+            await handler.Handle(new SendTestEmailStepCommand(EmailTriggers.PaymentLate, 3, "{{amount}} late", Docs.Str("Hi {{client_name}}, {{document_name}} was due {{due_date}}.")), CancellationToken.None);
 
             var email = Assert.Single(sent);
             Assert.Equal("owner@example.com", email.To);
@@ -206,13 +286,13 @@ namespace Elysian.Tests.Studio
             Assert.Contains("sent only to you", email.TextBody);
 
             var none = new SendTestEmailStepCommandHandler(host.Context, Emails(), Resend(owner: null), Accessor(), Clock());
-            await Assert.ThrowsAsync<ConflictException>(() => none.Handle(new SendTestEmailStepCommand(EmailTriggers.SessionAfter, 1, "s", "m"), CancellationToken.None));
+            await Assert.ThrowsAsync<ConflictException>(() => none.Handle(new SendTestEmailStepCommand(EmailTriggers.SessionAfter, 1, "s", Docs.Str("m")), CancellationToken.None));
         }
 
         [Fact]
         public async Task A_reminder_to_choose_goes_to_a_gallerys_contacts_who_have_not_sent_a_list()
         {
-            Assert.True(StudioEmails.Problems(EmailTriggers.ChoicesDue, 0, "s", "m").ContainsKey("days"));
+            Assert.True(StudioEmails.Problems(EmailTriggers.ChoicesDue, 0, "s", Docs.Str("m")).ContainsKey("days"));
             await SaveAsync(EmailTriggers.ChoicesDue, 3, "Choose by {{choose_by}}", "Hi {{client_name}}, {{gallery_name}} is waiting.");
             now = now.AddMinutes(1);
 
@@ -334,7 +414,7 @@ namespace Elysian.Tests.Studio
         private Task<EmailStepsModel> StepsAsync() => new GetEmailStepsQueryHandler(host.Context, Resend()).Handle(new GetEmailStepsQuery(), CancellationToken.None);
 
         private Task<EmailStepsModel> SaveAsync(string trigger, int days, string subject, string message) =>
-            new SaveEmailStepCommandHandler(host.Context, Resend(), Clock()).Handle(new SaveEmailStepCommand(null, trigger, days, true, subject, message), CancellationToken.None);
+            new SaveEmailStepCommandHandler(host.Context, Resend(), Clock()).Handle(new SaveEmailStepCommand(null, trigger, days, true, subject, Docs.Str(message)), CancellationToken.None);
 
         private Task<string> SweepAsync() =>
             new RunStudioSweepCommandHandler(new StudioEmailSweep(host.Context, Emails(), Resend(), Accessor(), Clock(), NullLogger<StudioEmailSweep>.Instance,

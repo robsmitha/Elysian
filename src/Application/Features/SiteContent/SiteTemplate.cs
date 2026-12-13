@@ -23,7 +23,10 @@ namespace Elysian.Application.Features.SiteContent
     /// </summary>
     /// <param name="Key">Stable name the template reads it by, e.g. "home.heading"</param>
     /// <param name="Group">The heading it is edited under, e.g. "Home"</param>
-    /// <param name="Type">"text" (one line) or "multiline"</param>
+    /// <param name="Type">
+    /// "text" (one line), "multiline" (plain paragraphs) or "richtext" (formatted words: a document under
+    /// <c>rich</c> in the content, with its plain text beside it under <c>text</c>)
+    /// </param>
     /// <param name="Default">What the site shows until the owner writes their own</param>
     /// <param name="Section">The part of a page it shows in, by the section's key (see <see cref="SiteTemplatePage"/>)</param>
     /// <param name="Help">A sentence for the owner about what it is for, shown under the input</param>
@@ -58,7 +61,14 @@ namespace Elysian.Application.Features.SiteContent
     {
         public const string Text = "text";
         public const string Multiline = "multiline";
-        public static readonly IReadOnlyList<string> All = [Text, Multiline];
+
+        /// <summary>
+        /// Paragraphs with small headings, lists, bold, italic and links. Until a site saves a document for
+        /// it, its wording is plain text and held to the rules of <see cref="Multiline"/>.
+        /// </summary>
+        public const string RichText = "richtext";
+
+        public static readonly IReadOnlyList<string> All = [Text, Multiline, RichText];
     }
 
     /// <summary>
@@ -276,7 +286,7 @@ namespace Elysian.Application.Features.SiteContent
                 var label = $"{name}, field {field.Key}";
                 Require(IsKey(field.Key), $"{label}: the key must be lowercase letters, digits, dots and dashes.");
                 Require(!string.IsNullOrWhiteSpace(field.Label) && !string.IsNullOrWhiteSpace(field.Group), $"{label}: needs a label and a group.");
-                Require(SiteTemplateFieldTypes.All.Contains(field.Type), $"{label}: the type must be text or multiline.");
+                Require(SiteTemplateFieldTypes.All.Contains(field.Type), $"{label}: the type must be text, multiline or richtext.");
                 Require(field.MaxLength is >= 1 and <= SiteContentRules.MaxFieldLength, $"{label}: the length limit must be between 1 and {SiteContentRules.MaxFieldLength}.");
                 Require(SiteContentRules.TextProblem(field, field.Default ?? string.Empty, checkRequired: false) == null, $"{label}: its default breaks its own rules.");
                 Require(!field.Required || !string.IsNullOrWhiteSpace(field.Default), $"{label}: a required field needs a default, so a new site is never missing it.");

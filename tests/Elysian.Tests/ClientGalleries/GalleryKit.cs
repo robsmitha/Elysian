@@ -643,19 +643,22 @@ namespace Elysian.Tests.ClientGalleries
         public Task<ClientGalleryMailTemplatesModel> Templates() =>
             new GetClientGalleryMailTemplatesQueryHandler(context).Handle(new GetClientGalleryMailTemplatesQuery(), default);
 
-        public Task<ClientGalleryMailTemplateModel> SaveTemplate(string kind, string subject, string message) =>
-            new SaveClientGalleryMailTemplateCommandHandler(context).Handle(new SaveClientGalleryMailTemplateCommand(kind, subject, message), default);
+        public Task<ClientGalleryMailTemplateModel> SaveTemplate(string kind, string subject, string message, System.Text.Json.JsonElement? doc = null) =>
+            new SaveClientGalleryMailTemplateCommandHandler(context).Handle(new SaveClientGalleryMailTemplateCommand(kind, subject, doc ?? Elysian.Tests.RichText.Docs.Str(message)), default);
+
+        /// <summary>Words as a request from before there was an editor sends them: a string, or nothing at all</summary>
+        private static System.Text.Json.JsonElement? Words(string? message) => message == null ? null : Elysian.Tests.RichText.Docs.Str(message);
 
         public Task<ClientGalleryMailTemplateModel> ResetTemplate(string kind) =>
             new ResetClientGalleryMailTemplateCommandHandler(context).Handle(new ResetClientGalleryMailTemplateCommand(kind), default);
 
-        public Task<ClientGalleryMailPreviewModel> Preview(string kind, string? subject = null, string? message = null, Guid? galleryId = null, Guid? contactId = null) =>
+        public Task<ClientGalleryMailPreviewModel> Preview(string kind, string? subject = null, string? message = null, Guid? galleryId = null, Guid? contactId = null, System.Text.Json.JsonElement? doc = null) =>
             new GetClientGalleryMailPreviewQueryHandler(context, Mailer, world.Options, world.Clock)
-                .Handle(new GetClientGalleryMailPreviewQuery(kind, subject, message, galleryId, contactId), default);
+                .Handle(new GetClientGalleryMailPreviewQuery(kind, subject, doc ?? Words(message), galleryId, contactId), default);
 
-        public Task<ClientGalleryInvitationsResult> Invite(Guid id, IReadOnlyList<Guid> contactIds, string? subject = null, string? message = null, DateTimeOffset? sendAt = null) =>
+        public Task<ClientGalleryInvitationsResult> Invite(Guid id, IReadOnlyList<Guid> contactIds, string? subject = null, string? message = null, DateTimeOffset? sendAt = null, System.Text.Json.JsonElement? doc = null) =>
             new SendClientGalleryInvitationsCommandHandler(context, Mailer, Visitors, world.Options, world.Clock)
-                .Handle(new SendClientGalleryInvitationsCommand(id, contactIds, subject, message, sendAt), default);
+                .Handle(new SendClientGalleryInvitationsCommand(id, contactIds, subject, doc ?? Words(message), sendAt), default);
 
         public Task<ClientGalleryEmailItemModel> CancelEmail(Guid id, Guid emailId) =>
             new CancelClientGalleryEmailCommandHandler(context).Handle(new CancelClientGalleryEmailCommand(id, emailId), default);

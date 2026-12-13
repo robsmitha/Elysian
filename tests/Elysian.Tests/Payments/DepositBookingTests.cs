@@ -74,6 +74,21 @@ namespace Elysian.Tests.Payments
         // ---- With deposits off, nothing changes
 
         [Fact]
+        public async Task A_sessions_page_gets_its_description_as_words_and_as_a_document_when_it_has_one()
+        {
+            var before = await Session();
+            Assert.Equal(("An hour together", (string?)null), (before.Description, before.DescriptionDoc?.GetRawText()));
+
+            var doc = Elysian.Tests.RichText.Docs.Doc(Elysian.Tests.RichText.Docs.P(Elysian.Tests.RichText.Docs.T("An hour "), Elysian.Tests.RichText.Docs.T("together", "bold")));
+            var product = await host.Context.Products.SingleAsync(p => p.ProductId == 7);
+            product.DescriptionJson = doc;
+            await host.Context.SaveChangesAsync();
+
+            var after = await Session();
+            Assert.Equal(("An hour together", doc), (after.Description, after.DescriptionDoc?.GetRawText()));
+        }
+
+        [Fact]
         public async Task With_deposits_off_a_booking_is_a_request_as_before()
         {
             booking.DepositMode = BookingDepositModes.Off;

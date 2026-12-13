@@ -206,8 +206,8 @@ namespace Elysian.Tests.Invoices
         public async Task A_payment_is_reminded_before_it_is_due_and_after_and_not_once_it_is_paid()
         {
             var steps = new SaveEmailStepCommandHandler(host.Context, Resend(), Clock());
-            await steps.Handle(new SaveEmailStepCommand(null, EmailTriggers.PaymentDue, 3, true, "{{amount}} is due on {{due_date}}", "Hi {{client_name}}, for {{document_name}}"), CancellationToken.None);
-            await steps.Handle(new SaveEmailStepCommand(null, EmailTriggers.PaymentLate, 2, true, "{{amount}} was due on {{due_date}}", "Hi {{client_name}}"), CancellationToken.None);
+            await steps.Handle(new SaveEmailStepCommand(null, EmailTriggers.PaymentDue, 3, true, "{{amount}} is due on {{due_date}}", Elysian.Tests.RichText.Docs.Str("Hi {{client_name}}, for {{document_name}}")), CancellationToken.None);
+            await steps.Handle(new SaveEmailStepCommand(null, EmailTriggers.PaymentLate, 2, true, "{{amount}} was due on {{due_date}}", Elysian.Tests.RichText.Docs.Str("Hi {{client_name}}")), CancellationToken.None);
             now = Now.AddMinutes(1);
             // Due in ten and in forty days
             var draft = await DraftAsync([new("2026-12-24", 20000), new("2027-01-23", 25000)]);

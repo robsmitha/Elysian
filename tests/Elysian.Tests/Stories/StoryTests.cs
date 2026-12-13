@@ -1,3 +1,6 @@
+using System.Text.Json;
+using Elysian.Application.Features.RichText;
+using Elysian.Tests.RichText;
 using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Photos.Commands;
 using Elysian.Application.Features.Photos.Queries;
@@ -12,6 +15,8 @@ using Moq;
 
 namespace Elysian.Tests.Stories
 {
+    using RichText = Elysian.Application.Features.RichText.RichText;
+
     public sealed class StoryTests : IDisposable
     {
         private readonly TestHost host = new();
@@ -160,6 +165,56 @@ namespace Elysian.Tests.Stories
 
             Assert.Contains(result.Errors, e => e.PropertyName == nameof(UpdateStoryCommand.Slug));
             Assert.Contains(result.Errors, e => e.PropertyName == nameof(UpdateStoryCommand.HeroPhotoId));
+        }
+
+        [Fact]
+        public async Task A_description_sent_as_a_document_is_kept_with_its_plain_words_and_one_sent_as_words_alone_drops_the_document()
+        {
+            var story = AddStory("emily-and-james", StoryStatus.Published);
+            story.Description = "From before.";
+            await host.Context.SaveChangesAsync();
+            var handler = new UpdateStoryCommandHandler(host.Context, storage.Object, host.TenantAccessor);
+            UpdateStoryCommand With(string? description, JsonElement? doc) =>
+                new(story.StoryId, "emily-and-james", "weddings", "Emily & James", description, null, null, null, null, null, null, null, doc);
+
+            // A story from before there was an editor reads as it did: words, and no document
+            var page = new GetStoryQueryHandler(host.Context, storage.Object, host.TenantAccessor);
+            var before = await page.Handle(new GetStoryQuery("emily-and-james"), default);
+            Assert.Equal(("From before.", (string?)null), (before.Description, Docs.Stored(before.DescriptionDoc)));
+
+            var doc = Docs.Doc(Docs.P(Docs.T("A day at "), Docs.T("Goodwood", "italic", "https://example.com/goodwood"), Docs.T(" <b>in May</b>.")));
+            // The words sent beside a document are not taken: they are made from it
+            var updated = await handler.Handle(With("ignored", Docs.Json(doc)), default);
+            Assert.Equal(("A day at Goodwood <b>in May</b>.", doc), (updated.Description, Docs.Stored(updated.DescriptionDoc)));
+            var row = await host.Context.Stories.AsNoTracking().SingleAsync();
+            Assert.Equal(("A day at Goodwood <b>in May</b>.", doc), (row.Description, row.DescriptionJson));
+            var shown = await page.Handle(new GetStoryQuery("emily-and-james"), default);
+            Assert.Equal(("A day at Goodwood <b>in May</b>.", doc), (shown.Description, Docs.Stored(shown.DescriptionDoc)));
+            var listed = (await new GetStoriesQueryHandler(host.Context, storage.Object, host.TenantAccessor).Handle(new GetStoriesQuery(), default)).Single();
+            Assert.Equal(doc, Docs.Stored(listed.DescriptionDoc));
+
+            // Words alone, from an admin app that has no editor yet: the document goes, so the two can't disagree
+            var plain = await handler.Handle(With("  Only words now.  ", null), default);
+            Assert.Equal(("Only words now.", (string?)null), (plain.Description, Docs.Stored(plain.DescriptionDoc)));
+            Assert.Null((await host.Context.Stories.AsNoTracking().SingleAsync()).DescriptionJson);
+
+            // An emptied document empties both
+            await handler.Handle(With("ignored", Docs.Json(doc)), default);
+            var emptied = await handler.Handle(With("ignored", Docs.Of(Docs.P())), default);
+            Assert.Equal(((string?)null, (string?)null), (emptied.Description, Docs.Stored(emptied.DescriptionDoc)));
+
+            var validator = new UpdateStoryCommandValidator(host.Context);
+            async Task<string[]> Problems(string? description, JsonElement? given) => [.. (await validator.ValidateAsync(With(description, given))).Errors
+                .Where(e => e.PropertyName is nameof(UpdateStoryCommand.DescriptionDoc) or nameof(UpdateStoryCommand.Description)).Select(e => e.PropertyName + ": " + e.ErrorMessage)];
+            Assert.Empty(await Problems(null, Docs.Json(doc)));
+            // A description is one run of paragraphs: no headings, lists or underline
+            Assert.Equal(["DescriptionDoc: " + RichText.NotHere("A heading")], await Problems(null, Docs.Of(Docs.H(2, Docs.T("Big")))));
+            Assert.Equal(["DescriptionDoc: " + RichText.NotHere("Underline")], await Problems(null, Docs.Of(Docs.P(Docs.T("x", "underline")))));
+            Assert.Equal(["DescriptionDoc: " + RichText.LinkRule(RichTextPreset.Inline.Links)], await Problems(null, Docs.Of(Docs.P(Docs.T("x", "javascript:alert(1)")))));
+            Assert.Equal(["DescriptionDoc: " + RichText.TooLong(2001, 2000)], await Problems(null, Docs.Words(new string('a', 2001))));
+            // The plain words' own limit holds only when they are what was sent
+            Assert.Empty(await Problems(new string('a', 2001), Docs.Json(doc)));
+            Assert.Single(await Problems(new string('a', 2001), null));
         }
 
         [Fact]

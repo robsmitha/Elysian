@@ -224,6 +224,27 @@ namespace Elysian.Tests.Sites
         }
 
         [Fact]
+        public void Formatted_wording_comes_along_only_where_the_new_template_has_a_formatted_field_for_it()
+        {
+            var doc = Elysian.Tests.RichText.Docs.Words("Hello there");
+            var content = new SiteContentDocument
+            {
+                Theme = new SiteContentTheme("night", null, "shared"),
+                Text = new Dictionary<string, string> { ["home.heading"] = "Hello there" },
+                Rich = new Dictionary<string, System.Text.Json.JsonElement> { ["home.heading"] = doc },
+            };
+            var formatted = SiteTemplate.FromJson(Schema("gallery", "Gallery", "paper", "sans").Replace("\"maxLength\": 60", "\"type\": \"richtext\", \"maxLength\": 60"));
+
+            Assert.Equal(doc.GetRawText(), SiteTemplateChanger.Fitted(content, formatted).Rich!["home.heading"].GetRawText());
+
+            // A template where that field is plain keeps the words and lets the formatting go, so the draft still fits it
+            var plain = SiteTemplateChanger.Fitted(content, Catalog.Find("gallery", 1)!);
+            Assert.Null(plain.Rich);
+            Assert.Equal("Hello there", plain.Text["home.heading"]);
+            Assert.Empty(plain.Normalize().Validate(Catalog.Find("gallery", 1)!));
+        }
+
+        [Fact]
         public void A_palette_both_templates_have_keeps_its_accent_when_it_still_reads()
         {
             var gallery = Catalog.Find("gallery", 1)!;

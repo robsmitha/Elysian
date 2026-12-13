@@ -38,7 +38,11 @@ namespace Elysian.Domain.Data
         /// </summary>
         public string Subject { get; set; }
 
-        /// <summary>The same. Null for a verification, so a code is never kept.</summary>
+        /// <summary>
+        /// Until it is sent: the message as written, a checked document (Features/RichText) as canonical JSON
+        /// with its tags not yet filled. Once sent: the plain words that person got. Null for a verification,
+        /// so a code is never kept.
+        /// </summary>
         public string? Message { get; set; }
 
         /// <summary>One of <see cref="ClientGalleryEmailStatuses"/></summary>
@@ -75,7 +79,7 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.ToEmail).IsRequired().HasMaxLength(320);
                 builder.Property(e => e.ToName).HasMaxLength(160);
                 builder.Property(e => e.Subject).IsRequired().HasMaxLength(200);
-                builder.Property(e => e.Message).HasMaxLength(4000);
+                builder.Property(e => e.Message);
                 builder.Property(e => e.Status).IsRequired().HasMaxLength(16);
                 builder.Property(e => e.ProviderId).HasMaxLength(100);
                 builder.Property(e => e.Error).HasMaxLength(512);
@@ -113,6 +117,8 @@ namespace Elysian.Domain.Data
         public string Kind { get; set; }
 
         public string Subject { get; set; }
+
+        /// <summary>A checked document (Features/RichText) as canonical JSON, or, from before there was an editor, plain text with {{tags}}</summary>
         public string Message { get; set; }
 
         public class Configuration : AuditableEntityConfiguration<ClientGalleryEmailTemplate>
@@ -128,7 +134,7 @@ namespace Elysian.Domain.Data
 
                 builder.Property(e => e.Kind).IsRequired().HasMaxLength(24);
                 builder.Property(e => e.Subject).IsRequired().HasMaxLength(200);
-                builder.Property(e => e.Message).IsRequired().HasMaxLength(4000);
+                builder.Property(e => e.Message).IsRequired();
 
                 builder.HasIndex(["TenantId", "Kind"]).IsUnique().HasDatabaseName("AK_ClientGalleryEmailTemplate_Tenant_Kind");
 

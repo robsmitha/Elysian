@@ -387,7 +387,7 @@ namespace Elysian.Tests.Studio
             var said = await new RunStudioSweepCommandHandler(sweep, host.Context, Clock(), sender.Object).Handle(new RunStudioSweepCommand(), CancellationToken.None);
 
             Assert.EndsWith("; 1 contract(s) sent, 0 left as drafts, 0 failed", said);
-            Assert.Equal("Other words.", (await host.Context.Contracts.SingleAsync()).Body);
+            Assert.Equal("Other words.", Elysian.Tests.RichText.Docs.TextOf((await host.Context.Contracts.SingleAsync()).Body));
         }
 
         // ---- The mailing list box on another form
@@ -491,7 +491,7 @@ namespace Elysian.Tests.Studio
 
         private Task<MailingModel> Save(Guid? id = null, Guid? photoId = null) =>
             new SaveMailingCommandHandler(host.Context, photos.Object, host.TenantAccessor)
-                .Handle(new SaveMailingCommand(id, "Spring dates", "Hello there.", null, null, photoId), CancellationToken.None);
+                .Handle(new SaveMailingCommand(id, "Spring dates", Elysian.Tests.RichText.Docs.Str("Hello there."), null, null, photoId), CancellationToken.None);
 
         private Task<MailingModel> Send(Guid id, DateTimeOffset? at = null) =>
             new SendMailingCommandHandler(host.Context, Limits, host.TenantAccessor, Clock(), NullLogger<SendMailingCommandHandler>.Instance)
@@ -621,7 +621,7 @@ namespace Elysian.Tests.Studio
             var draft = await FromPost(post.PostId);
 
             Assert.Equal((MailingStatuses.Draft, "Spring light", "Three mornings in the orchard.", "Read the post", "https://friend.example.com/blog/spring-light", post.PostId),
-                (draft.Status, draft.Subject, draft.Body, draft.ButtonLabel, draft.ButtonUrl, draft.PostId!.Value));
+                (draft.Status, draft.Subject, Elysian.Tests.RichText.Docs.Text(draft.Body), draft.ButtonLabel, draft.ButtonUrl, draft.PostId!.Value));
             Assert.EndsWith("/v2/1200.webp", draft.PhotoUrl);
             // Nothing was sent: it is the photographer's to look over
             Assert.Empty(sent);
@@ -632,7 +632,7 @@ namespace Elysian.Tests.Studio
             post.CoverPhotoId = null;
             await host.Context.SaveChangesAsync();
             var plain = await FromPost(post.PostId);
-            Assert.Equal(("There is a new post on Test App: Spring light.", (string?)null), (plain.Body, plain.PhotoUrl));
+            Assert.Equal(("There is a new post on Test App: Spring light.", (string?)null), (Elysian.Tests.RichText.Docs.Text(plain.Body), plain.PhotoUrl));
         }
 
         [Fact]

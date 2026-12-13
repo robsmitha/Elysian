@@ -13,6 +13,8 @@ namespace Elysian.Application.Features.Booking.Models
     /// When it is paid: "Required" (to book) or "AfterApproval" (by a link the client is emailed once the
     /// photographer approves). Null with <paramref name="DepositCents"/>.
     /// </param>
+    /// <param name="Description">What the session is, as plain text. Always there, for a page that draws plain text.</param>
+    /// <param name="DescriptionDoc">The same as formatted words (a document of the "site" kind), or null when the description is only plain text</param>
     public record BookingSessionModel(
         int ProductId,
         string Slug,
@@ -29,7 +31,8 @@ namespace Elysian.Application.Features.Booking.Models
         int SortOrder,
         PortfolioPhotoModel? CoverPhoto,
         int? DepositCents = null,
-        string? DepositMode = null);
+        string? DepositMode = null,
+        System.Text.Json.JsonElement? DescriptionDoc = null);
 
     /// <summary>
     /// Bookable start times for one month. <see cref="Days"/> are the photographer's dates (with a day either side,

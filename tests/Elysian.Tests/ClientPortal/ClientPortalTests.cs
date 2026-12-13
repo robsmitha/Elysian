@@ -212,7 +212,7 @@ namespace Elysian.Tests.ClientPortal
         private async Task<Guid> ContractAsync(StudioContact contact, string title, bool send)
         {
             var draft = await new CreateContractCommandHandler(host.Context, Accessor(), Clock()).Handle(new CreateContractCommand(contact.ContactId, null, null, title), CancellationToken.None);
-            await new UpdateContractCommandHandler(host.Context).Handle(new UpdateContractCommand(draft.ContractId, title, "Words."), CancellationToken.None);
+            await new UpdateContractCommandHandler(host.Context).Handle(new UpdateContractCommand(draft.ContractId, title, Elysian.Tests.RichText.Docs.Str("Words.")), CancellationToken.None);
             if (send)
             {
                 await new SendContractCommandHandler(host.Context, Emails(), Resend(), Accessor(), Clock()).Handle(new SendContractCommand(draft.ContractId, "Rob Smith"), CancellationToken.None);
