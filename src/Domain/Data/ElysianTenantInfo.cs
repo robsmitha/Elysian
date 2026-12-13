@@ -48,6 +48,19 @@ namespace Elysian.Domain.Data
         public int? ContentVersion { get; set; }
 
         /// <summary>
+        /// For a site with its own code: how many times its extras (published posts, shown testimonials,
+        /// the mailing list's invitation) have been written to the edge. Null until the first time. A site
+        /// drawn with a shared template carries them in <see cref="ContentVersion"/> instead.
+        /// </summary>
+        public int? ExtrasVersion { get; set; }
+
+        /// <summary>
+        /// A mark made from the extras as they were last written to the edge, so it can be told whether
+        /// the site shows today's without reading them back
+        /// </summary>
+        public string? ExtrasMark { get; set; }
+
+        /// <summary>
         /// For a site marked as being deleted: when its photos and data are removed. Until then nothing has
         /// been removed and the site can be brought back. Null for every other site.
         /// </summary>

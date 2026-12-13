@@ -24,6 +24,17 @@ namespace Elysian.Application.Interfaces
         /// does nothing.
         /// </summary>
         Task WriteBlogAsync(string tenantIdentifier, int version, string json, CancellationToken cancellationToken) => Task.CompletedTask;
+
+        /// <summary>
+        /// For a site with its own code, which has no published content to carry them: writes its extras
+        /// where its own Worker reads them. The posts are written first, under this version, and then the
+        /// one document that names the version, so a reader never finds a document whose posts aren't there.
+        /// Throws when either could not be written.
+        /// </summary>
+        /// <param name="headJson">Everything but the posts' words: see <c>EdgeKeys.Extras</c></param>
+        /// <param name="blogJson">Every published post, or null when there are none</param>
+        Task WriteExtrasAsync(string tenantIdentifier, int version, string headJson, string? blogJson, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("This edge can't hold a site's extras.");
     }
 
     /// <summary>

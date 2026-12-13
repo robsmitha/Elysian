@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Elysian.Application.Features.Blog;
 using Elysian.Application.Features.MailingList;
@@ -7,6 +10,23 @@ using Elysian.Infrastructure.Context;
 
 namespace Elysian.Application.Features.SiteContent
 {
+    /// <summary>Which of the things a site's own pages link to are switched on right now. Nothing else about the site.</summary>
+    /// <param name="Clients">The site has the Clients add-on, so a client can sign in to their page</param>
+    /// <param name="Blog">There is at least one published post</param>
+    /// <param name="MailingList">The mailing list is open to new people</param>
+    public sealed record SiteFeatures(bool Clients, bool Blog, bool MailingList);
+
+    /// <summary>A post as a list of posts shows it: everything but its words</summary>
+    public sealed record PublishedPostSummary(string Slug, string Title, string? Excerpt, DateTimeOffset PublishedAt,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PublishedPhoto? Cover);
+
+    /// <summary>
+    /// What a site with its own code is given at the edge, in one document (<c>EdgeKeys.Extras</c>). The
+    /// posts' words are kept beside it, under <see cref="Version"/>.
+    /// </summary>
+    public sealed record SiteExtrasHead(string Tenant, int Version, SiteFeatures Features, PublishedSignup? Signup,
+        IReadOnlyList<PublishedTestimonial> Testimonials, IReadOnlyList<PublishedPostSummary> Posts);
+
     /// <summary>
     /// What a site's published content carries besides its owner's wording: the testimonials that are shown
     /// and the invitation to join the mailing list. Each has its own page in the admin app and its own
@@ -38,6 +58,28 @@ namespace Elysian.Application.Features.SiteContent
             }
             await edge.WriteVersionAsync(tenantIdentifier, version, templateKey, templateVersion, json, cancellationToken);
         }
+
+        private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+        /// <summary>
+        /// Today's extras for a site with its own code: the document its Worker reads, the posts in full
+        /// (null when there are none), and a mark made from both that changes when anything in them does.
+        /// </summary>
+        public static async Task<(SiteExtrasHead Head, string? BlogJson, string Mark)> ExtrasAsync(this ElysianContext context, string tenantIdentifier, bool hasClients,
+            int version, CancellationToken cancellationToken)
+        {
+            var blog = await context.PublishedAsync(cancellationToken);
+            var signup = await context.SignupAsync(cancellationToken);
+            var head = new SiteExtrasHead(tenantIdentifier, version, new SiteFeatures(hasClients, blog.Posts.Count > 0, signup != null), signup,
+                await context.ShownAsync(cancellationToken),
+                [.. blog.Posts.Select(p => new PublishedPostSummary(p.Slug, p.Title, p.Excerpt, p.PublishedAt, p.Cover))]);
+            var blogJson = blog.Posts.Count > 0 ? blog.ToJson() : null;
+            // The version is left out of the mark: the same extras under a new number are still the same
+            var marked = JsonSerializer.Serialize(head with { Version = 0 }, Json) + "\n" + blogJson;
+            return (head, blogJson, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(marked))).ToLowerInvariant());
+        }
+
+        public static string ToJson(this SiteExtrasHead head) => JsonSerializer.Serialize(head, Json);
 
         /// <summary>Whether two content documents say the same thing, however each is spaced</summary>
         public static bool Same(string a, string b)

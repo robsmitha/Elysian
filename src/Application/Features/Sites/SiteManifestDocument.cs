@@ -61,6 +61,16 @@ namespace Elysian.Application.Features.Sites
         /// </summary>
         public PlacementCatalog? Placements { get; init; }
 
+        /// <summary>
+        /// For a site with its own code: which of the things kept in the admin app its pages draw, from
+        /// <see cref="Drawable"/>. The admin app offers a page (Blog, Testimonials, Mailing list) only for
+        /// what is listed, so nobody writes a post for a site that has nowhere to show it. A site drawn
+        /// with a shared template lists nothing: its template draws them all.
+        /// </summary>
+        public IReadOnlyList<string> Draws { get; init; } = [];
+
+        public static readonly IReadOnlyList<string> Drawable = ["blog", "testimonials", "mailingList"];
+
         private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
         /// <exception cref="InvalidOperationException">The document can't be read or breaks a rule; the message says which</exception>
@@ -114,6 +124,11 @@ namespace Elysian.Application.Features.Sites
                     && !(publicUrl.Scheme == Uri.UriSchemeHttp && Elysian.Domain.Platforms.TenantHosts.IsLocal(publicUrl.Host))))
             {
                 throw new InvalidOperationException("The site manifest needs site.publicUrl as an https address.");
+            }
+
+            if (Draws.FirstOrDefault(d => !Drawable.Contains(d, StringComparer.Ordinal)) is { } unknown)
+            {
+                throw new InvalidOperationException($"The site manifest says the site draws {unknown}, which isn't one of: {string.Join(", ", Drawable)}.");
             }
 
             if (Categories.Any(c => c == null || string.IsNullOrWhiteSpace(c.Slug) || string.IsNullOrWhiteSpace(c.Name)))

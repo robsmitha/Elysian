@@ -50,6 +50,22 @@ namespace Elysian.Infrastructure.Services
         public static string Gallery(string tenantIdentifier, string slug) => $"gallery:{tenantIdentifier}:{slug}";
 
         /// <summary>
+        /// "extras:{tenant}": for a site with its own code, what its own Worker draws besides the site's
+        /// pages. Written over each time it changes. JSON: <c>{ tenant, version, features: { clients, blog,
+        /// mailingList }, signup: { heading, text } | null, testimonials: [ { quote, name, detail, photo } ],
+        /// posts: [ { slug, title, excerpt, publishedAt, cover } ] }</c> (SiteExtrasHead). <c>features</c>
+        /// says what the site has switched on right now and nothing else about it.
+        /// </summary>
+        public static string Extras(string tenantIdentifier) => $"extras:{tenantIdentifier}";
+
+        /// <summary>
+        /// "extras:{tenant}:blog:{version}": every published post in full, as it stood at one version of
+        /// the extras (PublishedBlog, the same shape as <see cref="Blog"/>). Written once, before the
+        /// document that names the version, and only when there are posts.
+        /// </summary>
+        public static string ExtrasBlog(string tenantIdentifier, int version) => $"extras:{tenantIdentifier}:blog:{version}";
+
+        /// <summary>
         /// "gallery-folder:{tenant}:{slug}": one shared folder of client galleries, which the Worker draws the
         /// folder's page from. JSON: <c>{ tenant, slug, folderId, version, name, galleries: [ { slug, title,
         /// eventDate, expiresAt, cover } ] }</c> (ClientGalleryFolderDocumentModel), built from the galleries'
@@ -85,6 +101,15 @@ namespace Elysian.Infrastructure.Services
 
         public Task WriteBlogAsync(string tenantIdentifier, int version, string json, CancellationToken cancellationToken) =>
             store.PutAsync(EdgeKeys.Blog(tenantIdentifier, version), json, cancellationToken);
+
+        public async Task WriteExtrasAsync(string tenantIdentifier, int version, string headJson, string? blogJson, CancellationToken cancellationToken)
+        {
+            if (blogJson != null)
+            {
+                await store.PutAsync(EdgeKeys.ExtrasBlog(tenantIdentifier, version), blogJson, cancellationToken);
+            }
+            await store.PutAsync(EdgeKeys.Extras(tenantIdentifier), headJson, cancellationToken);
+        }
 
         public Task PointToVersionAsync(string tenantIdentifier, int version, CancellationToken cancellationToken) =>
             WriteHostsAsync(tenantIdentifier, version, required: true, cancellationToken);
