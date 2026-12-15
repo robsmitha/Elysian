@@ -55,6 +55,30 @@ namespace Elysian.Tests.Investments
         }
 
         [Fact]
+        public async Task Ranges_calendars_and_search_read_the_snapshots_answers_with_the_key_in_the_header()
+        {
+            stub.Respond("""{"metric":{"52WeekHigh":360.83,"52WeekHighDate":"2026-11-13","52WeekLow":243.42,"52WeekLowDate":"2026-01-20","52WeekPriceReturnDaily":21.8034,"marketCapitalization":4834420.76,"10DayAverageTradingVolume":38.08733},"metricType":"all","symbol":"AAPL"}""");
+
+            var metric = await Client().GetMetricAsync("AAPL", default);
+            stub.Respond("""{"earningsCalendar":[{"symbol":"AAPL","date":"2027-01-27","hour":"","quarter":1,"year":2027,"epsEstimate":2.9602,"epsActual":null,"revenueEstimate":159589200612,"revenueActual":null}]}""");
+            var calendar = await Client().GetEarningsCalendarAsync("AAPL", new DateOnly(2026, 12, 7), new DateOnly(2027, 3, 14), default);
+            stub.Respond("""{"count":1,"result":[{"description":"BERKSHIRE HATHAWAY INC-CL B","displaySymbol":"BRK.B","symbol":"BRK.B","type":"Common Stock"}]}""");
+            var search = await Client().SearchAsync("berkshire b", default);
+
+            Assert.Equal((360.83m, 243.42m, 21.8034m), (metric.Value!.Metric!.High52, metric.Value.Metric.Low52, metric.Value.Metric.Return52Weeks));
+            Assert.Equal(("2027-01-27", 2.9602m), (calendar.Value!.EarningsCalendar[0].Date, calendar.Value.EarningsCalendar[0].EpsEstimate));
+            Assert.Equal("BRK.B", search.Value!.Result[0].Symbol);
+            Assert.Equal(
+            [
+                "https://finnhub.test/api/v1/stock/metric?symbol=AAPL&metric=all",
+                "https://finnhub.test/api/v1/calendar/earnings?symbol=AAPL&from=2026-12-07&to=2027-03-14",
+                "https://finnhub.test/api/v1/search?q=berkshire b&exchange=US",   // Uri.ToString shows the escaped space as one
+            ], stub.Requests.Select(r => r.Uri));
+            Assert.All(stub.Requests, r => Assert.Equal(Key, r.Token));
+            Assert.DoesNotContain(logs.Lines, l => l.Contains("AAPL") || l.Contains("berkshire"));
+        }
+
+        [Fact]
         public async Task No_log_line_names_the_symbol_or_holds_the_key()
         {
             stub.Respond("""{"c":332.67,"pc":338.65,"t":1797282000}""");

@@ -122,6 +122,8 @@ namespace Elysian.Infrastructure.Context
         public DbSet<InvoiceCheckout> InvoiceCheckouts { get; set; }
         public DbSet<SyncRun> SyncRuns { get; set; }
         public DbSet<InvestmentHolding> InvestmentHoldings { get; set; }
+        public DbSet<WatchListItem> WatchListItems { get; set; }
+        public DbSet<InvestmentSettings> InvestmentSettings { get; set; }
 
         // Shared market data, with no tenant: declared here so the migrations create the tables. Requests read and
         // write them through PlatformContext.

@@ -24,6 +24,15 @@ namespace Elysian.Infrastructure.Services.Market
         public Task<FinnhubResult<FinnhubMarketStatus>> GetMarketStatusAsync(CancellationToken cancellationToken) =>
             GetAsync<FinnhubMarketStatus>("market-status", "stock/market-status?exchange=US", cancellationToken);
 
+        public Task<FinnhubResult<FinnhubMetricResponse>> GetMetricAsync(string symbol, CancellationToken cancellationToken) =>
+            GetAsync<FinnhubMetricResponse>("metric", $"stock/metric?symbol={Uri.EscapeDataString(symbol)}&metric=all", cancellationToken);
+
+        public Task<FinnhubResult<FinnhubEarningsCalendar>> GetEarningsCalendarAsync(string symbol, DateOnly from, DateOnly to, CancellationToken cancellationToken) =>
+            GetAsync<FinnhubEarningsCalendar>("calendar", $"calendar/earnings?symbol={Uri.EscapeDataString(symbol)}&from={from:yyyy-MM-dd}&to={to:yyyy-MM-dd}", cancellationToken);
+
+        public Task<FinnhubResult<FinnhubSearch>> SearchAsync(string query, CancellationToken cancellationToken) =>
+            GetAsync<FinnhubSearch>("search", $"search?q={Uri.EscapeDataString(query)}&exchange=US", cancellationToken);
+
         private async Task<FinnhubResult<T>> GetAsync<T>(string endpoint, string path, CancellationToken cancellationToken) where T : class
         {
             var started = Stopwatch.GetTimestamp();

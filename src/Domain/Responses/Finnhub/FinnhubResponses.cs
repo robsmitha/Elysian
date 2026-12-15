@@ -45,4 +45,60 @@ namespace Elysian.Domain.Responses.Finnhub
         [JsonPropertyName("t")] public long Time { get; set; }
         [JsonPropertyName("timezone")] public string? Timezone { get; set; }
     }
+
+    /// <summary>/stock/metric?metric=all, trimmed to what the pages use. A fund has the range and returns too.</summary>
+    public class FinnhubMetricResponse
+    {
+        [JsonPropertyName("metric")] public FinnhubMetric? Metric { get; set; }
+    }
+
+    /// <summary>Figures to the last close. Dates are yyyy-mm-dd. Returns are percents.</summary>
+    public class FinnhubMetric
+    {
+        [JsonPropertyName("52WeekHigh")] public decimal? High52 { get; set; }
+        [JsonPropertyName("52WeekHighDate")] public string? High52Date { get; set; }
+        [JsonPropertyName("52WeekLow")] public decimal? Low52 { get; set; }
+        [JsonPropertyName("52WeekLowDate")] public string? Low52Date { get; set; }
+        [JsonPropertyName("52WeekPriceReturnDaily")] public decimal? Return52Weeks { get; set; }
+        [JsonPropertyName("yearToDatePriceReturnDaily")] public decimal? ReturnYearToDate { get; set; }
+        [JsonPropertyName("5DayPriceReturnDaily")] public decimal? Return5Days { get; set; }
+        [JsonPropertyName("13WeekPriceReturnDaily")] public decimal? Return13Weeks { get; set; }
+        [JsonPropertyName("26WeekPriceReturnDaily")] public decimal? Return26Weeks { get; set; }
+    }
+
+    /// <summary>/calendar/earnings?symbol=…: reports in a date range, past ones with the actual EPS</summary>
+    public class FinnhubEarningsCalendar
+    {
+        [JsonPropertyName("earningsCalendar")] public List<FinnhubEarningsDate> EarningsCalendar { get; set; } = [];
+    }
+
+    public class FinnhubEarningsDate
+    {
+        [JsonPropertyName("symbol")] public string? Symbol { get; set; }
+
+        /// <summary>yyyy-mm-dd</summary>
+        [JsonPropertyName("date")] public string? Date { get; set; }
+
+        /// <summary>"bmo" before the open, "amc" after the close, "dmh" during the day, or empty</summary>
+        [JsonPropertyName("hour")] public string? Hour { get; set; }
+
+        [JsonPropertyName("epsEstimate")] public decimal? EpsEstimate { get; set; }
+        [JsonPropertyName("epsActual")] public decimal? EpsActual { get; set; }
+    }
+
+    /// <summary>/search?q=…&amp;exchange=US</summary>
+    public class FinnhubSearch
+    {
+        [JsonPropertyName("result")] public List<FinnhubSearchMatch> Result { get; set; } = [];
+    }
+
+    public class FinnhubSearchMatch
+    {
+        [JsonPropertyName("description")] public string? Description { get; set; }
+        [JsonPropertyName("displaySymbol")] public string? DisplaySymbol { get; set; }
+        [JsonPropertyName("symbol")] public string? Symbol { get; set; }
+
+        /// <summary>"Common Stock", "ETP", "ADR", "REIT" and others</summary>
+        [JsonPropertyName("type")] public string? Type { get; set; }
+    }
 }
