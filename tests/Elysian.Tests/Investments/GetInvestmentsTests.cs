@@ -31,7 +31,7 @@ namespace Elysian.Tests.Investments
             finnhub.Quotes["MSFT"] = Msft;
             finnhub.Quotes["SPY"] = Spy;
             var market = new MarketDataService(platform, finnhub, new MarketApiLimiter(platform, clock), clock, NullLogger<MarketDataService>.Instance);
-            handler = new GetInvestmentsQueryHandler(host.Context, market, host.ClaimsPrincipalAccessor);
+            handler = new GetInvestmentsQueryHandler(host.Context, market, new NoFilings(), host.ClaimsPrincipalAccessor);
         }
 
         public void Dispose()

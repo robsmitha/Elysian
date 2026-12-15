@@ -17,6 +17,7 @@ using Elysian.Infrastructure.Context;
 using Elysian.Infrastructure.Identity;
 using Elysian.Infrastructure.Services;
 using Elysian.Infrastructure.Services.Economy;
+using Elysian.Infrastructure.Services.Edgar;
 using Elysian.Infrastructure.Services.Market;
 using Elysian.Infrastructure.Settings;
 using Finbuckle.MultiTenant;
@@ -256,6 +257,22 @@ namespace Elysian.Infrastructure
             .RemoveAllLoggers();
             services.AddTransient<IFredClient, FredClient>();
             services.AddScoped<IEconomyData, EconomyDataService>();
+
+            // Company filings from SEC EDGAR (EdgarSettings). No key; the SEC requires a User-Agent with a contact email,
+            // set by EdgarUserAgentHandler as the request leaves. Its answers are gzip; redirects aren't followed, and
+            // no request is logged by the factory
+            services.Configure<EdgarSettings>(configuration.GetSection(nameof(EdgarSettings)));
+            services.AddTransient<EdgarUserAgentHandler>();
+            services.AddHttpClient(EdgarClient.HttpClientName, httpClient => httpClient.Timeout = TimeSpan.FromSeconds(45))
+                .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+                {
+                    AllowAutoRedirect = false,
+                    AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate,
+                })
+                .AddHttpMessageHandler<EdgarUserAgentHandler>()
+                .RemoveAllLoggers();
+            services.AddTransient<IEdgarClient, EdgarClient>();
+            services.AddScoped<IFilingData, EdgarFilingsService>();
             return services;
         }
 

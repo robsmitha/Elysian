@@ -337,4 +337,42 @@ namespace Elysian.Tests.Investments
                 [.. Dividends.Where(d => symbols.Contains(d.Symbol, StringComparer.OrdinalIgnoreCase) && d.ExDividendDate >= from)], null)));
         }
     }
+
+    /// <summary>No filings for anything: for tests about other parts of the page</summary>
+    public sealed class NoFilings : IFilingData
+    {
+        public Task<DataBatch<IReadOnlyList<CompanyFiling>>> GetAsync(IReadOnlyCollection<string> stocks, MarketCaller caller,
+            CancellationToken cancellationToken, TimeSpan? refreshWithin = null) =>
+            Task.FromResult(new DataBatch<IReadOnlyList<CompanyFiling>>(
+                stocks.ToDictionary(s => s, _ => (IReadOnlyList<CompanyFiling>)[]), new HashSet<string>(), null, false));
+    }
+
+    /// <summary>SEC EDGAR, scripted: a ticker list and each company's 8-Ks. Records every call.</summary>
+    public sealed class FakeEdgar : IEdgarClient
+    {
+        public List<EdgarCompany> Companies { get; } = [new(320193, "AAPL"), new(789019, "MSFT"), new(1652044, "GOOGL"), new(1652044, "GOOG"),
+            new(1067983, "BRK-B"), new(884394, "SPY")];
+        public Dictionary<long, List<EdgarFiling>> Filings { get; } = [];
+        public EdgarOutcome? Outcome { get; set; }
+        public List<string> Asked { get; } = [];
+
+        public static EdgarFiling EightK(DateOnly filed, params string[] items) =>
+            new("8-K", filed, null, items, $"0000320193-26-{filed.DayNumber % 1000000:D6}", $"doc-{filed:yyyyMMdd}.htm");
+
+        public Task<EdgarResult<IReadOnlyList<EdgarCompany>>> GetTickersAsync(CancellationToken cancellationToken)
+        {
+            Asked.Add("tickers");
+            return Task.FromResult(Outcome is EdgarOutcome outcome ? new EdgarResult<IReadOnlyList<EdgarCompany>>(outcome)
+                : EdgarResult<IReadOnlyList<EdgarCompany>>.Ok([.. Companies]));
+        }
+
+        public Task<EdgarResult<IReadOnlyList<EdgarFiling>>> GetCurrentReportsAsync(long cik, CancellationToken cancellationToken)
+        {
+            Asked.Add($"cik:{cik}");
+            if (Outcome is EdgarOutcome outcome) return Task.FromResult(new EdgarResult<IReadOnlyList<EdgarFiling>>(outcome));
+            return Task.FromResult(Filings.TryGetValue(cik, out var list)
+                ? EdgarResult<IReadOnlyList<EdgarFiling>>.Ok([.. list.OrderByDescending(f => f.FiledOn)])
+                : EdgarResult<IReadOnlyList<EdgarFiling>>.Ok([]));
+        }
+    }
 }

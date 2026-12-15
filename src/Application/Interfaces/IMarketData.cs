@@ -73,7 +73,8 @@ namespace Elysian.Application.Interfaces
     {
         Finnhub,
         Massive,
-        Fred
+        Fred,
+        Edgar
     }
 
     /// <summary>Whether the US market is open, and the New York trading day it is</summary>

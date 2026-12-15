@@ -11,7 +11,7 @@ namespace Elysian.Application.Features.Investments.Queries
     /// <summary>
     /// One stock or fund's page: its price, what the person holds of it (the same figures as their row on the
     /// Investments page), returns against the S&amp;P 500, the closes saved, and, for a stock, EPS, analysts'
-    /// ratings, key numbers, insiders' trades and the next report. Asked again each minute while the market is open.
+    /// ratings, key numbers, insiders' trades, the next report and its recent 8-Ks. Asked again each minute while the market is open.
     /// </summary>
     [Authorize(Policy = PolicyNames.BudgetRead)]
     public record GetInvestmentStockQuery(string Symbol) : IRequest<StockModel>;
@@ -25,7 +25,8 @@ namespace Elysian.Application.Features.Investments.Queries
         }
     }
 
-    public class GetInvestmentStockQueryHandler(ElysianContext context, IMarketData market, IMarketHistory marketHistory, IClaimsPrincipalAccessor principal)
+    public class GetInvestmentStockQueryHandler(ElysianContext context, IMarketData market, IMarketHistory marketHistory, IFilingData filingData,
+        IClaimsPrincipalAccessor principal)
         : IRequestHandler<GetInvestmentStockQuery, StockModel>
     {
         public async Task<StockModel> Handle(GetInvestmentStockQuery request, CancellationToken cancellationToken)
@@ -70,12 +71,14 @@ namespace Elysian.Application.Features.Investments.Queries
             DataBatch<IReadOnlyList<AnalystRatings>>? ratings = null;
             DataBatch<IReadOnlyList<InsiderTrade>>? insiders = null;
             DataBatch<IReadOnlyList<EarningsDate>>? calendar = null;
+            DataBatch<IReadOnlyList<CompanyFiling>>? filings = null;
             if (isStock)
             {
                 eps = await market.GetEpsAsync([symbol], MarketCaller.Page, cancellationToken);
                 calendar = await market.GetEarningsAsync([symbol], today, MarketCaller.Page, cancellationToken);
                 ratings = await market.GetRatingsAsync([symbol], MarketCaller.Page, cancellationToken);
                 insiders = await market.GetInsiderTradesAsync([symbol], today, MarketCaller.Page, cancellationToken);
+                filings = await filingData.GetAsync([symbol], MarketCaller.Page, cancellationToken);
             }
 
             // Two years from Massive, read from what the history job saved: a page never calls Massive
@@ -102,6 +105,7 @@ namespace Elysian.Application.Features.Investments.Queries
             Waiting(ratings, StockParts.Ratings, symbol);
             Waiting(insiders, StockParts.Insiders, symbol);
             Waiting(calendar, StockParts.Earnings, symbol);
+            Waiting(filings, StockParts.Filings, symbol);
             var retry = pending.Where(p => p.Retry != null).Select(p => p.Retry!.Value).DefaultIfEmpty().Min();
 
             return new StockModel
@@ -128,6 +132,7 @@ namespace Elysian.Application.Features.Investments.Queries
                 History = new HistoryModel(saved.State, saved.ReadyInMinutes),
                 LastDividend = Dividend(saved.LastDividend),
                 NextDividend = Dividend(saved.NextDividend),
+                Filings = isStock ? CompanyFilings.ForPage(filings?.Values.GetValueOrDefault(symbol), today) : null,
                 Eps = !isStock ? null : [.. (eps?.Values.GetValueOrDefault(symbol) ?? []).Select(q => new EpsModel(q.Period, q.Expected, q.Actual, Round2(q.SurprisePercent)))],
                 NextReport = isStock ? InvestmentStock.NextReport(calendar?.Values.GetValueOrDefault(symbol), today) : null,
                 Ratings = isStock ? InvestmentStock.Ratings(ratings?.Values.GetValueOrDefault(symbol)) : null,

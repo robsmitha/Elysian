@@ -27,6 +27,8 @@ namespace Elysian.Infrastructure.Services.Market
             [MarketProvider.Massive] = new(4, 1, 4, "market-api-calls:massive"),
             // FRED: 120 a minute
             [MarketProvider.Fred] = new(100, 10, 60, "market-api-calls:fred"),
+            // SEC EDGAR: 10 a second for everyone sharing the User-Agent. 5 a second keeps well under it.
+            [MarketProvider.Edgar] = new(300, 5, 200, "market-api-calls:edgar"),
         };
 
         /// <summary>Finnhub's, kept as constants for the code and tests written against them</summary>
@@ -40,6 +42,7 @@ namespace Elysian.Infrastructure.Services.Market
         {
             MarketProvider.Massive => "massive",
             MarketProvider.Fred => "fred",
+            MarketProvider.Edgar => "edgar",
             _ => "finnhub",
         };
 

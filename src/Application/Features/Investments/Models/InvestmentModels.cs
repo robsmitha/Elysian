@@ -140,6 +140,7 @@ namespace Elysian.Application.Features.Investments.Models
         public const string Quotes = "quotes";
         public const string Ranges = "ranges";
         public const string Earnings = "earnings";
+        public const string Filings = "filings";
     }
 
     public record WatchRowModel
@@ -174,6 +175,7 @@ namespace Elysian.Application.Features.Investments.Models
         public const string Reported = "reported";
         public const string NearHigh = "near-high";
         public const string BigMove = "big-move";
+        public const string Filing = "filing";
     }
 
     /// <summary>
@@ -181,8 +183,20 @@ namespace Elysian.Application.Features.Investments.Models
     /// </summary>
     /// <param name="Percent">new-low, new-high and big-move: today's change. near-high: how far below the 52-week high.</param>
     /// <param name="ReportedOn">reported: the day the report came out</param>
+    /// <remarks>filing: Percent is today's change, and <see cref="Filing"/> says what was filed</remarks>
     public record AlertModel(string Symbol, string Kind, bool Owned, decimal? Price, decimal? Percent, decimal? EpsActual,
-        decimal? EpsExpected, DateOnly? ReportedOn);
+        decimal? EpsExpected, DateOnly? ReportedOn)
+    {
+        /// <summary>filing: the 8-K, its most important item first</summary>
+        public FilingModel? Filing { get; init; }
+    }
+
+    /// <param name="Text">What it says, to follow the symbol: "had a director or officer leave or join"</param>
+    public record FilingItemModel(string Code, string Text);
+
+    /// <summary>An 8-K with something to say. <paramref name="Url"/> is its document on sec.gov.</summary>
+    /// <param name="Amended">An 8-K/A: it corrects or adds to an earlier one</param>
+    public record FilingModel(DateOnly FiledOn, string Form, bool Amended, List<FilingItemModel> Items, string Url);
 
     /// <param name="Hour">"before-open", "after-close", or null when not given</param>
     public record UpcomingEarningsModel(string Symbol, string Name, bool Owned, DateOnly Date, string? Hour, decimal? EpsExpected);
@@ -269,6 +283,7 @@ namespace Elysian.Application.Features.Investments.Models
         public const string Ratings = "ratings";
         public const string Insiders = "insiders";
         public const string Earnings = "earnings";
+        public const string Filings = "filings";
     }
 
     /// <param name="Source">live or last-known</param>
@@ -345,6 +360,9 @@ namespace Elysian.Application.Features.Investments.Models
         /// <summary>The newest dividend that has gone ex-dividend, and a declared one still to; null when it pays none</summary>
         public DividendModel? LastDividend { get; init; }
         public DividendModel? NextDividend { get; init; }
+
+        /// <summary>A stock's 8-Ks of the last 90 days that say something, newest first, from SEC EDGAR; null for a fund</summary>
+        public List<FilingModel>? Filings { get; init; }
 
         /// <summary>Newest quarter first; null for a fund</summary>
         public List<EpsModel>? Eps { get; init; }

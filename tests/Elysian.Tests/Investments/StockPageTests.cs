@@ -69,7 +69,7 @@ namespace Elysian.Tests.Investments
         }
 
         private Task<StockModel> Stock(string symbol, ClaimsPrincipalAccessor? who = null) =>
-            new GetInvestmentStockQueryHandler(host.Context, market, History(), who ?? host.ClaimsPrincipalAccessor).Handle(new GetInvestmentStockQuery(symbol), default);
+            new GetInvestmentStockQueryHandler(host.Context, market, History(), new NoFilings(), who ?? host.ClaimsPrincipalAccessor).Handle(new GetInvestmentStockQuery(symbol), default);
 
         private MarketHistoryService History() => new(platform, massive, new MarketApiLimiter(platform, clock), new NoWaitPacing(), clock);
 
