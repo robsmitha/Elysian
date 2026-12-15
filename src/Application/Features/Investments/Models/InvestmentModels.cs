@@ -198,6 +198,22 @@ namespace Elysian.Application.Features.Investments.Models
     /// <param name="Amended">An 8-K/A: it corrects or adds to an earlier one</param>
     public record FilingModel(DateOnly FiledOn, string Form, bool Amended, List<FilingItemModel> Items, string Url);
 
+    /// <summary>One 8-K in the Markets News page's list of filings</summary>
+    /// <param name="Symbols">The stocks it's about: share classes of one company (GOOG and GOOGL) file once for both</param>
+    /// <param name="Owned">One of them is held, not only watched</param>
+    public record FilingListItemModel(List<string> Symbols, bool Owned, FilingModel Filing);
+
+    /// <summary>The 8-Ks of every stock someone holds or watches (funds don't file them), newest first</summary>
+    public record FilingListModel
+    {
+        public List<FilingListItemModel> Items { get; init; } = [];
+
+        /// <summary>Some companies' filings couldn't be asked for yet</summary>
+        public bool Pending { get; init; }
+        public int? RetryAfterSeconds { get; init; }
+        public bool ProviderDown { get; init; }
+    }
+
     /// <param name="Hour">"before-open", "after-close", or null when not given</param>
     public record UpcomingEarningsModel(string Symbol, string Name, bool Owned, DateOnly Date, string? Hour, decimal? EpsExpected);
 

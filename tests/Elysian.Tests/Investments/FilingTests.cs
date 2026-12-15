@@ -137,6 +137,63 @@ namespace Elysian.Tests.Investments
         }
 
         [Fact]
+        public async Task The_news_page_lists_every_held_and_watched_stocks_8Ks_newest_first_and_a_share_class_once()
+        {
+            HoldingSeeds.Brokerage(host, Me, 1, "mine", ("AAPL", 40, 13_000, "equity"), ("VTI", 10, 3_400, "etf"));
+            host.Context.WatchListItems.AddRange(
+                new Domain.Data.WatchListItem { UserId = Me, Symbol = "GOOGL", Name = "ALPHABET INC-CL A", Kind = HoldingKinds.Stock, AddedAt = clock.Now },
+                new Domain.Data.WatchListItem { UserId = Me, Symbol = "GOOG", Name = "ALPHABET INC-CL C", Kind = HoldingKinds.Stock, AddedAt = clock.Now },
+                new Domain.Data.WatchListItem { UserId = Me, Symbol = "SPY", Name = "SPDR S&P 500", Kind = HoldingKinds.Fund, AddedAt = clock.Now });
+            host.Context.SaveChanges();
+            edgar.Filings[Apple] =
+            [
+                EightK(new DateOnly(2026, 12, 11), "5.02", "9.01"),
+                EightK(new DateOnly(2026, 12, 1), "8.01", "9.01"),
+                EightK(new DateOnly(2026, 8, 1), "1.01"),
+            ];
+            edgar.Filings[1652044] = [EightK(new DateOnly(2026, 12, 12), "1.01"), EightK(new DateOnly(2026, 10, 28), "2.02")];
+
+            var list = await new GetInvestmentFilingsQueryHandler(host.Context, market, Filings(), host.ClaimsPrincipalAccessor)
+                .Handle(new GetInvestmentFilingsQuery(), default);
+
+            // Newest first; Alphabet's filing once, for both classes; the routine 8-K and the one past 90 days left out
+            Assert.Equal(
+            [
+                ("GOOG,GOOGL", false, new DateOnly(2026, 12, 12), "1.01"),
+                ("AAPL", true, new DateOnly(2026, 12, 11), "5.02"),
+                ("GOOG,GOOGL", false, new DateOnly(2026, 10, 28), "2.02"),
+            ], list.Items.Select(i => (string.Join(",", i.Symbols), i.Owned, i.Filing.FiledOn, i.Filing.Items[0].Code)));
+            Assert.False(list.Pending);
+            // Funds aren't looked up, and the shared company is asked about once
+            Assert.Equal(["tickers", "cik:320193", "cik:1652044"], edgar.Asked);
+        }
+
+        [Fact]
+        public async Task The_news_page_has_no_filings_to_list_with_only_funds_and_asks_the_SEC_nothing()
+        {
+            HoldingSeeds.Brokerage(host, Me, 1, "mine", ("VTI", 10, 3_400, "etf"));
+
+            var list = await new GetInvestmentFilingsQueryHandler(host.Context, market, Filings(), host.ClaimsPrincipalAccessor)
+                .Handle(new GetInvestmentFilingsQuery(), default);
+
+            Assert.Empty(list.Items);
+            Assert.Empty(edgar.Asked);
+        }
+
+        [Fact]
+        public async Task When_the_SEC_refuses_the_news_page_says_so_and_lists_nothing_made_up()
+        {
+            HoldingSeeds.Brokerage(host, Me, 1, "mine", ("AAPL", 40, 13_000, "equity"));
+            edgar.Outcome = EdgarOutcome.Refused;
+
+            var list = await new GetInvestmentFilingsQueryHandler(host.Context, market, Filings(), host.ClaimsPrincipalAccessor)
+                .Handle(new GetInvestmentFilingsQuery(), default);
+
+            Assert.Empty(list.Items);
+            Assert.True(list.ProviderDown);
+        }
+
+        [Fact]
         public async Task Filings_are_saved_and_shared_and_a_share_class_is_asked_about_once()
         {
             edgar.Filings[1652044] = [EightK(Monday, "5.02")];
