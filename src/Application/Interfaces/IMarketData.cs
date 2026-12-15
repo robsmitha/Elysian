@@ -68,6 +68,14 @@ namespace Elysian.Application.Interfaces
         Job
     }
 
+    /// <summary>Each provider has its own rate limit, counted apart, so one being busy or blocked never holds up another</summary>
+    public enum MarketProvider
+    {
+        Finnhub,
+        Massive,
+        Fred
+    }
+
     /// <summary>Whether the US market is open, and the New York trading day it is</summary>
     /// <param name="Session">The provider's session: "pre-market", "regular", "post-market", "overnight", or null</param>
     /// <param name="Holiday">The holiday the market is closed for today, if any</param>

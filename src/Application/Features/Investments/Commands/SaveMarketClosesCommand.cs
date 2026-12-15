@@ -9,9 +9,10 @@ using Microsoft.Extensions.Logging;
 namespace Elysian.Application.Features.Investments.Commands
 {
     /// <summary>
-    /// Saves today's close for every symbol this tenant holds, and for the S&amp;P 500's stand-in. The free market
-    /// data plan has no price history, so these closes are the only history the charts will ever have. Run as a
-    /// tenant job several times each weekday evening; a run that finds the day done makes no calls.
+    /// Saves today's close for every symbol this tenant holds, and for the S&amp;P 500's stand-in, from Finnhub's quote
+    /// just after the close, so the chart has today the same evening. Massive's bar for the day replaces it that night
+    /// (SaveMarketHistoryCommand). Run as a tenant job several times each weekday evening; a run that finds the day
+    /// done makes no calls.
     ///
     /// Closes are shared market data (no tenant), so a symbol another tenant's run already saved is skipped.
     /// The day's quote also carries the previous close, which mends a day the job missed, corrects a close saved
@@ -105,7 +106,11 @@ namespace Elysian.Application.Features.Investments.Commands
             var recentFrom = today.AddDays(-10);
             var recent = await platform.MarketCloses.Where(c => remaining.Contains(c.Symbol) && c.TradingDate >= recentFrom && c.TradingDate < today)
                 .ToListAsync(cancellationToken);
-            var splits = await platform.MarketSplits.Where(s => remaining.Contains(s.Symbol) && s.EffectiveDate == today)
+            // A split already recorded today, or one of Massive's from the last week that Finnhub notices a day
+            // later: a second record would apply the same split twice
+            var weekAgo = today.AddDays(-7);
+            var splits = await platform.MarketSplits.Where(s => remaining.Contains(s.Symbol)
+                    && (s.EffectiveDate == today || (s.Source == MarketSplit.FromMassive && s.EffectiveDate >= weekAgo && s.EffectiveDate <= today)))
                 .Select(s => s.Symbol).ToListAsync(cancellationToken);
 
             var saved = 0;
@@ -163,8 +168,9 @@ namespace Elysian.Application.Features.Investments.Commands
             var lastTradingDay = MarketTime.PreviousWeekday(today);
             if (last.TradingDate == lastTradingDay)
             {
-                // The official close, which can settle a few cents from the price saved just after 4 PM
-                if (last.Close != previousClose && Math.Abs(ratio - 1) <= 0.02m) last.Close = previousClose;
+                // The official close, which can settle a few cents from the price saved just after 4 PM. Massive's
+                // bar is already the official close and wins over Finnhub's, so it is never corrected.
+                if (last.Source != MarketClose.FromMassive && last.Close != previousClose && Math.Abs(ratio - 1) <= 0.02m) last.Close = previousClose;
                 return;
             }
 

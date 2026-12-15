@@ -216,6 +216,7 @@ namespace Elysian.Tests.Investments
         [InlineData(typeof(GetInvestmentNewsQuery), PolicyNames.BudgetRead)]
         [InlineData(typeof(SaveInvestmentNewsFilterCommand), PolicyNames.BudgetWrite)]
         [InlineData(typeof(GetInvestmentStockQuery), PolicyNames.BudgetRead)]
+        [InlineData(typeof(GetEconomyQuery), PolicyNames.BudgetRead)]
         public void Each_request_needs_its_permission_and_the_investments_module(Type request, string policy)
         {
             Assert.Equal(policy, request.GetCustomAttribute<AuthorizeAttribute>()?.Policy);

@@ -21,6 +21,7 @@ namespace Elysian.Tests.Investments
         private readonly FakeClock clock = new(AfterTheClose);
         private readonly PlatformContext platform = Platform();
         private readonly FakeFinnhub finnhub = new();
+        private readonly FakeMassive massive = new();
         private readonly MarketDataService market;
 
         private static FinnhubMetric SpyMetric => new()
@@ -68,7 +69,9 @@ namespace Elysian.Tests.Investments
         }
 
         private Task<StockModel> Stock(string symbol, ClaimsPrincipalAccessor? who = null) =>
-            new GetInvestmentStockQueryHandler(host.Context, market, who ?? host.ClaimsPrincipalAccessor).Handle(new GetInvestmentStockQuery(symbol), default);
+            new GetInvestmentStockQueryHandler(host.Context, market, History(), who ?? host.ClaimsPrincipalAccessor).Handle(new GetInvestmentStockQuery(symbol), default);
+
+        private MarketHistoryService History() => new(platform, massive, new MarketApiLimiter(platform, clock), new NoWaitPacing(), clock);
 
         private void HoldAapl(decimal costBasis)
         {
@@ -108,7 +111,7 @@ namespace Elysian.Tests.Investments
             Assert.Equal(-4_796m, page.InsiderNet90Days);
             Assert.Empty(page.Pending);
             Assert.False(page.ProviderDown);
-            Assert.Null(page.RefreshAfterSeconds);
+            Assert.Equal(120, page.RefreshAfterSeconds);   // the market is closed, but its two years of closes are on their way
             Assert.Equal(["profile:AAPL", "eps:AAPL", "ratings:AAPL", "insiders:AAPL"], finnhub.Asked);
             Assert.Equal(["AAPL"], finnhub.AskedCalendars);
         }
@@ -282,6 +285,74 @@ namespace Elysian.Tests.Investments
             Assert.Contains(StockParts.Eps, page.Pending);
             Assert.NotNull(page.RetryAfterSeconds);
             Assert.Empty(finnhub.Asked);
+        }
+
+        [Fact]
+        public async Task The_page_reads_two_years_of_closes()
+        {
+            HoldAapl(10_000);
+            platform.MarketCloses.Add(new MarketClose { Symbol = "AAPL", TradingDate = new DateOnly(2024, 12, 16), Close = 250, Source = MarketClose.FromMassive, SavedAt = clock.Now });
+            platform.MarketCloses.Add(new MarketClose { Symbol = "AAPL", TradingDate = new DateOnly(2024, 12, 13), Close = 249, Source = MarketClose.FromMassive, SavedAt = clock.Now });
+            platform.SaveChanges();
+
+            var page = await Stock("AAPL");
+
+            // Dec 14, 2024 is two years before the snapshot's Dec 14
+            Assert.Equal(new DateOnly(2024, 12, 16), page.Closes.First().Date);
+        }
+
+        private void History(string symbol, string state)
+        {
+            platform.MarketHistorySymbols.Add(new MarketHistorySymbol { Symbol = symbol, State = state, NeededAt = clock.Now });
+            platform.SaveChanges();
+        }
+
+        [Fact]
+        public async Task Each_state_of_a_stocks_history_is_told_to_the_page()
+        {
+            HoldAapl(10_000);
+            History("VTI", MarketHistorySymbol.Done);
+            History("MSFT", MarketHistorySymbol.NotFound);
+
+            var held = await Stock("AAPL");   // held, not tracked yet: the job picks it up on its next run
+            Assert.Equal(new HistoryModel(HistoryStates.Loading, 10), held.History);
+            Assert.Equal(120, held.RefreshAfterSeconds);   // asked again every 2 minutes even with the market closed
+
+            Assert.Equal(new HistoryModel(HistoryStates.Ready, null), (await Stock("VTI")).History);
+            Assert.Null((await Stock("VTI")).RefreshAfterSeconds);
+            Assert.Equal(HistoryStates.NotOnMassive, (await Stock("MSFT")).History.State);
+
+            // Neither held nor watched: browsing doesn't queue calls, the page offers to watch it
+            finnhub.Quotes["NVDA"] = Aapl;
+            Assert.Equal(HistoryStates.NotTracked, (await Stock("NVDA")).History.State);
+
+            // The page never calls Massive, whatever the state
+            Assert.Empty(massive.Asked);
+        }
+
+        [Fact]
+        public async Task SPY_is_always_tracked()
+        {
+            Assert.Equal(HistoryStates.Loading, (await Stock("SPY")).History.State);
+        }
+
+        [Fact]
+        public async Task The_dividend_line_has_the_last_and_the_next()
+        {
+            HoldAapl(10_000);
+            History("AAPL", MarketHistorySymbol.Done);
+            platform.MarketDividends.AddRange(
+                new MarketDividend { Id = "a", Symbol = "AAPL", ExDividendDate = new DateOnly(2026, 8, 11), PayDate = new DateOnly(2026, 8, 14), CashAmount = 0.26m, Currency = "USD", Frequency = 4, DistributionType = "recurring", SavedAt = clock.Now },
+                new MarketDividend { Id = "b", Symbol = "AAPL", ExDividendDate = new DateOnly(2026, 11, 12), PayDate = new DateOnly(2026, 11, 16), CashAmount = 0.27m, Currency = "USD", Frequency = 4, DistributionType = "recurring", SavedAt = clock.Now },
+                new MarketDividend { Id = "c", Symbol = "AAPL", ExDividendDate = new DateOnly(2027, 2, 9), CashAmount = 1m, Currency = "USD", Frequency = 0, DistributionType = "special", SavedAt = clock.Now },
+                new MarketDividend { Id = "d", Symbol = "MSFT", ExDividendDate = new DateOnly(2026, 11, 20), CashAmount = 0.91m, Currency = "USD", Frequency = 4, DistributionType = "recurring", SavedAt = clock.Now });
+            platform.SaveChanges();
+
+            var page = await Stock("AAPL");
+
+            Assert.Equal(new DividendModel(new DateOnly(2026, 11, 12), new DateOnly(2026, 11, 16), 0.27m, "USD", 4, false), page.LastDividend);
+            Assert.Equal(new DividendModel(new DateOnly(2027, 2, 9), null, 1m, "USD", null, true), page.NextDividend);
+            Assert.Null((await Stock("VTI")).LastDividend);
         }
     }
 }

@@ -119,5 +119,55 @@ namespace Elysian.Tests.Investments
 
             Assert.Equal(1, platform.MarketApiCalls.Count());
         }
+
+        [Fact]
+        public async Task Massives_count_is_its_own_and_never_uses_Finnhubs_room()
+        {
+            Assert.Equal(55, await TakeOverSeconds(60));   // Finnhub full
+
+            Assert.Equal(1, await limiter.TakeAsync(MarketProvider.Massive, 4, MarketCaller.Job, default));   // one a second
+            clock.Now = clock.Now.AddSeconds(2);
+            Assert.Equal(1, await limiter.TakeAsync(MarketProvider.Massive, 1, MarketCaller.Job, default));
+            Assert.Equal(1, await limiter.TakeAsync(MarketProvider.Fred, 1, MarketCaller.Page, default));
+            Assert.Equal(0, await limiter.TakeAsync(MarketProvider.Finnhub, 1, MarketCaller.Page, default));
+        }
+
+        [Fact]
+        public async Task Four_Massive_calls_a_minute_hold_across_two_instances()
+        {
+            // Both instances share one database here, as they do in Azure
+            var shared = new MarketApiLimiter(platform, clock);
+            var granted = 0;
+            for (var i = 0; i < 10; i++)
+            {
+                granted += await limiter.TakeAsync(MarketProvider.Massive, 1, MarketCaller.Job, default);
+                granted += await shared.TakeAsync(MarketProvider.Massive, 1, MarketCaller.Job, default);
+                clock.Now = clock.Now.AddSeconds(5);
+            }
+
+            Assert.Equal(4, granted);
+            Assert.Equal(TimeSpan.FromSeconds(10), await limiter.TimeUntilRoomAsync(MarketProvider.Massive, MarketCaller.Job, default));
+        }
+
+        [Fact]
+        public async Task A_429_from_Massive_blocks_Massive_alone()
+        {
+            await limiter.BlockAsync(MarketProvider.Massive, TimeSpan.FromMinutes(1), default);
+
+            Assert.Equal(0, await limiter.TakeAsync(MarketProvider.Massive, 1, MarketCaller.Job, default));
+            Assert.Equal(20, await limiter.TakeAsync(MarketProvider.Finnhub, 20, MarketCaller.Page, default));
+            clock.Now = clock.Now.AddSeconds(61);
+            Assert.Equal(1, await limiter.TakeAsync(MarketProvider.Massive, 1, MarketCaller.Job, default));
+        }
+
+        [Fact]
+        public async Task Each_providers_calls_are_counted_under_its_own_name()
+        {
+            await limiter.TakeAsync(3, MarketCaller.Page, default);
+            await limiter.TakeAsync(MarketProvider.Massive, 1, MarketCaller.Job, default);
+
+            Assert.Equal([("finnhub", 3), ("massive", 1)], platform.MarketApiCalls.OrderBy(c => c.Provider).Select(c => ValueTuple.Create(c.Provider, c.Calls)));
+            Assert.Equal("market-api-calls", MarketApiLimiter.Limits[MarketProvider.Finnhub].LockName);   // the name instances on 0.0.134 take
+        }
     }
 }

@@ -130,6 +130,9 @@ namespace Elysian.Infrastructure.Context
         public DbSet<MarketDataEntry> MarketData { get; set; }
         public DbSet<MarketClose> MarketCloses { get; set; }
         public DbSet<MarketSplit> MarketSplits { get; set; }
+        public DbSet<MarketDividend> MarketDividends { get; set; }
+        public DbSet<MarketHistorySymbol> MarketHistorySymbols { get; set; }
+        public DbSet<MarketHistoryDay> MarketHistoryDays { get; set; }
         public DbSet<MarketApiCall> MarketApiCalls { get; set; }
         public DbSet<TenantContactEmail> TenantContactEmails { get; set; }
         public DbSet<TenantDomain> TenantDomains { get; set; }

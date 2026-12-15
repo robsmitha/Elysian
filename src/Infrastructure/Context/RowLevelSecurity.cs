@@ -60,7 +60,7 @@ namespace Elysian.Infrastructure.Context
             "SiteOrder", "SitePayment", "SiteSubscription", "UnitType",
             // Market data: public facts about stock symbols, the same for every tenant, holding nothing about a
             // person (MarketDataCatalogTests checks their columns)
-            "MarketApiCall", "MarketClose", "MarketDataCache", "MarketSplit",
+            "MarketApiCall", "MarketClose", "MarketDataCache", "MarketDividend", "MarketHistoryDay", "MarketHistorySymbol", "MarketSplit",
         ];
 
         public static string FunctionFor(bool strict) => strict ? StrictFunction : LenientFunction;

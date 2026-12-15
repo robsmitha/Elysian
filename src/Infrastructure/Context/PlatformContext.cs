@@ -47,6 +47,9 @@ namespace Elysian.Infrastructure.Context
         public DbSet<MarketDataEntry> MarketData { get; set; }
         public DbSet<MarketClose> MarketCloses { get; set; }
         public DbSet<MarketSplit> MarketSplits { get; set; }
+        public DbSet<MarketDividend> MarketDividends { get; set; }
+        public DbSet<MarketHistorySymbol> MarketHistorySymbols { get; set; }
+        public DbSet<MarketHistoryDay> MarketHistoryDays { get; set; }
         public DbSet<MarketApiCall> MarketApiCalls { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -54,6 +57,9 @@ namespace Elysian.Infrastructure.Context
             modelBuilder.ApplyConfiguration(new MarketDataEntry.Configuration());
             modelBuilder.ApplyConfiguration(new MarketClose.Configuration());
             modelBuilder.ApplyConfiguration(new MarketSplit.Configuration());
+            modelBuilder.ApplyConfiguration(new MarketDividend.Configuration());
+            modelBuilder.ApplyConfiguration(new MarketHistorySymbol.Configuration());
+            modelBuilder.ApplyConfiguration(new MarketHistoryDay.Configuration());
             modelBuilder.ApplyConfiguration(new MarketApiCall.Configuration());
 
             modelBuilder.ApplyConfiguration(new EdgeClient.Configuration());

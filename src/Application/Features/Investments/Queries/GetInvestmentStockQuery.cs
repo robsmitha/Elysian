@@ -25,7 +25,7 @@ namespace Elysian.Application.Features.Investments.Queries
         }
     }
 
-    public class GetInvestmentStockQueryHandler(ElysianContext context, IMarketData market, IClaimsPrincipalAccessor principal)
+    public class GetInvestmentStockQueryHandler(ElysianContext context, IMarketData market, IMarketHistory marketHistory, IClaimsPrincipalAccessor principal)
         : IRequestHandler<GetInvestmentStockQuery, StockModel>
     {
         public async Task<StockModel> Handle(GetInvestmentStockQuery request, CancellationToken cancellationToken)
@@ -78,7 +78,11 @@ namespace Elysian.Application.Features.Investments.Queries
                 insiders = await market.GetInsiderTradesAsync([symbol], today, MarketCaller.Page, cancellationToken);
             }
 
-            var history = await market.GetClosesAsync(symbol, today.AddYears(-1), cancellationToken);
+            // Two years from Massive, read from what the history job saved: a page never calls Massive
+            var history = await market.GetClosesAsync(symbol, today.AddYears(-2), cancellationToken);
+            var tracked = row != null || watched != null || symbol == InvestmentMath.MarketSymbol;
+            var saved = await marketHistory.GetAsync(symbol, tracked, today, cancellationToken);
+            var loading = saved.State == HistoryStates.Loading;
             var (closes, gaps) = InvestmentStock.Closes(history);
 
             var quote = quotes.Quotes.GetValueOrDefault(symbol);
@@ -121,6 +125,9 @@ namespace Elysian.Application.Features.Investments.Queries
                 Closes = closes,
                 Gaps = gaps,
                 Splits = [.. history.Splits.Select(s => new SplitModel(s.Date, s.Factor))],
+                History = new HistoryModel(saved.State, saved.ReadyInMinutes),
+                LastDividend = Dividend(saved.LastDividend),
+                NextDividend = Dividend(saved.NextDividend),
                 Eps = !isStock ? null : [.. (eps?.Values.GetValueOrDefault(symbol) ?? []).Select(q => new EpsModel(q.Period, q.Expected, q.Actual, Round2(q.SurprisePercent)))],
                 NextReport = isStock ? InvestmentStock.NextReport(calendar?.Values.GetValueOrDefault(symbol), today) : null,
                 Ratings = isStock ? InvestmentStock.Ratings(ratings?.Values.GetValueOrDefault(symbol)) : null,
@@ -129,12 +136,17 @@ namespace Elysian.Application.Features.Investments.Queries
                 InsiderNet90Days = isStock && trades.Trades != null ? trades.Net : null,
                 Pending = [.. pending.Select(p => p.Part)],
                 RetryAfterSeconds = pending.Count > 0 && retry > TimeSpan.Zero ? (int)Math.Ceiling(retry.TotalSeconds) : null,
-                RefreshAfterSeconds = state.IsOpen ? 60 : null,
+                // While two years of closes are on their way, the page asks every 2 minutes even with the market closed
+                RefreshAfterSeconds = state.IsOpen ? 60 : loading ? 120 : null,
                 ProviderDown = quotes.ProviderFailed || metrics.ProviderFailed || profiles?.ProviderFailed == true || eps?.ProviderFailed == true
                     || ratings?.ProviderFailed == true || insiders?.ProviderFailed == true || calendar?.ProviderFailed == true,
             };
         }
 
         private static decimal? Round2(decimal? value) => value is decimal v ? Math.Round(v, 2, MidpointRounding.AwayFromZero) : null;
+
+        private static DividendModel? Dividend(CorporateDividend? d) => d == null ? null
+            : new DividendModel(d.ExDividendDate, d.PayDate, d.CashAmount, d.Currency, d.Frequency > 0 ? d.Frequency : null,
+                string.Equals(d.DistributionType, Domain.Data.MarketDividend.Special, StringComparison.OrdinalIgnoreCase));
     }
 }
