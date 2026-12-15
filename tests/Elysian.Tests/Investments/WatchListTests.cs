@@ -62,7 +62,7 @@ namespace Elysian.Tests.Investments
             new RemoveWatchListItemCommandHandler(host.Context, who ?? host.ClaimsPrincipalAccessor).Handle(new RemoveWatchListItemCommand(symbol), default);
 
         private Task<InvestmentsModel> Page(ClaimsPrincipalAccessor? who = null) =>
-            new GetInvestmentsQueryHandler(host.Context, market, who ?? host.ClaimsPrincipalAccessor).Handle(new GetInvestmentsQuery(), default);
+            new GetInvestmentsQueryHandler(host.Context, market, new NoFilings(), who ?? host.ClaimsPrincipalAccessor).Handle(new GetInvestmentsQuery(), default);
 
         private Task<EarningsModel> Earnings() =>
             new GetInvestmentEarningsQueryHandler(host.Context, market, host.ClaimsPrincipalAccessor).Handle(new GetInvestmentEarningsQuery(), default);

@@ -15,7 +15,7 @@ namespace Elysian.Application.Features.Investments.Queries
     [Authorize(Policy = PolicyNames.BudgetRead)]
     public record GetInvestmentsQuery : IRequest<InvestmentsModel>;
 
-    public class GetInvestmentsQueryHandler(ElysianContext context, IMarketData market, IClaimsPrincipalAccessor principal)
+    public class GetInvestmentsQueryHandler(ElysianContext context, IMarketData market, IFilingData filings, IClaimsPrincipalAccessor principal)
         : IRequestHandler<GetInvestmentsQuery, InvestmentsModel>
     {
         public async Task<InvestmentsModel> Handle(GetInvestmentsQuery request, CancellationToken cancellationToken)
@@ -26,7 +26,7 @@ namespace Elysian.Application.Features.Investments.Queries
             var state = await market.GetMarketStateAsync(MarketCaller.Page, cancellationToken);
 
             // In the plan's order of importance, each taking what is left of the rate limit: prices first, then
-            // the 52-week ranges, then earnings dates (stocks only: a fund doesn't report)
+            // the 52-week ranges, then earnings dates (stocks only: a fund doesn't report), then filings
             var priced = InvestmentMath.SymbolsFor(lots).Concat(watch.Select(w => w.Symbol)).Distinct().ToList();
             var quotes = await market.GetQuotesAsync(priced, state, MarketCaller.Page, cancellationToken);
             var ranged = priced.Where(s => s != InvestmentMath.MarketSymbol).ToList();
@@ -34,8 +34,10 @@ namespace Elysian.Application.Features.Investments.Queries
             var stocks = HoldingLots.StockSymbols(lots).Concat(watch.Where(w => w.Kind == HoldingKinds.Stock).Select(w => w.Symbol)).Distinct().ToList();
             var earnings = await market.GetEarningsAsync(stocks, state.NewYorkDate, MarketCaller.Page, cancellationToken);
             var splits = await market.SplitOnAsync(ranged, state.NewYorkDate, cancellationToken);
+            // Each stock's recent 8-Ks from the SEC, usually saved by the market-history job a few minutes before
+            var filed = await filings.GetAsync(stocks, MarketCaller.Page, cancellationToken);
 
-            return InvestmentMath.Build(lots, quotes, state, new MarketExtras(watch, metrics, earnings, splits));
+            return InvestmentMath.Build(lots, quotes, state, new MarketExtras(watch, metrics, earnings, splits, filed));
         }
     }
 
