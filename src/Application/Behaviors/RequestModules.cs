@@ -31,6 +31,7 @@ namespace Elysian.Application.Behaviors
             ["Financial"] = ModuleNames.Finance,
             ["GoogleCalendar"] = ModuleNames.Booking,
             ["Instagram"] = ModuleNames.Instagram,
+            ["Investments"] = ModuleNames.Investments,
             ["Members"] = null,
             ["Payments"] = ModuleNames.Booking,
             ["Merchants"] = null,

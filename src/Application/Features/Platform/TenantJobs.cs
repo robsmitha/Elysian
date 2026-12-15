@@ -32,6 +32,19 @@ namespace Elysian.Application.Features.Platform
         public const string AssistantCleanup = "assistant-cleanup";
         public const string CongressRefresh = "congress-refresh";
 
+        /// <summary>
+        /// Investments: saves the day's close for every symbol the site's people hold, each weekday evening after
+        /// the market closes. Queued several times an evening (<see cref="MarketClosesCron"/>); runs after the
+        /// first that finishes make no calls.
+        /// </summary>
+        public const string MarketCloses = "market-closes";
+
+        /// <summary>
+        /// The host's timer for <see cref="MarketCloses"/>, in UTC: 20:30 to 23:30 on weekdays, which is after 4 PM
+        /// in New York in summer and in winter
+        /// </summary>
+        public const string MarketClosesCron = "0 30 20-23 * * 1-5";
+
         /// <summary>The queued half of deleting a site (see DeleteTenantCommand)</summary>
         public const string DeleteSite = "delete-site";
 
@@ -113,6 +126,7 @@ namespace Elysian.Application.Features.Platform
             new(BankSync, ModuleNames.Finance, () => new QueueDueBankSyncsCommand()),
             new(AssistantCleanup, ModuleNames.Assistant, () => new CleanUpAssistantActionsCommand()),
             new(CongressRefresh, ModuleNames.Congress, () => new RefreshTrackedBillsCommand()),
+            new(MarketCloses, ModuleNames.Investments, () => new Investments.Commands.SaveMarketClosesCommand()),
             new(DeleteSite, null, () => new Commands.PurgeSiteCommand(), OnRequest: true),
             new(PaymentSettle, ModuleNames.Booking, () => new SettleBookingPaymentsCommand(), OnRequest: true),
             new(PaymentAccountCheck, ModuleNames.Booking, () => new CheckPaymentAccountCommand()),

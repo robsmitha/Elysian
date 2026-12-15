@@ -4621,6 +4621,99 @@ namespace Elysian.Migrations
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.MarketApiCall", b =>
+                {
+                    b.Property<long>("MarketApiCallId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("MarketApiCallId"));
+
+                    b.Property<DateTimeOffset>("At")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int>("Calls")
+                        .HasColumnType("int");
+
+                    b.HasKey("MarketApiCallId");
+
+                    b.HasIndex("At");
+
+                    b.ToTable("MarketApiCall", (string)null);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.MarketClose", b =>
+                {
+                    b.Property<string>("Symbol")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<DateOnly>("TradingDate")
+                        .HasColumnType("date");
+
+                    b.Property<decimal>("Close")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<DateTimeOffset>("SavedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.HasKey("Symbol", "TradingDate");
+
+                    b.ToTable("MarketClose", (string)null);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.MarketDataEntry", b =>
+                {
+                    b.Property<string>("Endpoint")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<string>("Key")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTimeOffset>("FetchedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset>("FreshUntil")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Json")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.HasKey("Endpoint", "Key");
+
+                    b.HasIndex("FetchedAt");
+
+                    b.ToTable("MarketDataCache", (string)null);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.MarketSplit", b =>
+                {
+                    b.Property<string>("Symbol")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<DateOnly>("EffectiveDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateTimeOffset>("DetectedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<decimal>("Factor")
+                        .HasColumnType("decimal(18,8)");
+
+                    b.HasKey("Symbol", "EffectiveDate");
+
+                    b.ToTable("MarketSplit", (string)null);
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.Merchant", b =>
                 {
                     b.Property<int>("MerchantId")

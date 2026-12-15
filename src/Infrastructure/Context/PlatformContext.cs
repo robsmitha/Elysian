@@ -42,8 +42,20 @@ namespace Elysian.Infrastructure.Context
         /// <summary>Emails to a site's mailing list, read across tenants to find the sites with one still going out</summary>
         public DbSet<Mailing> Mailings { get; set; }
 
+        // Market data: public facts about symbols, shared by every tenant and holding nothing about a person
+        // (see Domain/Data/MarketData.cs)
+        public DbSet<MarketDataEntry> MarketData { get; set; }
+        public DbSet<MarketClose> MarketCloses { get; set; }
+        public DbSet<MarketSplit> MarketSplits { get; set; }
+        public DbSet<MarketApiCall> MarketApiCalls { get; set; }
+
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
+            modelBuilder.ApplyConfiguration(new MarketDataEntry.Configuration());
+            modelBuilder.ApplyConfiguration(new MarketClose.Configuration());
+            modelBuilder.ApplyConfiguration(new MarketSplit.Configuration());
+            modelBuilder.ApplyConfiguration(new MarketApiCall.Configuration());
+
             modelBuilder.ApplyConfiguration(new EdgeClient.Configuration());
             modelBuilder.Entity<EdgeClient>().HasQueryFilter(e => !e.IsDeleted);
 

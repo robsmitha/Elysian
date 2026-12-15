@@ -15,6 +15,12 @@ namespace Elysian.Domain.Platforms
         public const string Code = "code";
 
         /// <summary>
+        /// Live prices, news and earnings for what a person holds and watches. Market data comes from Finnhub on the
+        /// platform's own key, whose free plan is for personal use, so only the personal platform may switch it on.
+        /// </summary>
+        public const string Investments = "investments";
+
+        /// <summary>
         /// Client galleries: private galleries a photographer delivers to a client by link
         /// </summary>
         public const string Delivery = "delivery";
@@ -24,6 +30,6 @@ namespace Elysian.Domain.Platforms
         /// </summary>
         public const string Studio = "studio";
 
-        public static readonly IReadOnlyList<string> All = [Photos, Booking, Instagram, Finance, Assistant, Congress, Code, Delivery, Studio];
+        public static readonly IReadOnlyList<string> All = [Photos, Booking, Instagram, Finance, Assistant, Congress, Code, Investments, Delivery, Studio];
     }
 }
