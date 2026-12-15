@@ -79,6 +79,43 @@ namespace Elysian.Tests.Investments
         }
 
         [Fact]
+        public async Task The_stock_page_and_news_calls_read_the_snapshots_answers_with_the_key_in_the_header()
+        {
+            var from = new DateOnly(2026, 9, 15);
+            var to = new DateOnly(2026, 12, 14);
+            stub.Respond("""{"ticker":"AAPL","name":"Apple Inc.","country":"US","exchange":"NASDAQ NMS - GLOBAL MARKET","finnhubIndustry":"Technology","weburl":"https://www.apple.com/"}""");
+            var profile = await Client().GetProfileAsync("AAPL", default);
+            stub.Respond("{}");
+            var fund = await Client().GetProfileAsync("VTI", default);
+            stub.Respond("""[{"symbol":"AAPL","estimate":2.0263,"actual":2.1,"period":"2026-09-30","surprise":0.0737,"surprisePercent":3.6372,"year":2026,"quarter":4}]""");
+            var eps = await Client().GetEpsAsync("AAPL", default);
+            stub.Respond("""[{"symbol":"AAPL","period":"2026-12-01","strongBuy":12,"buy":21,"hold":13,"sell":3,"strongSell":2}]""");
+            var ratings = await Client().GetRecommendationsAsync("AAPL", default);
+            stub.Respond("""{"data":[{"name":"Newstead Jennifer","share":18006,"change":-2398,"filingDate":"2026-12-10","transactionDate":"2026-12-08","transactionCode":"S","transactionPrice":350.37,"id":"0001140361-26-047716","symbol":"AAPL","source":"sec","isDerivative":false,"currency":""}]}""");
+            var insiders = await Client().GetInsiderTradesAsync("AAPL", from, to, default);
+            stub.Respond("""[{"category":"company","datetime":1797298411,"headline":"A headline","id":144612998,"image":"https://s.yimg.com/x.png","related":"AAPL","source":"Yahoo","summary":"A summary","url":"https://finnhub.io/api/news?id=7f01"}]""");
+            var news = await Client().GetCompanyNewsAsync("AAPL", new DateOnly(2026, 12, 11), to, default);
+
+            Assert.Equal(("Apple Inc.", "Technology"), (profile.Value!.Name, profile.Value.Industry));
+            Assert.Null(fund.Value!.Name);
+            Assert.Equal(("2026-09-30", 2.1m, 3.6372m), (eps.Value![0].Period, eps.Value[0].Actual, eps.Value[0].SurprisePercent));
+            Assert.Equal((12, 21, 13, 3, 2), (ratings.Value![0].StrongBuy, ratings.Value[0].Buy, ratings.Value[0].Hold, ratings.Value[0].Sell, ratings.Value[0].StrongSell));
+            Assert.Equal((-2398m, "S", false), (insiders.Value!.Data[0].Change, insiders.Value.Data[0].TransactionCode, insiders.Value.Data[0].IsDerivative));
+            Assert.Equal((144612998L, 1797298411L, "AAPL"), (news.Value![0].Id, news.Value[0].Datetime, news.Value[0].Related));
+            Assert.Equal(
+            [
+                "https://finnhub.test/api/v1/stock/profile2?symbol=AAPL",
+                "https://finnhub.test/api/v1/stock/profile2?symbol=VTI",
+                "https://finnhub.test/api/v1/stock/earnings?symbol=AAPL",
+                "https://finnhub.test/api/v1/stock/recommendation?symbol=AAPL",
+                "https://finnhub.test/api/v1/stock/insider-transactions?symbol=AAPL&from=2026-09-15&to=2026-12-14",
+                "https://finnhub.test/api/v1/company-news?symbol=AAPL&from=2026-12-11&to=2026-12-14",
+            ], stub.Requests.Select(r => r.Uri));
+            Assert.All(stub.Requests, r => Assert.Equal(Key, r.Token));
+            Assert.DoesNotContain(logs.Lines, l => l.Contains("AAPL") || l.Contains("VTI"));
+        }
+
+        [Fact]
         public async Task No_log_line_names_the_symbol_or_holds_the_key()
         {
             stub.Respond("""{"c":332.67,"pc":338.65,"t":1797282000}""");

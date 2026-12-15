@@ -32,6 +32,28 @@ namespace Elysian.Infrastructure.Services.Market
         public const int CalendarDaysBack = 7;
         public const int CalendarDaysAhead = 90;
 
+        public const string ProfileEndpoint = "profile";
+        public const string EpsEndpoint = "eps";
+        public const string RatingsEndpoint = "ratings";
+        public const string InsidersEndpoint = "insiders";
+        public const string NewsEndpoint = "news";
+
+        public static readonly TimeSpan ProfileFresh = TimeSpan.FromDays(30);
+        public static readonly TimeSpan EpsFresh = TimeSpan.FromHours(24);
+        public static readonly TimeSpan RatingsFresh = TimeSpan.FromDays(7);
+        public static readonly TimeSpan InsidersFresh = TimeSpan.FromHours(12);
+        public const int InsiderDaysBack = 90;
+        public static readonly TimeSpan NewsFreshWhileOpen = TimeSpan.FromMinutes(30);
+        public static readonly TimeSpan NewsFreshWhileClosed = TimeSpan.FromHours(2);
+        public const int NewsDaysBack = 3;
+
+        /// <summary>Headlines kept per symbol, newest first: a busy stock has hundreds in 3 days</summary>
+        public const int NewsPerSymbol = 30;
+
+        /// <summary>A metric saved before key numbers were kept has none of their fields; seen by this one</summary>
+        private const string KeyNumbersMarker = "\"peTTM\"";
+
+
         /// <summary>Searches are kept in memory only: what someone typed isn't saved anywhere</summary>
         public static readonly TimeSpan SearchFresh = TimeSpan.FromDays(1);
         public const int SearchResults = 10;
@@ -136,7 +158,7 @@ namespace Elysian.Infrastructure.Services.Market
         }
 
         public async Task<DataBatch<MarketMetric>> GetMetricsAsync(IReadOnlyCollection<string> symbols, MarketCaller caller,
-            CancellationToken cancellationToken, TimeSpan? freshFor = null)
+            CancellationToken cancellationToken, TimeSpan? freshFor = null, bool withKeyNumbers = false)
         {
             var now = clock.GetUtcNow();
             var wanted = Normalize(symbols);
@@ -144,7 +166,8 @@ namespace Elysian.Infrastructure.Services.Market
             var fresh = freshFor ?? MetricFresh;
 
             var (stale, fetched, failed, retryAfter) = await RefreshAsync<FinnhubMetricResponse, FinnhubMetric>(MetricEndpoint, wanted, saved,
-                entry => entry.FetchedAt > now - fresh,
+                // A stock page needs the key numbers, which a metric saved before they were kept doesn't have
+                entry => entry.FetchedAt > now - fresh && !(withKeyNumbers && !entry.Json.Contains(KeyNumbersMarker, StringComparison.Ordinal)),
                 (symbol, token) => finnhub.GetMetricAsync(symbol, token),
                 response => response.Metric ?? new FinnhubMetric(),
                 _ => now + MetricFresh,
@@ -213,6 +236,117 @@ namespace Elysian.Infrastructure.Services.Market
                     return new SymbolSearch([], null, true);
             }
         }
+
+        public Task<DataBatch<CompanyProfile>> GetProfilesAsync(IReadOnlyCollection<string> symbols, MarketCaller caller,
+            CancellationToken cancellationToken) =>
+            BatchAsync<FinnhubProfile, FinnhubProfile, CompanyProfile>(ProfileEndpoint, symbols, ProfileFresh,
+                (symbol, token) => finnhub.GetProfileAsync(symbol, token),
+                profile => profile,
+                (_, p) => new CompanyProfile(Text(p.Name), Text(p.Exchange), Text(p.Industry)),
+                caller, cancellationToken);
+
+        public Task<DataBatch<IReadOnlyList<EpsQuarter>>> GetEpsAsync(IReadOnlyCollection<string> symbols, MarketCaller caller,
+            CancellationToken cancellationToken) =>
+            BatchAsync<List<FinnhubEpsQuarter>, List<FinnhubEpsQuarter>, IReadOnlyList<EpsQuarter>>(EpsEndpoint, symbols, EpsFresh,
+                (symbol, token) => finnhub.GetEpsAsync(symbol, token),
+                quarters => quarters,
+                (_, quarters) => [.. quarters
+                    .Select(q => Date(q.Period) is DateOnly period ? new EpsQuarter(period, q.Estimate, q.Actual, q.SurprisePercent) : null)
+                    .OfType<EpsQuarter>()
+                    .OrderByDescending(q => q.Period)
+                    .Take(4)],
+                caller, cancellationToken);
+
+        public Task<DataBatch<IReadOnlyList<AnalystRatings>>> GetRatingsAsync(IReadOnlyCollection<string> symbols, MarketCaller caller,
+            CancellationToken cancellationToken) =>
+            BatchAsync<List<FinnhubRecommendation>, List<FinnhubRecommendation>, IReadOnlyList<AnalystRatings>>(RatingsEndpoint, symbols, RatingsFresh,
+                (symbol, token) => finnhub.GetRecommendationsAsync(symbol, token),
+                months => months,
+                (_, months) => [.. months
+                    .Select(m => Date(m.Period) is DateOnly period ? new AnalystRatings(period, m.StrongBuy, m.Buy, m.Hold, m.Sell, m.StrongSell) : null)
+                    .OfType<AnalystRatings>()
+                    .OrderByDescending(m => m.Period)],
+                caller, cancellationToken);
+
+        public Task<DataBatch<IReadOnlyList<InsiderTrade>>> GetInsiderTradesAsync(IReadOnlyCollection<string> symbols, DateOnly today,
+            MarketCaller caller, CancellationToken cancellationToken) =>
+            BatchAsync<FinnhubInsiderTransactions, List<FinnhubInsiderTrade>, IReadOnlyList<InsiderTrade>>(InsidersEndpoint, symbols, InsidersFresh,
+                (symbol, token) => finnhub.GetInsiderTradesAsync(symbol, today.AddDays(-InsiderDaysBack), today, token),
+                response => response.Data,
+                (_, trades) => [.. trades
+                    .Select(t => Date(t.TransactionDate) is DateOnly date && t.Change is decimal change && !string.IsNullOrWhiteSpace(t.Name)
+                        ? new InsiderTrade(t.Name.Trim(), change, date, Text(t.TransactionCode)?.ToUpperInvariant(), t.TransactionPrice is > 0 ? t.TransactionPrice : null,
+                            t.IsDerivative == true)
+                        : null)
+                    .OfType<InsiderTrade>()
+                    .OrderByDescending(t => t.Date)],
+                caller, cancellationToken);
+
+        public Task<DataBatch<IReadOnlyList<NewsHeadline>>> GetNewsAsync(IReadOnlyCollection<string> symbols, DateOnly today, bool marketOpen,
+            MarketCaller caller, CancellationToken cancellationToken)
+        {
+            var fresh = marketOpen ? NewsFreshWhileOpen : NewsFreshWhileClosed;
+            // Trimmed before saving: the headline, where it's from, when, its link and its symbols, and nothing else
+            return BatchAsync<List<FinnhubNewsItem>, List<FinnhubNewsItem>, IReadOnlyList<NewsHeadline>>(NewsEndpoint, symbols, fresh,
+                (symbol, token) => finnhub.GetCompanyNewsAsync(symbol, today.AddDays(-NewsDaysBack), today, token),
+                items => [.. items
+                    .Where(n => n.Id != 0 && !string.IsNullOrWhiteSpace(n.Headline) && SafeLink(n.Url) != null)
+                    .OrderByDescending(n => n.Datetime)
+                    .Take(NewsPerSymbol)
+                    .Select(n => new FinnhubNewsItem { Id = n.Id, Datetime = n.Datetime, Headline = n.Headline!.Trim(), Source = Text(n.Source),
+                        Url = SafeLink(n.Url), Related = n.Related })],
+                (_, items) => [.. items
+                    .Where(n => SafeLink(n.Url) != null && !string.IsNullOrWhiteSpace(n.Headline))
+                    .Select(n => new NewsHeadline(n.Id, n.Headline!, n.Source ?? "", MarketTime.FromUnixSeconds(n.Datetime), n.Url!,
+                        [.. (n.Related ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                            .Select(s => s.ToUpperInvariant()).Where(InvestmentMath.IsSymbol).Distinct()]))
+                    .OrderByDescending(n => n.At)],
+                caller, cancellationToken);
+        }
+
+        public async Task<PriceHistory> GetClosesAsync(string symbol, DateOnly from, CancellationToken cancellationToken)
+        {
+            var wanted = InvestmentMath.Normalize(symbol);
+            var closes = await context.MarketCloses.AsNoTracking().Where(c => c.Symbol == wanted && c.TradingDate >= from)
+                .OrderBy(c => c.TradingDate).Select(c => new SavedClose(c.TradingDate, c.Close)).ToListAsync(cancellationToken);
+            var splits = await context.MarketSplits.AsNoTracking().Where(s => s.Symbol == wanted && s.EffectiveDate >= from)
+                .OrderBy(s => s.EffectiveDate).Select(s => new SplitFound(s.EffectiveDate, s.Factor)).ToListAsync(cancellationToken);
+            return new PriceHistory(closes, splits);
+        }
+
+        /// <summary>
+        /// One kind of saved answer for many symbols: what is saved, refreshed where it is older than
+        /// <paramref name="fresh"/> as far as the limit allows, read into what the pages use
+        /// </summary>
+        private async Task<DataBatch<TOut>> BatchAsync<TResponse, TSaved, TOut>(string endpoint, IReadOnlyCollection<string> symbols, TimeSpan fresh,
+            Func<string, CancellationToken, Task<FinnhubResult<TResponse>>> fetch, Func<TResponse, TSaved> toSave, Func<string, TSaved, TOut> read,
+            MarketCaller caller, CancellationToken cancellationToken, Func<MarketDataEntry, bool>? alsoStale = null)
+            where TResponse : class
+            where TSaved : class
+        {
+            var now = clock.GetUtcNow();
+            var wanted = Normalize(symbols);
+            var saved = await context.MarketData.Where(e => e.Endpoint == endpoint && wanted.Contains(e.Key)).ToDictionaryAsync(e => e.Key, cancellationToken);
+
+            var (stale, fetched, failed, retryAfter) = await RefreshAsync(endpoint, wanted, saved,
+                entry => entry.FetchedAt > now - fresh && alsoStale?.Invoke(entry) != true,
+                fetch, toSave, _ => now + fresh, caller, cancellationToken);
+
+            var values = new Dictionary<string, TOut>();
+            foreach (var symbol in wanted)
+            {
+                if (saved.TryGetValue(symbol, out var entry) && Read<TSaved>(entry) is { } value) values[symbol] = read(symbol, value);
+            }
+            var waiting = stale.Where(s => !fetched.Contains(s)).ToHashSet();
+            return new DataBatch<TOut>(values, waiting, waiting.Count == 0 ? null : retryAfter, failed, fetched.Count);
+        }
+
+        /// <summary>A link that is safe to open: http or https only, so a javascript: or data: link never reaches a page</summary>
+        public static string? SafeLink(string? url) =>
+            Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp)
+                ? uri.AbsoluteUri : null;
+
+        private static string? Text(string? text) => string.IsNullOrWhiteSpace(text) ? null : text.Trim();
 
         public async Task<IReadOnlySet<string>> SplitOnAsync(IReadOnlyCollection<string> symbols, DateOnly day, CancellationToken cancellationToken)
         {
@@ -328,7 +462,9 @@ namespace Elysian.Infrastructure.Services.Market
 
         private static MarketMetric ToMetric(FinnhubMetric m) =>
             new(m.High52, m.Low52, Date(m.High52Date), Date(m.Low52Date), m.Return52Weeks, m.ReturnYearToDate, m.Return5Days,
-                m.Return13Weeks, m.Return26Weeks);
+                m.Return13Weeks, m.Return26Weeks,
+                new KeyNumbers(m.MarketCapitalization, m.PeTtm, m.DividendYield, m.Beta, m.GrossMargin, m.OperatingMargin, m.ProfitMargin,
+                    m.ReturnOnEquity, m.DebtToEquity, m.CurrentRatio));
 
         private static DateOnly? Date(string? text) =>
             DateOnly.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ? date : null;

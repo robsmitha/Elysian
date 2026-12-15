@@ -41,6 +41,21 @@ namespace Elysian.Application.Interfaces
 
         /// <summary>/search on US exchanges</summary>
         Task<FinnhubResult<FinnhubSearch>> SearchAsync(string query, CancellationToken cancellationToken);
+
+        /// <summary>/stock/profile2: name, exchange and industry. Empty for a fund on the free plan.</summary>
+        Task<FinnhubResult<FinnhubProfile>> GetProfileAsync(string symbol, CancellationToken cancellationToken);
+
+        /// <summary>/stock/earnings: the last four quarters' EPS against what was expected</summary>
+        Task<FinnhubResult<List<FinnhubEpsQuarter>>> GetEpsAsync(string symbol, CancellationToken cancellationToken);
+
+        /// <summary>/stock/recommendation: analysts' counts by month, newest first</summary>
+        Task<FinnhubResult<List<FinnhubRecommendation>>> GetRecommendationsAsync(string symbol, CancellationToken cancellationToken);
+
+        /// <summary>/stock/insider-transactions, from and to inclusive</summary>
+        Task<FinnhubResult<FinnhubInsiderTransactions>> GetInsiderTradesAsync(string symbol, DateOnly from, DateOnly to, CancellationToken cancellationToken);
+
+        /// <summary>/company-news, from and to inclusive</summary>
+        Task<FinnhubResult<List<FinnhubNewsItem>>> GetCompanyNewsAsync(string symbol, DateOnly from, DateOnly to, CancellationToken cancellationToken);
     }
 
     /// <summary>
@@ -87,7 +102,7 @@ namespace Elysian.Application.Interfaces
 
         /// <summary>The 52-week range and returns, fresh for a day unless <paramref name="freshFor"/> asks for newer</summary>
         Task<DataBatch<MarketMetric>> GetMetricsAsync(IReadOnlyCollection<string> symbols, MarketCaller caller, CancellationToken cancellationToken,
-            TimeSpan? freshFor = null);
+            TimeSpan? freshFor = null, bool withKeyNumbers = false);
 
         /// <summary>Each stock's earnings reports from a week before <paramref name="today"/> to 90 days after, fresh for a day</summary>
         Task<DataBatch<IReadOnlyList<EarningsDate>>> GetEarningsAsync(IReadOnlyCollection<string> symbols, DateOnly today, MarketCaller caller,
@@ -101,12 +116,35 @@ namespace Elysian.Application.Interfaces
 
         Task<QuoteBatch> GetQuotesAsync(IReadOnlyCollection<string> symbols, MarketState market, MarketCaller caller,
             CancellationToken cancellationToken);
+
+        /// <summary>Name, exchange and industry, kept 30 days. A profile with no name is a fund's.</summary>
+        Task<DataBatch<CompanyProfile>> GetProfilesAsync(IReadOnlyCollection<string> symbols, MarketCaller caller, CancellationToken cancellationToken);
+
+        /// <summary>The last four quarters' EPS, kept a day</summary>
+        Task<DataBatch<IReadOnlyList<EpsQuarter>>> GetEpsAsync(IReadOnlyCollection<string> symbols, MarketCaller caller, CancellationToken cancellationToken);
+
+        /// <summary>Analysts' counts by month, newest first, kept a week</summary>
+        Task<DataBatch<IReadOnlyList<AnalystRatings>>> GetRatingsAsync(IReadOnlyCollection<string> symbols, MarketCaller caller, CancellationToken cancellationToken);
+
+        /// <summary>Insiders' trades in the 90 days to <paramref name="today"/>, newest first, kept 12 hours</summary>
+        Task<DataBatch<IReadOnlyList<InsiderTrade>>> GetInsiderTradesAsync(IReadOnlyCollection<string> symbols, DateOnly today, MarketCaller caller,
+            CancellationToken cancellationToken);
+
+        /// <summary>
+        /// Headlines from the 3 days to <paramref name="today"/>, newest first: kept 30 minutes while the market is
+        /// open and 2 hours otherwise. Only http and https links are kept.
+        /// </summary>
+        Task<DataBatch<IReadOnlyList<NewsHeadline>>> GetNewsAsync(IReadOnlyCollection<string> symbols, DateOnly today, bool marketOpen,
+            MarketCaller caller, CancellationToken cancellationToken);
+
+        /// <summary>The closes saved for a symbol from <paramref name="from"/>, as the market reported them, and the splits found</summary>
+        Task<PriceHistory> GetClosesAsync(string symbol, DateOnly from, CancellationToken cancellationToken);
     }
 
     /// <param name="High52">The 52-week high to the last close</param>
     /// <param name="Return52Weeks">Percent change over 52 weeks to the last close</param>
     public record MarketMetric(decimal? High52, decimal? Low52, DateOnly? High52Date, DateOnly? Low52Date, decimal? Return52Weeks,
-        decimal? ReturnYearToDate, decimal? Return5Days, decimal? Return13Weeks, decimal? Return26Weeks);
+        decimal? ReturnYearToDate, decimal? Return5Days, decimal? Return13Weeks, decimal? Return26Weeks, KeyNumbers? Key = null);
 
     /// <param name="Hour">"before-open", "after-close", or null when not given</param>
     /// <param name="EpsActual">Set once the report is out</param>
@@ -124,6 +162,37 @@ namespace Elysian.Application.Interfaces
 
     /// <param name="RetryAfter">Set when the search couldn't be made because of the rate limit</param>
     public record SymbolSearch(IReadOnlyList<SymbolMatch> Matches, TimeSpan? RetryAfter, bool ProviderFailed);
+
+
+    /// <summary>A company's numbers from the same metric answer, for its page. Margins and yields are in percent.</summary>
+    /// <param name="MarketCapitalization">In millions of dollars, as Finnhub gives it</param>
+    public record KeyNumbers(decimal? MarketCapitalization, decimal? PriceToEarnings, decimal? DividendYield, decimal? Beta,
+        decimal? GrossMargin, decimal? OperatingMargin, decimal? ProfitMargin, decimal? ReturnOnEquity, decimal? DebtToEquity,
+        decimal? CurrentRatio);
+
+    /// <param name="Name">Null for a fund: Finnhub's free plan has no fund profiles</param>
+    public record CompanyProfile(string? Name, string? Exchange, string? Industry);
+
+    /// <param name="Period">The quarter's end</param>
+    public record EpsQuarter(DateOnly Period, decimal? Expected, decimal? Actual, decimal? SurprisePercent);
+
+    /// <param name="Period">The month the counts are for</param>
+    public record AnalystRatings(DateOnly Period, int StrongBuy, int Buy, int Hold, int Sell, int StrongSell);
+
+    /// <param name="Change">Shares bought (positive) or sold (negative)</param>
+    /// <param name="Code">The SEC's transaction code: P, S, A, M, F, G and others</param>
+    public record InsiderTrade(string Name, decimal Change, DateOnly Date, string? Code, decimal? Price, bool IsDerivative);
+
+    /// <param name="Related">The symbols Finnhub relates it to</param>
+    public record NewsHeadline(long Id, string Headline, string Source, DateTimeOffset At, string Url, IReadOnlyList<string> Related);
+
+    public record SavedClose(DateOnly Date, decimal Close);
+
+    /// <param name="Factor">Old price ÷ new price: 4 for a 4-for-1 split</param>
+    public record SplitFound(DateOnly Date, decimal Factor);
+
+    /// <param name="Closes">Oldest first, as the market reported them (not adjusted for splits)</param>
+    public record PriceHistory(IReadOnlyList<SavedClose> Closes, IReadOnlyList<SplitFound> Splits);
 
     /// <summary>How a job waits for the rate limit to free up; a test replaces it so nothing really waits</summary>
     public class MarketJobPacing

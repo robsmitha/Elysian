@@ -65,7 +65,8 @@ namespace Elysian.Tests.Investments
             var json = Assert.Single(platform.MarketData.Where(e => e.Endpoint == MarketDataService.MetricEndpoint)).Json;
 
             Assert.Contains("\"52WeekHigh\":360.83", json);
-            Assert.DoesNotContain("marketCapitalization", json);
+            Assert.Contains("\"peTTM\"", json);   // key numbers, for a stock's page
+            Assert.DoesNotContain("10DayAverageTradingVolume", json);
         }
 
         [Fact]
