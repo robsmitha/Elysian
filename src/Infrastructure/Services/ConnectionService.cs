@@ -1,6 +1,7 @@
 using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Financial;
 using Elysian.Application.Features.Financial.Models;
+using Elysian.Application.Features.Financial.Sync;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
@@ -30,8 +31,9 @@ namespace Elysian.Infrastructure.Services
             var now = timeProvider.GetUtcNow();
             var items = await Owned(userId)
                 .Where(i => i.RemovedAt == null)
-                .Include(i => i.Accounts)
+                .Include(i => i.Accounts).ThenInclude(a => a.Holdings)
                 .OrderBy(i => i.CreatedAt)
+                .AsSplitQuery()
                 .ToListAsync(cancellationToken);
 
             await QueueFirstSyncsAsync(items, now, cancellationToken);
@@ -60,7 +62,8 @@ namespace Elysian.Infrastructure.Services
                     AvailableBalance = a.AvailableBalance,
                     CreditLimit = a.CreditLimit,
                     IsoCurrencyCode = a.IsoCurrencyCode,
-                    BudgetRole = a.BudgetRole
+                    BudgetRole = a.BudgetRole,
+                    Holdings = i.SyncsHoldings && a.Type == "investment" ? ToHoldingModels(a.Holdings) : null
                 }).ToList()
             }).ToList();
 
@@ -156,6 +159,9 @@ namespace Elysian.Infrastructure.Services
                     InstitutionColor = institution.primary_color,
                     Status = ItemStatus.Healthy,
                     ConsentExpiresAt = plaidItem.ConsentExpiresAt,
+                    // What the Item was made with decides what a sync reads, taken from Plaid rather than the page
+                    SyncsTransactions = PlaidProducts.SyncsTransactions(plaidItem.Products),
+                    SyncsHoldings = PlaidProducts.SyncsHoldings(plaidItem.Products),
                     // The link token carried the webhook URL, so the new Item already has it
                     WebhookUrl = plaid.WebhookUrl,
                     AccessUsers = [new InstitutionAccessItemUser { UserId = user.UserId }],
@@ -282,6 +288,10 @@ namespace Elysian.Infrastructure.Services
                 item.AccessToken = null;
                 item.AccessTokenCiphertext = null;
                 item.TransactionsCursor = null;
+                // Holdings are what the accounts held at the last sync, not history: with access gone they'd only go stale
+                context.InvestmentHoldings.RemoveRange(await context.InvestmentHoldings
+                    .Where(h => h.FinancialAccount.InstitutionAccessItemId == item.InstitutionAccessItemId)
+                    .ToListAsync(cancellationToken));
             }
             else
             {
@@ -295,9 +305,9 @@ namespace Elysian.Infrastructure.Services
                     context.TransactionCategories.RemoveRange(await context.TransactionCategories.Where(c => batch.Contains(c.TransactionId)).ToListAsync(cancellationToken));
                     context.BudgetExcludedTransactions.RemoveRange(await context.BudgetExcludedTransactions.Where(e => batch.Contains(e.TransactionId)).ToListAsync(cancellationToken));
                 }
-                // Accounts, transactions, sync records and budget links cascade with the bank
+                // Accounts, transactions, holdings, sync records and budget links cascade with the bank
                 await context.FinancialAccounts.Where(a => a.InstitutionAccessItemId == item.InstitutionAccessItemId)
-                    .Include(a => a.Transactions).LoadAsync(cancellationToken);
+                    .Include(a => a.Transactions).Include(a => a.Holdings).AsSplitQuery().LoadAsync(cancellationToken);
                 await context.BudgetAccessItems.Where(b => b.InstitutionAccessItemId == item.InstitutionAccessItemId).LoadAsync(cancellationToken);
                 context.InstitutionAccessItems.Remove(item);
             }
@@ -375,6 +385,27 @@ namespace Elysian.Infrastructure.Services
             var available = last + TimeSpan.FromMinutes(settings.ManualSyncCooldownMinutes);
             return available > now ? available : null;
         }
+
+        /// <summary>An account's holdings, largest first, with cash last among equals so the stocks and funds lead</summary>
+        internal static List<HoldingModel> ToHoldingModels(IEnumerable<InvestmentHolding>? holdings) => (holdings ?? [])
+            .OrderByDescending(h => h.InstitutionValue)
+            .ThenBy(h => h.IsCashEquivalent)
+            .ThenBy(h => h.TickerSymbol ?? h.Name)
+            .Select(h => new HoldingModel
+            {
+                Ticker = h.TickerSymbol,
+                Name = h.Name ?? h.TickerSymbol ?? "Holding",
+                Type = h.SecurityType,
+                IsCash = h.IsCashEquivalent,
+                Quantity = h.Quantity,
+                Price = h.InstitutionPrice,
+                PriceAsOf = h.InstitutionPriceAsOf,
+                Value = h.InstitutionValue,
+                CostBasis = h.CostBasis,
+                Gain = h.CostBasis is decimal basis ? h.InstitutionValue - basis : null,
+                IsoCurrencyCode = h.IsoCurrencyCode
+            })
+            .ToList();
 
         private static InstitutionAccessItemModel ToAccessItemModel(InstitutionAccessItem i)
         {

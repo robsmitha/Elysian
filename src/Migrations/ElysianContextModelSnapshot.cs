@@ -3917,6 +3917,12 @@ namespace Elysian.Migrations
                         .HasMaxLength(24)
                         .HasColumnType("nvarchar(24)");
 
+                    b.Property<bool>("SyncsHoldings")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("SyncsTransactions")
+                        .HasColumnType("bit");
+
                     b.Property<string>("TenantId")
                         .IsRequired()
                         .HasMaxLength(64)
@@ -3981,6 +3987,73 @@ namespace Elysian.Migrations
                     b.HasIndex("UserId");
 
                     b.ToTable("InstitutionAccessItemUser", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.InvestmentHolding", b =>
+                {
+                    b.Property<int>("InvestmentHoldingId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("InvestmentHoldingId"));
+
+                    b.Property<decimal?>("CostBasis")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<int>("FinancialAccountId")
+                        .HasColumnType("int");
+
+                    b.Property<decimal?>("InstitutionPrice")
+                        .HasColumnType("decimal(24,8)");
+
+                    b.Property<DateOnly?>("InstitutionPriceAsOf")
+                        .HasColumnType("date");
+
+                    b.Property<decimal>("InstitutionValue")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<bool>("IsCashEquivalent")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("IsoCurrencyCode")
+                        .HasMaxLength(10)
+                        .HasColumnType("nvarchar(10)");
+
+                    b.Property<string>("Name")
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<string>("PlaidSecurityId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<decimal>("Quantity")
+                        .HasColumnType("decimal(24,8)");
+
+                    b.Property<string>("SecurityType")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<DateTimeOffset>("SyncedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("TickerSymbol")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.HasKey("InvestmentHoldingId");
+
+                    b.HasIndex("FinancialAccountId");
+
+                    b.ToTable("InvestmentHolding", (string)null);
 
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
@@ -8196,6 +8269,17 @@ namespace Elysian.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.InvestmentHolding", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.FinancialAccount", "FinancialAccount")
+                        .WithMany("Holdings")
+                        .HasForeignKey("FinancialAccountId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("FinancialAccount");
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.ManagedUser", b =>
                 {
                     b.HasOne("Elysian.Domain.Data.User", "User")
@@ -8427,6 +8511,8 @@ namespace Elysian.Migrations
 
             modelBuilder.Entity("Elysian.Domain.Data.FinancialAccount", b =>
                 {
+                    b.Navigation("Holdings");
+
                     b.Navigation("Transactions");
                 });
 

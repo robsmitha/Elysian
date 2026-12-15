@@ -34,6 +34,15 @@ namespace Elysian.Domain.Data
         /// <summary>Plaid offered new accounts at this bank (NEW_ACCOUNTS_AVAILABLE)</summary>
         public bool NewAccountsAvailable { get; set; }
 
+        /// <summary>
+        /// Linked with Plaid's Transactions product, so a sync reads its transactions. False for a brokerage linked for
+        /// its holdings: calling /transactions/sync there would try to add (and bill) Transactions. Connections made
+        /// before holdings existed are true (set by the migration).
+        /// </summary>
+        public bool SyncsTransactions { get; set; } = true;
+        /// <summary>Linked with Plaid's Investments product, so a sync reads what its accounts hold</summary>
+        public bool SyncsHoldings { get; set; }
+
         /// <summary>The /transactions/sync cursor: where the next sync picks up</summary>
         public string? TransactionsCursor { get; set; }
         /// <summary>The webhook URL Plaid has for this Item, so a changed setting gets pushed once</summary>
