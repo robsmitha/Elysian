@@ -16,6 +16,7 @@ using Elysian.Domain.Data;
 using Elysian.Infrastructure.Context;
 using Elysian.Infrastructure.Identity;
 using Elysian.Infrastructure.Services;
+using Elysian.Infrastructure.Services.Market;
 using Elysian.Infrastructure.Settings;
 using Finbuckle.MultiTenant;
 using Finbuckle.MultiTenant.Abstractions;
@@ -192,6 +193,34 @@ namespace Elysian.Infrastructure
             services.AddTransient<IPaydayService, PaydayService>();
             services.AddTransient<PlaidWebhookVerifier>();
             services.AddTransient<IPlaidWebhookService, PlaidWebhookService>();
+            return services;
+        }
+
+        /// <summary>
+        /// Investments: live prices for what a person's brokerages hold, from Finnhub on the platform's key
+        /// (FinnhubSettings). Needs AddFinancialFeatures for the holdings. Market data is saved in shared tables and
+        /// every call is counted against the plan's rate limit, across instances.
+        /// </summary>
+        public static IServiceCollection AddInvestmentFeatures(this IServiceCollection services, IConfiguration configuration)
+        {
+            services.Configure<FinnhubSettings>(configuration.GetSection(nameof(FinnhubSettings)));
+            services.TryAddSingleton(TimeProvider.System);
+
+            services.AddTransient<FinnhubTokenHandler>();
+            services.AddHttpClient(FinnhubClient.HttpClientName, (serviceProvider, httpClient) =>
+            {
+                var baseUrl = serviceProvider.GetRequiredService<IOptions<FinnhubSettings>>().Value.BaseUrl;
+                httpClient.BaseAddress = new Uri(baseUrl.EndsWith('/') ? baseUrl : baseUrl + "/");
+                httpClient.Timeout = TimeSpan.FromSeconds(8);
+            })
+            .AddHttpMessageHandler<FinnhubTokenHandler>()
+            // The default request log writes each URL, and a URL names the symbol: FinnhubClient logs its own line
+            .RemoveAllLoggers();
+
+            services.AddTransient<IFinnhubClient, FinnhubClient>();
+            services.AddScoped<MarketApiLimiter>();
+            services.AddScoped<IMarketData, MarketDataService>();
+            services.TryAddSingleton<MarketJobPacing>();
             return services;
         }
 

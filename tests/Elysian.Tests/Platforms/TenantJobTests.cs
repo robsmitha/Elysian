@@ -126,6 +126,7 @@ namespace Elysian.Tests.Platforms
                 (TenantJobCatalog.BankSync, ModuleNames.Finance, typeof(QueueDueBankSyncsCommand)),
                 (TenantJobCatalog.AssistantCleanup, ModuleNames.Assistant, typeof(CleanUpAssistantActionsCommand)),
                 (TenantJobCatalog.CongressRefresh, ModuleNames.Congress, typeof(RefreshTrackedBillsCommand)),
+                (TenantJobCatalog.MarketCloses, ModuleNames.Investments, typeof(Elysian.Application.Features.Investments.Commands.SaveMarketClosesCommand)),
             ];
             foreach (var (job, module, request) in expected)
             {
