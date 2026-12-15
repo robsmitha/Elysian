@@ -13,8 +13,9 @@ namespace Elysian.Application.Features.Financial.Models
         /// <summary>When the bank's consent ends (some OAuth banks)</summary>
         public DateTimeOffset? ConsentExpiresAt { get; set; }
         public string? Webhook { get; set; }
+        /// <summary>The Plaid products the Item was made with (transactions, investments, ...)</summary>
+        public List<string> Products { get; set; } = [];
         public bool HasError => !string.IsNullOrWhiteSpace(ErrorCode);
-
 
         public class MappingProfile : Profile
         {
@@ -27,7 +28,8 @@ namespace Elysian.Application.Features.Financial.Models
                        .ForMember(dest => dest.ErrorCode, act => act.MapFrom(a => a.item.error != null ? a.item.error.error_code : string.Empty))
                        .ForMember(dest => dest.LastSuccessfulUpdate, act => act.MapFrom(a => a.status.transactions.last_successful_update))
                        .ForMember(dest => dest.ConsentExpiresAt, act => act.MapFrom(a => a.item.consent_expiration_time))
-                       .ForMember(dest => dest.Webhook, act => act.MapFrom(a => a.item.webhook));
+                       .ForMember(dest => dest.Webhook, act => act.MapFrom(a => a.item.webhook))
+                       .ForMember(dest => dest.Products, act => act.MapFrom(a => a.item.products ?? new List<string>()));
             }
         }
     }

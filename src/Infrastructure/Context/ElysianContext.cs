@@ -121,6 +121,7 @@ namespace Elysian.Infrastructure.Context
         public DbSet<InvoicePayment> InvoicePayments { get; set; }
         public DbSet<InvoiceCheckout> InvoiceCheckouts { get; set; }
         public DbSet<SyncRun> SyncRuns { get; set; }
+        public DbSet<InvestmentHolding> InvestmentHoldings { get; set; }
         public DbSet<TenantContactEmail> TenantContactEmails { get; set; }
         public DbSet<TenantDomain> TenantDomains { get; set; }
         public DbSet<TenantEmailCount> TenantEmailCounts { get; set; }

@@ -28,10 +28,12 @@ namespace Elysian.Domain.Data
 
         public InstitutionAccessItem InstitutionAccessItem { get; set; }
         public ICollection<BankTransaction> Transactions { get; set; }
+        /// <summary>Investment accounts only: what the account holds, as of the last sync</summary>
+        public ICollection<InvestmentHolding> Holdings { get; set; }
 
         /// <summary>
         /// The role a newly seen account starts with: cards and checking count as spending (D2), savings is savings,
-        /// investments and loans are ignored until Phase 4 uses them.
+        /// and investments and loans aren't counted (a brokerage shows its holdings on the accounts page, never in a budget).
         /// </summary>
         public static AccountBudgetRole DefaultRole(string? type, string? subtype) => type switch
         {

@@ -13,11 +13,17 @@ namespace Elysian.Application.Interfaces
         Task<List<TransactionModel>> GetTransactionsAsync(string accessToken, DateTime startDate, DateTime endDate);
         Task<string> RefreshTransactionsAsync(string accessToken);
         Task<InstitutionAccessTokenModel> SetAccessTokenAsync(string userId, string accessToken);
-        Task<LinkTokenModel> CreateLinkTokenAsync(string userId, string? accessToken = null, bool accountSelection = false);
+        /// <summary>
+        /// A Link token. Without an access token it links something new: a bank (Transactions) or, with
+        /// <paramref name="investments"/>, a brokerage (Investments). With one, update mode for that connection.
+        /// </summary>
+        Task<LinkTokenModel> CreateLinkTokenAsync(string userId, string? accessToken = null, bool accountSelection = false, bool investments = false);
         Task<ItemPublicTokenExchangeModel> ItemPublicTokenExchangeAsync(string publicToken);
 
         /// <summary>One page of /transactions/sync after <paramref name="cursor"/> (from the start when null)</summary>
         Task<TransactionsSyncResponse> SyncTransactionsAsync(string accessToken, string? cursor);
+        /// <summary>What each investment account on the Item holds now (/investments/holdings/get)</summary>
+        Task<InvestmentHoldingsResponse> GetInvestmentHoldingsAsync(string accessToken);
         Task UpdateItemWebhookAsync(string accessToken, string webhookUrl);
         Task<WebhookVerificationKey> GetWebhookVerificationKeyAsync(string keyId);
 

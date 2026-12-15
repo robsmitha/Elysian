@@ -94,13 +94,25 @@ namespace Elysian.Infrastructure.Services
             credit = new { account_subtypes = new[] { "credit card" } }
         };
 
+        // Brokerage, IRA, 401(k) and the rest: where holdings come from
+        private static readonly object InvestmentAccountFilters = new
+        {
+            investment = new { account_subtypes = new[] { "all" } }
+        };
+
         public string? WebhookUrl => string.IsNullOrWhiteSpace(_plaidSettings.WebhookUrl) ? null : _plaidSettings.WebhookUrl;
 
         /// <summary>
-        /// Without an access token, a token to link a new bank. With one, update mode for that bank: sign in again, or
-        /// (with <paramref name="accountSelection"/>) choose which of its accounts are shared.
+        /// Without an access token, a token to link a new bank, or with <paramref name="investments"/> a brokerage. With
+        /// one, update mode for that connection: sign in again, or (with <paramref name="accountSelection"/>) choose which
+        /// of its accounts are shared.
         /// </summary>
-        public async Task<LinkTokenModel> CreateLinkTokenAsync(string userId, string? accessToken = null, bool accountSelection = false)
+        /// <remarks>
+        /// A brokerage gets its own link because Plaid only lets someone pick a login that has an account for every
+        /// product in <c>products</c>: with Transactions there, a login holding only brokerage accounts (E*TRADE, say)
+        /// shows "No compatible accounts".
+        /// </remarks>
+        public async Task<LinkTokenModel> CreateLinkTokenAsync(string userId, string? accessToken = null, bool accountSelection = false, bool investments = false)
         {
             // Only fields that are set are sent; Plaid rejects some fields when they're null
             var body = new Dictionary<string, object>
@@ -121,7 +133,12 @@ namespace Elysian.Infrastructure.Services
                 body["redirect_uri"] = _plaidSettings.RedirectUri;
             }
 
-            if (string.IsNullOrEmpty(accessToken))
+            if (string.IsNullOrEmpty(accessToken) && investments)
+            {
+                body["products"] = new[] { "investments" };
+                body["account_filters"] = InvestmentAccountFilters;
+            }
+            else if (string.IsNullOrEmpty(accessToken))
             {
                 body["products"] = new[] { "transactions" };
                 body["transactions"] = new { days_requested = _plaidSettings.DaysRequested };
@@ -156,6 +173,14 @@ namespace Elysian.Infrastructure.Services
             }
             return await PostAsync<TransactionsSyncResponse>("transactions/sync", body);
         }
+
+        public async Task<InvestmentHoldingsResponse> GetInvestmentHoldingsAsync(string accessToken) =>
+            await PostAsync<InvestmentHoldingsResponse>("investments/holdings/get", new
+            {
+                client_id = _plaidSettings.ClientId,
+                secret = _plaidSettings.Secret,
+                access_token = accessToken
+            });
 
         public async Task UpdateItemWebhookAsync(string accessToken, string webhookUrl) =>
             await PostAsync<RequestIdResponse>("item/webhook/update", new

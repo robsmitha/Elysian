@@ -7,11 +7,12 @@ using MediatR;
 namespace Elysian.Application.Features.Financial.Commands
 {
     /// <summary>
-    /// A Plaid Link token. Without an id it links a new bank; with one it opens update mode so the person can sign in
-    /// to that bank again. The access token is looked up here and never comes from, or goes to, the browser.
+    /// A Plaid Link token. Without an id it links a new bank, or with <see cref="Investments"/> a brokerage for its
+    /// holdings; with one it opens update mode so the person can sign in to that connection again. The access token is
+    /// looked up here and never comes from, or goes to, the browser.
     /// </summary>
     [Authorize(Policy = PolicyNames.BudgetWrite)]
-    public record CreateLinkTokenCommand(int? InstitutionAccessItemId = null, bool AccountSelection = false) : IRequest<LinkTokenModel>;
+    public record CreateLinkTokenCommand(int? InstitutionAccessItemId = null, bool AccountSelection = false, bool Investments = false) : IRequest<LinkTokenModel>;
 
     public class CreateLinkTokenCommandHandler(IFinancialService financialService, IAccessTokenService accessTokenService,
         IClaimsPrincipalAccessor claimsPrincipalAccessor)
@@ -22,7 +23,7 @@ namespace Elysian.Application.Features.Financial.Commands
             var userId = claimsPrincipalAccessor.UserId;
             if (request.InstitutionAccessItemId is not int itemId)
             {
-                return await financialService.CreateLinkTokenAsync(userId);
+                return await financialService.CreateLinkTokenAsync(userId, investments: request.Investments);
             }
 
             // Only finds banks linked by the signed-in person

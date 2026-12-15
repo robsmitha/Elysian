@@ -68,6 +68,27 @@ namespace Elysian.Tests.Financial
         }
 
         [Fact]
+        public async Task New_holdings_at_a_brokerage_queue_a_sync()
+        {
+            item.SyncsTransactions = false;
+            item.SyncsHoldings = true;
+            await host.Context.SaveChangesAsync();
+            var body = Body(new { webhook_type = "HOLDINGS", webhook_code = "DEFAULT_UPDATE", item_id = "item-1", new_holdings = 1, updated_holdings = 3 });
+
+            Assert.Equal(WebhookResult.Accepted, await service.HandleAsync(body, Sign(body)));
+            Assert.Equal([(item.InstitutionAccessItemId, SyncTrigger.Webhook)], queue.Sent);
+        }
+
+        [Fact]
+        public async Task A_holdings_webhook_for_a_bank_not_linked_for_holdings_queues_nothing()
+        {
+            var body = Body(new { webhook_type = "HOLDINGS", webhook_code = "DEFAULT_UPDATE", item_id = "item-1" });
+
+            Assert.Equal(WebhookResult.Accepted, await service.HandleAsync(body, Sign(body)));
+            Assert.Empty(queue.Sent);
+        }
+
+        [Fact]
         public async Task A_redelivered_webhook_is_handled_once()
         {
             var body = Body(new { webhook_type = "TRANSACTIONS", webhook_code = "SYNC_UPDATES_AVAILABLE", item_id = "item-1" });

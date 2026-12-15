@@ -90,6 +90,14 @@ namespace Elysian.Infrastructure.Services
                     // INITIAL_UPDATE, HISTORICAL_UPDATE, DEFAULT_UPDATE: SYNC_UPDATES_AVAILABLE covers them
                     break;
 
+                case ("HOLDINGS", "DEFAULT_UPDATE"):
+                    // A brokerage has new or changed holdings (usually after the market closes)
+                    if (item.SyncsHoldings)
+                    {
+                        await syncQueue.EnqueueAsync(item.InstitutionAccessItemId, SyncTrigger.Webhook, cancellationToken);
+                    }
+                    break;
+
                 case ("ITEM", "ERROR"):
                     var errorCode = payload["error"]?["error_code"]?.Value<string>();
                     item.ErrorCode = errorCode;

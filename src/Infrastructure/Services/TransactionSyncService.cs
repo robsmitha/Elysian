@@ -88,10 +88,21 @@ namespace Elysian.Infrastructure.Services
                 await EnsureWebhookAsync(item, accessToken);
                 await EnsureInstitutionDetailsAsync(item);
 
-                var pass = await ReadChangesAsync(accessToken, item.TransactionsCursor, cancellationToken);
-                var counts = await ApplyAsync(item, pass, now, cancellationToken);
+                // Everything is read from Plaid before anything is written, so a failed call leaves the stored data as it was.
+                // A brokerage linked for its holdings has no Transactions: calling /transactions/sync would try to add it.
+                var pass = item.SyncsTransactions ? await ReadChangesAsync(accessToken, item.TransactionsCursor, cancellationToken) : null;
+                var holdings = item.SyncsHoldings ? await plaid.GetInvestmentHoldingsAsync(accessToken) : null;
 
-                item.TransactionsCursor = pass.Cursor;
+                var counts = pass != null ? await ApplyAsync(item, pass, now, cancellationToken) : (Added: 0, Modified: 0, Removed: 0);
+                if (holdings != null)
+                {
+                    await ReplaceHoldingsAsync(item, holdings, now, cancellationToken);
+                }
+
+                if (pass != null)
+                {
+                    item.TransactionsCursor = pass.Cursor;
+                }
                 item.LastSyncedAt = now;
                 if (item.Status is ItemStatus.LoginRequired or ItemStatus.Error)
                 {
@@ -110,7 +121,10 @@ namespace Elysian.Infrastructure.Services
                 logger.LogInformation("Synced item {Item} ({Trigger}): +{Added} ~{Modified} -{Removed}",
                     item.InstitutionAccessItemId, trigger, counts.Added, counts.Modified, counts.Removed);
 
-                await ClassifyForOwnersAsync(item.InstitutionAccessItemId, cancellationToken);
+                if (pass != null)
+                {
+                    await ClassifyForOwnersAsync(item.InstitutionAccessItemId, cancellationToken);
+                }
                 return new SyncOutcome(true, counts.Added, counts.Modified, counts.Removed);
             }
             catch (FinancialServiceException fex)
@@ -358,6 +372,64 @@ namespace Elysian.Infrastructure.Services
             return byPlaidId;
         }
 
+        /// <summary>
+        /// Replaces what this connection's investment accounts hold with what Plaid reports now. Holdings are a snapshot,
+        /// so a repeated or late sync writes the same rows again rather than adding to them, and a position that was sold
+        /// disappears. Saved with the rest of the sync, so the old snapshot stays until the new one is complete.
+        /// </summary>
+        private async Task ReplaceHoldingsAsync(InstitutionAccessItem item, InvestmentHoldingsResponse response, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            // /transactions/sync leaves investment accounts out, so the holdings response is where they come from
+            var accounts = UpsertAccounts(item, response.accounts ?? [], now);
+
+            var stored = await context.InvestmentHoldings
+                .Where(h => h.FinancialAccount.InstitutionAccessItemId == item.InstitutionAccessItemId)
+                .ToListAsync(cancellationToken);
+            context.InvestmentHoldings.RemoveRange(stored);
+
+            var securities = (response.securities ?? [])
+                .Where(s => !string.IsNullOrEmpty(s.security_id))
+                .GroupBy(s => s.security_id)
+                .ToDictionary(g => g.Key, g => g.Last());
+
+            foreach (var h in response.holdings ?? [])
+            {
+                if (string.IsNullOrEmpty(h.account_id) || !accounts.TryGetValue(h.account_id, out var account))
+                {
+                    logger.LogWarning("Skipped a holding for item {Item}: its account isn't shared with this app", item.InstitutionAccessItemId);
+                    continue;
+                }
+                securities.TryGetValue(h.security_id ?? "", out var security);
+
+                var quantity = Quantity(h.quantity) ?? 0;
+                var price = Quantity(h.institution_price);
+                // The brokerage's own value; worked out from quantity and price only when it sent none
+                var value = Money(h.institution_value) ?? (price is decimal p ? Math.Round(quantity * p, 2) : 0);
+                if (quantity == 0 && value == 0)
+                {
+                    // A position that was closed out, still listed by some brokerages
+                    continue;
+                }
+
+                context.InvestmentHoldings.Add(new InvestmentHolding
+                {
+                    FinancialAccount = account,
+                    PlaidSecurityId = Clip(h.security_id, 200) ?? "unknown",
+                    TickerSymbol = Clip(security?.ticker_symbol, 32)?.ToUpperInvariant(),
+                    Name = Clip(security?.name, 300),
+                    SecurityType = Clip(security?.type, 40),
+                    IsCashEquivalent = security?.is_cash_equivalent == true || security?.type == "cash",
+                    Quantity = quantity,
+                    InstitutionPrice = price,
+                    InstitutionPriceAsOf = ParseDate(h.institution_price_as_of),
+                    InstitutionValue = value,
+                    CostBasis = Money(h.cost_basis),
+                    IsoCurrencyCode = Clip(h.iso_currency_code ?? security?.iso_currency_code, 10),
+                    SyncedAt = now
+                });
+            }
+        }
+
         /// <summary>A person's own choices on a pending charge move to its posted version (amounts can change, e.g. a tip).</summary>
         private static void CarryOverChoices(BankTransaction pending, BankTransaction posted)
         {
@@ -539,11 +611,15 @@ namespace Elysian.Infrastructure.Services
         {
             foreach (var entry in context.ChangeTracker.Entries().ToList())
             {
-                if (entry.Entity is BankTransaction or FinancialAccount or TransactionCategory or BudgetExcludedTransaction)
+                if (entry.Entity is BankTransaction or FinancialAccount or TransactionCategory or BudgetExcludedTransaction or InvestmentHolding)
                 {
                     if (entry.State == EntityState.Added)
                     {
                         entry.State = EntityState.Detached;
+                    }
+                    else if (entry.State == EntityState.Deleted)
+                    {
+                        entry.State = EntityState.Unchanged;
                     }
                     else if (entry.State == EntityState.Modified)
                     {
@@ -559,6 +635,10 @@ namespace Elysian.Infrastructure.Services
 
         private static decimal? Money(double? value) =>
             value is double v && double.IsFinite(v) && Math.Abs(v) < 1e12 ? Math.Round((decimal)v, 2) : null;
+
+        // Share counts and per-share prices: fractional shares and crypto need 8 places (the column's scale)
+        private static decimal? Quantity(double? value) =>
+            value is double v && double.IsFinite(v) && Math.Abs(v) < 1e12 ? Math.Round((decimal)v, 8) : null;
 
         private static string? Clip(string? value, int max)
         {

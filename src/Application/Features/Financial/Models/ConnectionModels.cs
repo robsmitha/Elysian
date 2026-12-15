@@ -37,6 +37,33 @@ namespace Elysian.Application.Features.Financial.Models
         public string? IsoCurrencyCode { get; set; }
         [JsonConverter(typeof(JsonStringEnumConverter))]
         public AccountBudgetRole BudgetRole { get; set; }
+        /// <summary>
+        /// What an investment account holds, largest first. Null when the connection wasn't linked for holdings; empty
+        /// until the first sync brings them in (or when the account holds nothing).
+        /// </summary>
+        public List<HoldingModel>? Holdings { get; set; }
+    }
+
+    /// <summary>One position in an investment account, as the brokerage last reported it</summary>
+    public class HoldingModel
+    {
+        /// <summary>Null for cash and some funds and bonds: show the name instead</summary>
+        public string? Ticker { get; set; }
+        public string Name { get; set; }
+        /// <summary>Plaid's security type: equity, etf, mutual fund, cash, fixed income, derivative, cryptocurrency, other</summary>
+        public string? Type { get; set; }
+        public bool IsCash { get; set; }
+        public decimal Quantity { get; set; }
+        /// <summary>The brokerage's price per unit (usually the last close), not a live quote</summary>
+        public decimal? Price { get; set; }
+        /// <summary>The day <see cref="Price"/> is from, when the brokerage said</summary>
+        public DateOnly? PriceAsOf { get; set; }
+        public decimal Value { get; set; }
+        /// <summary>What was paid for the whole position, when the brokerage reports it</summary>
+        public decimal? CostBasis { get; set; }
+        /// <summary>Value less cost basis; null without a cost basis</summary>
+        public decimal? Gain { get; set; }
+        public string? IsoCurrencyCode { get; set; }
     }
 
     public record SyncActivityModel(DateTimeOffset StartedAt, string InstitutionName, [property: JsonConverter(typeof(JsonStringEnumConverter))] SyncTrigger Trigger, int Added, int Modified, int Removed, string? ErrorCode);
