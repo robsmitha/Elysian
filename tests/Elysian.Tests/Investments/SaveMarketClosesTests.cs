@@ -156,6 +156,29 @@ namespace Elysian.Tests.Investments
         }
 
         [Fact]
+        public async Task Massives_close_is_the_official_one_and_is_never_corrected()
+        {
+            platform.MarketCloses.Add(new MarketClose { Symbol = "AAPL", TradingDate = Dec11, Close = 338.60m, Source = MarketClose.FromMassive, SavedAt = clock.Now.AddDays(-1) });
+            platform.SaveChanges();
+
+            await Run();
+
+            Assert.Equal((338.60m, MarketClose.FromMassive), Closes("AAPL").Where(c => c.TradingDate == Dec11).Select(c => (c.Close, c.Source)).Single());
+        }
+
+        [Fact]
+        public async Task A_split_Massive_recorded_days_earlier_isnt_inferred_a_second_time()
+        {
+            Saved("AAPL", Dec11, 1_354.60m);
+            platform.MarketSplits.Add(new MarketSplit { Symbol = "AAPL", EffectiveDate = Dec11, Factor = 4, DetectedAt = clock.Now, Source = MarketSplit.FromMassive });
+            platform.SaveChanges();
+
+            await Run();
+
+            Assert.Equal(MarketSplit.FromMassive, Assert.Single(platform.MarketSplits).Source);
+        }
+
+        [Fact]
         public async Task A_four_for_one_split_is_recorded_instead_of_looking_like_a_crash()
         {
             Saved("AAPL", Dec11, 1_354.60m);     // 4 × 338.65: the price before the split

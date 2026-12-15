@@ -16,6 +16,7 @@ using Elysian.Domain.Data;
 using Elysian.Infrastructure.Context;
 using Elysian.Infrastructure.Identity;
 using Elysian.Infrastructure.Services;
+using Elysian.Infrastructure.Services.Economy;
 using Elysian.Infrastructure.Services.Market;
 using Elysian.Infrastructure.Settings;
 using Finbuckle.MultiTenant;
@@ -223,6 +224,38 @@ namespace Elysian.Infrastructure
             services.AddScoped<MarketApiLimiter>();
             services.AddScoped<IMarketData, MarketDataService>();
             services.TryAddSingleton<MarketJobPacing>();
+
+            // Two years of closes, splits and dividends from Massive (MassiveSettings), called only by the history job
+            services.Configure<MassiveSettings>(configuration.GetSection(nameof(MassiveSettings)));
+            services.AddTransient<MassiveTokenHandler>();
+            services.AddHttpClient(MassiveClient.HttpClientName, (serviceProvider, httpClient) =>
+            {
+                var baseUrl = serviceProvider.GetRequiredService<IOptions<MassiveSettings>>().Value.BaseUrl;
+                httpClient.BaseAddress = new Uri(baseUrl.EndsWith('/') ? baseUrl : baseUrl + "/");
+                // Each call sets its own shorter limit; this is only the outer bound
+                httpClient.Timeout = TimeSpan.FromSeconds(90);
+            })
+            .AddHttpMessageHandler<MassiveTokenHandler>()
+            // The default request log writes each URL, and a URL names the symbol: MassiveClient logs its own line
+            .RemoveAllLoggers();
+            services.AddTransient<IMassiveClient, MassiveClient>();
+            services.AddScoped<IMarketHistory, MarketHistoryService>();
+
+            // The economy panel from FRED (FredSettings). FRED's version 1 takes its key only in the URL: FredKeyHandler adds
+            // it as the request leaves, redirects aren't followed, and no request is logged by the factory
+            services.Configure<FredSettings>(configuration.GetSection(nameof(FredSettings)));
+            services.AddTransient<FredKeyHandler>();
+            services.AddHttpClient(FredClient.HttpClientName, (serviceProvider, httpClient) =>
+            {
+                var baseUrl = serviceProvider.GetRequiredService<IOptions<FredSettings>>().Value.BaseUrl;
+                httpClient.BaseAddress = new Uri(baseUrl.EndsWith('/') ? baseUrl : baseUrl + "/");
+                httpClient.Timeout = TimeSpan.FromSeconds(10);
+            })
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
+            .AddHttpMessageHandler<FredKeyHandler>()
+            .RemoveAllLoggers();
+            services.AddTransient<IFredClient, FredClient>();
+            services.AddScoped<IEconomyData, EconomyDataService>();
             return services;
         }
 

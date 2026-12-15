@@ -45,6 +45,16 @@ namespace Elysian.Application.Features.Platform
         /// </summary>
         public const string MarketClosesCron = "0 30 20-23 * * 1-5";
 
+        /// <summary>
+        /// Investments: keeps two years of daily closes, splits and dividends from Massive for every symbol the
+        /// site's people hold or watch. Every 10 minutes (<see cref="MarketHistoryCron"/>); a run with nothing to do
+        /// makes no calls.
+        /// </summary>
+        public const string MarketHistory = "market-history";
+
+        /// <summary>The host's timer for <see cref="MarketHistory"/>, in UTC: every 10 minutes from 4 past, off the five-minute sweeps</summary>
+        public const string MarketHistoryCron = "0 4-59/10 * * * *";
+
         /// <summary>The queued half of deleting a site (see DeleteTenantCommand)</summary>
         public const string DeleteSite = "delete-site";
 
@@ -127,6 +137,7 @@ namespace Elysian.Application.Features.Platform
             new(AssistantCleanup, ModuleNames.Assistant, () => new CleanUpAssistantActionsCommand()),
             new(CongressRefresh, ModuleNames.Congress, () => new RefreshTrackedBillsCommand()),
             new(MarketCloses, ModuleNames.Investments, () => new Investments.Commands.SaveMarketClosesCommand()),
+            new(MarketHistory, ModuleNames.Investments, () => new Investments.Commands.SaveMarketHistoryCommand()),
             new(DeleteSite, null, () => new Commands.PurgeSiteCommand(), OnRequest: true),
             new(PaymentSettle, ModuleNames.Booking, () => new SettleBookingPaymentsCommand(), OnRequest: true),
             new(PaymentAccountCheck, ModuleNames.Booking, () => new CheckPaymentAccountCommand()),

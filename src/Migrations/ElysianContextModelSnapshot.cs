@@ -4673,9 +4673,18 @@ namespace Elysian.Migrations
                     b.Property<int>("Calls")
                         .HasColumnType("int");
 
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)")
+                        .HasDefaultValue("finnhub");
+
                     b.HasKey("MarketApiCallId");
 
                     b.HasIndex("At");
+
+                    b.HasIndex("Provider", "At");
 
                     b.ToTable("MarketApiCall", (string)null);
                 });
@@ -4732,6 +4741,102 @@ namespace Elysian.Migrations
                     b.ToTable("MarketDataCache", (string)null);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.MarketDividend", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<decimal>("CashAmount")
+                        .HasColumnType("decimal(18,6)");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("nvarchar(3)");
+
+                    b.Property<DateOnly?>("DeclarationDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("DistributionType")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<DateOnly>("ExDividendDate")
+                        .HasColumnType("date");
+
+                    b.Property<int>("Frequency")
+                        .HasColumnType("int");
+
+                    b.Property<DateOnly?>("PayDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("RecordDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateTimeOffset>("SavedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Symbol", "ExDividendDate");
+
+                    b.ToTable("MarketDividend", (string)null);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.MarketHistoryDay", b =>
+                {
+                    b.Property<DateOnly>("TradingDate")
+                        .HasColumnType("date");
+
+                    b.Property<int>("Bars")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset>("FetchedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("TradingDate");
+
+                    b.ToTable("MarketHistoryDay", (string)null);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.MarketHistorySymbol", b =>
+                {
+                    b.Property<string>("Symbol")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset?>("BackfilledAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateOnly?>("BackfilledFrom")
+                        .HasColumnType("date");
+
+                    b.Property<DateTimeOffset>("NeededAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset?>("NextTryAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.HasKey("Symbol");
+
+                    b.ToTable("MarketHistorySymbol", (string)null);
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.MarketSplit", b =>
                 {
                     b.Property<string>("Symbol")
@@ -4746,6 +4851,13 @@ namespace Elysian.Migrations
 
                     b.Property<decimal>("Factor")
                         .HasColumnType("decimal(18,8)");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)")
+                        .HasDefaultValue("inferred");
 
                     b.HasKey("Symbol", "EffectiveDate");
 

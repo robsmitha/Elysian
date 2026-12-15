@@ -293,6 +293,15 @@ namespace Elysian.Application.Features.Investments.Models
     /// <param name="Factor">4 for a 4-for-1 split; closes before it are divided by it</param>
     public record SplitModel(DateOnly Date, decimal Factor);
 
+    /// <param name="State">ready, loading, not-on-massive, not-tracked or unavailable (see HistoryStates)</param>
+    /// <param name="ReadyInMinutes">While loading, about how long until two years of closes are filled in</param>
+    public record HistoryModel(string State, int? ReadyInMinutes);
+
+    /// <param name="Amount">A share, as paid</param>
+    /// <param name="Frequency">Times a year: 1, 2, 4 or 12; 0 or null when it isn't regular</param>
+    /// <param name="Special">A one-off rather than a regular dividend</param>
+    public record DividendModel(DateOnly ExDate, DateOnly? PayDate, decimal Amount, string Currency, int? Frequency, bool Special);
+
     public record EpsModel(DateOnly Period, decimal? Expected, decimal? Actual, decimal? SurprisePercent);
 
     public record NextReportModel(DateOnly Date, string? Hour, decimal? EpsExpected);
@@ -325,10 +334,17 @@ namespace Elysian.Application.Features.Investments.Models
         public List<ReturnModel> Returns { get; init; } = [];
         public RangeModel? Range52 { get; init; }
 
-        /// <summary>Split-adjusted, oldest first, up to a year: one is saved each trading day</summary>
+        /// <summary>Split-adjusted, oldest first, up to two years: from Massive, and Finnhub's for today until Massive's is in</summary>
         public List<CloseModel> Closes { get; init; } = [];
         public List<CloseGapModel> Gaps { get; init; } = [];
         public List<SplitModel> Splits { get; init; } = [];
+
+        /// <summary>Whether two years of closes are in, or on their way</summary>
+        public HistoryModel History { get; init; } = new(Interfaces.HistoryStates.Ready, null);
+
+        /// <summary>The newest dividend that has gone ex-dividend, and a declared one still to; null when it pays none</summary>
+        public DividendModel? LastDividend { get; init; }
+        public DividendModel? NextDividend { get; init; }
 
         /// <summary>Newest quarter first; null for a fund</summary>
         public List<EpsModel>? Eps { get; init; }
@@ -346,5 +362,56 @@ namespace Elysian.Application.Features.Investments.Models
         public int? RetryAfterSeconds { get; init; }
         public int? RefreshAfterSeconds { get; init; }
         public bool ProviderDown { get; init; }
+    }
+
+    /// <param name="SetOn">The day the range last changed</param>
+    /// <param name="SetBefore">When no change was found in the days read back, the oldest of them</param>
+    public record FedRateModel(decimal Low, decimal High, DateOnly? SetOn, DateOnly? SetBefore);
+
+    /// <param name="Date">Its newest business day</param>
+    /// <param name="YearEarlier">FRED's value on the same day a year before, or the business day before it</param>
+    public record TreasuryModel(decimal Value, DateOnly Date, decimal? YearEarlier);
+
+    /// <param name="Value">Percent against the same month a year before, as FRED works it out (units pc1)</param>
+    /// <param name="Month">The first of the month it is for</param>
+    /// <param name="ReleasedOn">The day the report with it came out</param>
+    /// <param name="Core">Without food and energy, for the same month</param>
+    public record InflationModel(decimal Value, DateOnly Month, DateOnly? ReleasedOn, decimal? Core);
+
+    public record UnemploymentModel(decimal Value, DateOnly Month, DateOnly? ReleasedOn);
+
+    public static class EconomyReports
+    {
+        public const string Cpi = "cpi";
+        public const string Jobs = "jobs";
+        public const string Pce = "pce";
+        public const string Gdp = "gdp";
+        public const string Fed = "fed";
+    }
+
+    /// <param name="Key">cpi, jobs, pce, gdp or fed</param>
+    /// <param name="Date">Its next date; null when it isn't posted yet</param>
+    public record EconomyReportModel(string Key, string Name, DateOnly? Date);
+
+    /// <summary>The economy panel on the Investments page: every figure is one FRED gave, with its date</summary>
+    public record EconomyModel
+    {
+        public FedRateModel? FedRate { get; init; }
+        public TreasuryModel? Treasury10 { get; init; }
+        public InflationModel? Inflation { get; init; }
+        public UnemploymentModel? Unemployment { get; init; }
+
+        /// <summary>Soonest first, dated ones first; always all five</summary>
+        public List<EconomyReportModel> Coming { get; init; } = [];
+
+        /// <summary>When the oldest figure shown was fetched</summary>
+        public DateTimeOffset? SavedAt { get; init; }
+
+        /// <summary>FRED isn't answering; these are the figures saved</summary>
+        public bool Stale { get; init; }
+
+        /// <summary>FRED isn't answering and nothing is saved</summary>
+        public bool ProviderDown { get; init; }
+        public int? RetryAfterSeconds { get; init; }
     }
 }

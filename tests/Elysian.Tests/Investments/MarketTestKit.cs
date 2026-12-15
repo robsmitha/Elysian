@@ -255,4 +255,86 @@ namespace Elysian.Tests.Investments
             host.Context.SaveChanges();
         }
     }
+
+    /// <summary>
+    /// Massive, scripted: each symbol's daily bars from a table, a grouped day made from the same table, splits and
+    /// dividends from lists. Records every call and the clock's time at it.
+    /// </summary>
+    public sealed class FakeMassive(Func<DateTimeOffset>? now = null) : IMassiveClient
+    {
+        public Dictionary<string, List<DailyBar>> Bars { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<DateOnly> NotOutYet { get; } = [];
+        public List<CorporateSplit> Splits { get; } = [];
+        public List<CorporateDividend> Dividends { get; } = [];
+
+        /// <summary>When set, every call answers with this outcome instead</summary>
+        public MassiveOutcome? Outcome { get; set; }
+
+        /// <summary>When set, only range calls for these symbols answer with <see cref="Outcome"/></summary>
+        public HashSet<string>? OutcomeFor { get; set; }
+
+        /// <summary>"range:AAPL", "grouped:2026-12-15", "splits:AAPL,SPY", "dividends:AAPL,SPY"</summary>
+        public List<string> Asked { get; } = [];
+        public List<DateTimeOffset> AskedAt { get; } = [];
+        public List<(string Symbol, DateOnly From, DateOnly To)> Ranges { get; } = [];
+        public List<DateOnly> ActionsFrom { get; } = [];
+
+        private void Note(string call)
+        {
+            Asked.Add(call);
+            AskedAt.Add(now?.Invoke() ?? DateTimeOffset.UtcNow);
+        }
+
+        /// <summary>A close each weekday from <paramref name="from"/> to <paramref name="to"/>, rising a cent a day from <paramref name="start"/></summary>
+        public void Daily(string symbol, DateOnly from, DateOnly to, decimal start)
+        {
+            var bars = new List<DailyBar>();
+            var close = start;
+            for (var day = from; day <= to; day = day.AddDays(1))
+            {
+                if (day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) continue;
+                bars.Add(new DailyBar(day, close));
+                close += 0.01m;
+            }
+            Bars[symbol] = bars;
+        }
+
+        public Task<MassiveResult<DailyBars>> GetDailyBarsAsync(string symbol, DateOnly from, DateOnly to, CancellationToken cancellationToken)
+        {
+            Note($"range:{symbol}");
+            Ranges.Add((symbol, from, to));
+            if (Outcome is MassiveOutcome outcome && (OutcomeFor == null || OutcomeFor.Contains(symbol))) return Task.FromResult(new MassiveResult<DailyBars>(outcome));
+            var bars = Bars.GetValueOrDefault(symbol)?.Where(b => b.Date >= from && b.Date <= to).ToList() ?? [];
+            return Task.FromResult(MassiveResult<DailyBars>.Ok(new DailyBars(bars, 0)));
+        }
+
+        public Task<MassiveResult<GroupedDay>> GetGroupedDayAsync(DateOnly date, IReadOnlySet<string> wanted, CancellationToken cancellationToken)
+        {
+            Note($"grouped:{date:yyyy-MM-dd}");
+            if (Outcome is MassiveOutcome outcome && OutcomeFor == null) return Task.FromResult(new MassiveResult<GroupedDay>(outcome));
+            if (NotOutYet.Contains(date)) return Task.FromResult(new MassiveResult<GroupedDay>(MassiveOutcome.NotYet));
+            var all = Bars.Select(b => (b.Key, Bar: b.Value.FirstOrDefault(x => x.Date == date))).Where(b => b.Bar != null).ToList();
+            var closes = all.Where(b => wanted.Contains(b.Key)).ToDictionary(b => b.Key.ToUpperInvariant(), b => b.Bar!.Close);
+            return Task.FromResult(MassiveResult<GroupedDay>.Ok(new GroupedDay(all.Count, closes)));
+        }
+
+        public Task<MassiveResult<Page<CorporateSplit>>> GetSplitsAsync(IReadOnlyCollection<string> symbols, DateOnly from, string? next,
+            CancellationToken cancellationToken)
+        {
+            Note($"splits:{string.Join(',', symbols)}");
+            ActionsFrom.Add(from);
+            if (Outcome is MassiveOutcome outcome && OutcomeFor == null) return Task.FromResult(new MassiveResult<Page<CorporateSplit>>(outcome));
+            return Task.FromResult(MassiveResult<Page<CorporateSplit>>.Ok(new Page<CorporateSplit>(
+                [.. Splits.Where(s => symbols.Contains(s.Symbol, StringComparer.OrdinalIgnoreCase) && s.Date >= from)], null)));
+        }
+
+        public Task<MassiveResult<Page<CorporateDividend>>> GetDividendsAsync(IReadOnlyCollection<string> symbols, DateOnly from, string? next,
+            CancellationToken cancellationToken)
+        {
+            Note($"dividends:{string.Join(',', symbols)}");
+            if (Outcome is MassiveOutcome outcome && OutcomeFor == null) return Task.FromResult(new MassiveResult<Page<CorporateDividend>>(outcome));
+            return Task.FromResult(MassiveResult<Page<CorporateDividend>>.Ok(new Page<CorporateDividend>(
+                [.. Dividends.Where(d => symbols.Contains(d.Symbol, StringComparer.OrdinalIgnoreCase) && d.ExDividendDate >= from)], null)));
+        }
+    }
 }

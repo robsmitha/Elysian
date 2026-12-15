@@ -103,6 +103,7 @@ namespace Elysian.Tests.Investments
             Assert.Equal(PolicyNames.BudgetRead, authorize?.Policy);
             Assert.Equal(ModuleNames.Investments, RequestModules.For(typeof(GetInvestmentsQuery)));
             Assert.Equal(ModuleNames.Investments, RequestModules.For(typeof(SaveMarketClosesCommand)));
+            Assert.Equal(ModuleNames.Investments, RequestModules.For(typeof(SaveMarketHistoryCommand)));
         }
 
         [Fact]
@@ -133,6 +134,9 @@ namespace Elysian.Tests.Investments
         [InlineData(typeof(MarketClose))]
         [InlineData(typeof(MarketSplit))]
         [InlineData(typeof(MarketApiCall))]
+        [InlineData(typeof(MarketDividend))]
+        [InlineData(typeof(MarketHistorySymbol))]
+        [InlineData(typeof(MarketHistoryDay))]
         public void A_shared_market_table_has_no_tenant_and_no_column_about_a_person(Type entity)
         {
             using var host = new TestHost();
@@ -148,7 +152,8 @@ namespace Elysian.Tests.Investments
         {
             using var platform = Platform();
             using var host = new TestHost();
-            foreach (var entity in new[] { typeof(MarketDataEntry), typeof(MarketClose), typeof(MarketSplit), typeof(MarketApiCall) })
+            foreach (var entity in new[] { typeof(MarketDataEntry), typeof(MarketClose), typeof(MarketSplit), typeof(MarketApiCall), typeof(MarketDividend),
+                typeof(MarketHistorySymbol), typeof(MarketHistoryDay) })
             {
                 Assert.Equal(host.Context.Model.FindEntityType(entity)!.GetTableName(), platform.Model.FindEntityType(entity)!.GetTableName());
             }
