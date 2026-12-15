@@ -15,6 +15,12 @@ namespace Elysian.Application.Features.Investments.Models
         public const string Bank = "bank";
     }
 
+    public static class EarningsHours
+    {
+        public const string BeforeOpen = "before-open";
+        public const string AfterClose = "after-close";
+    }
+
     public static class HoldingKinds
     {
         public const string Stock = "stock";
@@ -33,7 +39,9 @@ namespace Elysian.Application.Features.Investments.Models
 
     public record HoldingAccountModel(string Name, string? Mask, decimal Shares, decimal Worth);
 
-    public record RangeModel(decimal Low, decimal High, decimal At);
+    /// <param name="At">Where the price sits, 0 at the low to 100 at the high</param>
+    /// <param name="CostAt">Where the average cost sits, when it is inside the range</param>
+    public record RangeModel(decimal Low, decimal High, decimal At, decimal? CostAt);
 
     public record HoldingRowModel
     {
@@ -108,7 +116,13 @@ namespace Elysian.Application.Features.Investments.Models
         /// <summary>Cash and holdings counted at the bank's value</summary>
         public List<HoldingRowModel> Other { get; init; } = [];
 
-        /// <summary>Parts still being fetched: "quotes"</summary>
+        /// <summary>Stocks and funds being watched, in the order they were added</summary>
+        public List<WatchRowModel> Watch { get; init; } = [];
+
+        /// <summary>At most five things worth a look, most important first</summary>
+        public List<AlertModel> Alerts { get; init; } = [];
+
+        /// <summary>Parts still being fetched: "quotes", "ranges", "earnings"</summary>
         public List<string> Pending { get; init; } = [];
 
         /// <summary>When to ask again for the pending parts</summary>
@@ -118,6 +132,84 @@ namespace Elysian.Application.Features.Investments.Models
         public int? RefreshAfterSeconds { get; init; }
 
         /// <summary>True when the market data provider didn't answer, so some prices are older than they should be</summary>
+        public bool ProviderDown { get; init; }
+    }
+
+    public static class PendingParts
+    {
+        public const string Quotes = "quotes";
+        public const string Ranges = "ranges";
+        public const string Earnings = "earnings";
+    }
+
+    public record WatchRowModel
+    {
+        public string Symbol { get; init; } = "";
+        public string Name { get; init; } = "";
+
+        /// <summary>"stock" or "fund"</summary>
+        public string Kind { get; init; } = HoldingKinds.Stock;
+
+        public decimal? Price { get; init; }
+        public string PriceSource { get; init; } = PriceSources.LastKnown;
+        public DateTimeOffset? PriceAsOf { get; init; }
+        public decimal? DayChangePercent { get; init; }
+
+        /// <summary>Change over 52 weeks to the last close</summary>
+        public decimal? YearChangePercent { get; init; }
+
+        public RangeModel? Range52 { get; init; }
+
+        /// <summary>Also held in a linked brokerage, so it is in Holdings too</summary>
+        public bool Owned { get; init; }
+
+        /// <summary>Why there is no price, in words for the page</summary>
+        public string? Note { get; init; }
+    }
+
+    public static class AlertKinds
+    {
+        public const string NewLow = "new-low";
+        public const string NewHigh = "new-high";
+        public const string Reported = "reported";
+        public const string NearHigh = "near-high";
+        public const string BigMove = "big-move";
+    }
+
+    /// <summary>
+    /// Something worth a look about one symbol. The page writes the sentence from these numbers.
+    /// </summary>
+    /// <param name="Percent">new-low, new-high and big-move: today's change. near-high: how far below the 52-week high.</param>
+    /// <param name="ReportedOn">reported: the day the report came out</param>
+    public record AlertModel(string Symbol, string Kind, bool Owned, decimal? Price, decimal? Percent, decimal? EpsActual,
+        decimal? EpsExpected, DateOnly? ReportedOn);
+
+    /// <param name="Hour">"before-open", "after-close", or null when not given</param>
+    public record UpcomingEarningsModel(string Symbol, string Name, bool Owned, DateOnly Date, string? Hour, decimal? EpsExpected);
+
+    public record EarningsModel
+    {
+        /// <summary>Reports in the next 90 days, soonest first</summary>
+        public List<UpcomingEarningsModel> Upcoming { get; init; } = [];
+
+        /// <summary>Stocks with no report date in the next 90 days</summary>
+        public List<string> NoDate { get; init; } = [];
+
+        /// <summary>Some calendars couldn't be asked for yet</summary>
+        public bool Pending { get; init; }
+
+        public int? RetryAfterSeconds { get; init; }
+    }
+
+    public record SymbolResultModel(string Symbol, string Name, string Kind, bool Owned, bool Watching);
+
+    public record SymbolSearchModel
+    {
+        public List<SymbolResultModel> Results { get; init; } = [];
+
+        /// <summary>Set when the search couldn't be made yet because of the rate limit</summary>
+        public int? RetryAfterSeconds { get; init; }
+
         public bool ProviderDown { get; init; }
     }
 }

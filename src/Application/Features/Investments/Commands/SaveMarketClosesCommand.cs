@@ -44,12 +44,64 @@ namespace Elysian.Application.Features.Investments.Commands
             if (state.Holiday != null) return "The market is closed today";
             if (state.IsOpen || state.Session == "regular") return "The market is still open";
 
-            var symbols = await HoldingLots.TenantSymbolsAsync(context, cancellationToken);
+            var (symbols, stocks) = await HoldingLots.TenantSymbolsAsync(context, cancellationToken);
             var done = await platform.MarketCloses.Where(c => c.TradingDate == today && symbols.Contains(c.Symbol))
                 .Select(c => c.Symbol).ToListAsync(cancellationToken);
             var remaining = symbols.Except(done).ToList();
-            if (remaining.Count == 0) return "Today's closes are already saved";
+            var alreadySaved = remaining.Count == 0;
+            var (saved, notTraded) = alreadySaved ? (0, 0) : await SaveClosesAsync(remaining, state, today, now, cancellationToken);
 
+            // Then tomorrow morning's first visit costs only prices: the ranges and earnings dates are ready
+            var (ranges, calendars, warmLeft) = await WarmAsync(symbols, stocks, today, cancellationToken);
+
+            await ForgetOldMarketDataAsync(now, cancellationToken);
+
+            var line = alreadySaved ? "Today's closes are already saved"
+                : $"Saved {saved} close(s)" + (remaining.Count > 0 ? $"; {remaining.Count} left for the next run" : "")
+                    + (notTraded > 0 ? $"; {notTraded} didn't trade today" : "");
+            if (ranges + calendars > 0) line += $"; refreshed {ranges} 52-week range(s) and {calendars} earnings calendar(s)";
+            if (warmLeft > 0) line += $"; {warmLeft} to refresh next run";
+            if (remaining.Count > 0 || warmLeft > 0) logger.LogInformation("Market closes: {Line}", line);
+            return line;
+        }
+
+        /// <summary>A day's answers older than this are refreshed in the evening, so they last until the next one</summary>
+        public static readonly TimeSpan WarmOlderThan = TimeSpan.FromHours(20);
+
+        private async Task<(int Ranges, int Calendars, int Left)> WarmAsync(List<string> symbols, List<string> stocks, DateOnly today,
+            CancellationToken cancellationToken)
+        {
+            var ranges = 0;
+            var calendars = 0;
+            List<string> rangesLeft = [.. symbols];
+            List<string> calendarsLeft = [.. stocks];
+            for (var pass = 0; pass < MaxPasses && rangesLeft.Count + calendarsLeft.Count > 0; pass++)
+            {
+                TimeSpan? wait = null;
+                if (rangesLeft.Count > 0)
+                {
+                    var batch = await market.GetMetricsAsync(rangesLeft, MarketCaller.Job, cancellationToken, WarmOlderThan);
+                    ranges += batch.Fetched;
+                    rangesLeft = [.. batch.Waiting];
+                    wait = batch.RetryAfter;
+                }
+                if (rangesLeft.Count == 0 && calendarsLeft.Count > 0)
+                {
+                    var batch = await market.GetEarningsAsync(calendarsLeft, today, MarketCaller.Job, cancellationToken, WarmOlderThan);
+                    calendars += batch.Fetched;
+                    calendarsLeft = [.. batch.Waiting];
+                    wait = batch.RetryAfter;
+                }
+                if (rangesLeft.Count + calendarsLeft.Count == 0) break;
+                await pacing.WaitAsync(wait ?? TimeSpan.FromMinutes(1), cancellationToken);
+            }
+            return (ranges, calendars, rangesLeft.Count + calendarsLeft.Count);
+        }
+
+        /// <param name="remaining">Symbols still without today's close; what is left in it is for the next run</param>
+        private async Task<(int Saved, int NotTraded)> SaveClosesAsync(List<string> remaining, MarketState state, DateOnly today, DateTimeOffset now,
+            CancellationToken cancellationToken)
+        {
             var recentFrom = today.AddDays(-10);
             var recent = await platform.MarketCloses.Where(c => remaining.Contains(c.Symbol) && c.TradingDate >= recentFrom && c.TradingDate < today)
                 .ToListAsync(cancellationToken);
@@ -87,13 +139,7 @@ namespace Elysian.Application.Features.Investments.Commands
                 if (remaining.Count == 0 || batch.Waiting.Count == 0) break;
                 await pacing.WaitAsync(batch.RetryAfter ?? TimeSpan.FromMinutes(1), cancellationToken);
             }
-
-            await ForgetOldMarketDataAsync(now, cancellationToken);
-
-            var line = $"Saved {saved} close(s)" + (remaining.Count > 0 ? $"; {remaining.Count} left for the next run" : "")
-                + (notTraded > 0 ? $"; {notTraded} didn't trade today" : "");
-            if (remaining.Count > 0) logger.LogInformation("Market closes: {Line}", line);
-            return line;
+            return (saved, notTraded);
         }
 
         /// <summary>What today's previous close says about the close saved before it</summary>

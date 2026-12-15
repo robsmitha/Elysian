@@ -205,6 +205,8 @@ namespace Elysian.Infrastructure
         {
             services.Configure<FinnhubSettings>(configuration.GetSection(nameof(FinnhubSettings)));
             services.TryAddSingleton(TimeProvider.System);
+            // Symbol searches, kept a day in each instance's memory and nowhere else
+            services.AddMemoryCache();
 
             services.AddTransient<FinnhubTokenHandler>();
             services.AddHttpClient(FinnhubClient.HttpClientName, (serviceProvider, httpClient) =>

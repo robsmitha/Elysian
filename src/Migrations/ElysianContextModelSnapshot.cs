@@ -4058,6 +4058,44 @@ namespace Elysian.Migrations
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.InvestmentSettings", b =>
+                {
+                    b.Property<int>("InvestmentSettingsId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("InvestmentSettingsId"));
+
+                    b.Property<string>("HiddenHeadlinePhrases")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<bool>("ShowHiddenHeadlines")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("InvestmentSettingsId");
+
+                    b.HasIndex("TenantId", "UserId")
+                        .IsUnique()
+                        .HasDatabaseName("AK_InvestmentSettings_Tenant_User");
+
+                    b.ToTable("InvestmentSettings", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.Invoice", b =>
                 {
                     b.Property<Guid>("InvoiceId")
@@ -7991,6 +8029,53 @@ namespace Elysian.Migrations
                     b.HasIndex("TargetManagedUserId");
 
                     b.ToTable("UserAuditLog", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.WatchListItem", b =>
+                {
+                    b.Property<int>("WatchListItemId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("WatchListItemId"));
+
+                    b.Property<DateTimeOffset>("AddedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("WatchListItemId");
+
+                    b.HasIndex("TenantId", "UserId", "Symbol")
+                        .IsUnique()
+                        .HasDatabaseName("AK_WatchListItem_Tenant_User_Symbol");
+
+                    b.ToTable("WatchListItem", (string)null);
 
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });

@@ -37,6 +37,22 @@ namespace Elysian.Tests.Investments
         public static FinnhubQuote Vti => Quote(344.55m, 348.38m, 351.45m, 344.5m);
         public static FinnhubQuote Spy => Quote(697.43m, 705.29m, 711.64m, 697.33m);
 
+        // The snapshot's /stock/metric figures
+        public static FinnhubMetric AaplMetric => new() { High52 = 360.83m, High52Date = "2026-11-13", Low52 = 243.42m, Low52Date = "2026-01-20", Return52Weeks = 21.8034m, ReturnYearToDate = 24.5678m };
+        public static FinnhubMetric MsftMetric => new() { High52 = 559.15m, High52Date = "2026-11-04", Low52 = 349.2m, Low52Date = "2026-06-25", Return52Weeks = -9.0099m, ReturnYearToDate = -9.0381m };
+        public static FinnhubMetric VtiMetric => new() { High52 = 385.1199m, High52Date = "2026-08-13", Low52 = 310.4m, Low52Date = "2026-03-30", Return52Weeks = 2.5039m, ReturnYearToDate = 3.9103m };
+
+        // The snapshot's /calendar/earnings answers
+        public static List<FinnhubEarningsDate> AaplCalendar => [new() { Symbol = "AAPL", Date = "2027-01-27", Hour = "", EpsEstimate = 2.9602m }];
+        public static List<FinnhubEarningsDate> MsftCalendar => [new() { Symbol = "MSFT", Date = "2027-01-26", Hour = "amc", EpsEstimate = 4.9671m }];
+
+        public static MarketMetric Metric(FinnhubMetric m) =>
+            new(m.High52, m.Low52, m.High52Date == null ? null : DateOnly.Parse(m.High52Date), m.Low52Date == null ? null : DateOnly.Parse(m.Low52Date),
+                m.Return52Weeks, m.ReturnYearToDate, m.Return5Days, m.Return13Weeks, m.Return26Weeks);
+
+        public static FinnhubSearchMatch Match(string symbol, string name, string type = "Common Stock") =>
+            new() { Symbol = symbol, DisplaySymbol = symbol, Description = name, Type = type };
+
         /// <summary>What Finnhub answers for a symbol it doesn't have</summary>
         public static FinnhubQuote Unknown => new() { Current = 0, PreviousClose = 0, Time = 0 };
 
@@ -84,6 +100,41 @@ namespace Elysian.Tests.Investments
                 return Task.FromResult(new FinnhubResult<FinnhubMarketStatus>(outcome, RetryAfter: RetryAfter));
             }
             return Task.FromResult(FinnhubResult<FinnhubMarketStatus>.Ok(Status));
+        }
+
+        public Dictionary<string, FinnhubMetric> Metrics { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, List<FinnhubEarningsDate>> Calendars { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, List<FinnhubSearchMatch>> Searches { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public List<string> AskedMetrics { get; } = [];
+        public List<string> AskedCalendars { get; } = [];
+        public List<(DateOnly From, DateOnly To)> CalendarRanges { get; } = [];
+        public List<string> AskedSearches { get; } = [];
+
+        public Task<FinnhubResult<FinnhubMetricResponse>> GetMetricAsync(string symbol, CancellationToken cancellationToken)
+        {
+            lock (AskedMetrics) AskedMetrics.Add(symbol);
+            if (Outcome is FinnhubOutcome outcome && outcome != FinnhubOutcome.Ok) return Task.FromResult(new FinnhubResult<FinnhubMetricResponse>(outcome, RetryAfter: RetryAfter));
+            // Finnhub answers an unknown symbol with an empty metric
+            return Task.FromResult(FinnhubResult<FinnhubMetricResponse>.Ok(new FinnhubMetricResponse { Metric = Metrics.GetValueOrDefault(symbol) ?? new FinnhubMetric() }));
+        }
+
+        public Task<FinnhubResult<FinnhubEarningsCalendar>> GetEarningsCalendarAsync(string symbol, DateOnly from, DateOnly to, CancellationToken cancellationToken)
+        {
+            lock (AskedCalendars)
+            {
+                AskedCalendars.Add(symbol);
+                CalendarRanges.Add((from, to));
+            }
+            if (Outcome is FinnhubOutcome outcome && outcome != FinnhubOutcome.Ok) return Task.FromResult(new FinnhubResult<FinnhubEarningsCalendar>(outcome, RetryAfter: RetryAfter));
+            return Task.FromResult(FinnhubResult<FinnhubEarningsCalendar>.Ok(new FinnhubEarningsCalendar { EarningsCalendar = Calendars.GetValueOrDefault(symbol) ?? [] }));
+        }
+
+        public Task<FinnhubResult<FinnhubSearch>> SearchAsync(string query, CancellationToken cancellationToken)
+        {
+            lock (AskedSearches) AskedSearches.Add(query);
+            if (Outcome is FinnhubOutcome outcome && outcome != FinnhubOutcome.Ok) return Task.FromResult(new FinnhubResult<FinnhubSearch>(outcome, RetryAfter: RetryAfter));
+            return Task.FromResult(FinnhubResult<FinnhubSearch>.Ok(new FinnhubSearch { Result = Searches.GetValueOrDefault(query) ?? [] }));
         }
     }
 

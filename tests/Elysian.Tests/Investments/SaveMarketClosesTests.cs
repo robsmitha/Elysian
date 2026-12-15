@@ -53,7 +53,7 @@ namespace Elysian.Tests.Investments
         [Fact]
         public async Task After_the_close_it_saves_the_day_for_every_holding_and_the_SP_500()
         {
-            Assert.Equal("Saved 3 close(s)", await Run());
+            Assert.Equal("Saved 3 close(s); refreshed 3 52-week range(s) and 2 earnings calendar(s)", await Run());
 
             Assert.Equal(332.67m, Closes("AAPL").Single(c => c.TradingDate == Dec14).Close);
             Assert.Equal(428.19m, Closes("MSFT").Single().Close);
@@ -65,11 +65,38 @@ namespace Elysian.Tests.Investments
         public async Task A_second_run_the_same_evening_asks_for_nothing()
         {
             await Run();
-            var asked = finnhub.AskedQuotes.Count;
+            var asked = (finnhub.AskedQuotes.Count, finnhub.AskedMetrics.Count, finnhub.AskedCalendars.Count);
 
             clock.Now = clock.Now.AddHours(1);
             Assert.Equal("Today's closes are already saved", await Run());
-            Assert.Equal(asked, finnhub.AskedQuotes.Count);
+            Assert.Equal(asked, (finnhub.AskedQuotes.Count, finnhub.AskedMetrics.Count, finnhub.AskedCalendars.Count));
+        }
+
+        [Fact]
+        public async Task Watched_stocks_get_closes_and_ranges_too_and_only_stocks_get_calendars()
+        {
+            finnhub.Quotes["VTI"] = Vti;
+            finnhub.Quotes["NVDA"] = Aapl;
+            host.Context.WatchListItems.AddRange(
+                new WatchListItem { UserId = "someone-else", Symbol = "VTI", Name = "VANGUARD", Kind = "fund", AddedAt = clock.Now },
+                new WatchListItem { UserId = Me, Symbol = "NVDA", Name = "NVIDIA", Kind = "stock", AddedAt = clock.Now },
+                new WatchListItem { UserId = "someone-else", Symbol = "NVDA", Name = "NVIDIA", Kind = "stock", AddedAt = clock.Now });
+            host.Context.SaveChanges();
+
+            Assert.Equal("Saved 5 close(s); refreshed 5 52-week range(s) and 3 earnings calendar(s)", await Run());
+            Assert.Equal(["AAPL", "MSFT", "NVDA"], finnhub.AskedCalendars.Order());
+        }
+
+        [Fact]
+        public async Task The_next_evening_refreshes_the_day_old_ranges_and_calendars()
+        {
+            await Run();
+            clock.Now = clock.Now.AddDays(1);   // Tuesday evening: the ranges are past 20 hours old
+            finnhub.Quotes["AAPL"] = Quote(335m, 332.67m, time: Dec14Close + 86_400);
+            finnhub.Quotes["MSFT"] = Quote(430m, 428.19m, time: Dec14Close + 86_400);
+            finnhub.Quotes["SPY"] = Quote(700m, 697.43m, time: Dec14Close + 86_400);
+
+            Assert.Equal("Saved 3 close(s); refreshed 3 52-week range(s) and 2 earnings calendar(s)", await Run());
         }
 
         [Fact]
@@ -170,7 +197,7 @@ namespace Elysian.Tests.Investments
         {
             finnhub.Quotes["MSFT"] = Quote(439.91m, 441.60m, time: Dec14Close - 3 * 86_400);   // last traded Friday
 
-            Assert.Equal("Saved 2 close(s); 1 didn't trade today", await Run());
+            Assert.Equal("Saved 2 close(s); 1 didn't trade today; refreshed 3 52-week range(s) and 2 earnings calendar(s)", await Run());
             Assert.Empty(Closes("MSFT"));
         }
 
@@ -183,7 +210,7 @@ namespace Elysian.Tests.Investments
 
             var line = await Run();
 
-            Assert.Equal("Saved 43 close(s)", line);
+            Assert.StartsWith("Saved 43 close(s); refreshed 43 52-week range(s) and 42 earnings calendar(s)", line);
             Assert.NotEmpty(pacing.Waits);
             Assert.Equal(43, platform.MarketCloses.Count());
         }

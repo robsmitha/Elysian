@@ -20,11 +20,33 @@ namespace Elysian.Application.Features.Investments.Queries
     {
         public async Task<InvestmentsModel> Handle(GetInvestmentsQuery request, CancellationToken cancellationToken)
         {
-            var lots = await HoldingLots.ForUserAsync(context, principal.UserId!, cancellationToken);
+            var userId = principal.UserId!;
+            var lots = await HoldingLots.ForUserAsync(context, userId, cancellationToken);
+            var watch = await WatchList.ForUserAsync(context, userId, cancellationToken);
             var state = await market.GetMarketStateAsync(MarketCaller.Page, cancellationToken);
-            var quotes = await market.GetQuotesAsync(InvestmentMath.SymbolsFor(lots), state, MarketCaller.Page, cancellationToken);
-            return InvestmentMath.Build(lots, quotes, state);
+
+            // In the plan's order of importance, each taking what is left of the rate limit: prices first, then
+            // the 52-week ranges, then earnings dates (stocks only: a fund doesn't report)
+            var priced = InvestmentMath.SymbolsFor(lots).Concat(watch.Select(w => w.Symbol)).Distinct().ToList();
+            var quotes = await market.GetQuotesAsync(priced, state, MarketCaller.Page, cancellationToken);
+            var ranged = priced.Where(s => s != InvestmentMath.MarketSymbol).ToList();
+            var metrics = await market.GetMetricsAsync(ranged, MarketCaller.Page, cancellationToken);
+            var stocks = HoldingLots.StockSymbols(lots).Concat(watch.Where(w => w.Kind == HoldingKinds.Stock).Select(w => w.Symbol)).Distinct().ToList();
+            var earnings = await market.GetEarningsAsync(stocks, state.NewYorkDate, MarketCaller.Page, cancellationToken);
+            var splits = await market.SplitOnAsync(ranged, state.NewYorkDate, cancellationToken);
+
+            return InvestmentMath.Build(lots, quotes, state, new MarketExtras(watch, metrics, earnings, splits));
         }
+    }
+
+    public static class WatchList
+    {
+        public static async Task<List<WatchItem>> ForUserAsync(ElysianContext context, string userId, CancellationToken cancellationToken) =>
+            await context.WatchListItems.AsNoTracking()
+                .Where(w => w.UserId == userId)
+                .OrderBy(w => w.AddedAt).ThenBy(w => w.WatchListItemId)
+                .Select(w => new WatchItem(w.Symbol, w.Name, w.Kind))
+                .ToListAsync(cancellationToken);
     }
 
     public static class HoldingLots
@@ -54,8 +76,16 @@ namespace Elysian.Application.Features.Investments.Queries
                 h.AccountName, h.Mask, h.Institution ?? "Your brokerage", h.SyncedAt))];
         }
 
-        /// <summary>Every ticker anyone in this tenant holds that can be priced live, for the close job</summary>
-        public static async Task<List<string>> TenantSymbolsAsync(ElysianContext context, CancellationToken cancellationToken)
+        /// <summary>Stocks (not funds) that can be priced live: the ones with earnings dates</summary>
+        public static List<string> StockSymbols(IEnumerable<HoldingLot> lots) =>
+            [.. lots.Where(l => InvestmentMath.CanPriceLive(l) && InvestmentMath.Kind(l) == HoldingKinds.Stock)
+                .Select(l => InvestmentMath.Normalize(l.Ticker!)).Distinct()];
+
+        /// <summary>
+        /// Every ticker anyone in this tenant holds that can be priced live, and every watch list's, for the close
+        /// job. Stocks is the ones with earnings dates.
+        /// </summary>
+        public static async Task<(List<string> All, List<string> Stocks)> TenantSymbolsAsync(ElysianContext context, CancellationToken cancellationToken)
         {
             var rows = await context.InvestmentHoldings.AsNoTracking()
                 .Where(h => h.TickerSymbol != null && h.FinancialAccount.InstitutionAccessItem.RemovedAt == null
@@ -63,8 +93,12 @@ namespace Elysian.Application.Features.Investments.Queries
                 .Select(h => new { h.PlaidSecurityId, h.TickerSymbol, h.SecurityType, h.IsCashEquivalent, h.Quantity, h.IsoCurrencyCode })
                 .ToListAsync(cancellationToken);
             var lots = rows.Select(h => new HoldingLot(h.PlaidSecurityId, h.TickerSymbol, null, h.SecurityType, h.IsCashEquivalent, h.Quantity,
-                null, null, 0, null, h.IsoCurrencyCode, "", null, "", default));
-            return InvestmentMath.SymbolsFor(lots);
+                null, null, 0, null, h.IsoCurrencyCode, "", null, "", default)).ToList();
+            var watched = await context.WatchListItems.AsNoTracking().Select(w => new { w.Symbol, w.Kind }).Distinct().ToListAsync(cancellationToken);
+
+            var all = InvestmentMath.SymbolsFor(lots).Concat(watched.Select(w => w.Symbol)).Distinct().ToList();
+            var stocks = StockSymbols(lots).Concat(watched.Where(w => w.Kind == HoldingKinds.Stock).Select(w => w.Symbol)).Distinct().ToList();
+            return (all, stocks);
         }
     }
 }

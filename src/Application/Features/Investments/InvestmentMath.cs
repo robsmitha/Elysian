@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Elysian.Application.Features.Investments.Models;
 using Elysian.Application.Interfaces;
 
@@ -47,7 +48,12 @@ namespace Elysian.Application.Features.Investments
 
         public static string Normalize(string ticker) => ticker.Trim().ToUpperInvariant();
 
-        public static InvestmentsModel Build(IReadOnlyList<HoldingLot> lots, QuoteBatch batch, MarketState market)
+        /// <summary>A symbol the pages accept: 1 to 12 of A-Z, 0-9, dot and dash, once upper-cased</summary>
+        public static readonly Regex SymbolPattern = new(@"^[A-Z0-9.\-]{1,12}$", RegexOptions.CultureInvariant);
+
+        public static bool IsSymbol(string? symbol) => symbol != null && SymbolPattern.IsMatch(symbol);
+
+        public static InvestmentsModel Build(IReadOnlyList<HoldingLot> lots, QuoteBatch batch, MarketState market, MarketExtras? extras = null)
         {
             var foreign = lots.Where(l => !IsDollars(l)).ToList();
             var dollars = lots.Where(IsDollars).ToList();
@@ -113,7 +119,18 @@ namespace Elysian.Application.Features.Investments
 
             var liveTimes = holdings.Where(h => h.PriceAsOf != null).Select(h => h.PriceAsOf!.Value).ToList();
             var spyQuote = batch.Quotes.GetValueOrDefault(MarketSymbol);
-            var symbolsOnPage = SymbolsFor(lots).Count;
+            extras ??= MarketExtras.None;
+            holdings = [.. holdings.Select(h => h with { Range52 = RangeFor(h, batch, extras) })];
+            var owned = holdings.Concat(other).Where(r => r.Symbol != null).Select(r => r.Symbol!).ToHashSet();
+            var watch = WatchRows(extras, batch, owned);
+            var today = market.NewYorkDate;
+            var alerts = InvestmentAlerts.Find(InvestmentAlerts.Candidates(holdings, watch, batch, extras), spy, today);
+            var symbolsOnPage = SymbolsFor(lots).Concat(extras.Watch.Select(w => w.Symbol)).Distinct().Count();
+            var pending = new List<(string Part, TimeSpan? Retry)>();
+            if (batch.Waiting.Count > 0) pending.Add((PendingParts.Quotes, batch.RetryAfter));
+            if (extras.Metrics?.Waiting.Count > 0) pending.Add((PendingParts.Ranges, extras.Metrics.RetryAfter));
+            if (extras.Earnings?.Waiting.Count > 0) pending.Add((PendingParts.Earnings, extras.Earnings.RetryAfter));
+            var retry = pending.Where(p => p.Retry != null).Select(p => p.Retry!.Value).DefaultIfEmpty().Min();
 
             return new InvestmentsModel
             {
@@ -124,12 +141,59 @@ namespace Elysian.Application.Features.Investments
                 Totals = totals,
                 Holdings = Weighed(holdings.OrderByDescending(h => h.Worth).ThenBy(h => h.Symbol)),
                 Other = Weighed(other.OrderBy(o => o.Kind == HoldingKinds.Cash).ThenByDescending(o => o.Worth).ThenBy(o => o.Name)),
-                Pending = batch.Waiting.Count > 0 ? ["quotes"] : [],
-                RetryAfterSeconds = batch.Waiting.Count > 0 && batch.RetryAfter is TimeSpan wait ? (int)Math.Ceiling(wait.TotalSeconds) : null,
+                Watch = watch,
+                Alerts = alerts,
+                Pending = [.. pending.Select(p => p.Part)],
+                RetryAfterSeconds = pending.Count > 0 && retry > TimeSpan.Zero ? (int)Math.Ceiling(retry.TotalSeconds) : null,
                 RefreshAfterSeconds = market.IsOpen ? (symbolsOnPage > 30 ? 120 : 60) : null,
-                ProviderDown = batch.ProviderFailed,
+                ProviderDown = batch.ProviderFailed || extras.Metrics?.ProviderFailed == true || extras.Earnings?.ProviderFailed == true,
             };
         }
+
+        /// <summary>
+        /// Where the price sits in its 52-week range. The range is to the last close, so today's high or low
+        /// widens it when it went past; the average cost gets a mark only when it falls inside.
+        /// </summary>
+        public static RangeModel? Range(MarketMetric? metric, MarketQuote? quote, decimal? averageCost)
+        {
+            if (metric is not { High52: decimal high52, Low52: decimal low52 } || quote == null || high52 <= 0 || low52 <= 0) return null;
+            var low = quote.Low is decimal dayLow && dayLow > 0 ? Math.Min(low52, dayLow) : low52;
+            var high = quote.High is decimal dayHigh && dayHigh > 0 ? Math.Max(high52, dayHigh) : high52;
+            if (high <= low) return null;
+            decimal Place(decimal value) => Math.Round(Math.Clamp((value - low) / (high - low) * 100m, 0, 100), 1, MidpointRounding.AwayFromZero);
+            return new RangeModel(low, high, Place(quote.Price),
+                averageCost is decimal cost && cost >= low && cost <= high ? Place(cost) : null);
+        }
+
+        private static RangeModel? RangeFor(HoldingRowModel row, QuoteBatch batch, MarketExtras extras)
+        {
+            if (row.Symbol == null || extras.Metrics?.Values.GetValueOrDefault(row.Symbol) is not { } metric) return null;
+            var averageCost = row.CostBasis is decimal cost && row.Shares > 0 ? cost / row.Shares : (decimal?)null;
+            return Range(metric, batch.Quotes.GetValueOrDefault(row.Symbol), averageCost);
+        }
+
+        private static List<WatchRowModel> WatchRows(MarketExtras extras, QuoteBatch batch, IReadOnlySet<string> owned) =>
+            [.. extras.Watch.Select(w =>
+            {
+                var quote = batch.Quotes.GetValueOrDefault(w.Symbol);
+                var metric = extras.Metrics?.Values.GetValueOrDefault(w.Symbol);
+                return new WatchRowModel
+                {
+                    Symbol = w.Symbol,
+                    Name = w.Name,
+                    Kind = w.Kind,
+                    Price = quote?.Price,
+                    PriceSource = quote?.IsFresh == true ? PriceSources.Live : PriceSources.LastKnown,
+                    PriceAsOf = quote?.QuotedAt,
+                    DayChangePercent = Round2(quote?.ChangePercent),
+                    YearChangePercent = Round2(metric?.Return52Weeks),
+                    Range52 = Range(metric, quote, null),
+                    Owned = owned.Contains(w.Symbol),
+                    Note = quote != null ? null
+                        : batch.Unknown.Contains(w.Symbol) ? $"No live price for {w.Symbol}"
+                        : batch.Waiting.Contains(w.Symbol) ? "Waiting for a live price" : null,
+                };
+            })];
 
         private static HoldingRowModel LiveRow(List<HoldingLot> lots, string symbol, MarketQuote quote)
         {

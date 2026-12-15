@@ -32,6 +32,15 @@ namespace Elysian.Application.Interfaces
         Task<FinnhubResult<FinnhubQuote>> GetQuoteAsync(string symbol, CancellationToken cancellationToken);
 
         Task<FinnhubResult<FinnhubMarketStatus>> GetMarketStatusAsync(CancellationToken cancellationToken);
+
+        /// <summary>/stock/metric?metric=all: the 52-week range and returns</summary>
+        Task<FinnhubResult<FinnhubMetricResponse>> GetMetricAsync(string symbol, CancellationToken cancellationToken);
+
+        /// <summary>/calendar/earnings for one symbol, from and to inclusive</summary>
+        Task<FinnhubResult<FinnhubEarningsCalendar>> GetEarningsCalendarAsync(string symbol, DateOnly from, DateOnly to, CancellationToken cancellationToken);
+
+        /// <summary>/search on US exchanges</summary>
+        Task<FinnhubResult<FinnhubSearch>> SearchAsync(string query, CancellationToken cancellationToken);
     }
 
     /// <summary>
@@ -76,9 +85,45 @@ namespace Elysian.Application.Interfaces
     {
         Task<MarketState> GetMarketStateAsync(MarketCaller caller, CancellationToken cancellationToken);
 
+        /// <summary>The 52-week range and returns, fresh for a day unless <paramref name="freshFor"/> asks for newer</summary>
+        Task<DataBatch<MarketMetric>> GetMetricsAsync(IReadOnlyCollection<string> symbols, MarketCaller caller, CancellationToken cancellationToken,
+            TimeSpan? freshFor = null);
+
+        /// <summary>Each stock's earnings reports from a week before <paramref name="today"/> to 90 days after, fresh for a day</summary>
+        Task<DataBatch<IReadOnlyList<EarningsDate>>> GetEarningsAsync(IReadOnlyCollection<string> symbols, DateOnly today, MarketCaller caller,
+            CancellationToken cancellationToken, TimeSpan? freshFor = null);
+
+        /// <summary>US stocks and funds matching a name or symbol. Kept a day in this instance's memory only.</summary>
+        Task<SymbolSearch> SearchAsync(string query, CancellationToken cancellationToken);
+
+        /// <summary>Which of <paramref name="symbols"/> the close job found split on <paramref name="day"/></summary>
+        Task<IReadOnlySet<string>> SplitOnAsync(IReadOnlyCollection<string> symbols, DateOnly day, CancellationToken cancellationToken);
+
         Task<QuoteBatch> GetQuotesAsync(IReadOnlyCollection<string> symbols, MarketState market, MarketCaller caller,
             CancellationToken cancellationToken);
     }
+
+    /// <param name="High52">The 52-week high to the last close</param>
+    /// <param name="Return52Weeks">Percent change over 52 weeks to the last close</param>
+    public record MarketMetric(decimal? High52, decimal? Low52, DateOnly? High52Date, DateOnly? Low52Date, decimal? Return52Weeks,
+        decimal? ReturnYearToDate, decimal? Return5Days, decimal? Return13Weeks, decimal? Return26Weeks);
+
+    /// <param name="Hour">"before-open", "after-close", or null when not given</param>
+    /// <param name="EpsActual">Set once the report is out</param>
+    public record EarningsDate(DateOnly Date, string? Hour, decimal? EpsEstimate, decimal? EpsActual);
+
+    /// <param name="Values">What is known for each symbol, fresh or the last saved</param>
+    /// <param name="Waiting">Symbols with nothing fresh yet because of the rate limit or a failure</param>
+    /// <param name="RetryAfter">When asking again should get the waiting ones</param>
+    /// <param name="Fetched">How many were asked of the provider and answered in this call</param>
+    public record DataBatch<T>(IReadOnlyDictionary<string, T> Values, IReadOnlySet<string> Waiting, TimeSpan? RetryAfter, bool ProviderFailed,
+        int Fetched = 0);
+
+    /// <param name="Kind">"stock" or "fund"</param>
+    public record SymbolMatch(string Symbol, string Name, string Kind);
+
+    /// <param name="RetryAfter">Set when the search couldn't be made because of the rate limit</param>
+    public record SymbolSearch(IReadOnlyList<SymbolMatch> Matches, TimeSpan? RetryAfter, bool ProviderFailed);
 
     /// <summary>How a job waits for the rate limit to free up; a test replaces it so nothing really waits</summary>
     public class MarketJobPacing
