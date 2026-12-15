@@ -212,4 +212,139 @@ namespace Elysian.Application.Features.Investments.Models
 
         public bool ProviderDown { get; init; }
     }
+
+    public static class NewsFilters
+    {
+        public const string All = "all";
+        public const string Holdings = "holdings";
+        public const string Watch = "watch";
+    }
+
+    /// <param name="At">When it was published</param>
+    /// <param name="Symbols">The asked-for symbols it is about</param>
+    /// <param name="Hidden">One of the hidden phrases is in its headline</param>
+    public record NewsItemModel(long Id, string Headline, string Source, DateTimeOffset At, string Url, List<string> Symbols, bool Hidden);
+
+    /// <param name="UsingDefaults">No phrases of the person's own are saved</param>
+    public record NewsFilterModel(List<string> Phrases, bool UsingDefaults, bool ShowHidden);
+
+    public record NewsModel
+    {
+        /// <summary>Newest first, the hidden ones included and marked</summary>
+        public List<NewsItemModel> Items { get; init; } = [];
+        public NewsFilterModel Filter { get; init; } = new([], true, false);
+        public int HiddenCount { get; init; }
+
+        /// <summary>Some symbols' headlines couldn't be asked for yet</summary>
+        public bool Pending { get; init; }
+        public int? RetryAfterSeconds { get; init; }
+        public bool ProviderDown { get; init; }
+    }
+
+    public static class InsiderKinds
+    {
+        public const string Purchase = "purchase";
+        public const string Sale = "sale";
+        public const string Award = "award";
+        public const string OptionsUsed = "options-used";
+        public const string TaxWithheld = "tax-withheld";
+        public const string Gift = "gift";
+        public const string Other = "other";
+    }
+
+    public static class KeyNumberUnits
+    {
+        public const string Dollars = "dollars";
+        public const string Percent = "percent";
+        public const string Ratio = "ratio";
+    }
+
+    /// <summary>The parts of a stock's page that can be waiting on Finnhub's limit</summary>
+    public static class StockParts
+    {
+        public const string Quote = "quote";
+        public const string Returns = "returns";
+        public const string Profile = "profile";
+        public const string Eps = "eps";
+        public const string Ratings = "ratings";
+        public const string Insiders = "insiders";
+        public const string Earnings = "earnings";
+    }
+
+    /// <param name="Source">live or last-known</param>
+    public record StockQuoteModel(decimal Price, decimal? Change, decimal? ChangePercent, decimal? Low, decimal? High, DateTimeOffset At, string Source);
+
+    /// <summary>What the person holds of it, worked out the same way as their row on the Investments page</summary>
+    /// <param name="WeightPercent">Its share of everything in their linked brokerages</param>
+    /// <param name="Note">Why it is at the brokerage's price, when it is</param>
+    public record StockPositionModel(decimal Shares, decimal Worth, decimal WeightPercent, decimal? DayChange, decimal? CostBasis, decimal? Gain,
+        decimal? GainPercent, decimal? AverageCost, string PriceSource, string? Note, List<HoldingAccountModel> Accounts);
+
+    /// <param name="Label">5 days, 13 weeks, 26 weeks, This year or 52 weeks</param>
+    /// <param name="Own">The stock's change in percent to the last close</param>
+    /// <param name="Spy">The S&amp;P 500's (SPY's) over the same time</param>
+    public record ReturnModel(string Label, decimal? Own, decimal? Spy);
+
+    public record CloseModel(DateOnly Date, decimal Close);
+
+    /// <summary>Trading days between these two closes that weren't saved</summary>
+    public record CloseGapModel(DateOnly From, DateOnly To);
+
+    /// <param name="Factor">4 for a 4-for-1 split; closes before it are divided by it</param>
+    public record SplitModel(DateOnly Date, decimal Factor);
+
+    public record EpsModel(DateOnly Period, decimal? Expected, decimal? Actual, decimal? SurprisePercent);
+
+    public record NextReportModel(DateOnly Date, string? Hour, decimal? EpsExpected);
+
+    /// <summary>Analysts' counts for a month, strong buy counted in buy and strong sell in sell</summary>
+    public record RatingModel(DateOnly Period, int Buy, int Hold, int Sell);
+
+    /// <param name="Before">The month 3 months before <paramref name="Now"/>, when Finnhub has it</param>
+    public record RatingsModel(RatingModel Now, RatingModel? Before);
+
+    public record KeyNumberModel(string Label, decimal? Value, string Unit);
+
+    /// <param name="Shares">How many changed hands, always positive; <paramref name="Kind"/> says which way</param>
+    public record InsiderTradeModel(string Name, string Kind, decimal Shares, decimal? Price, DateOnly Date);
+
+    public record StockModel
+    {
+        public string Symbol { get; init; } = "";
+        public string Name { get; init; } = "";
+        public string? Exchange { get; init; }
+        public string? Industry { get; init; }
+
+        /// <summary>stock or fund. A fund has no EPS, ratings, key numbers or insiders.</summary>
+        public string Kind { get; init; } = HoldingKinds.Stock;
+        public MarketStateModel Market { get; init; } = new(false, null, null, default, false);
+        public StockQuoteModel? Quote { get; init; }
+        public decimal? SpyChangePercent { get; init; }
+        public StockPositionModel? Position { get; init; }
+        public bool Watching { get; init; }
+        public List<ReturnModel> Returns { get; init; } = [];
+        public RangeModel? Range52 { get; init; }
+
+        /// <summary>Split-adjusted, oldest first, up to a year: one is saved each trading day</summary>
+        public List<CloseModel> Closes { get; init; } = [];
+        public List<CloseGapModel> Gaps { get; init; } = [];
+        public List<SplitModel> Splits { get; init; } = [];
+
+        /// <summary>Newest quarter first; null for a fund</summary>
+        public List<EpsModel>? Eps { get; init; }
+        public NextReportModel? NextReport { get; init; }
+        public RatingsModel? Ratings { get; init; }
+        public List<KeyNumberModel>? KeyNumbers { get; init; }
+
+        /// <summary>Newest first, trades of shares only (not options)</summary>
+        public List<InsiderTradeModel>? Insiders { get; init; }
+
+        /// <summary>Shares insiders bought less shares they sold in the last 90 days</summary>
+        public decimal? InsiderNet90Days { get; init; }
+
+        public List<string> Pending { get; init; } = [];
+        public int? RetryAfterSeconds { get; init; }
+        public int? RefreshAfterSeconds { get; init; }
+        public bool ProviderDown { get; init; }
+    }
 }

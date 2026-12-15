@@ -46,6 +46,31 @@ namespace Elysian.Tests.Investments
         public static List<FinnhubEarningsDate> AaplCalendar => [new() { Symbol = "AAPL", Date = "2027-01-27", Hour = "", EpsEstimate = 2.9602m }];
         public static List<FinnhubEarningsDate> MsftCalendar => [new() { Symbol = "MSFT", Date = "2027-01-26", Hour = "amc", EpsEstimate = 4.9671m }];
 
+        // From the snapshot (Dec 14): AAPL's profile, last 4 quarters, analysts and two insider sales
+        public static FinnhubProfile AaplProfile => new() { Name = "Apple Inc.", Exchange = "NASDAQ NMS - GLOBAL MARKET", Industry = "Technology", Ticker = "AAPL" };
+        public static List<FinnhubEpsQuarter> AaplEps =>
+        [
+            new() { Period = "2026-09-30", Estimate = 2.0263m, Actual = 2.1m, SurprisePercent = 3.6372m },
+            new() { Period = "2026-06-30", Estimate = 1.9271m, Actual = 1.91m, SurprisePercent = -0.8873m },
+            new() { Period = "2026-03-31", Estimate = 1.9884m, Actual = 2.01m, SurprisePercent = 1.0863m },
+            new() { Period = "2025-12-31", Estimate = 2.7257m, Actual = 2.84m, SurprisePercent = 4.1934m },
+        ];
+        public static List<FinnhubRecommendation> AaplRatings =>
+        [
+            new() { Period = "2026-12-01", StrongBuy = 12, Buy = 21, Hold = 13, Sell = 3, StrongSell = 2 },
+            new() { Period = "2026-11-01", StrongBuy = 11, Buy = 19, Hold = 15, Sell = 3, StrongSell = 1 },
+            new() { Period = "2026-10-01", StrongBuy = 11, Buy = 20, Hold = 14, Sell = 3, StrongSell = 1 },
+            new() { Period = "2026-09-01", StrongBuy = 12, Buy = 22, Hold = 15, Sell = 3, StrongSell = 1 },
+        ];
+        public static List<FinnhubInsiderTrade> AaplInsiders =>
+        [
+            new() { Name = "Newstead Jennifer", Change = -2398, TransactionDate = "2026-12-08", TransactionCode = "S", TransactionPrice = 350.37m, IsDerivative = false },
+            new() { Name = "Newstead Jennifer", Change = -2398, TransactionDate = "2026-12-01", TransactionCode = "S", TransactionPrice = 350.93m, IsDerivative = false },
+        ];
+
+        public static FinnhubNewsItem Headline(long id, string headline, string related, long at = Dec14Close, string url = "https://example.com/story") =>
+            new() { Id = id, Datetime = at, Headline = headline, Source = "Yahoo", Url = url, Related = related };
+
         public static MarketMetric Metric(FinnhubMetric m) =>
             new(m.High52, m.Low52, m.High52Date == null ? null : DateOnly.Parse(m.High52Date), m.Low52Date == null ? null : DateOnly.Parse(m.Low52Date),
                 m.Return52Weeks, m.ReturnYearToDate, m.Return5Days, m.Return13Weeks, m.Return26Weeks);
@@ -136,6 +161,38 @@ namespace Elysian.Tests.Investments
             if (Outcome is FinnhubOutcome outcome && outcome != FinnhubOutcome.Ok) return Task.FromResult(new FinnhubResult<FinnhubSearch>(outcome, RetryAfter: RetryAfter));
             return Task.FromResult(FinnhubResult<FinnhubSearch>.Ok(new FinnhubSearch { Result = Searches.GetValueOrDefault(query) ?? [] }));
         }
+
+        public Dictionary<string, FinnhubProfile> Profiles { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, List<FinnhubEpsQuarter>> Eps { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, List<FinnhubRecommendation>> Ratings { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, List<FinnhubInsiderTrade>> Insiders { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, List<FinnhubNewsItem>> News { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Every call to the stock page's and the news endpoints, as "endpoint:SYMBOL"</summary>
+        public List<string> Asked { get; } = [];
+
+        private Task<FinnhubResult<T>> Answer<T>(string endpoint, string symbol, T value) where T : class
+        {
+            lock (Asked) Asked.Add($"{endpoint}:{symbol}");
+            if (Outcome is FinnhubOutcome outcome && outcome != FinnhubOutcome.Ok) return Task.FromResult(new FinnhubResult<T>(outcome, RetryAfter: RetryAfter));
+            return Task.FromResult(FinnhubResult<T>.Ok(value));
+        }
+
+        // Finnhub answers a symbol it has nothing for with {} or []
+        public Task<FinnhubResult<FinnhubProfile>> GetProfileAsync(string symbol, CancellationToken cancellationToken) =>
+            Answer("profile", symbol, Profiles.GetValueOrDefault(symbol) ?? new FinnhubProfile());
+
+        public Task<FinnhubResult<List<FinnhubEpsQuarter>>> GetEpsAsync(string symbol, CancellationToken cancellationToken) =>
+            Answer("eps", symbol, Eps.GetValueOrDefault(symbol) ?? []);
+
+        public Task<FinnhubResult<List<FinnhubRecommendation>>> GetRecommendationsAsync(string symbol, CancellationToken cancellationToken) =>
+            Answer("ratings", symbol, Ratings.GetValueOrDefault(symbol) ?? []);
+
+        public Task<FinnhubResult<FinnhubInsiderTransactions>> GetInsiderTradesAsync(string symbol, DateOnly from, DateOnly to, CancellationToken cancellationToken) =>
+            Answer("insiders", symbol, new FinnhubInsiderTransactions { Data = Insiders.GetValueOrDefault(symbol) ?? [] });
+
+        public Task<FinnhubResult<List<FinnhubNewsItem>>> GetCompanyNewsAsync(string symbol, DateOnly from, DateOnly to, CancellationToken cancellationToken) =>
+            Answer("news", symbol, News.GetValueOrDefault(symbol) ?? []);
     }
 
     /// <summary>A job's wait that doesn't wait, and counts</summary>

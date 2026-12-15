@@ -33,6 +33,21 @@ namespace Elysian.Infrastructure.Services.Market
         public Task<FinnhubResult<FinnhubSearch>> SearchAsync(string query, CancellationToken cancellationToken) =>
             GetAsync<FinnhubSearch>("search", $"search?q={Uri.EscapeDataString(query)}&exchange=US", cancellationToken);
 
+        public Task<FinnhubResult<FinnhubProfile>> GetProfileAsync(string symbol, CancellationToken cancellationToken) =>
+            GetAsync<FinnhubProfile>("profile", $"stock/profile2?symbol={Uri.EscapeDataString(symbol)}", cancellationToken);
+
+        public Task<FinnhubResult<List<FinnhubEpsQuarter>>> GetEpsAsync(string symbol, CancellationToken cancellationToken) =>
+            GetAsync<List<FinnhubEpsQuarter>>("eps", $"stock/earnings?symbol={Uri.EscapeDataString(symbol)}", cancellationToken);
+
+        public Task<FinnhubResult<List<FinnhubRecommendation>>> GetRecommendationsAsync(string symbol, CancellationToken cancellationToken) =>
+            GetAsync<List<FinnhubRecommendation>>("ratings", $"stock/recommendation?symbol={Uri.EscapeDataString(symbol)}", cancellationToken);
+
+        public Task<FinnhubResult<FinnhubInsiderTransactions>> GetInsiderTradesAsync(string symbol, DateOnly from, DateOnly to, CancellationToken cancellationToken) =>
+            GetAsync<FinnhubInsiderTransactions>("insiders", $"stock/insider-transactions?symbol={Uri.EscapeDataString(symbol)}&from={from:yyyy-MM-dd}&to={to:yyyy-MM-dd}", cancellationToken);
+
+        public Task<FinnhubResult<List<FinnhubNewsItem>>> GetCompanyNewsAsync(string symbol, DateOnly from, DateOnly to, CancellationToken cancellationToken) =>
+            GetAsync<List<FinnhubNewsItem>>("news", $"company-news?symbol={Uri.EscapeDataString(symbol)}&from={from:yyyy-MM-dd}&to={to:yyyy-MM-dd}", cancellationToken);
+
         private async Task<FinnhubResult<T>> GetAsync<T>(string endpoint, string path, CancellationToken cancellationToken) where T : class
         {
             var started = Stopwatch.GetTimestamp();
