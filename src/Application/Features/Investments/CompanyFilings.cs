@@ -60,6 +60,37 @@ namespace Elysian.Application.Features.Investments
                 .Select(Model).OfType<FilingModel>()
                 .Take(PageMost)];
 
+        /// <summary>The News page's list of every stock's filings goes this far</summary>
+        public const int ListMost = 40;
+
+        /// <summary>
+        /// The News page's list: every stock's 8-Ks with something to say from the last 90 days, newest first. A
+        /// filing two share classes both have (the same document) is listed once, with both symbols.
+        /// </summary>
+        public static List<FilingListItemModel> ForList(IReadOnlyDictionary<string, IReadOnlyList<CompanyFiling>> bySymbol,
+            IReadOnlySet<string> held, DateOnly today)
+        {
+            var byUrl = new Dictionary<string, (CompanyFiling Filing, SortedSet<string> Symbols)>(StringComparer.Ordinal);
+            foreach (var (symbol, filings) in bySymbol)
+            {
+                foreach (var filing in filings.Where(f => f.FiledOn >= today.AddDays(-PageDays) && f.FiledOn <= today))
+                {
+                    if (!byUrl.TryGetValue(filing.Url, out var entry))
+                    {
+                        entry = (filing, new SortedSet<string>(StringComparer.Ordinal));
+                        byUrl[filing.Url] = entry;
+                    }
+                    entry.Symbols.Add(symbol);
+                }
+            }
+            return [.. byUrl.Values
+                .Select(e => (e.Symbols, Model: Model(e.Filing)))
+                .Where(e => e.Model != null)
+                .OrderByDescending(e => e.Model!.FiledOn).ThenBy(e => e.Symbols.Min, StringComparer.Ordinal).ThenBy(e => e.Model!.Url, StringComparer.Ordinal)
+                .Take(ListMost)
+                .Select(e => new FilingListItemModel([.. e.Symbols], e.Symbols.Any(held.Contains), e.Model!))];
+        }
+
         /// <summary>
         /// The filing for "Worth a look": an original 8-K (an amendment repeats an old event) from the last 3
         /// weekdays, the most important first, then the newest
