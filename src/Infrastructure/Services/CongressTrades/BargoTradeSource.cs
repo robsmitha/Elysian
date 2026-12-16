@@ -73,10 +73,12 @@ namespace Elysian.Infrastructure.Services.CongressTrades
                     return TradeSourceResult.Failed(TradeSourceOutcome.Failed);
                 }
 
+                // Each row is read on its own: one row in a shape this client doesn't expect is skipped and counted,
+                // rather than failing its whole week, which the sweep would then ask for again every run
                 var rows = new List<CongressTradeRow>(body.Trades.Count);
-                foreach (var trade in body.Trades)
+                foreach (var element in body.Trades)
                 {
-                    if (Map(trade) is { } row) rows.Add(row);
+                    if (Read(element) is { } trade && Map(trade) is { } row) rows.Add(row);
                 }
                 var skipped = body.Trades.Count - rows.Count;
 
@@ -106,6 +108,28 @@ namespace Elysian.Infrastructure.Services.CongressTrades
             }
         }
 
+        private static BargoTrade? Read(JsonElement element)
+        {
+            try
+            {
+                return element.ValueKind == JsonValueKind.Object ? element.Deserialize<BargoTrade>(Json) : null;
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Whole dollars, as a range's ends are kept. An exact amount with cents ("$512.37 - $512.37") keeps its
+        /// reported text and no ends: rounding would make an amount nobody reported.
+        /// </summary>
+        public static (long? Low, long? High) Ends(decimal? low, decimal? high) =>
+            Whole(low) is var l && Whole(high) is var h && (low == null || l != null) && (high == null || h != null) ? (l, h) : (null, null);
+
+        private static long? Whole(decimal? value) =>
+            value is decimal v && v >= 0 && v <= long.MaxValue && decimal.Truncate(v) == v ? (long)v : null;
+
         /// <summary>A row in this platform's words, or null when it lacks something a trade can't do without</summary>
         public static CongressTradeRow? Map(BargoTrade trade)
         {
@@ -121,10 +145,11 @@ namespace Elysian.Infrastructure.Services.CongressTrades
                 return null;
             }
 
+            var (low, high) = Ends(trade.AmountLow, trade.AmountHigh);
             return new CongressTradeRow(
                 Clip(trade.Member?.Trim() is { Length: > 0 } name ? name : slug, 200),
                 Clip(slug, 100), chamber, state, chamber == "senate" ? null : district, ticker,
-                Clip(trade.Asset?.Trim() ?? "", 300), Clip(type, 16), trade.AmountLow, trade.AmountHigh,
+                Clip(trade.Asset?.Trim() ?? "", 300), Clip(type, 16), low, high,
                 Clip(trade.AmountRange?.Trim() ?? "", 64), traded, disclosed);
         }
 
@@ -156,7 +181,7 @@ namespace Elysian.Infrastructure.Services.CongressTrades
     /// <summary>The answer to GET /trades: only what is kept</summary>
     public class BargoTrades
     {
-        [JsonPropertyName("trades")] public List<BargoTrade>? Trades { get; set; }
+        [JsonPropertyName("trades")] public List<JsonElement>? Trades { get; set; }
     }
 
     /// <summary>
@@ -172,8 +197,8 @@ namespace Elysian.Infrastructure.Services.CongressTrades
         [JsonPropertyName("ticker")] public string? Ticker { get; set; }
         [JsonPropertyName("asset")] public string? Asset { get; set; }
         [JsonPropertyName("type")] public string? Type { get; set; }
-        [JsonPropertyName("amount_low")] public long? AmountLow { get; set; }
-        [JsonPropertyName("amount_high")] public long? AmountHigh { get; set; }
+        [JsonPropertyName("amount_low")] public decimal? AmountLow { get; set; }
+        [JsonPropertyName("amount_high")] public decimal? AmountHigh { get; set; }
         [JsonPropertyName("amount_range")] public string? AmountRange { get; set; }
         [JsonPropertyName("transaction_date")] public string? TransactionDate { get; set; }
         [JsonPropertyName("disclosure_date")] public string? DisclosureDate { get; set; }

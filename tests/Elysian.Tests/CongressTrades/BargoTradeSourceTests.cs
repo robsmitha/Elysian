@@ -89,6 +89,50 @@ namespace Elysian.Tests.CongressTrades
         }
 
         [Fact]
+        public async Task An_exact_amount_with_cents_keeps_its_text_and_a_row_in_an_odd_shape_is_skipped_not_the_week()
+        {
+            // The week of Oct 15-21, 2026 had a sale reported to the cent, which stopped every run after it
+            stub.Respond("""
+                {"trades":[
+                  {"member":"Ada Q Example","member_slug":"ada-q-example","chamber":"house","state":"ZZ07","ticker":"EXMP","asset":"Example Corp",
+                   "type":"sale","amount_low":512.37,"amount_high":512.37,"amount_range":"$512.37 - $512.37",
+                   "transaction_date":"2026-10-16","disclosure_date":"2026-11-20","est_price":12.5},
+                  {"member":"Bo Sample","member_slug":"bo-sample","chamber":"senate","state":"ZZ","ticker":{"symbol":"SMPL"},
+                   "type":"sale","amount_low":1001,"amount_high":15000,"transaction_date":"2026-10-17","disclosure_date":"2026-11-25"},
+                  "not a trade",
+                  {"member":"Cy Example","member_slug":"cy-example","chamber":"house","state":"ZZ01","ticker":"SMPL","asset":"Sample Inc",
+                   "type":"purchase","amount_low":1001.0,"amount_high":15000,"amount_range":"$1,001 - $15,000",
+                   "transaction_date":"2026-10-18","disclosure_date":"2026-11-25"}
+                ],"page":0,"limit":250,"count":4}
+                """);
+
+            var result = await Source().GetTradesAsync(new DateOnly(2026, 10, 15), new DateOnly(2026, 10, 21), 0, default);
+
+            Assert.Equal(TradeSourceOutcome.Ok, result.Outcome);
+            Assert.Equal(2, result.Skipped);
+            Assert.Equal(
+            [
+                new CongressTradeRow("Ada Q Example", "ada-q-example", "house", "ZZ", 7, "EXMP", "Example Corp", "sale",
+                    null, null, "$512.37 - $512.37", new DateOnly(2026, 10, 16), new DateOnly(2026, 11, 20)),
+                new CongressTradeRow("Cy Example", "cy-example", "house", "ZZ", 1, "SMPL", "Sample Inc", "purchase",
+                    1001, 15000, "$1,001 - $15,000", new DateOnly(2026, 10, 18), new DateOnly(2026, 11, 25)),
+            ], result.Rows);
+            Assert.Contains(logs.Lines, l => l.Contains("with 2 rows (2 skipped)"));
+            NothingLeaked();
+        }
+
+        [Theory]
+        [InlineData("1001", "15000", 1001L, 15000L)]
+        [InlineData("512.37", "512.37", null, null)]
+        [InlineData("1001", "15000.50", null, null)]
+        [InlineData("-5", "10", null, null)]
+        [InlineData(null, "1000000", null, 1000000L)]
+        [InlineData(null, null, null, null)]
+        public void A_ranges_ends_are_whole_dollars_or_not_kept(string? low, string? high, long? keptLow, long? keptHigh) =>
+            Assert.Equal((keptLow, keptHigh), BargoTradeSource.Ends(low == null ? null : decimal.Parse(low, System.Globalization.CultureInfo.InvariantCulture),
+                high == null ? null : decimal.Parse(high, System.Globalization.CultureInfo.InvariantCulture)));
+
+        [Fact]
         public void The_client_has_no_place_for_prices_performance_or_outcome()
         {
             var read = typeof(BargoTrade).GetProperties().Select(p => p.Name.ToLowerInvariant()).ToList();
