@@ -36,6 +36,7 @@ namespace Elysian.Infrastructure.Assistant
         public const string RefusedWithMarkets = "I can’t help with that one. I can answer questions about your spending, budget, bills, goals, debt and investments.";
         /// <summary>Said instead when the answer still gives advice after being asked once not to</summary>
         public const string FactsOnly = "I can give the facts about investments, with where they come from and when, but not advice on what to do. Ask about a stock’s figures, your holdings or what’s new.";
+        public const string CongressFactsOnly = "I can give what members of Congress reported and when, but not why anyone traded, and I don’t rank members. Ask about a member’s trades or a stock’s.";
 
         /// <summary>Read on every request, so an instance never keeps settings it loaded before the app settings applied</summary>
         private AssistantSettings Settings => options.CurrentValue;
@@ -86,8 +87,8 @@ namespace Elysian.Infrastructure.Assistant
             {
                 await limiter.FinishAsync(usageId, outcome, run.Usage, run.Model, run.ToolCalls, AssistantPrompt.Version, CancellationToken.None);
                 logger.LogInformation(
-                    "Assistant {Outcome} model={Model} prompt={Prompt} rounds={Rounds} toolCalls={ToolCalls} tools={Tools} retried={Retried} in={In} out={Out} cacheRead={CacheRead} cacheWrite={CacheWrite}",
-                    outcome, run.Model, AssistantPrompt.Version, run.Rounds, run.ToolCalls, string.Join(",", run.ToolNames), run.Retried,
+                    "Assistant {Outcome} model={Model} prompt={Prompt} rounds={Rounds} toolCalls={ToolCalls} tools={Tools} retried={Retried} retryFor={RetryFor} in={In} out={Out} cacheRead={CacheRead} cacheWrite={CacheWrite}",
+                    outcome, run.Model, AssistantPrompt.Version, run.Rounds, run.ToolCalls, string.Join(",", run.ToolNames), run.Retried, string.Join(",", run.RetryFor),
                     run.Usage.InputTokens, run.Usage.OutputTokens, run.Usage.CacheReadTokens, run.Usage.CacheWriteTokens);
             }
 
@@ -105,6 +106,8 @@ namespace Elysian.Infrastructure.Assistant
             public int Rounds;
             public int ToolCalls;
             public bool Retried;
+            /// <summary>Which checks sent the answer back, by name only: never the answer's words or numbers</summary>
+            public readonly List<string> RetryFor = [];
             public readonly List<string> ToolNames = [];
             public readonly List<string> Steps = [];
             public readonly List<decimal> Numbers = [];
@@ -115,6 +118,8 @@ namespace Elysian.Infrastructure.Assistant
             public readonly HashSet<string> SourceUrls = [];
             public readonly HashSet<string> NewsUrls = [];
             public bool UsedMarkets;
+            /// <summary>A result showed members' trades: the Congress wording check applies</summary>
+            public bool UsedCongress;
             public readonly List<AssistantCredit> Credits = [];
             /// <summary>Proposals this question made, by action id</summary>
             public readonly Dictionary<string, AssistantActionModel> Actions = [];
@@ -138,8 +143,8 @@ namespace Elysian.Infrastructure.Assistant
                 .ToListAsync(ct);
 
             var markets = await tools.MarketsOnAsync(ct);
-            var definitions = markets ? AssistantTools.DefinitionsWithMarkets : AssistantTools.Definitions;
-            var system = AssistantPrompt.SystemFor(markets);
+            var definitions = await tools.DefinitionsForAsync(ct);
+            var system = AssistantPrompt.SystemFor(markets, await tools.CongressOnAsync(ct));
             var refused = markets ? RefusedWithMarkets : Refused;
 
             var messages = History(request.History);
@@ -179,30 +184,42 @@ namespace Elysian.Infrastructure.Assistant
                 {
                     if (run.Retried) break;
                     run.Retried = true;
+                    run.RetryFor.Add("json");
                     messages.Add(new AssistantResponse(response));
                     messages.Add(new UserText("That reply wasn't the required JSON object. Reply again with only the JSON object."));
                     continue;
                 }
 
-                var evidence = run.UsedMarkets ? new MarketEvidence(run.Facts, run.SourceUrls, run.NewsUrls) : null;
+                var evidence = run.UsedMarkets ? new MarketEvidence(run.Facts, run.SourceUrls, run.NewsUrls, run.UsedCongress) : null;
                 var check = AnswerChecks.Check(draft, run.Numbers, request.Question, run.Links, run.Charts.Keys.ToHashSet(), run.Actions.Keys.ToHashSet(), evidence);
                 var wrongWay = check.WrongDirection ?? [];
+                var halfRanges = check.HalfRanges ?? [];
                 if (!check.Passed)
                 {
                     if (run.Retried)
                     {
+                        var figuresFine = check.UnsupportedNumbers.Count == 0 && wrongWay.Count == 0 && halfRanges.Count == 0;
                         // The numbers were fine and a proposal is waiting: show the card with plain words rather than nothing
-                        if (check.UnsupportedNumbers.Count == 0 && wrongWay.Count == 0 && check.Advice == null)
+                        if (figuresFine && check.Advice == null && check.CongressWording == null)
                         {
                             return (AssistantOutcome.Answered, Build(check.Draft with { Answer = ProposedOnly, Highlights = [] }, run, request.CanChange));
                         }
-                        if (check.Advice != null && check.UnsupportedNumbers.Count == 0 && wrongWay.Count == 0)
+                        if (figuresFine && check.CongressWording != null)
+                        {
+                            return (AssistantOutcome.Fallback, Short("fallback", CongressFactsOnly, run));
+                        }
+                        if (figuresFine && check.Advice != null)
                         {
                             return (AssistantOutcome.Fallback, Short("fallback", FactsOnly, run));
                         }
                         break;
                     }
                     run.Retried = true;
+                    run.RetryFor.AddRange(new (bool Failed, string Name)[]
+                    {
+                        (check.UnsupportedNumbers.Count > 0, "numbers"), (wrongWay.Count > 0, "direction"), (check.Advice != null, "advice"),
+                        (halfRanges.Count > 0, "halfRange"), (check.CongressWording != null, "congressWording"), (check.ClaimsDone, "claimsDone"),
+                    }.Where(c => c.Failed).Select(c => c.Name));
                     messages.Add(new AssistantResponse(response));
                     var problems = new List<string>();
                     if (check.UnsupportedNumbers.Count > 0)
@@ -216,6 +233,14 @@ namespace Elysian.Infrastructure.Assistant
                     if (check.Advice != null)
                     {
                         problems.Add($"\"{check.Advice}\" is advice or a forecast. Give the facts, with their source and date, and leave the choice to the person");
+                    }
+                    if (halfRanges.Count > 0)
+                    {
+                        problems.Add($"these are one end of a reported range: {string.Join(", ", halfRanges)}. Give each range with both ends, as reported (\"$1,001–$15,000\"), never one end, a midpoint or \"about\"");
+                    }
+                    if (check.CongressWording != null)
+                    {
+                        problems.Add($"\"{check.CongressWording}\" says or hints why a member traded, or ranks or labels members. Say only what was reported and when (\"3 days before the vote\"), the same way for every member and party");
                     }
                     if (check.ClaimsDone)
                     {
@@ -242,7 +267,11 @@ namespace Elysian.Infrastructure.Assistant
                 run.UsedMarkets = true;
                 AnswerChecks.CollectFacts(doc.RootElement, call.Id, run.Facts);
                 AnswerChecks.CollectUrls(doc.RootElement, run.SourceUrls, run.NewsUrls);
-                if (AssistantTools.CreditFor(call.Name) is { } credit && !run.Credits.Any(c => c.Kind == credit.Kind)) run.Credits.Add(credit);
+                foreach (var credit in result.Credits ?? [])
+                {
+                    if (!run.Credits.Any(c => c.Kind == credit.Kind)) run.Credits.Add(credit);
+                }
+                if (result.Credits?.Any(c => c.Kind == AssistantTools.BargoCredit.Kind) == true) run.UsedCongress = true;
             }
             else
             {

@@ -377,6 +377,7 @@ namespace Elysian.Infrastructure
             services.AddTransient<IPlannerNoticeService, PlannerNotices>();
             services.AddTransient<AssistantHistory>();
             services.AddTransient<IAssistantHistoryService>(serviceProvider => serviceProvider.GetRequiredService<AssistantHistory>());
+            services.AddTransient<ICongressTradesLicence, Services.CongressTrades.CongressTradesLicence>();
             services.AddTransient<AssistantTools>();
             services.AddTransient<IAssistantService, AssistantService>();
             services.AddTransient<AssistantActions>();

@@ -20,7 +20,7 @@ namespace Elysian.Infrastructure.Assistant
     public partial class AssistantTools
     {
         public static readonly IReadOnlySet<string> MarketToolNames = new HashSet<string>(StringComparer.Ordinal)
-            { "get_portfolio", "get_stock", "get_price_moves", "get_market_updates", "get_economy" };
+            { "get_portfolio", "get_stock", "get_price_moves", "get_market_updates", "get_economy", CongressTool };
 
         /// <summary>Written like a ticker: capitals, with digits, dots or dashes after the first</summary>
         [GeneratedRegex(@"^[A-Z][A-Z0-9.\-]{0,9}$")]
@@ -35,7 +35,7 @@ namespace Elysian.Infrastructure.Assistant
         /// <summary>Where a figure came from, shown beside it</summary>
         private static class From
         {
-            public const string Finnhub = "finnhub", Massive = "massive", Sec = "sec", Fred = "fred", Bank = "bank";
+            public const string Finnhub = "finnhub", Massive = "massive", Sec = "sec", Fred = "fred", Bank = "bank", Bargo = "bargo", Lda = "lda";
         }
 
         /// <summary>FRED's terms ask for this notice wherever its data is shown</summary>
@@ -81,12 +81,16 @@ namespace Elysian.Infrastructure.Assistant
                 ""),
         ];
 
-        /// <summary>The notice a tool's provider asks for beside any answer that used it; null when none</summary>
-        public static AssistantCredit? CreditFor(string toolName) => toolName switch
+        /// <summary>Notices this call's result needs, from the providers of what it shows; cleared before each call</summary>
+        private readonly List<AssistantCredit> credits = [];
+
+        /// <summary>A provider's notice for the answer, once</summary>
+        private void Credit(AssistantCredit credit)
         {
-            "get_economy" => new AssistantCredit("fred", FredNotice, "https://fred.stlouisfed.org/"),
-            _ => null,
-        };
+            if (!credits.Any(c => c.Kind == credit.Kind)) credits.Add(credit);
+        }
+
+        public static readonly AssistantCredit FredCredit = new("fred", FredNotice, "https://fred.stlouisfed.org/");
 
         private static IReadOnlyList<ToolDefinition>? withMarkets;
 
@@ -102,9 +106,23 @@ namespace Elysian.Infrastructure.Assistant
             return marketsOn.Value;
         }
 
+        private static IReadOnlyList<ToolDefinition>? withCongress;
+
+        /// <summary>The drawer's tools for a tenant with the investments module whose site may show members' trades</summary>
+        public static IReadOnlyList<ToolDefinition> DefinitionsWithCongress => withCongress ??= [.. DefinitionsWithMarkets, CongressDefinition()];
+
+        private bool? congressOn;
+
+        /// <summary>Whether this tenant's drawer has get_congress: the market tools, and a site CongressTrades:Tenants lists</summary>
+        public async Task<bool> CongressOnAsync(CancellationToken cancellationToken)
+        {
+            congressOn ??= congress?.IsLicensed == true && await MarketsOnAsync(cancellationToken);
+            return congressOn.Value;
+        }
+
         /// <summary>The tools this tenant's drawer offers. The same list on every request, so it's cached.</summary>
         public async Task<IReadOnlyList<ToolDefinition>> DefinitionsForAsync(CancellationToken cancellationToken) =>
-            await MarketsOnAsync(cancellationToken) ? DefinitionsWithMarkets : Definitions;
+            await CongressOnAsync(cancellationToken) ? DefinitionsWithCongress : await MarketsOnAsync(cancellationToken) ? DefinitionsWithMarkets : Definitions;
 
         private async Task<(object, string, AssistantChart?)> MarketAsync(ModelToolCall call, DateOnly today, ToolInput input, CancellationToken ct)
         {
@@ -116,6 +134,7 @@ namespace Elysian.Infrastructure.Assistant
                 "get_price_moves" => await PriceMovesAsync(today, input, ct),
                 "get_market_updates" => await UpdatesAsync(today, input, ct),
                 "get_economy" => await EconomyAsync(ct),
+                CongressTool => await CongressAsync(today, input, ct),
                 _ => throw new ToolInputException($"There's no tool called {call.Name}.")
             };
         }
@@ -601,6 +620,7 @@ namespace Elysian.Infrastructure.Assistant
                     }));
                 }
                 news = await AskAsync(new GetInvestmentNewsQuery(NewsFilters.Holdings), ct);
+                items.AddRange(await CongressUpdatesAsync(null, since, ct));
                 notes.Add("Insiders' trades and dividends are per stock: ask get_market_updates with one symbol, or get_stock.");
                 step = "What's new in your stocks";
                 link = "/markets/news";
@@ -629,6 +649,7 @@ namespace Elysian.Infrastructure.Assistant
                     items.Add((next.Date, new { kind = "earnings coming", date = Day(next.Date), symbol = s.Symbol, provider = From.Finnhub, facts = Facts(F("EPS expected", next.EpsExpected, Units.Usd)) }));
                 }
                 news = await AskAsync(new GetInvestmentNewsQuery(Symbol: s.Symbol), ct);
+                items.AddRange(await CongressUpdatesAsync(s.Symbol, since, ct));
                 step = $"What's new in {s.Symbol}";
                 link = $"/markets/stocks/{s.Symbol}";
             }
@@ -683,6 +704,7 @@ namespace Elysian.Infrastructure.Assistant
         {
             var e = await AskAsync(new GetEconomyQuery(), ct);
             if (e.ProviderDown) return (new { provider = From.Fred, note = "FRED isn't answering and nothing is saved yet." }, "The economy", null);
+            Credit(FredCredit);
             var notes = new List<string>();
             if (e.Stale) notes.Add($"FRED isn't answering; these are the figures saved{(e.SavedAt is DateTimeOffset at ? $" on {Day(MarketTime.NewYorkDate(at))}" : "")}.");
             return (new
@@ -723,7 +745,8 @@ namespace Elysian.Infrastructure.Assistant
         // ---- facts ----
 
         /// <summary>One figure for the model: the only numbers a market answer may use</summary>
-        private sealed record Fact(string Label, decimal Value, string Unit, string? Date = null, string? Provider = null);
+        /// <param name="Range">"low" or "high" for one end of a reported range: the answer checks want the two said together</param>
+        private sealed record Fact(string Label, decimal Value, string Unit, string? Date = null, string? Provider = null, string? Range = null);
 
         private static Fact? F(string label, decimal? value, string unit, string? date = null, string? provider = null) =>
             value is decimal v ? new Fact(label, v, unit, date, provider) : null;

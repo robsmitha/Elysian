@@ -22,10 +22,13 @@ namespace Elysian.Application.Features.Assistant
     /// <param name="ClaimsDone">The answer says a change was made, but it's only proposed</param>
     /// <param name="WrongDirection">Figures said as a rise that the tools gave as a fall, or the other way round</param>
     /// <param name="Advice">Wording that tells the person what to do with their investments, or predicts a price</param>
+    /// <param name="HalfRanges">One end of a reported range said without the other</param>
+    /// <param name="CongressWording">Words that say or hint why a member traded, or rank or label members</param>
     public record AnswerCheckResult(AnswerDraft Draft, List<string> UnsupportedNumbers, bool ClaimsDone = false,
-        List<string>? WrongDirection = null, string? Advice = null)
+        List<string>? WrongDirection = null, string? Advice = null, List<string>? HalfRanges = null, string? CongressWording = null)
     {
-        public bool Passed => UnsupportedNumbers.Count == 0 && !ClaimsDone && (WrongDirection?.Count ?? 0) == 0 && Advice == null;
+        public bool Passed => UnsupportedNumbers.Count == 0 && !ClaimsDone && (WrongDirection?.Count ?? 0) == 0 && Advice == null
+            && (HalfRanges?.Count ?? 0) == 0 && CongressWording == null;
     }
 
     /// <summary>
@@ -36,11 +39,13 @@ namespace Elysian.Application.Features.Assistant
     /// <param name="Unit">usd, percent, shares, ratio, count or days</param>
     /// <param name="Provider">finnhub, massive, sec, fred or bank</param>
     /// <param name="Date">The day or period it is for</param>
-    public record MarketFact(string CallId, string Label, decimal Value, string Unit, string Provider, string? Date);
+    /// <param name="Other">For one end of a reported range ("range": "low" or "high"), the other end: the two are said together</param>
+    public record MarketFact(string CallId, string Label, decimal Value, string Unit, string Provider, string? Date, decimal? Other = null);
 
     /// <summary>What this question's market tools returned: their facts, and the outside pages they linked to</summary>
     /// <param name="NewsUrls">Headlines' own links, allowed when https</param>
-    public record MarketEvidence(IReadOnlyList<MarketFact> Facts, IReadOnlySet<string> SourceUrls, IReadOnlySet<string> NewsUrls);
+    /// <param name="Congress">A result showed members' trades: the Congress wording check applies</param>
+    public record MarketEvidence(IReadOnlyList<MarketFact> Facts, IReadOnlySet<string> SourceUrls, IReadOnlySet<string> NewsUrls, bool Congress = false);
 
     /// <summary>
     /// The checks an answer passes before anyone sees it: every amount, percentage and count comes from a tool result
@@ -144,11 +149,54 @@ namespace Elysian.Application.Features.Assistant
             };
             // While anything is only proposed, the answer mustn't say it's done
             var claimsDone = proposed.Count > 0 && SaysDone(draft.Answer);
-            var advice = AdviceIn(string.Join(" ", new[] { draft.Answer }.Concat(draft.Highlights.Select(h => $"{h.Label} {h.Value}"))), market != null);
-            return new AnswerCheckResult(cleaned, problems, claimsDone, wrongWay, advice);
+            var allText = string.Join(" ", new[] { draft.Answer }.Concat(draft.Highlights.Select(h => $"{h.Label} {h.Value}")));
+            var advice = AdviceIn(allText, market != null);
+            var halfRanges = market == null ? [] : HalfRangesIn(draft, known, market);
+            var congress = market?.Congress == true ? CongressWordingIn(allText) : null;
+            return new AnswerCheckResult(cleaned, problems, claimsDone, wrongWay, advice, halfRanges, congress);
         }
 
-        /// <summary>"I've moved them", "Done!", "I updated your target": phrasing that says a change was already made</summary>
+        /// <summary>
+        /// Amounts said that can only be one end of a reported range ("$15,000" for "$1,001 - $15,000") with the other
+        /// end missing from the same sentence (or highlight). A filing gives a range, never an amount.
+        /// </summary>
+        public static List<string> HalfRangesIn(AnswerDraft draft, IReadOnlyCollection<decimal> known, MarketEvidence market)
+        {
+            var found = new List<string>();
+            var pieces = Sentences().Split(draft.Answer ?? "").Concat(draft.Highlights.Select(h => h.Value));
+            foreach (var piece in pieces)
+            {
+                var numbers = Numbers(piece, true);
+                foreach (var n in numbers.Where(n => !n.IsPercent))
+                {
+                    if (known.Any(s => Matches(n, s))) continue;
+                    var fits = market.Facts.Where(f => UnitFits(n, f) && Matches(n, Math.Abs(f.Value))).ToList();
+                    if (fits.Count == 0 || fits.Any(f => f.Other == null)) continue;
+                    var paired = numbers.Any(m => !ReferenceEquals(m, n) && fits.Any(f => Matches(m, Math.Abs(f.Other!.Value))));
+                    if (!paired && !found.Contains(n.Text)) found.Add(n.Text);
+                }
+            }
+            return found;
+        }
+
+        /// <summary>
+        /// Words that say or hint why a member of Congress traded, tie a trade to their work beyond dates and facts, or
+        /// rank or label members: the words that did it, or null. Said as not known ("nothing here says why") is allowed.
+        /// </summary>
+        public static string? CongressWordingIn(string text)
+        {
+            foreach (var sentence in Sentences().Split(text ?? ""))
+            {
+                var m = CongressWording().Match(sentence);
+                if (m.Success) return m.Value.Trim();
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// "I've moved them", "Done!", "I updated your target": phrasing that says a change was already made. Not "before I
+        /// set this up" or "once I set it", which say it hasn't been.
+        /// </summary>
         public static bool SaysDone(string text) => DonePhrasing().IsMatch(text ?? "");
 
         /// <summary>Only pages of this app, never another site or a script URL</summary>
@@ -215,11 +263,23 @@ namespace Elysian.Application.Features.Assistant
                     {
                         if (prop.Name == "facts" && prop.Value.ValueKind == JsonValueKind.Array)
                         {
+                            var array = new List<(MarketFact Fact, string Range)>();
                             foreach (var f in prop.Value.EnumerateArray())
                             {
                                 if (f.ValueKind != JsonValueKind.Object || !f.TryGetProperty("value", out var v) || !v.TryGetDecimal(out var value)) continue;
                                 var factDate = Str(f, "date") is { Length: > 0 } fd ? fd : Str(f, "period") is { Length: > 0 } fp ? fp : date;
-                                into.Add(new MarketFact(callId, Str(f, "label"), value, Str(f, "unit"), Str(f, "provider") is { Length: > 0 } fpv ? fpv : provider ?? "", factDate));
+                                array.Add((new MarketFact(callId, Str(f, "label"), value, Str(f, "unit"), Str(f, "provider") is { Length: > 0 } fpv ? fpv : provider ?? "", factDate),
+                                    Str(f, "range")));
+                            }
+                            // A reported range's two ends, side by side in one facts array, each knowing the other
+                            var low = array.Where(a => a.Range == "low").Select(a => a.Fact).ToList();
+                            var high = array.Where(a => a.Range == "high").Select(a => a.Fact).ToList();
+                            foreach (var (fact, range) in array)
+                            {
+                                var other = range == "low" && low.Count == 1 && high.Count == 1 ? high[0].Value
+                                    : range == "high" && low.Count == 1 && high.Count == 1 ? low[0].Value
+                                    : (decimal?)null;
+                                into.Add(fact with { Other = other });
                             }
                         }
                         else
@@ -352,9 +412,20 @@ namespace Elysian.Application.Features.Assistant
         {
             var n = Numbers(h.Value, true).FirstOrDefault();
             if (n == null) return h;
-            var fits = market.Facts.Where(f => UnitFits(n, f) && Matches(n, Math.Abs(f.Value)));
-            var fact = fits.FirstOrDefault(f => f.CallId == h.CallId) ?? fits.FirstOrDefault();
+            // Of the facts with that number, the one from the highlight's own call whose label is most like the highlight's:
+            // "3 days before the vote" isn't "3 bills in the report"
+            var fact = market.Facts.Where(f => UnitFits(n, f) && Matches(n, Math.Abs(f.Value)))
+                .OrderByDescending(f => f.CallId == h.CallId).ThenByDescending(f => SharedWords(h.Label, f.Label)).FirstOrDefault();
             return fact == null || fact.Provider.Length == 0 ? h : h with { Provider = fact.Provider, AsOf = fact.Date };
+        }
+
+        private static readonly char[] WordBreaks = [' ', ',', '.', ':', ';', '(', ')', '-', '–', '/', '\'', '’'];
+
+        /// <summary>How many words of three letters or more two labels share</summary>
+        private static int SharedWords(string a, string b)
+        {
+            var words = a.ToLowerInvariant().Split(WordBreaks, StringSplitOptions.RemoveEmptyEntries).Where(w => w.Length > 2).ToHashSet();
+            return b.ToLowerInvariant().Split(WordBreaks, StringSplitOptions.RemoveEmptyEntries).Distinct().Count(w => w.Length > 2 && words.Contains(w));
         }
 
         private static decimal ScaleOf(string word) => word.Trim().ToLowerInvariant() switch
@@ -402,7 +473,7 @@ namespace Elysian.Application.Features.Assistant
         private static partial Regex Dates();
 
         /// <summary>Names with numbers that aren't figures: indexes, forms, an 8-K's item numbers, and "52-week" style periods</summary>
-        [GeneratedRegex(@"S&P\s?500|S&P|Nasdaq[- ]100|Russell\s?2000|Dow\s?30|\b(?:10-K|10-Q|8-K|20-F|6-K|S-1|13F|DEF\s?14A)(?:/A)?s?\b|\bForm\s+[0-9]\b|\bItems?\s+\d\.\d{2}(?:\s*(?:,|and)\s*\d\.\d{2})*|\b\d{1,3}-(?:day|week|month|year|quarter)\b|\bQ[1-4]\b|\bH[12]\b|\bFY\s?\d{2,4}\b", RegexOptions.IgnoreCase)]
+        [GeneratedRegex(@"\bH\.\s?R\.\s?\d+|\bHR\s?\d+\b|\b(?:H|S)\.\s?(?:J\.\s?|Con\.\s?)?Res\.\s?\d+|\bS\.\s?\d+|\broll[- ]call(?: vote)?(?: No\.| number| #)?\s?\d+|\b\d{1,3}(?:st|nd|rd|th)\s+Congress\b|\bsession \d\b|S&P\s?500|S&P|Nasdaq[- ]100|Russell\s?2000|Dow\s?30|\b(?:10-K|10-Q|8-K|20-F|6-K|S-1|13F|DEF\s?14A)(?:/A)?s?\b|\bForm\s+[0-9]\b|\bItems?\s+\d\.\d{2}(?:\s*(?:,|and)\s*\d\.\d{2})*|\b\d{1,3}-(?:day|week|month|year|quarter)\b|\bQ[1-4]\b|\bH[12]\b|\bFY\s?\d{2,4}\b", RegexOptions.IgnoreCase)]
         private static partial Regex MarketNames();
 
         /// <summary>"4-for-1": the first number stays, as the split's factor; the 1 isn't a figure</summary>
@@ -444,6 +515,13 @@ namespace Elysian.Application.Features.Assistant
         private static partial Regex AnalystWords();
 
         // A forecast, but not one said can't be known: "no one can know whether it will go up" is fine
+        /// <summary>
+        /// Why a member traded, or a trade tied to their work beyond the facts, or members ranked or labelled; not when
+        /// said as something the data doesn't show ("nothing here says she bought it because of the vote")
+        /// </summary>
+        [GeneratedRegex(@"(?<!(?:\b(?:not|no|nothing|never|without|whether|if|neither|nor|cannot)\b|n['’]t\b)[^.?!;]{0,60})(?:\b(?:suspicious(?:ly)?|suspect(?:ed)?|tipped(?: off)?|insider (?:knowledge|information|info|tips?)|in exchange for|quid pro quo|profit(?:ed|ing|s)? (?:from|off)|cashed in|conflicts? of interest|corrupt(?:ion|ly)?|shady|red flags?|front-?r[au]n|(?:well|perfectly|conveniently|suspiciously)[- ]timed|timed (?:the|their|his|her|its|it)\b|ahead of the (?:vote|hearing|announcement|news|bill|report)|in anticipation of|(?:because|due to|as a result) of (?:the|a|their|his|her) (?:vote|bill|committee|hearing|seat|briefing|lobbying))\b|\b(?:bought|sold|traded|purchased|dumped|unloaded|invested)\b[^.?!;]{0,80}\b(?:because|so (?:that )?(?:he|she|they) could|in order to|to (?:profit|avoid|cash in))\b|\b(?:most|least) (?:active|frequent|prolific|aggressive|suspicious|questionable)\b|\b(?:top|biggest|worst|best) (?:traders?|offenders?)\b)", RegexOptions.IgnoreCase)]
+        private static partial Regex CongressWording();
+
         [GeneratedRegex(@"\byou should\b(?!\s+(?:see|find|check|look|know|ask|open))|(?<!\b(?:whether|if|predict|predicts|know|knows)\b[^.?!;]{0,40})\bwill (?:likely |probably |almost certainly )?(?:rise|fall|go up|go down|climb|drop|rebound|recover|crash|rally|outperform|underperform|keep (?:rising|falling|climbing))\b|\b(?:undervalued|overvalued)\b", RegexOptions.IgnoreCase)]
         private static partial Regex MarketAdvice();
 
@@ -454,7 +532,7 @@ namespace Elysian.Application.Features.Assistant
         [GeneratedRegex(@"^https://(?:www\.sec\.gov/(?:Archives/edgar/data/[\w/.\-]+|cgi-bin/browse-edgar\?[\w=&.\-%]+)|www\.congress\.gov/bill/[\w/.\-]+|clerk\.house\.gov/[\w/.\-?=&%]*|www\.senate\.gov/legislative/[\w/.\-?=&%]*|lda\.(?:senate\.)?gov/[\w/.\-?=&%]*|fred\.stlouisfed\.org/[\w/.\-?=&%]*|www\.bargo\.ai/?)$")]
         private static partial Regex OutsideSource();
 
-        [GeneratedRegex(@"\bI(?:['’]ve| have)?\s+(?:now\s+|just\s+|already\s+|gone ahead and\s+)?(?:moved|changed|updated|set|created|made|added|renamed|merged|recategori[sz]ed|hid|hidden|marked|applied|switched|raised|lowered)\b|^\s*(?:done|all set)\b|\b(?:has|have) been (?:moved|changed|updated|set|created|added|renamed|merged|applied|hidden)\b", RegexOptions.IgnoreCase)]
+        [GeneratedRegex(@"(?<!\b(?:before|until|once|when|if|unless|after)\s+)\bI(?:['’]ve| have)?\s+(?:now\s+|just\s+|already\s+|gone ahead and\s+)?(?:moved|changed|updated|set|created|made|added|renamed|merged|recategori[sz]ed|hid|hidden|marked|applied|switched|raised|lowered)\b|^\s*(?:done|all set)\b|\b(?:has|have) been (?:moved|changed|updated|set|created|added|renamed|merged|applied|hidden)\b", RegexOptions.IgnoreCase)]
         private static partial Regex DonePhrasing();
     }
 }

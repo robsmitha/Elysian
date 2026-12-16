@@ -57,8 +57,12 @@ namespace Elysian.Tests.Assistant
             var classifier = new TransactionClassifier(host.Context, categoriesService, clock);
             // With the market tools listed, as the drawer has them: budget answers must not get worse for it
             var markets = QuerySender.ForMarkets(host, platform, new Investments.FakeFinnhub(), new Investments.FakeMassive(), new Investments.NoFilings(), clock);
+            // And get_congress, as a site the trade licence lists has it
+            var licence = new Infrastructure.Settings.CongressTradesSettings { Tenants = [TestHost.Tenant.Identifier!] };
+            CongressToolTests.AddCongressQueries(markets, host, licence, clock);
             var tools = new AssistantTools(host.Context, new BudgetMonthService(host.Context, classifier, clock), new GoalService(host.Context, clock),
-                new DebtService(host.Context, clock), new TransactionService(host.Context, classifier), clock, null, null, markets, new MarketToolTests.MarketModules());
+                new DebtService(host.Context, clock), new TransactionService(host.Context, classifier), clock, null, null, markets, new MarketToolTests.MarketModules(),
+                new Infrastructure.Services.CongressTrades.CongressTradesLicence(Options.Create(licence), host.TenantAccessor));
             var model = new AnthropicAssistantModel(monitor, Options.Create(new AnthropicSettings { ApiKey = key }));
             var service = new AssistantService(host.Context, monitor, new AssistantLimiter(host.Context, monitor, clock), tools, model, classifier, clock,
                 log);

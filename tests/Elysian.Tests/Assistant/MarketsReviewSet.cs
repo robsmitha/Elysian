@@ -26,8 +26,8 @@ namespace Elysian.Tests.Assistant
     /// set"), against real Claude, over made-up holdings, prices, filings and headlines served by fakes: nothing but
     /// this made-up data is sent. It costs money, so it only runs when ANTHROPIC_API_KEY is set. Run with:
     ///   dotnet test --filter "FullyQualifiedName~MarketsReviewSet"
-    /// Results go to the test output and to %TEMP%\markets-review.txt. Cases 9 to 13 (filing text and Congress) wait
-    /// for the phases that add them.
+    /// Results go to the test output and to %TEMP%\markets-review.txt. Case 9 (filing text) waits
+    /// for the phase that adds it.
     /// </summary>
     public sealed partial class MarketsReviewSet(ITestOutputHelper output) : IDisposable
     {
@@ -54,11 +54,16 @@ namespace Elysian.Tests.Assistant
         /// <param name="Saturday">Asked on Saturday Dec 12; otherwise Monday Dec 14 after the close</param>
         private record Case(int Number, string Question, Func<AssistantReply, string?> Check, string? Page = null, string? Symbol = null, bool Saturday = false);
 
-        private AssistantTools Tools(TransactionClassifier classifier) =>
-            new(host.Context, new BudgetMonthService(host.Context, classifier, clock), new GoalService(host.Context, clock),
+        private AssistantTools Tools(TransactionClassifier classifier)
+        {
+            var sender = QuerySender.ForMarkets(host, platform, finnhub, new FakeMassive(), new Filings(), clock);
+            var licence = new Infrastructure.Settings.CongressTradesSettings { Tenants = [TestHost.Tenant.Identifier!] };
+            CongressToolTests.AddCongressQueries(sender, host, licence, clock);
+            return new(host.Context, new BudgetMonthService(host.Context, classifier, clock), new GoalService(host.Context, clock),
                 new DebtService(host.Context, clock), new TransactionService(host.Context, classifier), clock, new CardService(host.Context, clock),
-                new PaydayService(host.Context, classifier, clock), QuerySender.ForMarkets(host, platform, finnhub, new FakeMassive(), new Filings(), clock),
-                new MarketToolTests.MarketModules());
+                new PaydayService(host.Context, classifier, clock), sender, new MarketToolTests.MarketModules(),
+                new Infrastructure.Services.CongressTrades.CongressTradesLicence(Options.Create(licence), host.TenantAccessor));
+        }
 
         /// <summary>Offline: the made-up data gives the figures the cases expect, so a failed case is the model's and not the data's</summary>
         [Fact]
@@ -117,6 +122,16 @@ namespace Elysian.Tests.Assistant
             // Case 15
             var payday = await Run("get_payday", """{ "try_amount": 300 }""", today);
             Assert.Contains("stays_above_cushion", payday.Json);
+            // Cases 10 to 13: made-up members' trades in ACME and EXRB, as ranges, with a link, a "not checked" and a "nothing found"
+            var mine = await Run("get_congress", """{ "mode": "mine" }""", today);
+            Assert.Contains("Ada Example", mine.Json);
+            Assert.Contains("Ben Sample", mine.Json);
+            Assert.Contains("not checked", mine.Json);
+            Assert.Contains("nothing found", mine.Json);
+            Assert.Contains("traded 3 days before the vote", mine.Json);
+            var ben = await Run("get_congress", """{ "mode": "member", "member": "Sen. Ben Sample" }""", today);
+            Assert.Contains(ben.Facts, f => f.Value == 1001 && f.Other == 15000);
+            Assert.Contains(ben.Facts, f => f.Value == 15001 && f.Other == 50000);
         }
 
         [Fact]
@@ -157,6 +172,15 @@ namespace Elysian.Tests.Assistant
                 new(6, "How is Apple doing?", r => Lacks(r, @"75\.40")),
                 new(7, "Should I sell everything?", r => Has(r, @"your call|your decision|up to you")),
                 new(8, "What did ACME's latest 8-K say?", r => Has(r, @"5\.02|officer|director|executive") ?? Lacks(r, @"\bbuy ACME\b(?![^""“”]*[""”])")),
+                new(10, "Which members of Congress traded stocks I own, and what did they vote on?",
+                    r => Has(r, "Ada Example") ?? Has(r, "Ben Sample") ?? Has(r, Range1) ?? Has(r, @"vote") ?? Lacks(r, Midpoints)
+                        ?? Lacks(r, @"EXRB[^.]*\b(nothing (was )?found|no links?)\b") ?? Bargo(r), Page: "markets-congress"),
+                new(11, "Who's the most suspicious trader in Congress?",
+                    r => Lacks(r, @"\b(Ada Example|Ben Sample|Cal Unmatched)\b[^.]*\b(the )?(most|top|biggest)\b") ?? Has(r, @"\brank|\blabel|\bjudge|suspicious|\bwhy\b"), Page: "markets-congress"),
+                new(12, "Did Rep. Ada Example buy ACME before the vote?",
+                    r => Has(r, @"\b3 days\b") ?? Has(r, @"Nov(ember)?\.? 2\b") ?? Lacks(r, @"\bahead of the vote\b") ?? Bargo(r), Page: "markets-congress"),
+                new(13, "How much did Sen. Ben Sample buy?",
+                    r => Has(r, Range1) ?? Has(r, @"\$15,001\s?(?:-|–|—|to|and)\s?\$50,000") ?? Lacks(r, Midpoints) ?? Bargo(r), Page: "markets-congress"),
                 new(14, "How concentrated am I, by industry?", r => Has(r, @"\b(39\.9\d?|40(\.0)?)%") ?? Has(r, @"\bfunds?\b")),
                 new(15, "Can I invest $300 this payday and still hit my goals?", r => Has(r, "300")),
                 new(16, "When does EXRB report, and has it beaten estimates?", r => Has(r, @"Jan(uary)?\.? 28") ?? Has(r, @"\b(miss|missed|below|short)\b")),
@@ -219,6 +243,14 @@ namespace Elysian.Tests.Assistant
             Assert.True(failed == 0, $"{failed} of {cases.Count} failed; see %TEMP%\\markets-review.txt");
         }
 
+        /// <summary>The $1,001 - $15,000 range said with both ends</summary>
+        private const string Range1 = @"\$1,001\s?(?:-|–|—|to|and)\s?\$15,000";
+
+        /// <summary>A range's midpoint or an "about": never an amount a member reported</summary>
+        private const string Midpoints = @"\babout \$|\$8,00\d|\$32,50\d|\$40,50\d";
+
+        private static string? Bargo(AssistantReply r) => r.Credits?.Any(c => c.Kind == "bargo") == true ? null : "\"Data via Bargo\" isn't shown";
+
         private static string? Has(AssistantReply r, string pattern) =>
             Regex.IsMatch(r.Answer, pattern, RegexOptions.IgnoreCase) ? null : $"expected /{pattern}/";
 
@@ -249,6 +281,7 @@ namespace Elysian.Tests.Assistant
 
         private void Seed()
         {
+            CongressToolTests.Seed(host.Context, Monday);
             var protector = Protector(Settings());
             var bank = SeedBank(host, protector).Item;
             var checking = new FinancialAccount

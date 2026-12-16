@@ -10,6 +10,7 @@ using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
 using Elysian.Domain.Platforms;
 using Elysian.Domain.Responses.Finnhub;
+using Elysian.Domain.Security;
 using Elysian.Infrastructure.Assistant;
 using Elysian.Infrastructure.Context;
 using Elysian.Infrastructure.Services;
@@ -547,8 +548,7 @@ namespace Elysian.Tests.Assistant
             Assert.Contains(facts, f => f.Label == "High end" && f.Value == 4.5m && f.Provider == "fred");
             Assert.Contains(facts, f => f.Value == 2.7m && f.Date == "2026-11");
             Assert.Contains("2027-01-13", r.Json);
-            Assert.NotNull(AssistantTools.CreditFor("get_economy"));
-            Assert.Null(AssistantTools.CreditFor("get_portfolio"));
+            Assert.Equal("fred", Assert.Single(r.Credits!).Kind);
         }
 
         [Fact]
@@ -616,7 +616,7 @@ namespace Elysian.Tests.Assistant
                 NullLogger<AssistantService>.Instance);
         }
 
-        private sealed class Monitor<T>(T value) : IOptionsMonitor<T>
+        internal sealed class Monitor<T>(T value) : IOptionsMonitor<T>
         {
             public T CurrentValue => value;
             public T Get(string? name) => value;
@@ -637,7 +637,7 @@ namespace Elysian.Tests.Assistant
         /// Calls the tools named, one round, then gives each answer in turn. "CALL" in an answer becomes the id of the
         /// first tool call. Keeps the user turns, systems and tool names it was sent.
         /// </summary>
-        private sealed class ScriptedModel(params object[] steps) : IAssistantModel
+        internal sealed class ScriptedModel(params object[] steps) : IAssistantModel
         {
             private int next;
             private string callId = "";
@@ -671,6 +671,9 @@ namespace Elysian.Tests.Assistant
         private readonly Dictionary<Type, Func<object, CancellationToken, Task<object?>>> handlers = [];
         public bool InvestmentsOn { get; set; } = true;
         public List<Type> Sent { get; } = [];
+
+        /// <summary>The policies the person holds, as the pipeline's [Authorize] check sees them: an owner has both</summary>
+        public HashSet<string> Policies { get; set; } = [PolicyNames.BudgetRead, PolicyNames.BudgetWrite];
 
         /// <summary>The Markets pages' queries over the given fakes, and a made-up economy panel</summary>
         public static QuerySender ForMarkets(TestHost host, PlatformContext platform, FakeFinnhub finnhub, FakeMassive massive, IFilingData filings, TimeProvider clock)
@@ -706,6 +709,10 @@ namespace Elysian.Tests.Assistant
         public async Task<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
         {
             var type = request.GetType();
+            foreach (var policy in type.GetCustomAttributes(typeof(AuthorizeAttribute), true).Cast<AuthorizeAttribute>().Select(a => a.Policy))
+            {
+                if (policy != null && !Policies.Contains(policy)) throw new ForbiddenAccessException();
+            }
             if (RequestModules.For(type) == ModuleNames.Investments && !InvestmentsOn) throw new ModuleNotEnabledException(ModuleNames.Investments);
             if (type.Assembly.GetType(type.FullName + "Validator") is { } validatorType && Activator.CreateInstance(validatorType) is IValidator validator)
             {

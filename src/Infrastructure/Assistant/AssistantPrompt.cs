@@ -20,7 +20,10 @@ namespace Elysian.Infrastructure.Assistant
         /// <summary>With the markets section, for a tenant whose drawer has the market tools</summary>
         public static readonly string WithMarkets = System.TrimEnd() + Environment.NewLine + Load($"{Version}-markets.md");
 
-        public static string SystemFor(bool markets) => markets ? WithMarkets : System;
+        /// <summary>With the Congress section too, for a tenant whose drawer has get_congress</summary>
+        public static readonly string WithCongress = WithMarkets.TrimEnd() + Environment.NewLine + Load($"{Version}-congress.md");
+
+        public static string SystemFor(bool markets, bool congress = false) => markets && congress ? WithCongress : markets ? WithMarkets : System;
 
         public static readonly JsonElement AnswerSchema = JsonDocument.Parse("""
         {

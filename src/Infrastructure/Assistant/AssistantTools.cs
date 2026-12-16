@@ -13,7 +13,9 @@ using Microsoft.EntityFrameworkCore;
 namespace Elysian.Infrastructure.Assistant
 {
     /// <summary>What one tool call produced: the JSON for the model, a label for "How I got this", and a chart if it has a series</summary>
-    public record ToolOutcome(string Json, bool IsError, string Step, AssistantChart? Chart, AssistantActionModel? Action = null);
+    /// <param name="Credits">Notices the providers of what the result shows ask for beside any answer that used it</param>
+    public record ToolOutcome(string Json, bool IsError, string Step, AssistantChart? Chart, AssistantActionModel? Action = null,
+        IReadOnlyList<AssistantCredit>? Credits = null);
 
     /// <summary>A tool's input didn't make sense (a bad date, an id that isn't the person's). Goes back to the model as an error.</summary>
     public class ToolInputException(string message) : Exception(message);
@@ -27,7 +29,7 @@ namespace Elysian.Infrastructure.Assistant
     /// <param name="modules">Whether the tenant has the investments module; without it the market tools aren't offered</param>
     public partial class AssistantTools(ElysianContext context, IBudgetMonthService budgets, IGoalService goals, IDebtService debts,
         ITransactionService transactions, TimeProvider clock, ICardService? cardService = null, IPaydayService? payday = null,
-        MediatR.ISender? sender = null, ITenantModuleService? modules = null)
+        MediatR.ISender? sender = null, ITenantModuleService? modules = null, ICongressTradesLicence? congress = null)
     {
         private readonly ICardService cards = cardService ?? new Services.CardService(context, clock);
 
@@ -153,6 +155,7 @@ namespace Elysian.Infrastructure.Assistant
                 }
 
                 var input = new ToolInput(call.Input);
+                credits.Clear();
                 var (result, step, chart) = MarketToolNames.Contains(call.Name) ? await MarketAsync(call, today, input, cancellationToken) : call.Name switch
                 {
                     "get_payoff_plan" => await PayoffPlanAsync(userId, today, cancellationToken),
@@ -181,7 +184,7 @@ namespace Elysian.Infrastructure.Assistant
                     json = JsonSerializer.Serialize(new { error = "That result was too large. Narrow the dates or filters, or group the results." }, Json);
                     return new ToolOutcome(json, true, step, null);
                 }
-                return new ToolOutcome(json, false, step, chart);
+                return new ToolOutcome(json, false, step, chart, Credits: credits.Count > 0 ? [.. credits] : null);
             }
             catch (ToolInputException ex)
             {

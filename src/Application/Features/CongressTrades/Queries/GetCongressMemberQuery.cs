@@ -56,6 +56,7 @@ namespace Elysian.Application.Features.CongressTrades.Queries
                 Current = member.Current,
                 Terms = [.. member.Terms.OrderByDescending(t => t.Start).Select(t => new TermModel(t.Chamber, t.State, t.District, t.Party, t.Start, t.End))],
                 AsOf = await CongressReader.AsOfAsync(context, cancellationToken),
+                SavedFrom = await context.CongressTrades.AsNoTracking().MinAsync(t => (DateOnly?)t.TransactionDate, cancellationToken),
             };
 
             var trades = await context.CongressTrades.AsNoTracking().Where(t => t.Bioguide == member.Bioguide)

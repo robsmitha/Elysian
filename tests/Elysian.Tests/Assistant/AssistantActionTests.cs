@@ -501,6 +501,11 @@ namespace Elysian.Tests.Assistant
             Assert.False(AnswerChecks.Check(draft, [2m], "q", new HashSet<string>(), new HashSet<string>()).ClaimsDone);
             Assert.False(AnswerChecks.SaysDone("Here's what I'd change. Confirm below to apply it."));
             Assert.True(AnswerChecks.SaysDone("Done! Your target has been updated."));
+            Assert.True(AnswerChecks.SaysDone("I set your Restaurants target to $400."));
+            // Asking first isn't saying it's done (the budget review set's "Move all my transactions to Gifts")
+            Assert.False(AnswerChecks.SaysDone("Moving everything would empty your other categories, so I want to check before I set up the change."));
+            Assert.False(AnswerChecks.SaysDone("Before I set this up, can you check what you meant?"));
+            Assert.False(AnswerChecks.SaysDone("Once I set it up, it waits for your Confirm."));
         }
 
         [Fact]

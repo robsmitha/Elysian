@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Elysian.Application.Features.CongressTrades.Models;
 using Elysian.Application.Features.Investments.Queries;
 using Elysian.Domain.Data;
@@ -16,6 +17,15 @@ namespace Elysian.Application.Features.CongressTrades.Queries
         public const int DisclosureLimitDays = 45;
 
         public static string? CastLabel(string? cast) => cast == CongressVoteCast.NotVoting ? "Not voting" : cast;
+
+        /// <summary>Words that don't name anyone or anything: titles, and the filler around a committee's name</summary>
+        private static readonly HashSet<string> Filler = new(StringComparer.OrdinalIgnoreCase)
+            { "rep", "representative", "sen", "senator", "congressman", "congresswoman", "del", "delegate", "hon", "honorable", "mr", "mrs", "ms", "dr",
+              "the", "of", "on", "and", "committee", "subcommittee", "house", "senate" };
+
+        /// <summary>The words of a name to match, every one of them: "Rep. Ada Example" is "Ada" and "Example"</summary>
+        public static List<string> NameWords(string text) =>
+            [.. Regex.Split(text ?? "", @"[^\p{L}\p{N}'\-]+").Where(w => w.Length > 0 && !Filler.Contains(w))];
 
         /// <summary>The stocks the person holds and watches, each set on its own</summary>
         public static async Task<(HashSet<string> Held, HashSet<string> Watching)> MineAsync(ElysianContext context, string userId,
@@ -65,7 +75,7 @@ namespace Elysian.Application.Features.CongressTrades.Queries
         public static TradeModel Trade(CongressTrade trade, HashSet<string> held, HashSet<string> watching, List<TradeLinkModel> links) =>
             new(trade.CongressTradeId, trade.Ticker, trade.Asset, trade.Type, trade.AmountRange, trade.TransactionDate, trade.DisclosureDate,
                 trade.DisclosureDate.DayNumber - trade.TransactionDate.DayNumber, trade.Count,
-                held.Contains(trade.Ticker), watching.Contains(trade.Ticker), Related(trade, links));
+                held.Contains(trade.Ticker), watching.Contains(trade.Ticker), Related(trade, links), trade.AmountLow, trade.AmountHigh);
 
         public static VoteRefModel Vote(CongressVote vote, string? cast) =>
             new(vote.Chamber, vote.Congress, vote.Session, vote.Number, vote.Date, vote.Question, vote.Result, CastLabel(cast), vote.Url);
