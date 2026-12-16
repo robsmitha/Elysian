@@ -16,6 +16,7 @@ using Elysian.Domain.Data;
 using Elysian.Infrastructure.Context;
 using Elysian.Infrastructure.Identity;
 using Elysian.Infrastructure.Services;
+using Elysian.Infrastructure.Services.CongressTrades;
 using Elysian.Infrastructure.Services.Economy;
 using Elysian.Infrastructure.Services.Edgar;
 using Elysian.Infrastructure.Services.Market;
@@ -273,7 +274,89 @@ namespace Elysian.Infrastructure
                 .RemoveAllLoggers();
             services.AddTransient<IEdgarClient, EdgarClient>();
             services.AddScoped<IFilingData, EdgarFilingsService>();
+
+            AddCongressTradeFeatures(services, configuration);
             return services;
+        }
+
+        /// <summary>
+        /// Congress trades (robsmitha.com docs/congress-trades-plan.md), part of the investments module. Trades come
+        /// from Bargo (BargoSettings), whose key is one person's licence: only the sites in CongressTrades:Tenants
+        /// get them. Its key goes in the Authorization header (BargoKeyHandler), redirects aren't followed, and no
+        /// request is logged by the factory.
+        /// </summary>
+        private static void AddCongressTradeFeatures(IServiceCollection services, IConfiguration configuration)
+        {
+            services.Configure<CongressTradesSettings>(configuration.GetSection(CongressTradesSettings.SectionName));
+            services.Configure<BargoSettings>(configuration.GetSection(nameof(BargoSettings)));
+            services.AddTransient<BargoKeyHandler>();
+            services.AddHttpClient(BargoTradeSource.HttpClientName, (serviceProvider, httpClient) =>
+            {
+                var baseUrl = serviceProvider.GetRequiredService<IOptions<BargoSettings>>().Value.BaseUrl;
+                httpClient.BaseAddress = new Uri(baseUrl.EndsWith('/') ? baseUrl : baseUrl + "/");
+                httpClient.Timeout = TimeSpan.FromSeconds(30);
+            })
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
+            .AddHttpMessageHandler<BargoKeyHandler>()
+            .RemoveAllLoggers();
+            services.AddTransient<ICongressTradeSource, BargoTradeSource>();
+
+            // Members and committees from the public-domain congress-legislators data: no key
+            services.AddHttpClient(LegislatorsClient.HttpClientName, httpClient =>
+            {
+                httpClient.BaseAddress = new Uri(LegislatorsClient.BaseUrl);
+                httpClient.Timeout = TimeSpan.FromSeconds(90);
+            })
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate,
+            })
+            .RemoveAllLoggers();
+            services.AddTransient<ILegislatorsSource, LegislatorsClient>();
+
+            // House votes and bills from Congress.gov, on the bill tracker's key (CongressApiSettings:ApiKey), sent as X-Api-Key
+            services.Configure<CongressGovSettings>(settings =>
+            {
+                configuration.GetSection("CongressGov").Bind(settings);
+                settings.ApiKey ??= configuration["CongressApiSettings:ApiKey"];
+            });
+            services.AddTransient<CongressGovKeyHandler>();
+            services.AddHttpClient(CongressGovClient.HttpClientName, (serviceProvider, httpClient) =>
+            {
+                var baseUrl = serviceProvider.GetRequiredService<IOptions<CongressGovSettings>>().Value.BaseUrl;
+                httpClient.BaseAddress = new Uri(baseUrl.EndsWith('/') ? baseUrl : baseUrl + "/");
+                httpClient.Timeout = TimeSpan.FromSeconds(30);
+            })
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
+            .AddHttpMessageHandler<CongressGovKeyHandler>()
+            .RemoveAllLoggers();
+            services.AddTransient<ICongressGov, CongressGovClient>();
+
+            // Senate votes from senate.gov's XML: no key
+            services.AddHttpClient(SenateVotesClient.HttpClientName, httpClient =>
+            {
+                httpClient.BaseAddress = new Uri(SenateVotesClient.BaseUrl);
+                httpClient.Timeout = TimeSpan.FromSeconds(30);
+                httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("robsmitha.com-congress/1.0");
+            })
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
+            .RemoveAllLoggers();
+            services.AddTransient<ISenateVotes, SenateVotesClient>();
+
+            // Lobbying reports from LDA.gov (LdaSettings), the key as "Authorization: Token"
+            services.Configure<LdaSettings>(configuration.GetSection(nameof(LdaSettings)));
+            services.AddTransient<LdaKeyHandler>();
+            services.AddHttpClient(LdaClient.HttpClientName, (serviceProvider, httpClient) =>
+            {
+                var baseUrl = serviceProvider.GetRequiredService<IOptions<LdaSettings>>().Value.BaseUrl;
+                httpClient.BaseAddress = new Uri(baseUrl.EndsWith('/') ? baseUrl : baseUrl + "/");
+                httpClient.Timeout = TimeSpan.FromSeconds(45);
+            })
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
+            .AddHttpMessageHandler<LdaKeyHandler>()
+            .RemoveAllLoggers();
+            services.AddTransient<ILobbyingSource, LdaClient>();
         }
 
         /// <summary>The budget assistant (docs/assistant-plan.md). Needs AddFinancialFeatures. Assistant__Provider picks Claude or the offline fake.</summary>

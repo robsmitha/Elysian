@@ -26,6 +26,8 @@ namespace Elysian.Application.Behaviors
             ["CloudStorage"] = null,
             ["Code"] = ModuleNames.Code,
             ["Congress"] = ModuleNames.Congress,
+            // Members' stock trades are licensed to one person: private, beside investments, never the public congress module
+            ["CongressTrades"] = ModuleNames.Investments,
             ["Contact"] = null,
             ["ContentManagement"] = null,
             ["Financial"] = ModuleNames.Finance,

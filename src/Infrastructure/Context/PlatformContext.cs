@@ -52,6 +52,20 @@ namespace Elysian.Infrastructure.Context
         public DbSet<MarketHistoryDay> MarketHistoryDays { get; set; }
         public DbSet<MarketApiCall> MarketApiCalls { get; set; }
 
+        // Public facts about Congress, shared by every tenant and holding nothing about a person or a trade
+        // (robsmitha.com docs/congress-trades-plan.md)
+        public DbSet<CongressMember> CongressMembers { get; set; }
+        public DbSet<CongressMemberTerm> CongressMemberTerms { get; set; }
+        public DbSet<CongressSourceRun> CongressSourceRuns { get; set; }
+        public DbSet<CongressBill> CongressBills { get; set; }
+        public DbSet<CongressVote> CongressVotes { get; set; }
+        public DbSet<CongressVoteCast> CongressVoteCasts { get; set; }
+        public DbSet<CongressCommittee> CongressCommittees { get; set; }
+        public DbSet<CongressCommitteeSeat> CongressCommitteeSeats { get; set; }
+        public DbSet<LobbyingReport> LobbyingReports { get; set; }
+        public DbSet<LobbyingReportBill> LobbyingReportBills { get; set; }
+        public DbSet<LobbyingFetch> LobbyingFetches { get; set; }
+
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             modelBuilder.ApplyConfiguration(new MarketDataEntry.Configuration());
@@ -61,6 +75,17 @@ namespace Elysian.Infrastructure.Context
             modelBuilder.ApplyConfiguration(new MarketHistorySymbol.Configuration());
             modelBuilder.ApplyConfiguration(new MarketHistoryDay.Configuration());
             modelBuilder.ApplyConfiguration(new MarketApiCall.Configuration());
+            modelBuilder.ApplyConfiguration(new CongressMember.Configuration());
+            modelBuilder.ApplyConfiguration(new CongressMemberTerm.Configuration());
+            modelBuilder.ApplyConfiguration(new CongressSourceRun.Configuration());
+            modelBuilder.ApplyConfiguration(new CongressBill.Configuration());
+            modelBuilder.ApplyConfiguration(new CongressVote.Configuration());
+            modelBuilder.ApplyConfiguration(new CongressVoteCast.Configuration());
+            modelBuilder.ApplyConfiguration(new CongressCommittee.Configuration());
+            modelBuilder.ApplyConfiguration(new CongressCommitteeSeat.Configuration());
+            modelBuilder.ApplyConfiguration(new LobbyingReport.Configuration());
+            modelBuilder.ApplyConfiguration(new LobbyingReportBill.Configuration());
+            modelBuilder.ApplyConfiguration(new LobbyingFetch.Configuration());
 
             modelBuilder.ApplyConfiguration(new EdgeClient.Configuration());
             modelBuilder.Entity<EdgeClient>().HasQueryFilter(e => !e.IsDeleted);

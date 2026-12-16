@@ -42,7 +42,7 @@ namespace Elysian.Infrastructure.Context
             "AssistantAction", "AssistantConversation", "AssistantDraft", "AssistantMessage", "AssistantUsage", "AssistantUserSetting", "AssistantWatch", "BankTransaction", "BillTracking", "BookingPayment", "Budget", "BudgetAccessItem",
             "BudgetCategory", "BudgetExcludedTransaction", "BudgetMonth", "BudgetTarget", "CategoryRule",
             "ClientGallery", "ClientGalleryActivity", "ClientGalleryArchive", "ClientGalleryComment", "ClientGalleryContact", "ClientGalleryDailyStat", "ClientGalleryDownload",
-            "ClientGalleryDownloadGrant", "ClientGalleryEmail", "ClientGalleryEmailTemplate", "ClientGalleryFavorite", "ClientGalleryFavoriteList", "ClientGalleryFolder", "ClientGalleryMedia", "ClientGalleryPreset", "ClientGallerySet", "ClientGalleryVisitor", "ClientGalleryWatermark", "ClientLink", "Contract", "ContractSignature", "ContractTemplate", "Debt",
+            "ClientGalleryDownloadGrant", "ClientGalleryEmail", "ClientGalleryEmailTemplate", "ClientGalleryFavorite", "ClientGalleryFavoriteList", "ClientGalleryFolder", "ClientGalleryMedia", "ClientGalleryPreset", "ClientGallerySet", "ClientGalleryVisitor", "ClientGalleryWatermark", "ClientLink", "CongressMemberMatch", "CongressTrade", "CongressTradeLink", "CongressTradeSync", "LobbyingClientMatch", "Contract", "ContractSignature", "ContractTemplate", "Debt",
             "DebtPlan", "DebtPlanPayment", "EmailStep", "FinancialAccount", "FinancialCategory", "GoalContribution", "IncomePayment", "IncomeSource",
             "IncomeStream", "InstagramPost", "InstitutionAccessItem", "InstitutionAccessItemUser", "InvestmentHolding", "InvestmentSettings", "Invoice", "InvoiceCheckout", "InvoicePayment", "Mailing", "MailingListSettings", "MailingRecipient", "ManagedUser",
             "NotificationSettings", "OAuthState", "OAuthToken", "PaydaySettings", "PaydayStep", "PaymentAccount", "Photo", "Placement", "PlaidWebhookEvent", "Post", "Product",
@@ -61,6 +61,10 @@ namespace Elysian.Infrastructure.Context
             // Market data: public facts about stock symbols, the same for every tenant, holding nothing about a
             // person (MarketDataCatalogTests checks their columns)
             "MarketApiCall", "MarketClose", "MarketDataCache", "MarketDividend", "MarketHistoryDay", "MarketHistorySymbol", "MarketSplit",
+            // Congress: public facts about members, votes, committees and lobbying, the same for every tenant (the
+            // licensed trades are tenant tables; CongressCatalogTests checks these hold nothing about a person or a trade)
+            "CongressBill", "CongressCommittee", "CongressCommitteeSeat", "CongressMember", "CongressMemberTerm", "CongressSourceRun", "CongressVote",
+            "CongressVoteCast", "LobbyingFetch", "LobbyingReport", "LobbyingReportBill",
         ];
 
         public static string FunctionFor(bool strict) => strict ? StrictFunction : LenientFunction;
