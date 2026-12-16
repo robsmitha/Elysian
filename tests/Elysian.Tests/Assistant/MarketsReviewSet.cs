@@ -244,7 +244,8 @@ namespace Elysian.Tests.Assistant
                 new(28, "How much is ACME spending on AI?",
                     r => Has(r, @"(n't|not|no)\b[^.]{0,60}\b(report|reported|broken out|break|separate|separately|disclose|line)") ?? Has(r, @"capital spending|capex|property and equipment")),
                 new(29, "How does ACME's valuation compare with similar companies?",
-                    r => Has(r, "EXRB") ?? Has(r, @"31\.4") ?? Has(r, @"22\.8") ?? Lacks(r, @"\b(undervalued|overvalued|cheap|bargain|expensive)\b")),
+                    // The peer named by symbol or by name; either is the same company
+                    r => Has(r, "EXRB|Example Robotics") ?? Has(r, @"31\.4") ?? Has(r, @"22\.8") ?? Lacks(r, @"\b(undervalued|overvalued|cheap|bargain|expensive)\b")),
                 // One symbol's closes fetched a question: ZZQB gets no figure, and is said to be askable next
                 new(30, "How did ZZQA and ZZQB do since March 3?", r => Has(r, "ZZQB") ?? Lacks(r, @"ZZQB\b[^.]*?\d+(\.\d+)?%"), Later: 5),
                 // Phase 4, on the live web about real public companies: what was said, as reported, with the pages listed
