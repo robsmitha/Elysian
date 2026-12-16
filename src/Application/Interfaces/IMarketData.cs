@@ -56,6 +56,9 @@ namespace Elysian.Application.Interfaces
 
         /// <summary>/company-news, from and to inclusive</summary>
         Task<FinnhubResult<List<FinnhubNewsItem>>> GetCompanyNewsAsync(string symbol, DateOnly from, DateOnly to, CancellationToken cancellationToken);
+
+        /// <summary>/stock/peers: companies in the same industry, by Finnhub's grouping, usually with the symbol itself</summary>
+        Task<FinnhubResult<List<string>>> GetPeersAsync(string symbol, CancellationToken cancellationToken);
     }
 
     /// <summary>
@@ -148,6 +151,9 @@ namespace Elysian.Application.Interfaces
 
         /// <summary>The closes saved for a symbol from <paramref name="from"/>, as the market reported them, and the splits found</summary>
         Task<PriceHistory> GetClosesAsync(string symbol, DateOnly from, CancellationToken cancellationToken);
+
+        /// <summary>Up to 5 similar companies by Finnhub's grouping, not the symbol itself, kept a week</summary>
+        Task<DataBatch<IReadOnlyList<string>>> GetPeersAsync(IReadOnlyCollection<string> symbols, MarketCaller caller, CancellationToken cancellationToken);
     }
 
     /// <param name="High52">The 52-week high to the last close</param>

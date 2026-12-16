@@ -193,6 +193,11 @@ namespace Elysian.Tests.Investments
 
         public Task<FinnhubResult<List<FinnhubNewsItem>>> GetCompanyNewsAsync(string symbol, DateOnly from, DateOnly to, CancellationToken cancellationToken) =>
             Answer("news", symbol, News.GetValueOrDefault(symbol) ?? []);
+
+        public Dictionary<string, List<string>> Peers { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public Task<FinnhubResult<List<string>>> GetPeersAsync(string symbol, CancellationToken cancellationToken) =>
+            Answer("peers", symbol, Peers.GetValueOrDefault(symbol) ?? []);
     }
 
     /// <summary>A job's wait that doesn't wait, and counts</summary>
@@ -364,6 +369,17 @@ namespace Elysian.Tests.Investments
             Asked.Add("tickers");
             return Task.FromResult(Outcome is EdgarOutcome outcome ? new EdgarResult<IReadOnlyList<EdgarCompany>>(outcome)
                 : EdgarResult<IReadOnlyList<EdgarCompany>>.Ok([.. Companies]));
+        }
+
+        /// <summary>Reported figures by "{cik}:{taxonomy}:{tag}"; a tag not here is one the company doesn't report</summary>
+        public Dictionary<string, EdgarConcept> Concepts { get; } = [];
+
+        public Task<EdgarResult<EdgarConcept>> GetConceptAsync(long cik, string taxonomy, string tag, CancellationToken cancellationToken)
+        {
+            Asked.Add($"concept:{taxonomy}:{tag}");
+            if (Outcome is EdgarOutcome outcome) return Task.FromResult(new EdgarResult<EdgarConcept>(outcome));
+            return Task.FromResult(Concepts.TryGetValue($"{cik}:{taxonomy}:{tag}", out var concept)
+                ? EdgarResult<EdgarConcept>.Ok(concept) : new EdgarResult<EdgarConcept>(EdgarOutcome.NotFound));
         }
 
         public Task<EdgarResult<IReadOnlyList<EdgarFiling>>> GetCurrentReportsAsync(long cik, CancellationToken cancellationToken)

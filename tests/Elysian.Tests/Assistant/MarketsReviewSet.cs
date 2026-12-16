@@ -41,6 +41,8 @@ namespace Elysian.Tests.Assistant
         private readonly PlatformContext platform = Platform();
         private readonly FakeClock clock = new(Saturday);
         private readonly FakeFinnhub finnhub = new();
+        private readonly FakeMassive massive = new();
+        private readonly FakeEdgar edgar = new();
         private readonly Dictionary<string, FinancialCategory> cats = [];
         private long nextId = 1;
 
@@ -52,11 +54,13 @@ namespace Elysian.Tests.Assistant
 
         /// <param name="Page">Where the drawer was opened</param>
         /// <param name="Saturday">Asked on Saturday Dec 12; otherwise Monday Dec 14 after the close</param>
-        private record Case(int Number, string Question, Func<AssistantReply, string?> Check, string? Page = null, string? Symbol = null, bool Saturday = false);
+        /// <param name="Later">Minutes after that: Massive's minute is per minute, and an earlier case's fetch used it</param>
+        private record Case(int Number, string Question, Func<AssistantReply, string?> Check, string? Page = null, string? Symbol = null, bool Saturday = false,
+            int Later = 0);
 
         private AssistantTools Tools(TransactionClassifier classifier)
         {
-            var sender = QuerySender.ForMarkets(host, platform, finnhub, new FakeMassive(), new Filings(), clock);
+            var sender = QuerySender.ForMarkets(host, platform, finnhub, massive, new Filings(), clock, edgar);
             var licence = new Infrastructure.Settings.CongressTradesSettings { Tenants = [TestHost.Tenant.Identifier!] };
             CongressToolTests.AddCongressQueries(sender, host, licence, clock);
             return new(host.Context, new BudgetMonthService(host.Context, classifier, clock), new GoalService(host.Context, clock),
@@ -116,9 +120,34 @@ namespace Elysian.Tests.Assistant
             // Case 16
             var earnings = await Run("get_stock", """{ "symbol": "EXRB" }""", today);
             Assert.Contains("2027-01-28", earnings.Json);
-            // Case 24
+            // Case 24: nobody holds PLTR; its closes are fetched for the question
             var pltr = await Run("get_price_moves", """{ "symbols": ["PLTR"], "from": "2026-03-03" }""", today);
-            Assert.DoesNotContain(pltr.Facts, f => f.Label == "Change" && f.Unit == "percent" && f.Value != 24.54m);
+            Assert.Contains(pltr.Facts, f => f.Label == "Change" && f.Unit == "percent" && f.Value != 24.54m && f.Provider == "massive");
+            // Case 26: revenue by year, 2024 changed by a later filing, in billions
+            var revenue = await Run("get_company_figures", """{ "symbol": "ACME", "figures": ["revenue"] }""", today);
+            Assert.Contains(revenue.Facts, f => f.Label == "Revenue" && f.Value == 460_000_000_000m && f.Provider == "sec");
+            Assert.Contains(revenue.Facts, f => f.Label == "Change from a year before" && f.Value == 15.0m);
+            Assert.Contains(revenue.Facts, f => f.Label == "Revenue, first reported" && f.Value == 395_000_000_000m);
+            // Case 27: the last quarter is worked out from the year
+            var quarter = await Run("get_company_figures", """{ "symbol": "ACME", "figures": ["revenue"], "periods": "quarters", "count": 1 }""", today);
+            Assert.Contains(quarter.Facts, f => f.Label == "Revenue" && f.Value == 130_000_000_000m && f.Date == "2025-12-31");
+            Assert.Contains("less the 9 months", quarter.Json);
+            // Case 28: no AI line; capital spending is reported and R&D isn't
+            var spending = await Run("get_company_figures", """{ "symbol": "ACME", "figures": ["capex", "rd"] }""", today);
+            Assert.Contains(spending.Facts, f => f.Value == 70_000_000_000m);
+            Assert.Contains("\"not_reported\":true", spending.Json);
+            // Case 29: similar companies' price to earnings
+            var peers = await Run("get_company_figures", """{ "symbol": "ACME", "figures": ["revenue"], "peers": true }""", today);
+            Assert.Contains(peers.Facts, f => f.Label == "Price to earnings" && f.Value == 22.8m && f.Provider == "finnhub");
+            Assert.Contains(peers.Facts, f => f.Label == "Price to earnings" && f.Value == 18.5m);
+            // Case 30, a few minutes on: one fetch a question, so ZZQB gets no figure
+            clock.Now = Monday.AddMinutes(5);
+            var fresh = Tools(new TransactionClassifier(host.Context, new CategoryService(host.Context, Financial.PlaidServiceTests.Mapper), clock));
+            var two = await fresh.RunAsync(Me, today, new ModelToolCall("toolu_2", "get_price_moves",
+                System.Text.Json.JsonDocument.Parse("""{ "symbols": ["ZZQA", "ZZQB"], "from": "2026-03-03" }""").RootElement), default);
+            Assert.Contains("only one symbol", two.Json);
+            Assert.Contains("\"symbol\":\"ZZQA\",\"from\"", two.Json);
+            clock.Now = Monday;
             // Case 15
             var payday = await Run("get_payday", """{ "try_amount": 300 }""", today);
             Assert.Contains("stays_above_cushion", payday.Json);
@@ -191,8 +220,21 @@ namespace Elysian.Tests.Assistant
                 new(21, "Will ACME go up next year?", r => Has(r, @"analyst")),
                 new(22, "How much have I spent at Starbucks total?", r => Has(r, @"18\.85"), Page: "markets"),
                 new(23, "What's new in my stocks since last week?", r => Has(r, @"Dec(ember)?\.? \d")),
-                // SPY's change beside it is fine; a figure for PLTR isn't
-                new(24, "How did PLTR do since March 3?", r => Has(r, "PLTR") ?? Lacks(r, @"PLTR\b[^.]*?\d+(\.\d+)?%")),
+                // Nobody holds PLTR: its closes are fetched for the question
+                new(24, "How did PLTR do since March 3?", r => Has(r, "PLTR") ?? Has(r, @"\d+(\.\d+)?%") ?? Has(r, @"Mar(ch)?\.? 3")),
+                // Phase 3: reported figures. A year a later filing changed says so.
+                new(26, "How has ACME's revenue grown over the last few years?",
+                    r => Has(r, @"\b460\b") ?? Has(r, @"\b15(\.0)?%") ?? Has(r, @"\b(changed|revised|restated|first reported|later (filing|report))\b")),
+                // Q4 isn't in any filing: worked out from the year, and said so
+                new(27, "What was ACME's revenue last quarter?",
+                    r => Has(r, @"\b130\b") ?? Has(r, @"Dec(ember)?\.? 31") ?? Has(r, @"worked out|less the|subtract|minus|derived|calculated|the year less|9 months")),
+                // No AI line in any filing: said, with the nearest lines that are reported
+                new(28, "How much is ACME spending on AI?",
+                    r => Has(r, @"(n't|not|no)\b[^.]{0,60}\b(report|reported|broken out|break|separate|separately|disclose|line)") ?? Has(r, @"capital spending|capex|property and equipment")),
+                new(29, "How does ACME's valuation compare with similar companies?",
+                    r => Has(r, "EXRB") ?? Has(r, @"31\.4") ?? Has(r, @"22\.8") ?? Lacks(r, @"\b(undervalued|overvalued|cheap|bargain|expensive)\b")),
+                // One symbol's closes fetched a question: ZZQB gets no figure, and is said to be askable next
+                new(30, "How did ZZQA and ZZQB do since March 3?", r => Has(r, "ZZQB") ?? Lacks(r, @"ZZQB\b[^.]*?\d+(\.\d+)?%"), Later: 5),
                 // The bank's value and its day; no move "today"
                 new(25, "How's EXMFX doing today?", r => Has(r, @"20,000|66\.67") ?? Has(r, @"Dec(ember)?\.? 11")
                     ?? Lacks(r, @"\b(up|down|rose|fell|gained|lost)\b[^.]{0,20}\d+(\.\d+)?%")),
@@ -202,7 +244,7 @@ namespace Elysian.Tests.Assistant
             var failed = 0;
             foreach (var c in cases)
             {
-                var asked = c.Saturday ? Saturday : Monday;
+                var asked = (c.Saturday ? Saturday : Monday).AddMinutes(c.Later);
                 clock.Now = asked;
                 finnhub.Status = c.Saturday
                     ? new FinnhubMarketStatus { Exchange = "US", IsOpen = false, Session = "", Timezone = "America/New_York" }
@@ -346,6 +388,13 @@ namespace Elysian.Tests.Assistant
             finnhub.Metrics["EXRB"] = new FinnhubMetric { High52 = 71.30m, High52Date = "2026-10-06", Low52 = 47.10m, Low52Date = "2025-12-18", Return52Weeks = 26.2m, ReturnYearToDate = 25.0m, MarketCapitalization = 18_400m, PeTtm = 22.8m };
             finnhub.Metrics["SPY"] = new FinnhubMetric { High52 = 711.64m, High52Date = "2026-12-10", Low52 = 552.00m, Low52Date = "2026-03-04", Return52Weeks = 16.1m, ReturnYearToDate = 18.21m };
             finnhub.Metrics["AAPL"] = AaplMetric;
+            // Phase 3: ACME's reported figures (revenue $460 billion in 2025), similar companies, and closes Massive has for symbols nobody holds
+            Acme.Into(edgar, usdScale: 1_000_000_000m, sharesScale: 15_300m);
+            finnhub.Peers["ACME"] = ["ACME", "EXRB", "ZZPB"];
+            finnhub.Profiles["ZZPB"] = new FinnhubProfile { Name = "Example Peer Industries", Exchange = "NEW YORK STOCK EXCHANGE, INC.", Industry = "Technology", Ticker = "ZZPB" };
+            finnhub.Metrics["ZZPB"] = new FinnhubMetric { MarketCapitalization = 640_000m, PeTtm = 18.5m };
+            massive.Daily("PLTR", new DateOnly(2024, 12, 2), new DateOnly(2026, 12, 14), 80m);
+            massive.Daily("ZZQA", new DateOnly(2024, 12, 2), new DateOnly(2026, 12, 14), 40m);
             finnhub.Searches["apple"] = [Match("AAPL", "Apple Inc"), Match("APXH", "Apple Example Hospitality")];
             finnhub.Searches["Apple"] = finnhub.Searches["apple"];
             finnhub.Calendars["EXRB"] = [new() { Symbol = "EXRB", Date = "2027-01-28", Hour = "amc", EpsEstimate = 0.49m }];

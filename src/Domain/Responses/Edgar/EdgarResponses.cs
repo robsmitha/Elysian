@@ -50,4 +50,39 @@ namespace Elysian.Domain.Responses.Edgar
         [JsonPropertyName("primaryDocument")]
         public List<string?>? PrimaryDocument { get; set; }
     }
+
+    /// <summary>
+    /// https://data.sec.gov/api/xbrl/companyconcept/CIK##########/{taxonomy}/{tag}.json: one figure as a company
+    /// reported it in every filing, by unit ("USD", "shares", "USD/shares")
+    /// </summary>
+    public class EdgarConceptResponse
+    {
+        [JsonPropertyName("entityName")]
+        public string? EntityName { get; set; }
+
+        [JsonPropertyName("units")]
+        public Dictionary<string, List<EdgarConceptRow>>? Units { get; set; }
+    }
+
+    /// <summary>One value as one filing reported it. A duration has a start; a balance (an instant) has only an end.</summary>
+    public class EdgarConceptRow
+    {
+        [JsonPropertyName("start")]
+        public string? Start { get; set; }
+
+        [JsonPropertyName("end")]
+        public string? End { get; set; }
+
+        [JsonPropertyName("val")]
+        public decimal? Value { get; set; }
+
+        [JsonPropertyName("accn")]
+        public string? Accession { get; set; }
+
+        [JsonPropertyName("form")]
+        public string? Form { get; set; }
+
+        [JsonPropertyName("filed")]
+        public string? Filed { get; set; }
+    }
 }

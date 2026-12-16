@@ -458,6 +458,8 @@ namespace Elysian.Application.Features.Investments.Models
     public record SymbolMovesModel
     {
         public string Symbol { get; init; } = "";
+        /// <summary>Its history was fetched for this question: nobody held or watched it</summary>
+        public bool FetchedNow { get; init; }
         /// <summary>ok, not-kept, loading, or a WindowProblems value</summary>
         public string State { get; init; } = "";
         public int? ReadyInMinutes { get; init; }

@@ -15,8 +15,12 @@ namespace Elysian.Application.Features.Investments.Queries
     /// <see cref="Portfolio"/>, also how today's holdings would have moved over the same dates.
     /// </summary>
     [Authorize(Policy = PolicyNames.BudgetRead)]
-    public record GetPriceMovesQuery(List<string> Symbols, DateOnly From, DateOnly To, List<string> Measures, bool Portfolio = false)
-        : IRequest<PriceMovesModel>;
+    /// <param name="FetchIfMissing">
+    /// The assistant's, once a question: the first symbol nobody holds or watches has its history fetched now
+    /// (<see cref="IMarketHistory.FillNowAsync"/>); any other such symbol says one at a time
+    /// </param>
+    public record GetPriceMovesQuery(List<string> Symbols, DateOnly From, DateOnly To, List<string> Measures, bool Portfolio = false,
+        bool FetchIfMissing = false) : IRequest<PriceMovesModel>;
 
     public static class PriceMeasures
     {
@@ -37,6 +41,8 @@ namespace Elysian.Application.Features.Investments.Queries
         public const string NotKept = "not-kept";
         /// <summary>Just added: two years of closes are being filled in</summary>
         public const string Loading = "loading";
+        /// <summary>Not kept, and another symbol's history was already fetched for this question</summary>
+        public const string OneAtATime = "one-at-a-time";
     }
 
     public class GetPriceMovesQueryValidator : AbstractValidator<GetPriceMovesQuery>
@@ -81,9 +87,11 @@ namespace Elysian.Application.Features.Investments.Queries
             var wanted = request.Symbols.Select(InvestmentMath.Normalize).Append(InvestmentMath.MarketSymbol).Distinct().ToList();
 
             var series = new Dictionary<string, Series>();
+            var fetchLeft = request.FetchIfMissing;
             foreach (var symbol in wanted)
             {
-                series[symbol] = await SeriesAsync(symbol, tracked.Contains(symbol), request.From, request.To, today, cancellationToken);
+                series[symbol] = await SeriesAsync(symbol, tracked.Contains(symbol), fetchLeft, request.FetchIfMissing, request.From, request.To, today, cancellationToken);
+                if (series[symbol].Fetched) fetchLeft = false;
             }
 
             var spy = series[InvestmentMath.MarketSymbol];
@@ -102,24 +110,44 @@ namespace Elysian.Application.Features.Investments.Queries
             return new PriceMovesModel(today, results, portfolio);
         }
 
+        /// <param name="Fetched">Its history was asked of Massive for this question</param>
         private sealed record Series(string Symbol, string State, int? ReadyInMinutes, List<CloseModel> Closes, PriceHistory Raw,
-            PriceWindow? Window, string? Problem);
+            PriceWindow? Window, string? Problem, bool Fetched = false);
 
-        private async Task<Series> SeriesAsync(string symbol, bool tracked, DateOnly from, DateOnly to, DateOnly today, CancellationToken ct)
+        /// <param name="fetch">Fetch its history now if nobody holds or watches it and it isn't kept</param>
+        /// <param name="mayFetch">The caller fetches missing histories, one a question</param>
+        private async Task<Series> SeriesAsync(string symbol, bool tracked, bool fetch, bool mayFetch, DateOnly from, DateOnly to, DateOnly today, CancellationToken ct)
         {
             var empty = new PriceHistory([], []);
-            if (!tracked) return new Series(symbol, MoveStates.NotKept, null, [], empty, null, null);
+            var fetched = false;
+            if (!tracked)
+            {
+                // Kept already: someone else holds or watches it, or it was asked about lately
+                var kept = await history.GetAsync(symbol, false, today, ct);
+                // Not kept, or left loading by an earlier question that couldn't get Massive's calls: try now
+                if (fetch && kept.State is HistoryStates.NotTracked or HistoryStates.Loading)
+                {
+                    kept = await history.FillNowAsync(symbol, today, ct);
+                    fetched = true;
+                }
+                else if (kept.State == HistoryStates.NotTracked)
+                {
+                    return new Series(symbol, mayFetch ? MoveStates.OneAtATime : MoveStates.NotKept, null, [], empty, null, null);
+                }
+                if (kept.State == HistoryStates.Loading) return new Series(symbol, MoveStates.Loading, kept.ReadyInMinutes, [], empty, null, null, fetched);
+                if (kept.State != HistoryStates.Ready) return new Series(symbol, WindowProblems.NoHistory, null, [], empty, null, WindowProblems.NoHistory, fetched);
+            }
             var raw = await market.GetClosesAsync(symbol, from.AddDays(-Lead), ct);
             var (closes, _) = InvestmentStock.Closes(raw);
             if (closes.Count == 0)
             {
                 var saved = await history.GetAsync(symbol, true, today, ct);
                 return saved.State == HistoryStates.Loading
-                    ? new Series(symbol, MoveStates.Loading, saved.ReadyInMinutes, [], raw, null, null)
-                    : new Series(symbol, WindowProblems.NoHistory, null, [], raw, null, WindowProblems.NoHistory);
+                    ? new Series(symbol, MoveStates.Loading, saved.ReadyInMinutes, [], raw, null, null, fetched)
+                    : new Series(symbol, WindowProblems.NoHistory, null, [], raw, null, WindowProblems.NoHistory, fetched);
             }
             var (window, problem) = PriceMath.Window(closes, from, to, today);
-            return new Series(symbol, problem ?? MoveStates.Ok, null, closes, raw, window, problem);
+            return new Series(symbol, problem ?? MoveStates.Ok, null, closes, raw, window, problem, fetched);
         }
 
         /// <param name="spy">SPY's closes, for moving together and for its line on the chart; null for SPY itself</param>
@@ -130,6 +158,7 @@ namespace Elysian.Application.Features.Investments.Queries
                 Symbol = symbol,
                 State = s.State,
                 ReadyInMinutes = s.ReadyInMinutes,
+                FetchedNow = s.Fetched,
                 HistoryStarts = s.Closes.Count > 0 ? s.Closes[0].Date : null,
                 LastSaved = s.Closes.Count > 0 ? s.Closes[^1].Date : null,
             };
@@ -174,7 +203,7 @@ namespace Elysian.Application.Features.Investments.Queries
             {
                 if (!series.TryGetValue(symbol, out var s))
                 {
-                    s = await SeriesAsync(symbol, held.Contains(symbol), request.From, request.To, today, ct);
+                    s = await SeriesAsync(symbol, held.Contains(symbol), false, false, request.From, request.To, today, ct);
                     series[symbol] = s;
                 }
                 var w = s.Window;

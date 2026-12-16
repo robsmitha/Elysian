@@ -11,10 +11,10 @@ using Microsoft.Extensions.Options;
 namespace Elysian.Infrastructure.Services.Edgar
 {
     /// <summary>
-    /// SEC EDGAR's ticker list and each company's filings. Logs which call and its status only: a company's id in a
+    /// SEC EDGAR's ticker list, each company's filings and its reported figures. Logs which call and its status only: a company's id in a
     /// log would say what someone holds, and the User-Agent carries an email.
     /// </summary>
-    public class EdgarClient(IHttpClientFactory httpClientFactory, IOptions<EdgarSettings> settings, ILogger<EdgarClient> logger) : IEdgarClient
+    public partial class EdgarClient(IHttpClientFactory httpClientFactory, IOptions<EdgarSettings> settings, ILogger<EdgarClient> logger) : IEdgarClient
     {
         public const string HttpClientName = "Edgar";
 
@@ -54,6 +54,33 @@ namespace Elysian.Infrastructure.Services.Edgar
             }
             return EdgarResult<IReadOnlyList<EdgarFiling>>.Ok([.. filings.OrderByDescending(f => f.FiledOn).ThenByDescending(f => f.AcceptedAt)]);
         }
+
+        /// <summary>The forms a company's figures are read from: annual and quarterly reports, and their amendments</summary>
+        public static readonly IReadOnlySet<string> PeriodicReports = new HashSet<string>(StringComparer.Ordinal) { "10-K", "10-K/A", "10-Q", "10-Q/A" };
+
+        public async Task<EdgarResult<EdgarConcept>> GetConceptAsync(long cik, string taxonomy, string tag, CancellationToken cancellationToken)
+        {
+            if (!ConceptPart().IsMatch(taxonomy) || !ConceptPart().IsMatch(tag)) return new(EdgarOutcome.NotFound);
+            var (outcome, body) = await GetAsync<EdgarConceptResponse>("concept", Url(settings.Value.DataUrl, $"api/xbrl/companyconcept/CIK{cik:D10}/{taxonomy}/{tag}.json"),
+                TimeSpan.FromSeconds(15), cancellationToken);
+            if (outcome != EdgarOutcome.Ok) return new(outcome);
+
+            var facts = new List<ConceptFact>();
+            foreach (var (unit, rows) in body!.Units ?? [])
+            {
+                foreach (var row in rows ?? [])
+                {
+                    if (row.Form is not { } form || !PeriodicReports.Contains(form) || row.Value is not decimal value || row.Accession is not { Length: > 0 } accession) continue;
+                    if (Date(row.End) is not DateOnly end || Date(row.Filed) is not DateOnly filed) continue;
+                    facts.Add(new ConceptFact(unit, Date(row.Start), end, value, accession, form, filed));
+                }
+            }
+            return EdgarResult<EdgarConcept>.Ok(new EdgarConcept(body.EntityName?.Trim(), facts));
+        }
+
+        /// <summary>A taxonomy or tag as the SEC writes them: letters and digits, with a dash in "us-gaap"</summary>
+        [System.Text.RegularExpressions.GeneratedRegex(@"^[A-Za-z][A-Za-z0-9\-]{1,150}$")]
+        private static partial System.Text.RegularExpressions.Regex ConceptPart();
 
         /// <summary>"5.02" from "5.02" or "Item 5.02"; null for anything that isn't a code</summary>
         public static string? ItemCode(string raw)

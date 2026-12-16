@@ -107,6 +107,14 @@ namespace Elysian.Application.Interfaces
         /// <param name="tracked">The person holds or watches it, or it is SPY: the job will track it on its next run</param>
         Task<SymbolHistory> GetAsync(string symbol, bool tracked, DateOnly today, CancellationToken cancellationToken);
 
+        /// <summary>
+        /// A symbol nobody holds or watches, for a question about it: its two years from Massive now (splits and
+        /// dividends first, 3 calls), if Massive's minute has room within a few seconds; otherwise it waits for the job
+        /// and says "loading". Its closes are then kept up to date like a watched symbol's, and forgotten 90 days after
+        /// it was asked for unless someone holds or watches it by then.
+        /// </summary>
+        Task<SymbolHistory> FillNowAsync(string symbol, DateOnly today, CancellationToken cancellationToken);
+
         /// <summary>Cash dividends in US dollars that went ex after <paramref name="after"/> and on or before <paramref name="through"/>, oldest first</summary>
         Task<IReadOnlyList<(DateOnly ExDate, decimal Amount)>> GetDividendsAsync(string symbol, DateOnly after, DateOnly through, CancellationToken cancellationToken);
     }

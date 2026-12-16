@@ -14,6 +14,7 @@ using Elysian.Domain.Security;
 using Elysian.Infrastructure.Assistant;
 using Elysian.Infrastructure.Context;
 using Elysian.Infrastructure.Services;
+using Elysian.Infrastructure.Services.Edgar;
 using Elysian.Infrastructure.Services.Market;
 using Elysian.Infrastructure.Settings;
 using Elysian.Tests.Investments;
@@ -465,13 +466,49 @@ namespace Elysian.Tests.Assistant
         }
 
         [Fact]
-        public async Task A_symbol_not_held_or_watched_a_future_date_and_a_date_before_history_get_no_figure()
+        public async Task A_symbol_nobody_holds_is_fetched_for_the_question_and_kept_for_the_next()
+        {
+            Closes("SPY", 600m, 1m);
+            massive.Daily("ZZZT", new DateOnly(2024, 12, 2), Today, 20m);
+
+            var r = await Run("get_price_moves", """{ "symbols": ["ZZZT"], "from": "2026-11-02" }""");
+
+            Assert.False(r.IsError, r.Json);
+            Assert.Equal(["splits:ZZZT", "dividends:ZZZT", "range:ZZZT"], massive.Asked);
+            Assert.Contains(FactsOf(r), f => f.Label == "Change" && f.Provider == "massive" && f.Date!.StartsWith("2026-11-02", StringComparison.Ordinal));
+
+            // A later question reads what was saved, and may fetch another
+            var next = new AssistantTools(host.Context, null!, null!, null!, null!, clock, null, null, sender, modules);
+            var again = await next.RunAsync(Me, Today, new ModelToolCall("toolu_2", "get_price_moves",
+                JsonDocument.Parse("""{ "symbols": ["ZZZT"], "from": "2026-11-02" }""").RootElement), CancellationToken.None);
+            Assert.DoesNotContain("aren\\u0027t kept", again.Json);
+            Assert.Equal(3, massive.Asked.Count);
+        }
+
+        [Fact]
+        public async Task A_second_symbol_not_kept_a_future_date_and_a_date_before_history_get_no_figure()
         {
             Closes("SPY", 600m, 1m);
 
+            // The question's one fetch: Massive has nothing for it
+            var missing = await Run("get_price_moves", """{ "symbols": ["ZZZT"], "from": "2026-11-02" }""");
+            Assert.Contains("No closes are saved for ZZZT", missing.Json);
+            Assert.Contains("range:ZZZT", massive.Asked);
             var notKept = await Run("get_price_moves", """{ "symbols": ["PLTR"], "from": "2026-11-02" }""");
             Assert.Contains("aren\\u0027t kept for PLTR", notKept.Json);
+            Assert.Contains("only one symbol", notKept.Json);
+            Assert.DoesNotContain("range:PLTR", massive.Asked);
             Assert.DoesNotContain(FactsOf(notKept), f => f.Label == "Change" && f.Date!.Contains("PLTR"));
+            // The next question may fetch it, but ZZZT used 3 of Massive's 4 calls this minute
+            tools.NewQuestion();
+            var busy = await Run("get_price_moves", """{ "symbols": ["PLTR"], "from": "2026-11-02" }""");
+            Assert.Contains("ready in about 1 minute, ask again then", busy.Json);
+            Assert.DoesNotContain("range:PLTR", massive.Asked);
+            // Asked again a minute later, it's fetched
+            clock.Now += TimeSpan.FromMinutes(1);
+            tools.NewQuestion();
+            await Run("get_price_moves", """{ "symbols": ["PLTR"], "from": "2026-11-02" }""");
+            Assert.Contains("range:PLTR", massive.Asked);
 
             var future = await Run("get_price_moves", """{ "symbols": ["SPY"], "from": "2026-12-01", "to": "2027-03-01" }""");
             Assert.Empty(FactsOf(future));
@@ -494,8 +531,9 @@ namespace Elysian.Tests.Assistant
             Closes("SPY", 600m, 1m);
             finnhub.News["MSFT"] = [new FinnhubNewsItem { Id = 1, Datetime = AfterTheClose.AddDays(-1).ToUnixTimeSeconds(), Headline = "Microsoft news", Source = "Example Wire", Url = "https://www.example.com/msft" }];
 
-            var moves = await Run("get_price_moves", """{ "symbols": ["MSFT"], "from": "2026-11-02" }""");
-            Assert.Contains("aren\\u0027t kept for MSFT", moves.Json);
+            // Not mine, so not kept for me: the question's one fetch asks Massive for it
+            await Run("get_price_moves", """{ "symbols": ["MSFT"], "from": "2026-11-02" }""");
+            Assert.Contains("range:MSFT", massive.Asked);
             var updates = await Run("get_market_updates");
             Assert.DoesNotContain("MSFT", updates.Json);
             Assert.DoesNotContain("Microsoft", updates.Json);
@@ -676,11 +714,18 @@ namespace Elysian.Tests.Assistant
         public HashSet<string> Policies { get; set; } = [PolicyNames.BudgetRead, PolicyNames.BudgetWrite];
 
         /// <summary>The Markets pages' queries over the given fakes, and a made-up economy panel</summary>
-        public static QuerySender ForMarkets(TestHost host, PlatformContext platform, FakeFinnhub finnhub, FakeMassive massive, IFilingData filings, TimeProvider clock)
+        public static QuerySender ForMarkets(TestHost host, PlatformContext platform, FakeFinnhub finnhub, FakeMassive massive, IFilingData filings, TimeProvider clock,
+            FakeEdgar? edgar = null)
         {
             var sender = new QuerySender();
             var market = new MarketDataService(platform, finnhub, new MarketApiLimiter(platform, clock), clock, NullLogger<MarketDataService>.Instance);
-            var history = new MarketHistoryService(platform, massive, new MarketApiLimiter(platform, clock), new NoWaitPacing(), clock);
+            // A wait for Massive's next call moves the test's clock, as the wait would
+            var pacing = new NoWaitPacing(clock is FakeClock fake ? wait => fake.Now += wait : null);
+            var history = new MarketHistoryService(platform, massive, new MarketApiLimiter(platform, clock), pacing, clock);
+            edgar ??= new FakeEdgar();
+            var secFilings = new EdgarFilingsService(platform, edgar, new MarketApiLimiter(platform, clock), pacing, clock);
+            var figures = new CompanyFiguresService(platform, edgar, secFilings, new MarketApiLimiter(platform, clock), pacing, clock);
+            sender.Handle(new GetCompanyFiguresQueryHandler(figures, market, clock));
             var who = host.ClaimsPrincipalAccessor;
             sender.Handle(new GetInvestmentsQueryHandler(host.Context, market, filings, who));
             sender.Handle(new GetInvestmentStockQueryHandler(host.Context, market, history, filings, who));

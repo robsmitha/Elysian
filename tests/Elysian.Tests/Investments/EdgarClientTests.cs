@@ -89,6 +89,49 @@ namespace Elysian.Tests.Investments
         }
 
         [Fact]
+        public async Task A_concept_keeps_only_10K_and_10Q_values_and_a_tag_that_isnt_one_is_never_sent()
+        {
+            // The shape of https://data.sec.gov/api/xbrl/companyconcept/CIK0000320193/us-gaap/Revenues.json, cut to a few rows
+            stub.Respond("""
+                {"cik":320193,"taxonomy":"us-gaap","tag":"Revenues","entityName":" Example Corp ","units":{"USD":[
+                 {"start":"2025-01-01","end":"2025-12-31","val":460,"accn":"0001234567-26-000010","fy":2025,"fp":"FY","form":"10-K","filed":"2026-02-13"},
+                 {"start":"2025-07-01","end":"2025-09-30","val":120,"accn":"0001234567-25-000040","fy":2025,"fp":"Q3","form":"10-Q","filed":"2025-10-31"},
+                 {"start":"2025-01-01","end":"2025-12-31","val":460,"accn":"0001234567-26-000099","form":"8-K","filed":"2026-02-01"},
+                 {"end":"2025-12-31","val":null,"accn":"0001234567-26-000010","form":"10-K","filed":"2026-02-13"},
+                 {"start":"2025-01-01","end":"2025-12-31","val":461,"accn":"0001234567-26-000011","form":"10-K/A","filed":"2026-03-01"}]}}
+                """);
+
+            var result = await Client().GetConceptAsync(320193, "us-gaap", "Revenues", default);
+
+            Assert.Equal(EdgarOutcome.Ok, result.Outcome);
+            Assert.Equal("Example Corp", result.Value!.EntityName);
+            Assert.Equal([("10-K", 460m), ("10-Q", 120m), ("10-K/A", 461m)], result.Value.Facts.Select(f => (f.Form, f.Value)));
+            Assert.Equal(new ConceptFact("USD", new DateOnly(2025, 7, 1), new DateOnly(2025, 9, 30), 120m, "0001234567-25-000040", "10-Q", new DateOnly(2025, 10, 31)),
+                result.Value.Facts[1]);
+            Assert.Equal("https://data.sec.gov/api/xbrl/companyconcept/CIK0000320193/us-gaap/Revenues.json", stub.Requests.Single().Url);
+            NothingLeaked();
+
+            Assert.Equal(EdgarOutcome.NotFound, (await Client().GetConceptAsync(320193, "us-gaap", "../submissions/x", default)).Outcome);
+            Assert.Single(stub.Requests);
+        }
+
+        [Fact]
+        public void Company_figures_resolve_as_the_host_builds_them_sharing_the_scopes_filings_service()
+        {
+            using var platform = MarketTestKit.Platform();
+            var collection = new ServiceCollection();
+            collection.AddLogging();
+            collection.AddSingleton(platform);
+            collection.AddSingleton(TimeProvider.System);
+            collection.AddInvestmentFeatures(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["EdgarSettings:UserAgent"] = Contact }).Build());
+            using var provider = collection.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+            using var scope = provider.CreateScope();
+
+            Assert.IsType<CompanyFiguresService>(scope.ServiceProvider.GetRequiredService<ICompanyFigures>());
+            Assert.Same(scope.ServiceProvider.GetRequiredService<EdgarFilingsService>(), scope.ServiceProvider.GetRequiredService<IFilingData>());
+        }
+
+        [Fact]
         public async Task Without_a_contact_nothing_is_sent()
         {
             using var none = Build(null);

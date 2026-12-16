@@ -273,7 +273,10 @@ namespace Elysian.Infrastructure
                 .AddHttpMessageHandler<EdgarUserAgentHandler>()
                 .RemoveAllLoggers();
             services.AddTransient<IEdgarClient, EdgarClient>();
-            services.AddScoped<IFilingData, EdgarFilingsService>();
+            services.AddScoped<EdgarFilingsService>();
+            services.AddScoped<IFilingData>(provider => provider.GetRequiredService<EdgarFilingsService>());
+            // Company figures from the SEC's company concept answers, for the assistant (docs/markets-assistant-review.md, Phase 3)
+            services.AddScoped<ICompanyFigures, CompanyFiguresService>();
 
             AddCongressTradeFeatures(services, configuration);
             return services;

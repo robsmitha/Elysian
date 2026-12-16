@@ -75,37 +75,10 @@ namespace Elysian.Infrastructure.Services.Edgar
             if (wanted.Count == 0) return new DataBatch<IReadOnlyList<CompanyFiling>>(new Dictionary<string, IReadOnlyList<CompanyFiling>>(), new HashSet<string>(), null, false);
 
             // 1. Each symbol's company id, from the ticker list when one isn't saved
-            var cikRows = await context.MarketData.Where(e => e.Endpoint == CikEndpoint && wanted.Contains(e.Key)).ToDictionaryAsync(e => e.Key, cancellationToken);
-            var unknown = wanted.Where(s => !cikRows.TryGetValue(s, out var e) || e.FreshUntil <= horizon).ToList();
-            var fetched = 0;
-            if (unknown.Count > 0 && await limiter.TakeAsync(MarketProvider.Edgar, 1, caller, cancellationToken) == 1)
-            {
-                var list = await CallAsync(edgar.GetTickersAsync, budget.Token, cancellationToken);
-                fetched++;
-                if (list.Outcome == EdgarOutcome.Ok)
-                {
-                    var byTicker = list.Value!.GroupBy(c => c.Ticker).ToDictionary(g => g.Key, g => g.First().Cik);
-                    foreach (var symbol in unknown)
-                    {
-                        long? cik = byTicker.TryGetValue(SecTicker(symbol), out var found) || byTicker.TryGetValue(symbol, out found) ? found : null;
-                        var entry = Entry(cikRows, CikEndpoint, symbol);
-                        entry.Json = JsonSerializer.Serialize(new SavedCik(cik), Json);
-                        entry.FetchedAt = now;
-                        entry.FreshUntil = now + (cik == null ? NoCikFresh : CikFresh);
-                    }
-                    unknown.Clear();
-                }
-                else
-                {
-                    failed = true;
-                    stopped = await HoldOffAsync(list.Outcome, cancellationToken);
-                }
-            }
-            var ciks = new Dictionary<string, long?>();
-            foreach (var symbol in wanted)
-            {
-                if (cikRows.TryGetValue(symbol, out var entry) && Read<SavedCik>(entry.Json) is { } saved) ciks[symbol] = saved.Cik;
-            }
+            var lookup = await CiksAsync(wanted, caller, now, horizon, budget.Token, cancellationToken);
+            var (ciks, unknown, fetched) = (lookup.Ciks, lookup.Unknown, lookup.Fetched);
+            failed = lookup.Failed;
+            stopped = lookup.Stopped;
 
             // 2. Each company's 8-Ks, a call each, within the SEC's per-second limit
             var keys = ciks.Values.OfType<long>().Distinct().Select(Key).ToList();
@@ -181,6 +154,53 @@ namespace Elysian.Infrastructure.Services.Edgar
             }
             TimeSpan? retry = waiting.Count > 0 ? await limiter.TimeUntilRoomAsync(MarketProvider.Edgar, caller, cancellationToken) : null;
             return new DataBatch<IReadOnlyList<CompanyFiling>>(values, waiting, retry, failed, fetched);
+        }
+
+        /// <param name="Ciks">Each symbol's id; null when the SEC doesn't list it (a fund, or a company that doesn't file)</param>
+        /// <param name="Unknown">Symbols with nothing saved that the ticker list couldn't be asked for</param>
+        public sealed record CikLookup(Dictionary<string, long?> Ciks, List<string> Unknown, bool Failed, bool Stopped, int Fetched);
+
+        /// <summary>
+        /// Each symbol's company id, from what is saved, or the SEC's ticker list (one call for them all) when it isn't.
+        /// New ids are added to the context; the caller saves them.
+        /// </summary>
+        public async Task<CikLookup> CiksAsync(IReadOnlyCollection<string> wanted, MarketCaller caller, DateTimeOffset now, DateTimeOffset horizon,
+            CancellationToken budget, CancellationToken cancellationToken)
+        {
+            var cikRows = await context.MarketData.Where(e => e.Endpoint == CikEndpoint && wanted.Contains(e.Key)).ToDictionaryAsync(e => e.Key, cancellationToken);
+            var unknown = wanted.Where(s => !cikRows.TryGetValue(s, out var e) || e.FreshUntil <= horizon).ToList();
+            var fetched = 0;
+            var failed = false;
+            var stopped = false;
+            if (unknown.Count > 0 && await limiter.TakeAsync(MarketProvider.Edgar, 1, caller, cancellationToken) == 1)
+            {
+                var list = await CallAsync(edgar.GetTickersAsync, budget, cancellationToken);
+                fetched++;
+                if (list.Outcome == EdgarOutcome.Ok)
+                {
+                    var byTicker = list.Value!.GroupBy(c => c.Ticker).ToDictionary(g => g.Key, g => g.First().Cik);
+                    foreach (var symbol in unknown)
+                    {
+                        long? cik = byTicker.TryGetValue(SecTicker(symbol), out var found) || byTicker.TryGetValue(symbol, out found) ? found : null;
+                        var entry = Entry(cikRows, CikEndpoint, symbol);
+                        entry.Json = JsonSerializer.Serialize(new SavedCik(cik), Json);
+                        entry.FetchedAt = now;
+                        entry.FreshUntil = now + (cik == null ? NoCikFresh : CikFresh);
+                    }
+                    unknown.Clear();
+                }
+                else
+                {
+                    failed = true;
+                    stopped = await HoldOffAsync(list.Outcome, cancellationToken);
+                }
+            }
+            var ciks = new Dictionary<string, long?>();
+            foreach (var symbol in wanted)
+            {
+                if (cikRows.TryGetValue(symbol, out var entry) && Read<SavedCik>(entry.Json) is { } saved) ciks[symbol] = saved.Cik;
+            }
+            return new CikLookup(ciks, unknown, failed, stopped, fetched);
         }
 
         private static string Key(long cik) => cik.ToString(CultureInfo.InvariantCulture);

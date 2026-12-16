@@ -42,7 +42,22 @@ namespace Elysian.Application.Interfaces
 
         /// <summary>A company's recent 8-Ks and 8-K/As, newest first</summary>
         Task<EdgarResult<IReadOnlyList<EdgarFiling>>> GetCurrentReportsAsync(long cik, CancellationToken cancellationToken);
+
+        /// <summary>
+        /// One figure as the company reported it in its 10-Ks and 10-Qs (the SEC's company concept answer). NotFound
+        /// when the company doesn't report that tag.
+        /// </summary>
+        /// <param name="taxonomy">"us-gaap" or "dei"</param>
+        Task<EdgarResult<EdgarConcept>> GetConceptAsync(long cik, string taxonomy, string tag, CancellationToken cancellationToken);
     }
+
+    /// <summary>One value of a company's figure, as one 10-K or 10-Q reported it</summary>
+    /// <param name="Unit">"USD", "shares" or "USD/shares"</param>
+    /// <param name="Start">The period's first day; null for a balance on a date (cash, debt, shares)</param>
+    public record ConceptFact(string Unit, DateOnly? Start, DateOnly End, decimal Value, string Accession, string Form, DateOnly Filed);
+
+    /// <param name="Facts">Every value from 10-Ks and 10-Qs (and their amendments); empty when the company doesn't report it</param>
+    public record EdgarConcept(string? EntityName, IReadOnlyList<ConceptFact> Facts);
 
     /// <summary>An 8-K, as saved and shown</summary>
     /// <param name="Url">The filing's document on sec.gov</param>

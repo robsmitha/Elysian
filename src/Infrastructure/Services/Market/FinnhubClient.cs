@@ -45,6 +45,9 @@ namespace Elysian.Infrastructure.Services.Market
         public Task<FinnhubResult<FinnhubInsiderTransactions>> GetInsiderTradesAsync(string symbol, DateOnly from, DateOnly to, CancellationToken cancellationToken) =>
             GetAsync<FinnhubInsiderTransactions>("insiders", $"stock/insider-transactions?symbol={Uri.EscapeDataString(symbol)}&from={from:yyyy-MM-dd}&to={to:yyyy-MM-dd}", cancellationToken);
 
+        public Task<FinnhubResult<List<string>>> GetPeersAsync(string symbol, CancellationToken cancellationToken) =>
+            GetAsync<List<string>>("peers", $"stock/peers?symbol={Uri.EscapeDataString(symbol)}", cancellationToken);
+
         public Task<FinnhubResult<List<FinnhubNewsItem>>> GetCompanyNewsAsync(string symbol, DateOnly from, DateOnly to, CancellationToken cancellationToken) =>
             GetAsync<List<FinnhubNewsItem>>("news", $"company-news?symbol={Uri.EscapeDataString(symbol)}&from={from:yyyy-MM-dd}&to={to:yyyy-MM-dd}", cancellationToken);
 

@@ -20,7 +20,7 @@ namespace Elysian.Infrastructure.Assistant
     public partial class AssistantTools
     {
         public static readonly IReadOnlySet<string> MarketToolNames = new HashSet<string>(StringComparer.Ordinal)
-            { "get_portfolio", "get_stock", "get_price_moves", "get_market_updates", "get_economy", CongressTool };
+            { "get_portfolio", "get_stock", "get_price_moves", "get_market_updates", "get_economy", CompanyFiguresTool, CongressTool };
 
         /// <summary>Written like a ticker: capitals, with digits, dots or dashes after the first</summary>
         [GeneratedRegex(@"^[A-Z][A-Z0-9.\-]{0,9}$")]
@@ -62,7 +62,7 @@ namespace Elysian.Infrastructure.Assistant
                 "company": { "type": "string", "description": "A company name to look up when the symbol isn't known." }
                 """),
             Def("get_price_moves",
-                "How symbols moved between two dates, from split-adjusted daily closes, beside SPY: change, total_return (dividends reinvested), best_worst_days, biggest_drop, swings (average daily move, days of 2% or more) and moves_together (with SPY, -1 to 1). Closes are kept only for what the person holds or watches, and SPY. portfolio adds today's holdings.",
+                "How symbols moved between two dates, from split-adjusted daily closes, beside SPY: change, total_return (dividends reinvested), best_worst_days, biggest_drop, swings (average daily move, days of 2% or more) and moves_together (with SPY, -1 to 1). Closes are kept for what the person holds or watches, and SPY; one other symbol's two years can be fetched a question. portfolio adds today's holdings.",
                 """
                 "symbols": { "type": "array", "items": { "type": "string" }, "description": "Up to 3 symbols." },
                 "from": { "type": "string", "description": "YYYY-MM-DD" },
@@ -79,6 +79,7 @@ namespace Elysian.Infrastructure.Assistant
             Def("get_economy",
                 "From FRED: the Fed's target range and when it was set, the 10-year Treasury yield, inflation (CPI and core) and unemployment with their month, and the next CPI, jobs, PCE, GDP and Fed dates.",
                 ""),
+            CompanyFiguresDefinition(),
         ];
 
         /// <summary>Notices this call's result needs, from the providers of what it shows; cleared before each call</summary>
@@ -134,6 +135,7 @@ namespace Elysian.Infrastructure.Assistant
                 "get_price_moves" => await PriceMovesAsync(today, input, ct),
                 "get_market_updates" => await UpdatesAsync(today, input, ct),
                 "get_economy" => await EconomyAsync(ct),
+                CompanyFiguresTool => await CompanyFiguresAsync(input, ct),
                 CongressTool => await CongressAsync(today, input, ct),
                 _ => throw new ToolInputException($"There's no tool called {call.Name}.")
             };
@@ -307,35 +309,39 @@ namespace Elysian.Infrastructure.Assistant
 
         // ---- one stock ----
 
-        private async Task<(object, string, AssistantChart?)> StockAsync(ToolInput input, CancellationToken ct)
+        /// <summary>The symbol asked about, by symbol or company name; or, instead, what to answer: candidates, or none found</summary>
+        private async Task<(string Symbol, object? Instead)> SymbolAsync(ToolInput input, CancellationToken ct)
         {
             var symbol = input.Str("symbol")?.Trim();
-            var company = Clean(input.Str("company"));
-            if (string.IsNullOrEmpty(symbol))
+            if (!string.IsNullOrEmpty(symbol)) return (symbol, null);
+            var company = Clean(input.Str("company")) ?? throw new ToolInputException("Give a symbol or a company name.");
+            var found = await AskAsync(new SearchInvestmentSymbolsQuery(company), ct);
+            if (found.Results.Count == 0 && SymbolLike().IsMatch(company))
             {
-                if (company == null) throw new ToolInputException("Give a symbol or a company name.");
-                var found = await AskAsync(new SearchInvestmentSymbolsQuery(company), ct);
-                if (found.Results.Count == 0 && SymbolLike().IsMatch(company))
-                {
-                    // "ACME" is as likely a symbol as a name: when no name matches, try it as one
-                    symbol = company.ToUpperInvariant();
-                }
-                else if (found.Results.Count == 0)
-                {
-                    if (found.RetryAfterSeconds != null) throw new ToolInputException("The symbol search is busy; try again in a minute, or give the symbol.");
-                    return (new { found = 0, note = $"No US stock or fund matches “{company}”." }, "A company search", null);
-                }
-                var exact = found.Results.FirstOrDefault(r => string.Equals(r.Symbol, company, StringComparison.OrdinalIgnoreCase));
-                if (exact == null && found.Results.Count > 1)
-                {
-                    return (new
-                    {
-                        candidates = found.Results.Take(5).Select(r => new { symbol = r.Symbol, name = r.Name, kind = r.Kind, held = r.Owned ? true : (bool?)null, watched = r.Watching ? true : (bool?)null }).ToList(),
-                        note = "Several match. Use the likeliest and say which, or ask.",
-                    }, "A company search", null);
-                }
-                if (found.Results.Count > 0) symbol = (exact ?? found.Results[0]).Symbol;
+                // "ACME" is as likely a symbol as a name: when no name matches, try it as one
+                return (company.ToUpperInvariant(), null);
             }
+            if (found.Results.Count == 0)
+            {
+                if (found.RetryAfterSeconds != null) throw new ToolInputException("The symbol search is busy; try again in a minute, or give the symbol.");
+                return ("", new { found = 0, note = $"No US stock or fund matches “{company}”." });
+            }
+            var exact = found.Results.FirstOrDefault(r => string.Equals(r.Symbol, company, StringComparison.OrdinalIgnoreCase));
+            if (exact == null && found.Results.Count > 1)
+            {
+                return ("", new
+                {
+                    candidates = found.Results.Take(5).Select(r => new { symbol = r.Symbol, name = r.Name, kind = r.Kind, held = r.Owned ? true : (bool?)null, watched = r.Watching ? true : (bool?)null }).ToList(),
+                    note = "Several match. Use the likeliest and say which, or ask.",
+                });
+            }
+            return ((exact ?? found.Results[0]).Symbol, null);
+        }
+
+        private async Task<(object, string, AssistantChart?)> StockAsync(ToolInput input, CancellationToken ct)
+        {
+            var (symbol, instead) = await SymbolAsync(input, ct);
+            if (instead != null) return (instead, "A company search", null);
 
             var s = await AskAsync(new GetInvestmentStockQuery(symbol), ct);
             var isStock = s.Kind == HoldingKinds.Stock;
@@ -503,7 +509,11 @@ namespace Elysian.Infrastructure.Assistant
             var symbols = input.StrList("symbols") ?? [];
             var measures = input.StrList("measures") ?? [PriceMeasures.Change];
             var portfolio = input.Bool("portfolio") == true;
-            var m = await AskAsync(new GetPriceMovesQuery(symbols, from, to, measures, portfolio), ct);
+            var usedBefore = historyFetched;
+            var m = await AskAsync(new GetPriceMovesQuery(symbols, from, to, measures, portfolio, FetchIfMissing: !usedBefore), ct);
+            historyFetched |= m.Symbols.Any(x => x.FetchedNow);
+            // Not kept, after an earlier call in this question used its one fetch
+            if (usedBefore) m = m with { Symbols = [.. m.Symbols.Select(x => x.State == MoveStates.NotKept ? x with { State = MoveStates.OneAtATime } : x)] };
 
             var shown = m.Symbols.Select(SymbolMoves).ToList();
             var first = m.Symbols.FirstOrDefault(x => x.Symbol != InvestmentMath.MarketSymbol && x.Indexed.Count >= 2)
@@ -534,7 +544,8 @@ namespace Elysian.Infrastructure.Assistant
             {
                 MoveStates.Ok => null,
                 MoveStates.NotKept => $"Closes aren't kept for {x.Symbol}: it's neither held nor watched. get_stock has its returns over fixed periods.",
-                MoveStates.Loading => $"{x.Symbol}'s closes are being filled in{(x.ReadyInMinutes is int min ? $"; ready in about {min} minutes" : "")}.",
+                MoveStates.OneAtATime => $"Closes aren't kept for {x.Symbol}, and only one symbol's closes are fetched a question, already used: say {x.Symbol} can be asked about next. get_stock has its returns over fixed periods.",
+                MoveStates.Loading => $"{x.Symbol}'s closes are being filled in{(x.ReadyInMinutes is int min ? $"; ready in about {min} minute{(min == 1 ? "" : "s")}, ask again then" : "")}. Don't use other figures in their place.",
                 WindowProblems.Future => "A date asked for is after today; there's no figure for the future.",
                 WindowProblems.BeforeHistory => $"The saved closes start on {(x.HistoryStarts is DateOnly h ? Day(h) : "a later date")}; the start date is before that.",
                 WindowProblems.NoHistory => $"No closes are saved for {x.Symbol}.",

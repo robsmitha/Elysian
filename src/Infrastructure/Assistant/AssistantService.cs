@@ -130,6 +130,7 @@ namespace Elysian.Infrastructure.Assistant
 
         private async Task<(AssistantOutcome, AssistantReply)> AnswerAsync(string userId, DateOnly today, AskAssistantRequest request, Run run, CancellationToken ct)
         {
+            tools.NewQuestion();
             await classifier.ClassifyAsync(userId, cancellationToken: ct);
 
             var accounts = await context.FinancialAccounts

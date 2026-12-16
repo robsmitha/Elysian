@@ -39,6 +39,8 @@ namespace Elysian.Infrastructure.Services.Market
         public const string NewsEndpoint = "news";
 
         public static readonly TimeSpan ProfileFresh = TimeSpan.FromDays(30);
+        public const string PeersEndpoint = "peers";
+        public static readonly TimeSpan PeersFresh = TimeSpan.FromDays(7);
         public static readonly TimeSpan EpsFresh = TimeSpan.FromHours(24);
         public static readonly TimeSpan RatingsFresh = TimeSpan.FromDays(7);
         public static readonly TimeSpan InsidersFresh = TimeSpan.FromHours(12);
@@ -243,6 +245,18 @@ namespace Elysian.Infrastructure.Services.Market
                 (symbol, token) => finnhub.GetProfileAsync(symbol, token),
                 profile => profile,
                 (_, p) => new CompanyProfile(Text(p.Name), Text(p.Exchange), Text(p.Industry)),
+                caller, cancellationToken);
+
+        /// <summary>Peers shown for a company: Finnhub's grouping, at most this many</summary>
+        public const int MaxPeers = 5;
+
+        public Task<DataBatch<IReadOnlyList<string>>> GetPeersAsync(IReadOnlyCollection<string> symbols, MarketCaller caller,
+            CancellationToken cancellationToken) =>
+            BatchAsync<List<string>, List<string>, IReadOnlyList<string>>(PeersEndpoint, symbols, PeersFresh,
+                (symbol, token) => finnhub.GetPeersAsync(symbol, token),
+                peers => peers,
+                (symbol, peers) => [.. peers.Where(p => p != null).Select(InvestmentMath.Normalize)
+                    .Where(p => InvestmentMath.IsSymbol(p) && p != symbol).Distinct().Take(MaxPeers)],
                 caller, cancellationToken);
 
         public Task<DataBatch<IReadOnlyList<EpsQuarter>>> GetEpsAsync(IReadOnlyCollection<string> symbols, MarketCaller caller,
