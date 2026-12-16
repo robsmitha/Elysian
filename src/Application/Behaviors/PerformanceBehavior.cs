@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 
 namespace Elysian.Application.Behaviors
 {
+    /// <summary>Warns about a slow request by name and time only, never what it carries (see <see cref="LoggingBehavior{TRequest, TResponse}"/>)</summary>
     public class PerformanceBehavior<TRequest, TResponse>(
         ILogger<TRequest> logger)
          : IPipelineBehavior<TRequest, TResponse>
@@ -27,10 +28,8 @@ namespace Elysian.Application.Behaviors
             {
                 var requestName = typeof(TRequest).Name;
 
-                logger.LogWarning(
-                    $"Application Long Running Request: {requestName} " +
-                    $"({elapsedMilliseconds} milliseconds)" +
-                    $"{request}");
+                logger.LogWarning("Application Long Running Request: {RequestName} ({ElapsedMilliseconds} milliseconds)",
+                    requestName, elapsedMilliseconds);
             }
 
             return await Task.FromResult(response);
