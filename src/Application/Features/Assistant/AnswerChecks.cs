@@ -25,11 +25,14 @@ namespace Elysian.Application.Features.Assistant
     public record AnswerQuote(string PassageId, string Text);
 
     /// <summary>
-    /// A passage a web search cited (robsmitha.com docs/markets-assistant-review.md, Phase 4): the page's own text, never
-    /// the search's summary. Site and date are the server's.
+    /// Outside text an answer may quote (robsmitha.com docs/markets-assistant-review.md, Phases 4 and 5): a passage a
+    /// web search cited (the page's own text, never the search's summary), or one from a company's filing. Site and
+    /// date are the server's.
     /// </summary>
-    /// <param name="Date">The page's date as the search gave it (yyyy-MM-dd when it could be read as a date), or null</param>
-    public record WebPassage(string Id, string Text, string Title, string Url, string Site, string? Date);
+    /// <param name="Site">The page's site; for a filing, "ACME's 10-Q"</param>
+    /// <param name="Date">The page's date as the search gave it (yyyy-MM-dd when it could be read as a date), or a filing's date; or null</param>
+    /// <param name="Filing">From search_filings: the SEC is its provider, and it isn't listed under "From the web"</param>
+    public record WebPassage(string Id, string Text, string Title, string Url, string Site, string? Date, bool Filing = false);
 
     /// <param name="ClaimsDone">The answer says a change was made, but it's only proposed</param>
     /// <param name="WrongDirection">Figures said as a rise that the tools gave as a fall, or the other way round</param>
@@ -210,8 +213,8 @@ namespace Elysian.Application.Features.Assistant
 
         /// <summary>The numbers inside a kept quote, as facts from its site and date. A web number never feeds a calculation.</summary>
         private static IEnumerable<MarketFact> QuotedFacts(AnswerQuote quote, WebPassage passage) =>
-            Numbers(quote.Text, true).Select(n => new MarketFact($"web:{passage.Id}", passage.Title, n.Value,
-                n.IsPercent ? "percent" : n.IsMoney ? "usd" : "count", passage.Site, passage.Date, Quoted: true));
+            Numbers(quote.Text, true).Select(n => new MarketFact($"{(passage.Filing ? "filing" : "web")}:{passage.Id}", passage.Title, n.Value,
+                n.IsPercent ? "percent" : n.IsMoney ? "usd" : "count", passage.Filing ? "sec" : passage.Site, passage.Date, Quoted: true));
 
         /// <summary>Spacing, curly quotes and dashes made plain, so a quote is compared by its words</summary>
         private static string QuoteText(string text) =>

@@ -129,6 +129,62 @@ namespace Elysian.Tests.Investments
 
             Assert.IsType<CompanyFiguresService>(scope.ServiceProvider.GetRequiredService<ICompanyFigures>());
             Assert.Same(scope.ServiceProvider.GetRequiredService<EdgarFilingsService>(), scope.ServiceProvider.GetRequiredService<IFilingData>());
+            // Filing text (Phase 5): without a storage account nothing is kept
+            Assert.IsType<FilingTextService>(scope.ServiceProvider.GetRequiredService<IFilingText>());
+            Assert.IsType<NoFilingTextStore>(scope.ServiceProvider.GetRequiredService<IFilingTextStore>());
+
+            // With the host's storage account, it's kept there
+            collection.AddSingleton(new Azure.Storage.Blobs.BlobServiceClient("UseDevelopmentStorage=true"));
+            using var withStorage = collection.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+            Assert.IsType<BlobFilingTextStore>(withStorage.GetRequiredService<IFilingTextStore>());
+        }
+
+        [Fact]
+        public async Task The_filings_list_keeps_the_forms_asked_for_with_their_period_and_the_companys_name()
+        {
+            stub.Respond("""
+                {"cik":"320193","name":" Apple Inc. ","filings":{"recent":{
+                 "accessionNumber":["0000320193-26-000120","0000320193-26-000118","0001140361-26-044001","0000320193-26-000101"],
+                 "filingDate":["2026-12-11","2026-11-14","2026-11-10","2026-10-30"],
+                 "acceptanceDateTime":["2026-12-11T16:30:12.000Z","2026-11-14T18:01:44.000Z","2026-11-10T09:12:00.000Z","2026-10-30T20:31:05.000Z"],
+                 "reportDate":["2026-12-11","2026-09-26","","2026-10-30"],
+                 "form":["8-K","10-K","4","10-Q"],
+                 "items":["5.02,9.01","","",""],
+                 "primaryDocument":["aapl-20261211.htm","aapl-20260926.htm","xslF345X05/wk-form4.xml","aapl-20261030.htm"]}}}
+                """);
+
+            var result = await Client().GetFilingsAsync(320193, new HashSet<string> { "10-K", "8-K" }, default);
+
+            Assert.Equal("Apple Inc.", result.Value!.Company);
+            Assert.Equal([("8-K", new DateOnly(2026, 12, 11)), ("10-K", new DateOnly(2026, 9, 26))], result.Value.Filings.Select(f => (f.Form, f.ReportDate!.Value)));
+            NothingLeaked();
+        }
+
+        [Fact]
+        public async Task A_filings_folder_and_its_documents_come_only_from_the_SECs_archive_by_names_EDGAR_uses()
+        {
+            stub.Respond("""{"directory":{"item":[{"name":"aapl-20261030.htm","type":"text.gif"},{"name":"aapl-ex991.htm"},{"name":"../secret"},{"name":""}],"name":"/Archives/edgar/data/320193/000032019326000101"}}""");
+            var index = await Client().GetFilingIndexAsync(320193, "0000320193-26-000101", default);
+            Assert.Equal(["aapl-20261030.htm", "aapl-ex991.htm"], index.Value);
+            Assert.Equal("https://www.sec.gov/Archives/edgar/data/320193/000032019326000101/index.json", stub.Requests[^1].Url);
+
+            stub.Respond("<html><body><p>Results for the quarter.</p></body></html>");
+            var document = await Client().GetDocumentAsync(320193, "0000320193-26-000101", "aapl-ex991.htm", default);
+            Assert.Equal(EdgarOutcome.Ok, document.Outcome);
+            Assert.Contains("Results for the quarter.", document.Value!.Html);
+            Assert.False(document.Value.Cut);
+            Assert.Equal(("https://www.sec.gov/Archives/edgar/data/320193/000032019326000101/aapl-ex991.htm", Contact), stub.Requests[^1]);
+
+            // Not a name or an accession number EDGAR uses: never sent
+            var sent = stub.Requests.Count;
+            Assert.Equal(EdgarOutcome.NotFound, (await Client().GetDocumentAsync(320193, "0000320193-26-000101", "../index.json", default)).Outcome);
+            Assert.Equal(EdgarOutcome.NotFound, (await Client().GetDocumentAsync(320193, "../../x", "a.htm", default)).Outcome);
+            Assert.Equal(EdgarOutcome.NotFound, (await Client().GetFilingIndexAsync(320193, "12345", default)).Outcome);
+            Assert.Equal(sent, stub.Requests.Count);
+
+            stub.Respond("Too many", HttpStatusCode.TooManyRequests);
+            Assert.Equal(EdgarOutcome.RateLimited, (await Client().GetDocumentAsync(320193, "0000320193-26-000101", "aapl-ex991.htm", default)).Outcome);
+            NothingLeaked();
         }
 
         [Fact]

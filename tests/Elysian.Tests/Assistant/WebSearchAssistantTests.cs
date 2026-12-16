@@ -462,10 +462,13 @@ namespace Elysian.Tests.Assistant
         }
 
         [Fact]
-        public void The_answer_format_asks_for_quotes_only_with_web_search()
+        public void Quotes_come_with_the_market_tools_and_the_web_section_only_with_web_search()
         {
-            Assert.Contains("quotes", AssistantPrompt.AnswerSchemaFor(true).GetRawText());
-            Assert.DoesNotContain("quotes", AssistantPrompt.AnswerSchemaFor(false).GetRawText());
+            // search_filings is a market tool, so quotes come with markets (Phase 5); the budget-only format is unchanged
+            Assert.Contains("quotes", AssistantPrompt.AnswerSchemaFor(markets: true).GetRawText());
+            Assert.DoesNotContain("quotes", AssistantPrompt.AnswerSchemaFor(markets: false).GetRawText());
+            Assert.DoesNotContain("quotes", AssistantPrompt.System);
+            Assert.Contains("quotes:", AssistantPrompt.SystemFor(true));
             Assert.Contains("WEB SEARCH", AssistantPrompt.SystemFor(true, true, true));
             Assert.DoesNotContain("WEB SEARCH", AssistantPrompt.SystemFor(true, true));
             Assert.Equal(AssistantPrompt.System, AssistantPrompt.SystemFor(false, false, true));

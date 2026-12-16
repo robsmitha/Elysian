@@ -18,6 +18,10 @@ namespace Elysian.Domain.Responses.Edgar
     /// <summary>https://data.sec.gov/submissions/CIK##########.json: only what the filings list needs</summary>
     public class EdgarSubmissions
     {
+        /// <summary>The company's name as EDGAR has it</summary>
+        [JsonPropertyName("name")]
+        public string? Name { get; set; }
+
         [JsonPropertyName("filings")]
         public EdgarFilingsBlock? Filings { get; set; }
     }
@@ -49,6 +53,30 @@ namespace Elysian.Domain.Responses.Edgar
 
         [JsonPropertyName("primaryDocument")]
         public List<string?>? PrimaryDocument { get; set; }
+
+        /// <summary>The date a report is about (a 10-Q's quarter end); empty for most 8-Ks</summary>
+        [JsonPropertyName("reportDate")]
+        public List<string?>? ReportDate { get; set; }
+    }
+
+    /// <summary>https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/index.json: a filing's folder</summary>
+    public class EdgarFilingIndex
+    {
+        [JsonPropertyName("directory")]
+        public EdgarFilingDirectory? Directory { get; set; }
+    }
+
+    public class EdgarFilingDirectory
+    {
+        [JsonPropertyName("item")]
+        public List<EdgarFilingIndexItem?>? Item { get; set; }
+    }
+
+    public class EdgarFilingIndexItem
+    {
+        /// <summary>A file in the filing: its documents, exhibits, images and EDGAR's own index pages</summary>
+        [JsonPropertyName("name")]
+        public string? Name { get; set; }
     }
 
     /// <summary>

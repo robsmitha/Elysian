@@ -149,7 +149,7 @@ namespace Elysian.Infrastructure.Assistant
             var definitions = await tools.DefinitionsForAsync(ct);
             var web = await tools.WebOnAsync(ct);
             var system = AssistantPrompt.SystemFor(markets, await tools.CongressOnAsync(ct), web);
-            var schema = AssistantPrompt.AnswerSchemaFor(web);
+            var schema = AssistantPrompt.AnswerSchemaFor(markets);
             var refused = markets ? RefusedWithMarkets : Refused;
 
             var messages = History(request.History);
@@ -232,7 +232,7 @@ namespace Elysian.Infrastructure.Assistant
                     if (check.UnsupportedNumbers.Count > 0)
                     {
                         problems.Add($"these numbers don't appear in any tool result: {string.Join(", ", check.UnsupportedNumbers)}. Call a tool that returns them, or leave them out"
-                            + (run.Passages.Count > 0 ? ". A figure from a web passage counts only inside a quote, copied word for word from that passage" : ""));
+                            + (run.Passages.Count > 0 ? ". A figure from a passage (a web page or a filing) counts only inside a quote, copied word for word from that passage" : ""));
                     }
                     if (wrongWay.Count > 0)
                     {
@@ -269,11 +269,11 @@ namespace Elysian.Infrastructure.Assistant
         /// </summary>
         private static void Remember(Run run, ModelToolCall call, ToolOutcome result)
         {
-            // A web search's passages are outside text: never sources for numbers, links or facts outside a checked quote
+            // Passages from the web or a filing are outside text: never sources for numbers, links or facts outside a checked quote
+            foreach (var p in result.Passages ?? []) run.Passages.Add(p);
             if (call.Name == AssistantTools.WebSearchTool)
             {
                 run.UsedMarkets = true;
-                foreach (var p in result.Passages ?? []) run.Passages.Add(p);
                 return;
             }
             using var doc = JsonDocument.Parse(result.Json);
@@ -337,8 +337,9 @@ namespace Elysian.Infrastructure.Assistant
         /// </summary>
         private static List<AssistantWebPage>? WebPages(IReadOnlyList<WebPassage> passages, IReadOnlyList<AssistantQuote> quotes)
         {
-            if (passages.Count == 0) return null;
-            return [.. passages.OrderByDescending(p => quotes.Any(q => q.Url == p.Url)).DistinctBy(p => p.Url)
+            var web = passages.Where(p => !p.Filing).ToList();
+            if (web.Count == 0) return null;
+            return [.. web.OrderByDescending(p => quotes.Any(q => q.Url == p.Url)).DistinctBy(p => p.Url)
                 .Select(p => new AssistantWebPage(p.Title.Length > 0 ? p.Title : p.Site, p.Url, p.Site, p.Date))];
         }
 

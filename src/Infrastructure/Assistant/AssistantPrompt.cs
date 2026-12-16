@@ -31,8 +31,8 @@ namespace Elysian.Infrastructure.Assistant
         public static string SystemFor(bool markets, bool congress = false, bool web = false) =>
             markets && congress ? (web ? WithCongressAndWeb : WithCongress) : markets ? (web ? WithMarketsAndWeb : WithMarkets) : System;
 
-        /// <summary>The answer format, with quotes when search_web is offered</summary>
-        public static JsonElement AnswerSchemaFor(bool web) => web ? AnswerSchemaWithQuotes : AnswerSchema;
+        /// <summary>The answer format, with quotes beside the market tools (search_filings, and search_web when it's on)</summary>
+        public static JsonElement AnswerSchemaFor(bool markets) => markets ? AnswerSchemaWithQuotes : AnswerSchema;
 
         public static readonly JsonElement AnswerSchema = JsonDocument.Parse("""
         {

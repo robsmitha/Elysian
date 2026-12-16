@@ -277,6 +277,23 @@ namespace Elysian.Infrastructure
             services.AddScoped<IFilingData>(provider => provider.GetRequiredService<EdgarFilingsService>());
             // Company figures from the SEC's company concept answers, for the assistant (docs/markets-assistant-review.md, Phase 3)
             services.AddScoped<ICompanyFigures, CompanyFiguresService>();
+            // Filing text for search_filings (Phase 5), kept in the host's storage account when it has one (a private
+            // container made on first use); without one, nothing is kept and each question reads from the SEC
+            services.AddSingleton<IFilingTextStore>(provider =>
+            {
+                Azure.Storage.Blobs.BlobServiceClient? blobs;
+                try
+                {
+                    blobs = provider.GetService<Azure.Storage.Blobs.BlobServiceClient>();
+                }
+                catch (Exception ex) when (ex is ArgumentException or FormatException)
+                {
+                    // The storage account's connection isn't set: keep nothing rather than lose the tool
+                    blobs = null;
+                }
+                return blobs != null ? new BlobFilingTextStore(blobs, provider.GetRequiredService<ILogger<BlobFilingTextStore>>()) : new NoFilingTextStore();
+            });
+            services.AddScoped<IFilingText, FilingTextService>();
 
             AddCongressTradeFeatures(services, configuration);
             return services;

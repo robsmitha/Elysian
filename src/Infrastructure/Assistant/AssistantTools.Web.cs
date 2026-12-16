@@ -37,6 +37,8 @@ namespace Elysian.Infrastructure.Assistant
         public void NewQuestion(DateTimeOffset? answerBy = null)
         {
             historyFetched = false;
+            filingSearches = 0;
+            filingPassages = 0;
             webSearched = false;
             webRefusals = 0;
             this.answerBy = answerBy;

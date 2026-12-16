@@ -715,7 +715,7 @@ namespace Elysian.Tests.Assistant
 
         /// <summary>The Markets pages' queries over the given fakes, and a made-up economy panel</summary>
         public static QuerySender ForMarkets(TestHost host, PlatformContext platform, FakeFinnhub finnhub, FakeMassive massive, IFilingData filings, TimeProvider clock,
-            FakeEdgar? edgar = null)
+            FakeEdgar? edgar = null, IFilingTextStore? filingText = null)
         {
             var sender = new QuerySender();
             var market = new MarketDataService(platform, finnhub, new MarketApiLimiter(platform, clock), clock, NullLogger<MarketDataService>.Instance);
@@ -726,6 +726,9 @@ namespace Elysian.Tests.Assistant
             var secFilings = new EdgarFilingsService(platform, edgar, new MarketApiLimiter(platform, clock), pacing, clock);
             var figures = new CompanyFiguresService(platform, edgar, secFilings, new MarketApiLimiter(platform, clock), pacing, clock);
             sender.Handle(new GetCompanyFiguresQueryHandler(figures, market, clock));
+            var text = new FilingTextService(platform, edgar, secFilings, new MarketApiLimiter(platform, clock), pacing, filingText ?? new MemoryFilingTextStore(), clock,
+                NullLogger<FilingTextService>.Instance);
+            sender.Handle(new SearchFilingsQueryHandler(text, clock));
             var who = host.ClaimsPrincipalAccessor;
             sender.Handle(new GetInvestmentsQueryHandler(host.Context, market, filings, who));
             sender.Handle(new GetInvestmentStockQueryHandler(host.Context, market, history, filings, who));

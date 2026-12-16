@@ -20,7 +20,7 @@ namespace Elysian.Infrastructure.Assistant
     public partial class AssistantTools
     {
         public static readonly IReadOnlySet<string> MarketToolNames = new HashSet<string>(StringComparer.Ordinal)
-            { "get_portfolio", "get_stock", "get_price_moves", "get_market_updates", "get_economy", CompanyFiguresTool, CongressTool };
+            { "get_portfolio", "get_stock", "get_price_moves", "get_market_updates", "get_economy", CompanyFiguresTool, FilingsTool, CongressTool };
 
         /// <summary>Written like a ticker: capitals, with digits, dots or dashes after the first</summary>
         [GeneratedRegex(@"^[A-Z][A-Z0-9.\-]{0,9}$")]
@@ -80,6 +80,7 @@ namespace Elysian.Infrastructure.Assistant
                 "From FRED: the Fed's target range and when it was set, the 10-year Treasury yield, inflation (CPI and core) and unemployment with their month, and the next CPI, jobs, PCE, GDP and Fed dates.",
                 ""),
             CompanyFiguresDefinition(),
+            FilingsDefinition(),
         ];
 
         /// <summary>Notices this call's result needs, from the providers of what it shows; cleared before each call</summary>
@@ -147,6 +148,7 @@ namespace Elysian.Infrastructure.Assistant
                 "get_market_updates" => await UpdatesAsync(today, input, ct),
                 "get_economy" => await EconomyAsync(ct),
                 CompanyFiguresTool => await CompanyFiguresAsync(input, ct),
+                FilingsTool => await FilingsAsync(input, ct),
                 CongressTool => await CongressAsync(today, input, ct),
                 _ => throw new ToolInputException($"There's no tool called {call.Name}.")
             };
