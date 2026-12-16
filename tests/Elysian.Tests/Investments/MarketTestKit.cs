@@ -193,6 +193,11 @@ namespace Elysian.Tests.Investments
 
         public Task<FinnhubResult<List<FinnhubNewsItem>>> GetCompanyNewsAsync(string symbol, DateOnly from, DateOnly to, CancellationToken cancellationToken) =>
             Answer("news", symbol, News.GetValueOrDefault(symbol) ?? []);
+
+        public Dictionary<string, List<string>> Peers { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public Task<FinnhubResult<List<string>>> GetPeersAsync(string symbol, CancellationToken cancellationToken) =>
+            Answer("peers", symbol, Peers.GetValueOrDefault(symbol) ?? []);
     }
 
     /// <summary>A job's wait that doesn't wait, and counts</summary>
@@ -366,12 +371,62 @@ namespace Elysian.Tests.Investments
                 : EdgarResult<IReadOnlyList<EdgarCompany>>.Ok([.. Companies]));
         }
 
+        /// <summary>Reported figures by "{cik}:{taxonomy}:{tag}"; a tag not here is one the company doesn't report</summary>
+        public Dictionary<string, EdgarConcept> Concepts { get; } = [];
+
+        public Task<EdgarResult<EdgarConcept>> GetConceptAsync(long cik, string taxonomy, string tag, CancellationToken cancellationToken)
+        {
+            Asked.Add($"concept:{taxonomy}:{tag}");
+            if (Outcome is EdgarOutcome outcome) return Task.FromResult(new EdgarResult<EdgarConcept>(outcome));
+            return Task.FromResult(Concepts.TryGetValue($"{cik}:{taxonomy}:{tag}", out var concept)
+                ? EdgarResult<EdgarConcept>.Ok(concept) : new EdgarResult<EdgarConcept>(EdgarOutcome.NotFound));
+        }
+
+        /// <summary>Company names, by id, for the filings list</summary>
+        public Dictionary<long, string> Names { get; } = [];
+
+        /// <summary>Each filing's folder, by accession number</summary>
+        public Dictionary<string, List<string>> Indexes { get; } = [];
+
+        /// <summary>Documents' HTML by "{accession}/{document}"; one not here is a 404</summary>
+        public Dictionary<string, string> Documents { get; } = [];
+
+        /// <summary>What a document call answers instead, when set</summary>
+        public EdgarOutcome? DocumentOutcome { get; set; }
+
+        /// <summary>Documents answered as cut off at the size read</summary>
+        public HashSet<string> CutDocuments { get; } = [];
+
+        public Task<EdgarResult<EdgarFilingList>> GetFilingsAsync(long cik, IReadOnlySet<string> forms, CancellationToken cancellationToken)
+        {
+            Asked.Add($"filings:{cik}");
+            if (Outcome is EdgarOutcome outcome) return Task.FromResult(new EdgarResult<EdgarFilingList>(outcome));
+            return Task.FromResult(EdgarResult<EdgarFilingList>.Ok(new EdgarFilingList(Names.GetValueOrDefault(cik),
+                [.. (Filings.GetValueOrDefault(cik) ?? []).Where(f => forms.Contains(f.Form)).OrderByDescending(f => f.FiledOn)])));
+        }
+
+        public Task<EdgarResult<IReadOnlyList<string>>> GetFilingIndexAsync(long cik, string accession, CancellationToken cancellationToken)
+        {
+            Asked.Add($"index:{accession}");
+            if (Outcome is EdgarOutcome outcome) return Task.FromResult(new EdgarResult<IReadOnlyList<string>>(outcome));
+            return Task.FromResult(Indexes.TryGetValue(accession, out var names)
+                ? EdgarResult<IReadOnlyList<string>>.Ok([.. names]) : new EdgarResult<IReadOnlyList<string>>(EdgarOutcome.NotFound));
+        }
+
+        public Task<EdgarResult<EdgarDocument>> GetDocumentAsync(long cik, string accession, string document, CancellationToken cancellationToken)
+        {
+            Asked.Add($"document:{document}");
+            if ((DocumentOutcome ?? Outcome) is EdgarOutcome outcome) return Task.FromResult(new EdgarResult<EdgarDocument>(outcome));
+            return Task.FromResult(Documents.TryGetValue($"{accession}/{document}", out var html)
+                ? EdgarResult<EdgarDocument>.Ok(new EdgarDocument(html, CutDocuments.Contains(document))) : new EdgarResult<EdgarDocument>(EdgarOutcome.NotFound));
+        }
+
         public Task<EdgarResult<IReadOnlyList<EdgarFiling>>> GetCurrentReportsAsync(long cik, CancellationToken cancellationToken)
         {
             Asked.Add($"cik:{cik}");
             if (Outcome is EdgarOutcome outcome) return Task.FromResult(new EdgarResult<IReadOnlyList<EdgarFiling>>(outcome));
             return Task.FromResult(Filings.TryGetValue(cik, out var list)
-                ? EdgarResult<IReadOnlyList<EdgarFiling>>.Ok([.. list.OrderByDescending(f => f.FiledOn)])
+                ? EdgarResult<IReadOnlyList<EdgarFiling>>.Ok([.. list.Where(f => f.Form is "8-K" or "8-K/A").OrderByDescending(f => f.FiledOn)])
                 : EdgarResult<IReadOnlyList<EdgarFiling>>.Ok([]));
         }
     }

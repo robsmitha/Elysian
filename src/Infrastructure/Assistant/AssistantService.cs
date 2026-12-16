@@ -33,6 +33,10 @@ namespace Elysian.Infrastructure.Assistant
         public const string TooSlow = "That took too long to work out. Try a narrower question, like one month or one category.";
         public const string Busy = "The assistant is busy right now. Try again in a minute.";
         public const string Refused = "I can’t help with that one. I can answer questions about your spending, budget, bills, goals and debt.";
+        public const string RefusedWithMarkets = "I can’t help with that one. I can answer questions about your spending, budget, bills, goals, debt and investments.";
+        /// <summary>Said instead when the answer still gives advice after being asked once not to</summary>
+        public const string FactsOnly = "I can give the facts about investments, with where they come from and when, but not advice on what to do. Ask about a stock’s figures, your holdings or what’s new.";
+        public const string CongressFactsOnly = "I can give what members of Congress reported and when, but not why anyone traded, and I don’t rank members. Ask about a member’s trades or a stock’s.";
 
         /// <summary>Read on every request, so an instance never keeps settings it loaded before the app settings applied</summary>
         private AssistantSettings Settings => options.CurrentValue;
@@ -83,9 +87,9 @@ namespace Elysian.Infrastructure.Assistant
             {
                 await limiter.FinishAsync(usageId, outcome, run.Usage, run.Model, run.ToolCalls, AssistantPrompt.Version, CancellationToken.None);
                 logger.LogInformation(
-                    "Assistant {Outcome} model={Model} prompt={Prompt} rounds={Rounds} toolCalls={ToolCalls} tools={Tools} retried={Retried} in={In} out={Out} cacheRead={CacheRead} cacheWrite={CacheWrite}",
-                    outcome, run.Model, AssistantPrompt.Version, run.Rounds, run.ToolCalls, string.Join(",", run.ToolNames), run.Retried,
-                    run.Usage.InputTokens, run.Usage.OutputTokens, run.Usage.CacheReadTokens, run.Usage.CacheWriteTokens);
+                    "Assistant {Outcome} model={Model} prompt={Prompt} rounds={Rounds} toolCalls={ToolCalls} tools={Tools} retried={Retried} retryFor={RetryFor} passages={Passages} in={In} out={Out} cacheRead={CacheRead} cacheWrite={CacheWrite}",
+                    outcome, run.Model, AssistantPrompt.Version, run.Rounds, run.ToolCalls, string.Join(",", run.ToolNames), run.Retried, string.Join(",", run.RetryFor),
+                    run.Passages.Count, run.Usage.InputTokens, run.Usage.OutputTokens, run.Usage.CacheReadTokens, run.Usage.CacheWriteTokens);
             }
 
             var conversationId = history == null ? null
@@ -102,11 +106,23 @@ namespace Elysian.Infrastructure.Assistant
             public int Rounds;
             public int ToolCalls;
             public bool Retried;
+            /// <summary>Which checks sent the answer back, by name only: never the answer's words or numbers</summary>
+            public readonly List<string> RetryFor = [];
             public readonly List<string> ToolNames = [];
             public readonly List<string> Steps = [];
             public readonly List<decimal> Numbers = [];
             public readonly HashSet<string> Links = [];
             public readonly Dictionary<string, AssistantChart> Charts = [];
+            /// <summary>Market tools' figures, kept apart from the budget's numbers (docs/markets-assistant-review.md, Part 2 §1)</summary>
+            public readonly List<MarketFact> Facts = [];
+            public readonly HashSet<string> SourceUrls = [];
+            public readonly HashSet<string> NewsUrls = [];
+            public bool UsedMarkets;
+            /// <summary>A result showed members' trades: the Congress wording check applies</summary>
+            public bool UsedCongress;
+            public readonly List<AssistantCredit> Credits = [];
+            /// <summary>What a web search cited, for checking quotes and the "From the web" list</summary>
+            public readonly List<WebPassage> Passages = [];
             /// <summary>Proposals this question made, by action id</summary>
             public readonly Dictionary<string, AssistantActionModel> Actions = [];
         }
@@ -116,6 +132,7 @@ namespace Elysian.Infrastructure.Assistant
 
         private async Task<(AssistantOutcome, AssistantReply)> AnswerAsync(string userId, DateOnly today, AskAssistantRequest request, Run run, CancellationToken ct)
         {
+            tools.NewQuestion(clock.GetUtcNow().AddSeconds(Settings.TotalSeconds));
             await classifier.ClassifyAsync(userId, cancellationToken: ct);
 
             var accounts = await context.FinancialAccounts
@@ -128,17 +145,25 @@ namespace Elysian.Infrastructure.Assistant
                 .Select(c => new AssistantPrompt.ContextCategory(c.FinancialCategoryId, c.Name, c.Group.ToString()))
                 .ToListAsync(ct);
 
+            var markets = await tools.MarketsOnAsync(ct);
+            var definitions = await tools.DefinitionsForAsync(ct);
+            var web = await tools.WebOnAsync(ct);
+            var system = AssistantPrompt.SystemFor(markets, await tools.CongressOnAsync(ct), web);
+            var schema = AssistantPrompt.AnswerSchemaFor(markets);
+            var refused = markets ? RefusedWithMarkets : Refused;
+
             var messages = History(request.History);
-            messages.Add(new UserText(AssistantPrompt.Context(today, request.Page, request.PageMonth, accounts, categories, request.Question)));
+            messages.Add(new UserText(AssistantPrompt.Context(today, request.Page, request.PageMonth, accounts, categories, request.Question,
+                request.Symbol, request.Bioguide)));
 
             for (var round = 0; round <= Settings.MaxRounds; round++)
             {
                 run.Rounds++;
-                var response = await model.CreateAsync(new ModelRequest(AssistantPrompt.System, AssistantTools.Definitions, messages, AssistantPrompt.AnswerSchema), ct);
+                var response = await model.CreateAsync(new ModelRequest(system, definitions, messages, schema), ct);
                 run.Usage = run.Usage.Add(response.Usage);
                 run.Model = response.Model;
 
-                if (response.Stop == ModelStop.Refusal) return (AssistantOutcome.Refused, Short("out_of_scope", Refused, run));
+                if (response.Stop == ModelStop.Refusal) return (AssistantOutcome.Refused, Short("out_of_scope", refused, run));
 
                 if (response.ToolCalls.Count > 0)
                 {
@@ -149,10 +174,12 @@ namespace Elysian.Infrastructure.Assistant
                     foreach (var call in response.ToolCalls)
                     {
                         var result = await tools.RunAsync(userId, today, call, ct);
+                        // A web search's own request is part of this question's tokens
+                        if (result.Usage is ModelUsage searched) run.Usage = run.Usage.Add(searched);
                         run.ToolCalls++;
                         run.ToolNames.Add(call.Name);
                         if (!run.Steps.Contains(result.Step)) run.Steps.Add(result.Step);
-                        if (!result.IsError) Remember(run, call.Id, result);
+                        if (!result.IsError) Remember(run, call, result);
                         results.Add(new ToolResult(call.Id, result.Json, result.IsError));
                     }
                     messages.Add(new ToolResults(results));
@@ -164,26 +191,64 @@ namespace Elysian.Infrastructure.Assistant
                 {
                     if (run.Retried) break;
                     run.Retried = true;
+                    run.RetryFor.Add("json");
                     messages.Add(new AssistantResponse(response));
                     messages.Add(new UserText("That reply wasn't the required JSON object. Reply again with only the JSON object."));
                     continue;
                 }
 
-                var check = AnswerChecks.Check(draft, run.Numbers, request.Question, run.Links, run.Charts.Keys.ToHashSet(), run.Actions.Keys.ToHashSet());
+                var evidence = run.UsedMarkets ? new MarketEvidence(run.Facts, run.SourceUrls, run.NewsUrls, run.UsedCongress, run.Passages) : null;
+                var check = AnswerChecks.Check(draft, run.Numbers, request.Question, run.Links, run.Charts.Keys.ToHashSet(), run.Actions.Keys.ToHashSet(), evidence);
+                var wrongWay = check.WrongDirection ?? [];
+                var halfRanges = check.HalfRanges ?? [];
                 if (!check.Passed)
                 {
                     if (run.Retried)
                     {
+                        var figuresFine = check.UnsupportedNumbers.Count == 0 && wrongWay.Count == 0 && halfRanges.Count == 0;
                         // The numbers were fine and a proposal is waiting: show the card with plain words rather than nothing
-                        if (check.UnsupportedNumbers.Count == 0) return (AssistantOutcome.Answered, Build(check.Draft with { Answer = ProposedOnly, Highlights = [] }, run, request.CanChange));
+                        if (figuresFine && check.Advice == null && check.CongressWording == null)
+                        {
+                            return (AssistantOutcome.Answered, Build(check.Draft with { Answer = ProposedOnly, Highlights = [] }, run, request.CanChange));
+                        }
+                        if (figuresFine && check.CongressWording != null)
+                        {
+                            return (AssistantOutcome.Fallback, Short("fallback", CongressFactsOnly, run));
+                        }
+                        if (figuresFine && check.Advice != null)
+                        {
+                            return (AssistantOutcome.Fallback, Short("fallback", FactsOnly, run));
+                        }
                         break;
                     }
                     run.Retried = true;
+                    run.RetryFor.AddRange(new (bool Failed, string Name)[]
+                    {
+                        (check.UnsupportedNumbers.Count > 0, "numbers"), (wrongWay.Count > 0, "direction"), (check.Advice != null, "advice"),
+                        (halfRanges.Count > 0, "halfRange"), (check.CongressWording != null, "congressWording"), (check.ClaimsDone, "claimsDone"),
+                    }.Where(c => c.Failed).Select(c => c.Name));
                     messages.Add(new AssistantResponse(response));
                     var problems = new List<string>();
                     if (check.UnsupportedNumbers.Count > 0)
                     {
-                        problems.Add($"these numbers don't appear in any tool result: {string.Join(", ", check.UnsupportedNumbers)}. Call a tool that returns them, or leave them out");
+                        problems.Add($"these numbers don't appear in any tool result: {string.Join(", ", check.UnsupportedNumbers)}. Call a tool that returns them, or leave them out"
+                            + (run.Passages.Count > 0 ? ". A figure from a passage (a web page or a filing) counts only inside a quote, copied word for word from that passage" : ""));
+                    }
+                    if (wrongWay.Count > 0)
+                    {
+                        problems.Add($"it says these went the wrong way: {string.Join(", ", wrongWay)}. In the facts, a negative value is a fall and a positive one a rise");
+                    }
+                    if (check.Advice != null)
+                    {
+                        problems.Add($"\"{check.Advice}\" is advice or a forecast. Give the facts, with their source and date, and leave the choice to the person");
+                    }
+                    if (halfRanges.Count > 0)
+                    {
+                        problems.Add($"these are one end of a reported range: {string.Join(", ", halfRanges)}. Give each range with both ends, as reported (\"$1,001–$15,000\"), never one end, a midpoint or \"about\"");
+                    }
+                    if (check.CongressWording != null)
+                    {
+                        problems.Add($"\"{check.CongressWording}\" says or hints why a member traded, or ranks or labels members. Say only what was reported and when (\"3 days before the vote\"), the same way for every member and party");
                     }
                     if (check.ClaimsDone)
                     {
@@ -198,13 +263,37 @@ namespace Elysian.Infrastructure.Assistant
             return (AssistantOutcome.Fallback, Short("fallback", Fallback, run));
         }
 
-        /// <summary>What a tool result lets the answer use: its numbers, its links, and its series for a chart</summary>
-        private static void Remember(Run run, string callId, ToolOutcome result)
+        /// <summary>
+        /// What a tool result lets the answer use: its numbers (a market tool's only from its facts), its links and
+        /// outside pages, its series for a chart, and any notice its provider asks for
+        /// </summary>
+        private static void Remember(Run run, ModelToolCall call, ToolOutcome result)
         {
+            // Passages from the web or a filing are outside text: never sources for numbers, links or facts outside a checked quote
+            foreach (var p in result.Passages ?? []) run.Passages.Add(p);
+            if (call.Name == AssistantTools.WebSearchTool)
+            {
+                run.UsedMarkets = true;
+                return;
+            }
             using var doc = JsonDocument.Parse(result.Json);
-            AnswerChecks.CollectNumbers(doc.RootElement, run.Numbers);
+            if (AssistantTools.MarketToolNames.Contains(call.Name))
+            {
+                run.UsedMarkets = true;
+                AnswerChecks.CollectFacts(doc.RootElement, call.Id, run.Facts);
+                AnswerChecks.CollectUrls(doc.RootElement, run.SourceUrls, run.NewsUrls);
+                foreach (var credit in result.Credits ?? [])
+                {
+                    if (!run.Credits.Any(c => c.Kind == credit.Kind)) run.Credits.Add(credit);
+                }
+                if (result.Credits?.Any(c => c.Kind == AssistantTools.BargoCredit.Kind) == true) run.UsedCongress = true;
+            }
+            else
+            {
+                AnswerChecks.CollectNumbers(doc.RootElement, run.Numbers);
+            }
             CollectLinks(doc.RootElement, run.Links);
-            if (result.Chart != null) run.Charts[callId] = result.Chart;
+            if (result.Chart != null) run.Charts[call.Id] = result.Chart;
             if (result.Action != null) run.Actions[result.Action.Id.ToString()] = result.Action;
         }
 
@@ -231,8 +320,27 @@ namespace Elysian.Infrastructure.Assistant
             var action = run.Actions.TryGetValue(draft.ActionId, out var a) ? a
                 : draft.ActionId.Length == 0 && run.Actions.Count == 1 ? run.Actions.Values.First()
                 : null;
+            var quotes = (draft.Quotes ?? []).Select(q => run.Passages.FirstOrDefault(p => p.Id == q.PassageId) is { } p
+                    ? new AssistantQuote(q.Text, p.Site, p.Title, p.Url, p.Date) : null)
+                .OfType<AssistantQuote>().ToList();
             return new AssistantReply(draft.Status, draft.Answer, draft.Highlights, chart, draft.Links, draft.FollowUps, [.. run.Steps], Empty,
-                action == null ? null : action with { CanConfirm = canChange });
+                action == null ? null : action with { CanConfirm = canChange },
+                Sources: draft.Sources is { Count: > 0 } sources ? sources : null,
+                Credits: run.Credits.Count > 0 ? [.. run.Credits] : null,
+                Quotes: quotes.Count > 0 ? quotes : null,
+                Web: WebPages(run.Passages, quotes));
+        }
+
+        /// <summary>
+        /// Every page the search returned, the quoted ones first, once each: the answer was written after reading them, and
+        /// Anthropic asks that answers shown to people cite where web results came from
+        /// </summary>
+        private static List<AssistantWebPage>? WebPages(IReadOnlyList<WebPassage> passages, IReadOnlyList<AssistantQuote> quotes)
+        {
+            var web = passages.Where(p => !p.Filing).ToList();
+            if (web.Count == 0) return null;
+            return [.. web.OrderByDescending(p => quotes.Any(q => q.Url == p.Url)).DistinctBy(p => p.Url)
+                .Select(p => new AssistantWebPage(p.Title.Length > 0 ? p.Title : p.Site, p.Url, p.Site, p.Date))];
         }
 
         private static AssistantReply Short(string status, string text, Run run) => new(status, text, [], null, [], [], [.. run.Steps], Empty);

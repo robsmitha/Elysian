@@ -30,8 +30,10 @@ namespace Elysian.Application.Features.CongressTrades.Models
     public record VoteRefModel(string Chamber, int Congress, int Session, int Number, DateOnly Date, string Question, string? Result,
         string? Cast, string? Url);
 
+    /// <param name="AmountLow">The reported range's low end in dollars, when the filing gave one; a range is never an amount</param>
     public record TradeModel(int Id, string Ticker, string Asset, string Type, string AmountRange, DateOnly TransactionDate,
-        DateOnly DisclosureDate, int DaysToDisclose, int Count, bool Held, bool Watching, RelatedModel Related);
+        DateOnly DisclosureDate, int DaysToDisclose, int Count, bool Held, bool Watching, RelatedModel Related,
+        long? AmountLow = null, long? AmountHigh = null);
 
     /// <summary>One member's trades disclosed on one day: the page shows the first and "and N more"</summary>
     public record TradeGroupModel(TradeMemberModel Member, DateOnly DisclosureDate, List<TradeModel> Trades);
@@ -41,7 +43,43 @@ namespace Elysian.Application.Features.CongressTrades.Models
         public List<TradeGroupModel> Groups { get; set; } = [];
         public bool More { get; set; }
         public int Page { get; set; }
+
+        /// <summary>The earliest trade date saved: the provider serves 3 months, so anything before is unknown, not "none"</summary>
+        public DateOnly? SavedFrom { get; set; }
+
+        /// <summary>When each source was last read in full: Trades is null while the first read of the 3 months is under way</summary>
+        public AsOfModel AsOf { get; set; } = new(null, null, null, null, null, null);
     }
+
+    /// <summary>A member of Congress a name could mean, with the newest term</summary>
+    public record FoundMemberModel(string Bioguide, string Name, bool Current, string? Chamber, string? State, int? District, string? Party);
+
+    /// <summary>
+    /// Trades made between two dates, counted by the member's party on the trade date. Counts only, every party with
+    /// trades and both major parties always, so no party is left out by having none.
+    /// </summary>
+    public class TradeCountsModel
+    {
+        public bool Licensed { get; set; }
+        public DateOnly From { get; set; }
+        public DateOnly To { get; set; }
+        public int Trades { get; set; }
+        public int Purchases { get; set; }
+        public int Sales { get; set; }
+        public List<PartyCountModel> ByParty { get; set; } = [];
+
+        /// <summary>Disclosed within the law's 45 days, or later</summary>
+        public OnTimeModel OnTime { get; set; } = new(0, 0, 0, 45);
+
+        /// <summary>The middle of the days from trade to disclosure; null with no trades</summary>
+        public int? MedianDaysToDisclose { get; set; }
+
+        public DateOnly? SavedFrom { get; set; }
+        public DateTimeOffset? CompleteAsOf { get; set; }
+    }
+
+    /// <param name="Party">As the member's term gives it, or "Not matched to a member yet"</param>
+    public record PartyCountModel(string Party, int Members, int Trades, int Purchases, int Sales);
 
     /// <summary>When each source was last read in full; null when never</summary>
     public record AsOfModel(DateTimeOffset? Trades, DateTimeOffset? Members, DateTimeOffset? HouseVotes, DateTimeOffset? SenateVotes,
@@ -119,6 +157,9 @@ namespace Elysian.Application.Features.CongressTrades.Models
         public List<TimelineDayModel> Timeline { get; set; } = [];
 
         public AsOfModel AsOf { get; set; } = new(null, null, null, null, null, null);
+
+        /// <summary>The earliest trade date saved for anyone: before it, this member's trades are unknown, not none</summary>
+        public DateOnly? SavedFrom { get; set; }
     }
 
     public record TermModel(string Chamber, string State, int? District, string? Party, DateOnly Start, DateOnly End);

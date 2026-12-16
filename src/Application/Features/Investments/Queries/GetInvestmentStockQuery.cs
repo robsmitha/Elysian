@@ -122,7 +122,7 @@ namespace Elysian.Application.Features.Investments.Queries
                     quote.IsFresh ? PriceSources.Live : PriceSources.LastKnown),
                 SpyChangePercent = page.Totals.SpyChangePercent,
                 Position = row == null ? null : new StockPositionModel(row.Shares, row.Worth, row.WeightPercent, row.DayChange, row.CostBasis, row.Gain,
-                    row.GainPercent, averageCost, row.PriceSource, row.Note, row.Accounts),
+                    row.GainPercent, averageCost, row.PriceSource, row.Note, row.Accounts, row.BankPriceAsOf),
                 Watching = watched != null,
                 Returns = InvestmentStock.Returns(metric, metrics.Values.GetValueOrDefault(InvestmentMath.MarketSymbol)),
                 Range52 = InvestmentMath.Range(metric, quote, averageCost),

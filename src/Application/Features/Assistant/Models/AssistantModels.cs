@@ -10,14 +10,43 @@ namespace Elysian.Application.Features.Assistant.Models
     /// </summary>
     public record AskAssistantRequest(string Question, List<AssistantTurn>? History, DateOnly? Today, string? Page, string? PageMonth, bool CanChange = true,
         /// <summary>A kept conversation this question continues (docs/agent-first-plan.md §12)</summary>
-        Guid? ConversationId = null);
+        Guid? ConversationId = null,
+        /// <summary>The stock page's symbol, when the drawer was opened on one</summary>
+        string? Symbol = null,
+        /// <summary>The member page's Bioguide id, when the drawer was opened on one</summary>
+        string? Bioguide = null);
 
-    public record AssistantHighlight(string Label, string Value);
+    /// <param name="Provider">Where a market figure came from (finnhub, massive, sec, fred, bank), set by the server from the tool's fact</param>
+    /// <param name="AsOf">The day or period that fact is for</param>
+    public record AssistantHighlight(string Label, string Value, string? Provider = null, string? AsOf = null)
+    {
+        /// <summary>The tool call the model says the value came from. Used to find its source; never sent to the page.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string? CallId { get; init; }
+    }
+
+    /// <summary>A page on another site that a market tool returned and the allow-list accepts. Site is set by the server.</summary>
+    public record AssistantSource(string Label, string Url, string? Site = null);
+
+    /// <summary>
+    /// Words the answer quotes from a page a web search returned, kept only when they appear in that page's cited text
+    /// word for word. The site, title, link and date are the server's, from the search.
+    /// </summary>
+    public record AssistantQuote(string Text, string Site, string Title, string Url, string? Date);
+
+    /// <summary>A page a web search returned, listed under the answer ("From the web") with its site and date</summary>
+    public record AssistantWebPage(string Title, string Url, string Site, string? Date);
+
+    /// <summary>A notice a data provider's terms ask for, set by the server from the tools that ran ("fred", "bargo", "lda")</summary>
+    public record AssistantCredit(string Kind, string Text, string? Url = null);
 
     public record AssistantLink(string Label, string To);
 
     /// <summary>Chart data copied from a tool result by the server; the model never writes these numbers</summary>
-    public record AssistantChart(string Kind, string Title, List<string> Labels, List<decimal> Values, bool LastIsPartial, decimal? Average);
+    /// <param name="Series">The first series' name, when there are two</param>
+    /// <param name="SecondValues">A second series on the same labels and scale (a stock and SPY, both from 100); null for one</param>
+    public record AssistantChart(string Kind, string Title, List<string> Labels, List<decimal> Values, bool LastIsPartial, decimal? Average,
+        string? Series = null, string? SecondSeries = null, List<decimal?>? SecondValues = null);
 
     /// <summary>
     /// The reply. Status is "answered", "needs_clarification", "no_data", "out_of_scope" or "fallback" (couldn't
@@ -35,7 +64,15 @@ namespace Elysian.Application.Features.Assistant.Models
         AssistantUsageModel Usage,
         AssistantActionModel? Action = null,
         /// <summary>The kept conversation this exchange was saved to; null when history is off</summary>
-        Guid? ConversationId = null);
+        Guid? ConversationId = null,
+        /// <summary>Outside pages the answer points to, each from a tool result; null or empty for none</summary>
+        List<AssistantSource>? Sources = null,
+        /// <summary>Notices the data's providers ask for, beside any answer that used their data</summary>
+        List<AssistantCredit>? Credits = null,
+        /// <summary>Words quoted from web pages, each checked against the page's cited text; null for none</summary>
+        List<AssistantQuote>? Quotes = null,
+        /// <summary>The pages a web search returned for this answer; null when the web wasn't searched</summary>
+        List<AssistantWebPage>? Web = null);
 
     /// <summary>Questions left today. ResetsOn is the person's next date.</summary>
     public record AssistantUsageModel(bool Enabled, int DailyLimit, int UsedToday, int RemainingToday, DateOnly ResetsOn,

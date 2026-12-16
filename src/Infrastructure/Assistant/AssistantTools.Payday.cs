@@ -2,6 +2,7 @@ using System.Globalization;
 using Elysian.Application.Features.Assistant.Models;
 using Elysian.Application.Features.Financial.Models;
 using Elysian.Application.Interfaces;
+using Elysian.Domain.Constants;
 using Microsoft.EntityFrameworkCore;
 
 namespace Elysian.Infrastructure.Assistant
@@ -15,8 +16,10 @@ namespace Elysian.Infrastructure.Assistant
         private static IReadOnlyList<ToolDefinition> PaydayDefinitions() =>
         [
             Def("get_payday",
-                "The payday plan: the payday to act on now (if its steps aren't done) and the next one so far, each with its steps in order (set aside for bills, pay each spending card, pay each debt, extra to a debt or savings), what's done, and any shortfall. Also each spending card's balance and what carried over, and checking: the balance, the lowest it should reach before the next payday and how that's worked out, and the cushion. Use for 'what do I do this payday', 'how much extra goes to debt', 'am I going to run short'.",
-                ""),
+                "The payday plan: the payday to act on now (if its steps aren't done) and the next one so far, each with its steps in order (set aside for bills, pay each spending card, pay each debt, extra to a debt or savings), what's done, and any shortfall. Also each spending card's balance and what carried over, and checking: the balance, the lowest it should reach before the next payday and how that's worked out, and the cushion. Use for 'what do I do this payday', 'how much extra goes to debt', 'am I going to run short'. try_amount answers 'can I use $X of this payday for something else (like investing)': how much would come out of the extra, how much out of checking, and checking's lowest point against the cushion. Nothing is saved.",
+                """
+                "try_amount": { "type": "number", "description": "An amount to try taking out of this payday for something else." }
+                """),
             Def("get_money_months",
                 "Each month's bottom line: income received, spending, debt payments, what was left over, and spending as a percent of income, newest first. Returns a series of left over by month that can be charted. The current month is partial. Use for 'did I come out ahead', 'how much was left last month', 'is it getting better'.",
                 """
@@ -24,8 +27,10 @@ namespace Elysian.Infrastructure.Assistant
                 """),
         ];
 
-        private async Task<(object, string, AssistantChart?)> PaydayAsync(string userId, DateOnly today, CancellationToken ct)
+        private async Task<(object, string, AssistantChart?)> PaydayAsync(string userId, DateOnly today, ToolInput input, CancellationToken ct)
         {
+            var tryAmount = input.Decimal("try_amount");
+            if (tryAmount is <= 0) throw new ToolInputException("try_amount must be more than 0.");
             // Asking for the plan creates its settings, and a question must not change anything
             if (payday == null || !await context.PaydaySettings.AnyAsync(s => s.UserId == userId, ct))
             {
@@ -62,8 +67,39 @@ namespace Elysian.Infrastructure.Assistant
                     below_cushion_by = m.Checking.Low is decimal low && low < m.Checking.Cushion ? m.Checking.Cushion - low : (decimal?)null,
                     balance_may_be_old = m.Checking.IsStale ? true : (bool?)null,
                 },
+                what_if = tryAmount is decimal amount ? WhatIf(m, amount) : null,
                 link = "/payday",
             }, "Your payday plan", null);
+
+            // Money for something else comes out of the extra first (it was leaving checking anyway), then out of checking
+            static object WhatIf(PaydayModel m, decimal amount)
+            {
+                var plan = m.Current ?? m.Next;
+                if (plan == null) return new { note = "There's no payday in the plan to try it on." };
+                var extraStep = plan.Steps.FirstOrDefault(s => s.Kind is PaydayStepKind.ExtraDebt or PaydayStepKind.Savings);
+                var extra = extraStep == null || extraStep.Done ? 0m : extraStep.Amount;
+                var fromExtra = Math.Min(amount, extra);
+                var fromChecking = amount - fromExtra;
+                var low = m.Checking?.Low;
+                var lowAfter = low is decimal l ? l - fromChecking : (decimal?)null;
+                var cushion = m.Checking?.Cushion;
+                return new
+                {
+                    payday = plan.Payday,
+                    try_amount = amount,
+                    extra_after_the_plan = extra,
+                    extra_already_done = extraStep?.Done == true ? true : (bool?)null,
+                    extra_would_otherwise_go_to = extraStep == null ? null : m.ExtraTo ?? "savings",
+                    from_the_extra = fromExtra,
+                    from_checking = fromChecking,
+                    checking_lowest_after = lowAfter,
+                    cushion,
+                    stays_above_cushion = lowAfter is decimal a && cushion is decimal c ? a >= c : (bool?)null,
+                    below_cushion_by = lowAfter is decimal a2 && cushion is decimal c2 && a2 < c2 ? c2 - a2 : (decimal?)null,
+                    goals_already_set_aside = plan.Steps.Any(s => s.Kind == PaydayStepKind.Goals) ? true : (bool?)null,
+                    note = "Only a what-if: nothing is saved. Bills, cards, debt payments and goals come first in the plan, so they don't change.",
+                };
+            }
 
             static object Plan(PaydayPlanModel p) => new
             {

@@ -39,6 +39,8 @@ namespace Elysian.Infrastructure.Services.Market
         public const string NewsEndpoint = "news";
 
         public static readonly TimeSpan ProfileFresh = TimeSpan.FromDays(30);
+        public const string PeersEndpoint = "peers";
+        public static readonly TimeSpan PeersFresh = TimeSpan.FromDays(7);
         public static readonly TimeSpan EpsFresh = TimeSpan.FromHours(24);
         public static readonly TimeSpan RatingsFresh = TimeSpan.FromDays(7);
         public static readonly TimeSpan InsidersFresh = TimeSpan.FromHours(12);
@@ -245,6 +247,18 @@ namespace Elysian.Infrastructure.Services.Market
                 (_, p) => new CompanyProfile(Text(p.Name), Text(p.Exchange), Text(p.Industry)),
                 caller, cancellationToken);
 
+        /// <summary>Peers shown for a company: Finnhub's grouping, at most this many</summary>
+        public const int MaxPeers = 5;
+
+        public Task<DataBatch<IReadOnlyList<string>>> GetPeersAsync(IReadOnlyCollection<string> symbols, MarketCaller caller,
+            CancellationToken cancellationToken) =>
+            BatchAsync<List<string>, List<string>, IReadOnlyList<string>>(PeersEndpoint, symbols, PeersFresh,
+                (symbol, token) => finnhub.GetPeersAsync(symbol, token),
+                peers => peers,
+                (symbol, peers) => [.. peers.Where(p => p != null).Select(InvestmentMath.Normalize)
+                    .Where(p => InvestmentMath.IsSymbol(p) && p != symbol).Distinct().Take(MaxPeers)],
+                caller, cancellationToken);
+
         public Task<DataBatch<IReadOnlyList<EpsQuarter>>> GetEpsAsync(IReadOnlyCollection<string> symbols, MarketCaller caller,
             CancellationToken cancellationToken) =>
             BatchAsync<List<FinnhubEpsQuarter>, List<FinnhubEpsQuarter>, IReadOnlyList<EpsQuarter>>(EpsEndpoint, symbols, EpsFresh,
@@ -308,7 +322,7 @@ namespace Elysian.Infrastructure.Services.Market
         {
             var wanted = InvestmentMath.Normalize(symbol);
             var closes = await context.MarketCloses.AsNoTracking().Where(c => c.Symbol == wanted && c.TradingDate >= from)
-                .OrderBy(c => c.TradingDate).Select(c => new SavedClose(c.TradingDate, c.Close)).ToListAsync(cancellationToken);
+                .OrderBy(c => c.TradingDate).Select(c => new SavedClose(c.TradingDate, c.Close, c.Source)).ToListAsync(cancellationToken);
             var splits = await context.MarketSplits.AsNoTracking().Where(s => s.Symbol == wanted && s.EffectiveDate >= from)
                 .OrderBy(s => s.EffectiveDate).Select(s => new SplitFound(s.EffectiveDate, s.Factor)).ToListAsync(cancellationToken);
             return new PriceHistory(closes, splits);

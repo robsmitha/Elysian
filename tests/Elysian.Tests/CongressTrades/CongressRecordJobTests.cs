@@ -336,6 +336,7 @@ namespace Elysian.Tests.CongressTrades
             public Task<DataBatch<IReadOnlyList<InsiderTrade>>> GetInsiderTradesAsync(IReadOnlyCollection<string> symbols, DateOnly today, MarketCaller caller, CancellationToken cancellationToken) => throw new NotImplementedException();
             public Task<DataBatch<IReadOnlyList<NewsHeadline>>> GetNewsAsync(IReadOnlyCollection<string> symbols, DateOnly today, bool marketOpen, MarketCaller caller, CancellationToken cancellationToken) => throw new NotImplementedException();
             public Task<PriceHistory> GetClosesAsync(string symbol, DateOnly from, CancellationToken cancellationToken) => throw new NotImplementedException();
+            public Task<DataBatch<IReadOnlyList<string>>> GetPeersAsync(IReadOnlyCollection<string> symbols, MarketCaller caller, CancellationToken cancellationToken) => throw new NotImplementedException();
         }
     }
 }

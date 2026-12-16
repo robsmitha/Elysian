@@ -28,8 +28,17 @@ namespace Elysian.Application.Interfaces
 
     /// <param name="Items">An 8-K's item codes, as "5.02"</param>
     /// <param name="AcceptedAt">When EDGAR accepted it</param>
+    /// <param name="ReportDate">The date a report is about (a 10-Q's quarter end); null when EDGAR gives none</param>
     public record EdgarFiling(string Form, DateOnly FiledOn, DateTimeOffset? AcceptedAt, IReadOnlyList<string> Items, string Accession,
-        string PrimaryDocument);
+        string PrimaryDocument, DateOnly? ReportDate = null);
+
+    /// <param name="Company">The company's name as EDGAR has it</param>
+    /// <param name="Filings">Newest first</param>
+    public record EdgarFilingList(string? Company, IReadOnlyList<EdgarFiling> Filings);
+
+    /// <param name="Html">The document as filed, up to <see cref="IEdgarClient.MaxDocumentBytes"/></param>
+    /// <param name="Cut">It was larger, and only its first part was read</param>
+    public record EdgarDocument(string Html, bool Cut);
 
     /// <summary>
     /// SEC EDGAR, one call per method. Implementations send the User-Agent the SEC requires (a name and a contact
@@ -42,7 +51,34 @@ namespace Elysian.Application.Interfaces
 
         /// <summary>A company's recent 8-Ks and 8-K/As, newest first</summary>
         Task<EdgarResult<IReadOnlyList<EdgarFiling>>> GetCurrentReportsAsync(long cik, CancellationToken cancellationToken);
+
+        /// <summary>
+        /// One figure as the company reported it in its 10-Ks and 10-Qs (the SEC's company concept answer). NotFound
+        /// when the company doesn't report that tag.
+        /// </summary>
+        /// <param name="taxonomy">"us-gaap" or "dei"</param>
+        Task<EdgarResult<EdgarConcept>> GetConceptAsync(long cik, string taxonomy, string tag, CancellationToken cancellationToken);
+
+        /// <summary>The most of a document read: a large company's 10-K is 5 to 15 MB of HTML with its inline XBRL</summary>
+        public const int MaxDocumentBytes = 16 * 1024 * 1024;
+
+        /// <summary>A company's recent filings of these forms, newest first, with its name</summary>
+        Task<EdgarResult<EdgarFilingList>> GetFilingsAsync(long cik, IReadOnlySet<string> forms, CancellationToken cancellationToken);
+
+        /// <summary>The files in one filing's folder (its documents and exhibits), by name</summary>
+        Task<EdgarResult<IReadOnlyList<string>>> GetFilingIndexAsync(long cik, string accession, CancellationToken cancellationToken);
+
+        /// <summary>One document of a filing as filed. NotFound when its name or accession isn't one EDGAR uses.</summary>
+        Task<EdgarResult<EdgarDocument>> GetDocumentAsync(long cik, string accession, string document, CancellationToken cancellationToken);
     }
+
+    /// <summary>One value of a company's figure, as one 10-K or 10-Q reported it</summary>
+    /// <param name="Unit">"USD", "shares" or "USD/shares"</param>
+    /// <param name="Start">The period's first day; null for a balance on a date (cash, debt, shares)</param>
+    public record ConceptFact(string Unit, DateOnly? Start, DateOnly End, decimal Value, string Accession, string Form, DateOnly Filed);
+
+    /// <param name="Facts">Every value from 10-Ks and 10-Qs (and their amendments); empty when the company doesn't report it</param>
+    public record EdgarConcept(string? EntityName, IReadOnlyList<ConceptFact> Facts);
 
     /// <summary>An 8-K, as saved and shown</summary>
     /// <param name="Url">The filing's document on sec.gov</param>

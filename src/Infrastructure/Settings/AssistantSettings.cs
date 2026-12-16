@@ -24,6 +24,11 @@ namespace Elysian.Infrastructure.Settings
         public int ConfirmsPerDay { get; set; } = 20;
         /// <summary>Months a kept conversation stays before the nightly cleanup removes it</summary>
         public int HistoryMonths { get; set; } = 12;
+        /// <summary>
+        /// The drawer's search_web for a tenant with the market tools (robsmitha.com docs/markets-assistant-review.md,
+        /// Phase 4): a separate Claude request with web search that holds only a checked query. Off by default.
+        /// </summary>
+        public bool WebSearch { get; set; }
     }
 
     /// <summary>

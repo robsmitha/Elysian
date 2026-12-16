@@ -346,48 +346,133 @@ namespace Elysian.Infrastructure.Services.Market
             foreach (var row in batch)
             {
                 if (!await TakeAsync(cancellationToken)) break;
-                var result = await massive.GetDailyBarsAsync(row.Symbol, from, today, cancellationToken);
-                var at = clock.GetUtcNow();
-                switch (result.Outcome)
+                var (outcome, different) = await FillAsync(row, from, today, newestOut, cancellationToken);
+                switch (outcome)
                 {
-                    case MassiveOutcome.Ok when result.Value!.Bars.Count > 0:
-                        // A bar for a day that isn't out yet would be a partial day's; the grouped day saves it tonight
-                        differed += await SaveClosesAsync(result.Value.Bars.Where(b => b.Date <= newestOut).Select(b => (row.Symbol, b)), at, cancellationToken);
-                        row.State = MarketHistorySymbol.Done;
-                        row.BackfilledFrom = from;
-                        row.BackfilledAt = at;
-                        row.Attempts = 0;
-                        row.NextTryAt = null;
+                    case MarketHistorySymbol.Done:
                         filled++;
+                        differed += different;
                         break;
-                    case MassiveOutcome.Ok or MassiveOutcome.NotFound:
-                        // No bars and a 200, or a 404: Massive doesn't have it (a mutual fund). Asked again in 30 days.
-                        row.State = MarketHistorySymbol.NotFound;
-                        row.Attempts = 0;
-                        row.NextTryAt = at + NotFoundRetry;
+                    case MarketHistorySymbol.NotFound:
                         notFound++;
                         break;
-                    case MassiveOutcome.Failed or MassiveOutcome.NotYet:
-                        row.Attempts++;
-                        if (row.Attempts >= MaxAttempts)
-                        {
-                            row.State = MarketHistorySymbol.Failed;
-                            row.NextTryAt = at + NotFoundRetry;
-                        }
-                        else
-                        {
-                            row.NextTryAt = at + TimeSpan.FromHours(Math.Pow(2, row.Attempts - 1));
-                        }
+                    case MarketHistorySymbol.Failed:
                         failed++;
-                        break;
-                    default:
-                        await NoteFailureAsync(result.Outcome, cancellationToken);
                         break;
                 }
                 await context.SaveChangesAsync(cancellationToken);
                 if (stopped) break;
             }
             return (filled, notFound, failed, differed);
+        }
+
+        /// <summary>
+        /// One symbol's two years from Massive, the call already taken. Returns done, not-found or failed (this try
+        /// failed; the row says when to try again), or null when Massive refused and the run stops.
+        /// </summary>
+        private async Task<(string? Outcome, int Differed)> FillAsync(MarketHistorySymbol row, DateOnly from, DateOnly today, DateOnly newestOut,
+            CancellationToken cancellationToken)
+        {
+            var result = await massive.GetDailyBarsAsync(row.Symbol, from, today, cancellationToken);
+            var at = clock.GetUtcNow();
+            switch (result.Outcome)
+            {
+                case MassiveOutcome.Ok when result.Value!.Bars.Count > 0:
+                    // A bar for a day that isn't out yet would be a partial day's; the grouped day saves it tonight
+                    var differed = await SaveClosesAsync(result.Value.Bars.Where(b => b.Date <= newestOut).Select(b => (row.Symbol, b)), at, cancellationToken);
+                    row.State = MarketHistorySymbol.Done;
+                    row.BackfilledFrom = from;
+                    row.BackfilledAt = at;
+                    row.Attempts = 0;
+                    row.NextTryAt = null;
+                    return (MarketHistorySymbol.Done, differed);
+                case MassiveOutcome.Ok or MassiveOutcome.NotFound:
+                    // No bars and a 200, or a 404: Massive doesn't have it (a mutual fund). Asked again in 30 days.
+                    row.State = MarketHistorySymbol.NotFound;
+                    row.Attempts = 0;
+                    row.NextTryAt = at + NotFoundRetry;
+                    return (MarketHistorySymbol.NotFound, 0);
+                case MassiveOutcome.Failed or MassiveOutcome.NotYet:
+                    row.Attempts++;
+                    if (row.Attempts >= MaxAttempts)
+                    {
+                        row.State = MarketHistorySymbol.Failed;
+                        row.NextTryAt = at + NotFoundRetry;
+                    }
+                    else
+                    {
+                        row.NextTryAt = at + TimeSpan.FromHours(Math.Pow(2, row.Attempts - 1));
+                    }
+                    return (MarketHistorySymbol.Failed, 0);
+                default:
+                    await NoteFailureAsync(result.Outcome, cancellationToken);
+                    return (null, 0);
+            }
+        }
+
+        /// <summary>False when another instance saved the same row first; what it saved is read instead</summary>
+        private async Task<bool> SavedAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                await context.SaveChangesAsync(cancellationToken);
+                return true;
+            }
+            catch (DbUpdateException)
+            {
+                context.ChangeTracker.Clear();
+                return false;
+            }
+        }
+
+        /// <summary>How long a question waits for Massive's calls before leaving a symbol's history to the job</summary>
+        public static readonly TimeSpan FillNowWithin = TimeSpan.FromSeconds(8);
+
+        public async Task<SymbolHistory> FillNowAsync(string symbol, DateOnly today, CancellationToken cancellationToken)
+        {
+            var wanted = InvestmentMath.Normalize(symbol);
+            var now = clock.GetUtcNow();
+            var row = await context.MarketHistorySymbols.FirstOrDefaultAsync(s => s.Symbol == wanted, cancellationToken);
+            if (row == null)
+            {
+                row = new MarketHistorySymbol { Symbol = wanted, State = MarketHistorySymbol.Waiting, NeededAt = now };
+                context.MarketHistorySymbols.Add(row);
+            }
+            else if (row.NeededAt < now.AddDays(-1))
+            {
+                row.NeededAt = now;
+            }
+            if (!await SavedAsync(cancellationToken)) return await GetAsync(wanted, true, today, cancellationToken);
+
+            var due = (row.State == MarketHistorySymbol.Waiting && (row.NextTryAt == null || row.NextTryAt <= now))
+                || ((row.State == MarketHistorySymbol.NotFound || row.State == MarketHistorySymbol.Failed) && row.NextTryAt <= now);
+            if (!due) return await GetAsync(wanted, true, today, cancellationToken);
+
+            deadline = now + FillNowWithin;
+            stopped = false;
+            caller = MarketCaller.Page;
+            try
+            {
+                var from = BackfillFrom(today);
+                // Splits first, as the job does, so no close is read before its split is known
+                if (await ActionsAsync([wanted], from, today, cancellationToken) != null && await TakeAsync(cancellationToken))
+                {
+                    await FillAsync(row, from, today, NewestDayOut(clock.GetUtcNow()), cancellationToken);
+                    await SavedAsync(cancellationToken);
+                }
+            }
+            catch (DbUpdateException)
+            {
+                // The job, or another question, saved the same symbol's closes at the same time: theirs are read
+                context.ChangeTracker.Clear();
+            }
+            finally
+            {
+                caller = MarketCaller.Job;
+            }
+            var history = await GetAsync(wanted, true, today, cancellationToken);
+            // Massive's minute was used up: asking again in a minute tries again, rather than waiting for the job
+            return stopped && history.State == HistoryStates.Loading ? history with { ReadyInMinutes = 1 } : history;
         }
 
         /// <summary>Symbols due a backfill, in the order they'll get it: SPY first (every page compares with it), then by when they were needed</summary>
@@ -453,8 +538,8 @@ namespace Elysian.Infrastructure.Services.Market
                     stopped = true;
                     break;
                 }
-                if (await limiter.TakeAsync(MarketProvider.Massive, 1, MarketCaller.Job, cancellationToken) == 1) return true;
-                var wait = await limiter.TimeUntilRoomAsync(MarketProvider.Massive, MarketCaller.Job, cancellationToken);
+                if (await limiter.TakeAsync(MarketProvider.Massive, 1, caller, cancellationToken) == 1) return true;
+                var wait = await limiter.TimeUntilRoomAsync(MarketProvider.Massive, caller, cancellationToken);
                 if (clock.GetUtcNow() + wait >= deadline)
                 {
                     stopped = true;
@@ -464,6 +549,9 @@ namespace Elysian.Infrastructure.Services.Market
             }
             return false;
         }
+
+        /// <summary>The job's, except while a question fills a symbol now</summary>
+        private MarketCaller caller = MarketCaller.Job;
 
         /// <summary>A 429 blocks Massive for a minute (it sends no Retry-After); a refused key stops the run</summary>
         private async Task NoteFailureAsync(MassiveOutcome outcome, CancellationToken cancellationToken)
@@ -479,6 +567,16 @@ namespace Elysian.Infrastructure.Services.Market
                 stopReason ??= "Massive refused the key";
                 stopped = true;
             }
+        }
+
+        public async Task<IReadOnlyList<(DateOnly ExDate, decimal Amount)>> GetDividendsAsync(string symbol, DateOnly after, DateOnly through,
+            CancellationToken cancellationToken)
+        {
+            var wanted = InvestmentMath.Normalize(symbol);
+            var rows = await context.MarketDividends.AsNoTracking()
+                .Where(d => d.Symbol == wanted && d.ExDividendDate > after && d.ExDividendDate <= through && d.Currency == "USD")
+                .OrderBy(d => d.ExDividendDate).Select(d => new { d.ExDividendDate, d.CashAmount }).ToListAsync(cancellationToken);
+            return [.. rows.Select(d => (d.ExDividendDate, d.CashAmount))];
         }
 
         public async Task<SymbolHistory> GetAsync(string symbol, bool tracked, DateOnly today, CancellationToken cancellationToken)

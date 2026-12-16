@@ -257,7 +257,7 @@ namespace Elysian.Infrastructure.Assistant
                         if (!run.Steps.Contains(result.Step)) run.Steps.Add(result.Step);
                         if (!result.IsError)
                         {
-                            Remember(run, call.Id, result);
+                            Remember(run, call, result);
                             if (call.Name == "simulate_debt_plan" && tools.LastSimulation != null) simulations[call.Id] = tools.LastSimulation;
                         }
                         results.Add(new ToolResult(call.Id, result.Json, result.IsError));

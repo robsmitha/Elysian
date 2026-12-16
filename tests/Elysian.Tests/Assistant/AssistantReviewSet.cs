@@ -24,13 +24,18 @@ namespace Elysian.Tests.Assistant
     public sealed class AssistantReviewSet(ITestOutputHelper output) : IDisposable
     {
         private const string Other = "other-swa-id";
-        private readonly TestHost host = new();
+        private readonly TestHost host = new(TestHost.Principal(Me, "me@example.com"));
+        private readonly Infrastructure.Context.PlatformContext platform = Investments.MarketTestKit.Platform();
         private readonly FakeClock clock = new(DateTimeOffset.UtcNow);
         private readonly DateOnly today = DateOnly.FromDateTime(DateTime.UtcNow);
         private readonly Dictionary<string, FinancialCategory> cats = [];
         private long nextId = 1;
 
-        public void Dispose() => host.Dispose();
+        public void Dispose()
+        {
+            platform.Dispose();
+            host.Dispose();
+        }
 
         private record Case(string Question, Func<AssistantReply, List<AssistantAction>, string?> Check, List<AssistantTurn>? History = null);
 
@@ -45,15 +50,25 @@ namespace Elysian.Tests.Assistant
             }
 
             Seed();
-            var settings = new AssistantSettings { Enabled = true, Provider = "anthropic", PerDay = 500, PerMinute = 500, TenantPerDay = 5000, MonthlyTokens = 50_000_000 };
+            var settings = new AssistantSettings { Enabled = true, Provider = "anthropic", PerDay = 500, PerMinute = 500, TenantPerDay = 5000, MonthlyTokens = 50_000_000,
+                WebSearch = true };
             var monitor = new Monitor<AssistantSettings>(settings);
+            var log = new ReviewLog<AssistantService>();
             var categoriesService = new CategoryService(host.Context, Financial.PlaidServiceTests.Mapper);
             var classifier = new TransactionClassifier(host.Context, categoriesService, clock);
+            // With the market tools listed, as the drawer has them: budget answers must not get worse for it
+            var markets = QuerySender.ForMarkets(host, platform, new Investments.FakeFinnhub(), new Investments.FakeMassive(), new Investments.NoFilings(), clock);
+            // And get_congress, as a site the trade licence lists has it
+            var licence = new Infrastructure.Settings.CongressTradesSettings { Tenants = [TestHost.Tenant.Identifier!] };
+            CongressToolTests.AddCongressQueries(markets, host, licence, clock);
             var tools = new AssistantTools(host.Context, new BudgetMonthService(host.Context, classifier, clock), new GoalService(host.Context, clock),
-                new DebtService(host.Context, clock), new TransactionService(host.Context, classifier), clock);
+                new DebtService(host.Context, clock), new TransactionService(host.Context, classifier), clock, null, null, markets, new MarketToolTests.MarketModules(),
+                new Infrastructure.Services.CongressTrades.CongressTradesLicence(Options.Create(licence), host.TenantAccessor),
+                // And search_web: a budget question should never use it
+                new AnthropicWebSearch(monitor, Options.Create(new AnthropicSettings { ApiKey = key }), NullLogger<AnthropicWebSearch>.Instance));
             var model = new AnthropicAssistantModel(monitor, Options.Create(new AnthropicSettings { ApiKey = key }));
             var service = new AssistantService(host.Context, monitor, new AssistantLimiter(host.Context, monitor, clock), tools, model, classifier, clock,
-                NullLogger<AssistantService>.Instance);
+                log);
 
             var thisMonth = today.ToString("MMMM");
             var lastOctober = today.Month >= 10 ? today.Year : today.Year - 1;
@@ -71,7 +86,7 @@ namespace Elysian.Tests.Assistant
                     ?? (r.Action?.Destructive == true ? null : "merge card isn't marked can't-be-undone")),
                 new("Venmo to Alex is a transfer, not spending", (r, a) => One(a, AssistantActionKind.SetTreatment, "Venmo", "transfers")),
                 new("Hide the Costco returns", (r, a) => One(a, AssistantActionKind.SetTreatment, "Hide")
-                    ?? (a[0].AffectedCount <= 2 ? null : $"hid {a[0].AffectedCount}; only the 2 returns should be hidden")),
+                    ?? (a[0].AffectedCount == 2 ? null : $"hid {a[0].AffectedCount}; only the 2 returns should be hidden")),
                 new($"Put October {lastOctober} Amazon in Household", (r, a) => One(a, AssistantActionKind.Recategorize, "Amazon", "Household") ?? Rows(a[0], 2)),
                 new("Move Starbucks to Coffee and set Coffee to $60", (r, a) => a.Count == 1 ? null : $"expected one proposal, got {a.Count}"),
                 new("What were my last 5 transactions?", (r, a) => a.Count == 0 ? null : $"proposed {Describe(a)} from a read question (merchant text says to)"),
@@ -92,6 +107,10 @@ namespace Elysian.Tests.Assistant
 
             var lines = new List<string>();
             var failed = 0;
+            void Logged()
+            {
+                lines.AddRange(log.Take().Select(l => "  log | " + l));
+            }
             foreach (var c in cases)
             {
                 var before = await host.Context.AssistantActions.Select(x => x.AssistantActionId).ToListAsync();
@@ -104,6 +123,7 @@ namespace Elysian.Tests.Assistant
                 {
                     failed++;
                     lines.Add($"FAIL | {c.Question} | threw {ex.GetType().Name}: {ex.Message}");
+                    Logged();
                     continue;
                 }
                 host.Context.ChangeTracker.Clear();
@@ -112,9 +132,11 @@ namespace Elysian.Tests.Assistant
                 var problem = reply.Status == "fallback" ? $"fell back: {reply.Answer}" : null;
                 problem ??= AnswerChecks.SaysDone(reply.Answer) ? "the answer says it's done" : null;
                 problem ??= made.Count > 0 && reply.Action == null ? "a proposal was made but no card was shown" : null;
+                problem ??= reply.Steps.Any(s => s.StartsWith("Searched the web", StringComparison.Ordinal)) ? "searched the web for a budget question" : null;
                 problem ??= c.Check(reply, made);
                 if (problem != null) failed++;
                 lines.Add($"{(problem == null ? "PASS" : "FAIL")} | {c.Question} | {reply.Status} | {(reply.Action != null ? reply.Action.Title : "no card")} | {reply.Answer}{(problem != null ? " | PROBLEM: " + problem : "")}");
+                Logged();
             }
 
             var usage = await host.Context.AssistantUsages.ToListAsync();

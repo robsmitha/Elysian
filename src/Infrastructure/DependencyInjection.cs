@@ -273,7 +273,27 @@ namespace Elysian.Infrastructure
                 .AddHttpMessageHandler<EdgarUserAgentHandler>()
                 .RemoveAllLoggers();
             services.AddTransient<IEdgarClient, EdgarClient>();
-            services.AddScoped<IFilingData, EdgarFilingsService>();
+            services.AddScoped<EdgarFilingsService>();
+            services.AddScoped<IFilingData>(provider => provider.GetRequiredService<EdgarFilingsService>());
+            // Company figures from the SEC's company concept answers, for the assistant (docs/markets-assistant-review.md, Phase 3)
+            services.AddScoped<ICompanyFigures, CompanyFiguresService>();
+            // Filing text for search_filings (Phase 5), kept in the host's storage account when it has one (a private
+            // container made on first use); without one, nothing is kept and each question reads from the SEC
+            services.AddSingleton<IFilingTextStore>(provider =>
+            {
+                Azure.Storage.Blobs.BlobServiceClient? blobs;
+                try
+                {
+                    blobs = provider.GetService<Azure.Storage.Blobs.BlobServiceClient>();
+                }
+                catch (Exception ex) when (ex is ArgumentException or FormatException)
+                {
+                    // The storage account's connection isn't set: keep nothing rather than lose the tool
+                    blobs = null;
+                }
+                return blobs != null ? new BlobFilingTextStore(blobs, provider.GetRequiredService<ILogger<BlobFilingTextStore>>()) : new NoFilingTextStore();
+            });
+            services.AddScoped<IFilingText, FilingTextService>();
 
             AddCongressTradeFeatures(services, configuration);
             return services;
@@ -372,11 +392,19 @@ namespace Elysian.Infrastructure
                 serviceProvider.GetRequiredService<IOptionsMonitor<AssistantSettings>>().CurrentValue.Provider == "anthropic"
                     ? serviceProvider.GetRequiredService<AnthropicAssistantModel>()
                     : serviceProvider.GetRequiredService<FakeAssistantModel>());
+            // The drawer's sealed web search (Assistant__WebSearch), from the same provider
+            services.AddSingleton<AnthropicWebSearch>();
+            services.AddSingleton<FakeWebSearch>();
+            services.AddTransient<IWebSearch>(serviceProvider =>
+                serviceProvider.GetRequiredService<IOptionsMonitor<AssistantSettings>>().CurrentValue.Provider == "anthropic"
+                    ? serviceProvider.GetRequiredService<AnthropicWebSearch>()
+                    : serviceProvider.GetRequiredService<FakeWebSearch>());
             services.AddTransient<AssistantLimiter>();
             services.AddTransient<IViewService, ViewService>();
             services.AddTransient<IPlannerNoticeService, PlannerNotices>();
             services.AddTransient<AssistantHistory>();
             services.AddTransient<IAssistantHistoryService>(serviceProvider => serviceProvider.GetRequiredService<AssistantHistory>());
+            services.AddTransient<ICongressTradesLicence, Services.CongressTrades.CongressTradesLicence>();
             services.AddTransient<AssistantTools>();
             services.AddTransient<IAssistantService, AssistantService>();
             services.AddTransient<AssistantActions>();

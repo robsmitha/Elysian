@@ -56,6 +56,9 @@ namespace Elysian.Application.Interfaces
 
         /// <summary>/company-news, from and to inclusive</summary>
         Task<FinnhubResult<List<FinnhubNewsItem>>> GetCompanyNewsAsync(string symbol, DateOnly from, DateOnly to, CancellationToken cancellationToken);
+
+        /// <summary>/stock/peers: companies in the same industry, by Finnhub's grouping, usually with the symbol itself</summary>
+        Task<FinnhubResult<List<string>>> GetPeersAsync(string symbol, CancellationToken cancellationToken);
     }
 
     /// <summary>
@@ -148,6 +151,9 @@ namespace Elysian.Application.Interfaces
 
         /// <summary>The closes saved for a symbol from <paramref name="from"/>, as the market reported them, and the splits found</summary>
         Task<PriceHistory> GetClosesAsync(string symbol, DateOnly from, CancellationToken cancellationToken);
+
+        /// <summary>Up to 5 similar companies by Finnhub's grouping, not the symbol itself, kept a week</summary>
+        Task<DataBatch<IReadOnlyList<string>>> GetPeersAsync(IReadOnlyCollection<string> symbols, MarketCaller caller, CancellationToken cancellationToken);
     }
 
     /// <param name="High52">The 52-week high to the last close</param>
@@ -195,7 +201,8 @@ namespace Elysian.Application.Interfaces
     /// <param name="Related">The symbols Finnhub relates it to</param>
     public record NewsHeadline(long Id, string Headline, string Source, DateTimeOffset At, string Url, IReadOnlyList<string> Related);
 
-    public record SavedClose(DateOnly Date, decimal Close);
+    /// <param name="Source">Where the close came from (a MarketClose source: quote, previous-close or massive), when known</param>
+    public record SavedClose(DateOnly Date, decimal Close, string? Source = null);
 
     /// <param name="Factor">Old price ÷ new price: 4 for a 4-for-1 split</param>
     public record SplitFound(DateOnly Date, decimal Factor);
