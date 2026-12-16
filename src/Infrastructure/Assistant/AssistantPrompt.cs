@@ -6,20 +6,27 @@ using System.Text.Json;
 namespace Elysian.Infrastructure.Assistant
 {
     /// <summary>
-    /// The system prompt (a versioned file, Prompts/budget-assistant-v3.md) and the answer format. Both are the same on
-    /// every request so they're cached; everything that changes per request goes in the user turn (<see cref="Context"/>).
+    /// The system prompt (a versioned file, Prompts/assistant-v4.md, and its markets section for a tenant with investments)
+    /// and the answer format. Both are the same on every request for a tenant, so they're cached; everything that changes
+    /// per request goes in the user turn (<see cref="Context"/>).
     /// </summary>
     public static class AssistantPrompt
     {
-        public const string Version = "budget-assistant-v3";
+        public const string Version = "assistant-v4";
 
+        /// <summary>The budget prompt, for a tenant without the investments module</summary>
         public static readonly string System = Load($"{Version}.md");
+
+        /// <summary>With the markets section, for a tenant whose drawer has the market tools</summary>
+        public static readonly string WithMarkets = System.TrimEnd() + Environment.NewLine + Load($"{Version}-markets.md");
+
+        public static string SystemFor(bool markets) => markets ? WithMarkets : System;
 
         public static readonly JsonElement AnswerSchema = JsonDocument.Parse("""
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["status", "answer", "highlights", "chart_kind", "chart_tool_call_id", "links", "follow_ups", "action_id"],
+          "required": ["status", "answer", "highlights", "chart_kind", "chart_tool_call_id", "links", "sources", "follow_ups", "action_id"],
           "properties": {
             "status": { "type": "string", "enum": ["answered", "needs_clarification", "no_data", "out_of_scope"] },
             "answer": { "type": "string" },
@@ -28,8 +35,8 @@ namespace Elysian.Infrastructure.Assistant
               "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["label", "value"],
-                "properties": { "label": { "type": "string" }, "value": { "type": "string" } }
+                "required": ["label", "value", "call_id"],
+                "properties": { "label": { "type": "string" }, "value": { "type": "string" }, "call_id": { "type": "string" } }
               }
             },
             "chart_kind": { "type": "string", "enum": ["none", "bar", "line"] },
@@ -41,6 +48,15 @@ namespace Elysian.Infrastructure.Assistant
                 "additionalProperties": false,
                 "required": ["label", "to"],
                 "properties": { "label": { "type": "string" }, "to": { "type": "string" } }
+              }
+            },
+            "sources": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["label", "url"],
+                "properties": { "label": { "type": "string" }, "url": { "type": "string" } }
               }
             },
             "follow_ups": { "type": "array", "items": { "type": "string" } },
@@ -61,11 +77,21 @@ namespace Elysian.Infrastructure.Assistant
             ["debt"] = "Debt",
             ["months"] = "Months",
             ["plan"] = "Plan settings",
+            ["markets"] = "Markets",
+            ["markets-watch"] = "Markets, the watch list",
+            ["markets-news"] = "Markets, news and filings",
+            ["markets-calendar"] = "Markets, the calendar",
+            ["markets-congress"] = "Markets, Congress trades",
+            ["markets-stock"] = "Markets, a stock's page",
+            ["markets-member"] = "Markets, a member of Congress's page",
         };
 
-        /// <summary>The short block at the top of the question: today, where the drawer was opened, the person's accounts and categories</summary>
+        /// <summary>
+        /// The short block at the top of the question: today, where the drawer was opened (with the stock or member on
+        /// that page), the person's accounts and categories
+        /// </summary>
         public static string Context(DateOnly today, string? page, string? pageMonth, IReadOnlyList<ContextAccount> accounts,
-            IReadOnlyList<ContextCategory> categories, string question)
+            IReadOnlyList<ContextCategory> categories, string question, string? symbol = null, string? bioguide = null)
         {
             var sb = new StringBuilder();
             sb.Append("Today is ").Append(today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
@@ -78,6 +104,8 @@ namespace Elysian.Infrastructure.Assistant
                     sb.Append(", ").Append(m.ToString("MMMM yyyy", CultureInfo.InvariantCulture));
                 }
                 sb.Append('.');
+                if (symbol != null && page == "markets-stock") sb.Append(" Looking at: ").Append(symbol).Append('.');
+                if (bioguide != null && page == "markets-member") sb.Append(" Looking at the member with Bioguide id ").Append(bioguide).Append('.');
             }
             sb.AppendLine();
             sb.Append("Accounts: ").AppendLine(accounts.Count == 0 ? "none linked."

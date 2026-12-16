@@ -195,7 +195,8 @@ namespace Elysian.Application.Interfaces
     /// <param name="Related">The symbols Finnhub relates it to</param>
     public record NewsHeadline(long Id, string Headline, string Source, DateTimeOffset At, string Url, IReadOnlyList<string> Related);
 
-    public record SavedClose(DateOnly Date, decimal Close);
+    /// <param name="Source">Where the close came from (a MarketClose source: quote, previous-close or massive), when known</param>
+    public record SavedClose(DateOnly Date, decimal Close, string? Source = null);
 
     /// <param name="Factor">Old price ÷ new price: 4 for a 4-for-1 split</param>
     public record SplitFound(DateOnly Date, decimal Factor);

@@ -481,6 +481,16 @@ namespace Elysian.Infrastructure.Services.Market
             }
         }
 
+        public async Task<IReadOnlyList<(DateOnly ExDate, decimal Amount)>> GetDividendsAsync(string symbol, DateOnly after, DateOnly through,
+            CancellationToken cancellationToken)
+        {
+            var wanted = InvestmentMath.Normalize(symbol);
+            var rows = await context.MarketDividends.AsNoTracking()
+                .Where(d => d.Symbol == wanted && d.ExDividendDate > after && d.ExDividendDate <= through && d.Currency == "USD")
+                .OrderBy(d => d.ExDividendDate).Select(d => new { d.ExDividendDate, d.CashAmount }).ToListAsync(cancellationToken);
+            return [.. rows.Select(d => (d.ExDividendDate, d.CashAmount))];
+        }
+
         public async Task<SymbolHistory> GetAsync(string symbol, bool tracked, DateOnly today, CancellationToken cancellationToken)
         {
             var wanted = InvestmentMath.Normalize(symbol);

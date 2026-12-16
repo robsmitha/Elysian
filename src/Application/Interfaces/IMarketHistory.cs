@@ -106,5 +106,8 @@ namespace Elysian.Application.Interfaces
         /// <summary>Where a symbol's history stands, and its dividends, from what is saved (never calls Massive)</summary>
         /// <param name="tracked">The person holds or watches it, or it is SPY: the job will track it on its next run</param>
         Task<SymbolHistory> GetAsync(string symbol, bool tracked, DateOnly today, CancellationToken cancellationToken);
+
+        /// <summary>Cash dividends in US dollars that went ex after <paramref name="after"/> and on or before <paramref name="through"/>, oldest first</summary>
+        Task<IReadOnlyList<(DateOnly ExDate, decimal Amount)>> GetDividendsAsync(string symbol, DateOnly after, DateOnly through, CancellationToken cancellationToken);
     }
 }

@@ -15,17 +15,37 @@ namespace Elysian.Application.Features.Assistant
         List<AssistantLink> Links,
         List<string> FollowUps,
         /// <summary>A proposal from this question's propose_* calls, or "" (docs/assistant-actions-plan.md §6)</summary>
-        string ActionId = "");
+        string ActionId = "",
+        /// <summary>Pages on other sites the answer points to; only ones a market tool returned survive the checks</summary>
+        List<AssistantSource>? Sources = null);
 
-    /// <summary><paramref name="ClaimsDone"/>: the answer says a change was made, but it's only proposed</summary>
-    public record AnswerCheckResult(AnswerDraft Draft, List<string> UnsupportedNumbers, bool ClaimsDone = false)
+    /// <param name="ClaimsDone">The answer says a change was made, but it's only proposed</param>
+    /// <param name="WrongDirection">Figures said as a rise that the tools gave as a fall, or the other way round</param>
+    /// <param name="Advice">Wording that tells the person what to do with their investments, or predicts a price</param>
+    public record AnswerCheckResult(AnswerDraft Draft, List<string> UnsupportedNumbers, bool ClaimsDone = false,
+        List<string>? WrongDirection = null, string? Advice = null)
     {
-        public bool Passed => UnsupportedNumbers.Count == 0 && !ClaimsDone;
+        public bool Passed => UnsupportedNumbers.Count == 0 && !ClaimsDone && (WrongDirection?.Count ?? 0) == 0 && Advice == null;
     }
 
     /// <summary>
+    /// A figure a market tool returned (robsmitha.com docs/markets-assistant-review.md, Part 2 §1). Only these count
+    /// as sources for a market tool's numbers: a series, a string or a count elsewhere in its result doesn't.
+    /// </summary>
+    /// <param name="Value">With its sign: -12.3 for a 12.3% fall</param>
+    /// <param name="Unit">usd, percent, shares, ratio, count or days</param>
+    /// <param name="Provider">finnhub, massive, sec, fred or bank</param>
+    /// <param name="Date">The day or period it is for</param>
+    public record MarketFact(string CallId, string Label, decimal Value, string Unit, string Provider, string? Date);
+
+    /// <summary>What this question's market tools returned: their facts, and the outside pages they linked to</summary>
+    /// <param name="NewsUrls">Headlines' own links, allowed when https</param>
+    public record MarketEvidence(IReadOnlyList<MarketFact> Facts, IReadOnlySet<string> SourceUrls, IReadOnlySet<string> NewsUrls);
+
+    /// <summary>
     /// The checks an answer passes before anyone sees it: every amount, percentage and count comes from a tool result
-    /// (or the question), links are ones the tools gave, and a chart names a tool call that returned a series.
+    /// (or the question), links are ones the tools gave, and a chart names a tool call that returned a series. When a
+    /// market tool ran, the stricter market checks apply too: units and scale, direction, counts, and no advice.
     /// </summary>
     public static partial class AnswerChecks
     {
@@ -33,6 +53,7 @@ namespace Elysian.Application.Features.Assistant
         public static readonly string[] ChartKinds = ["none", "bar", "line"];
         public const int MaxHighlights = 3;
         public const int MaxLinks = 2;
+        public const int MaxSources = 3;
         public const int MaxFollowUps = 3;
         public const int MaxAnswer = 1200;
 
@@ -56,13 +77,17 @@ namespace Elysian.Application.Features.Assistant
                 if (!Statuses.Contains(status) || string.IsNullOrWhiteSpace(answer)) return null;
 
                 var highlights = Array(root, "highlights")
-                    .Select(h => new AssistantHighlight(Str(h, "label"), Str(h, "value")))
+                    .Select(h => new AssistantHighlight(Str(h, "label"), Str(h, "value")) { CallId = Str(h, "call_id") is { Length: > 0 } id ? id : null })
                     .Where(h => h.Label.Length > 0 && h.Value.Length > 0)
                     .Take(MaxHighlights).ToList();
                 var links = Array(root, "links")
                     .Select(l => new AssistantLink(Str(l, "label"), Str(l, "to")))
                     .Where(l => l.Label.Length > 0 && l.To.Length > 0)
                     .Take(MaxLinks).ToList();
+                var sources = Array(root, "sources")
+                    .Select(s => new AssistantSource(Str(s, "label"), Str(s, "url")))
+                    .Where(s => s.Label.Length > 0 && s.Url.Length > 0)
+                    .Take(MaxSources).ToList();
                 var followUps = Array(root, "follow_ups")
                     .Where(f => f.ValueKind == JsonValueKind.String).Select(f => f.GetString()!.Trim())
                     .Where(f => f.Length is > 0 and <= 120)
@@ -70,7 +95,7 @@ namespace Elysian.Application.Features.Assistant
                 var kind = Str(root, "chart_kind");
 
                 return new AnswerDraft(status, answer.Length > MaxAnswer ? answer[..MaxAnswer] : answer, highlights,
-                    Str(root, "chart_tool_call_id"), ChartKinds.Contains(kind) ? kind : "none", links, followUps, Str(root, "action_id"));
+                    Str(root, "chart_tool_call_id"), ChartKinds.Contains(kind) ? kind : "none", links, followUps, Str(root, "action_id"), sources);
             }
             catch (JsonException)
             {
@@ -80,36 +105,47 @@ namespace Elysian.Application.Features.Assistant
 
         /// <summary>
         /// Checks a draft. Links and charts that aren't backed by a tool result are dropped quietly; numbers that aren't
-        /// are returned as problems, so the caller can ask once more or fall back.
+        /// are returned as problems, so the caller can ask once more or fall back. <paramref name="market"/> is set when a
+        /// market tool ran: its facts join the sources, and the market checks apply.
         /// </summary>
         public static AnswerCheckResult Check(AnswerDraft draft, IReadOnlyCollection<decimal> supported, string question,
-            IReadOnlySet<string> allowedLinks, IReadOnlySet<string> chartToolCallIds, IReadOnlySet<string>? proposedActionIds = null)
+            IReadOnlySet<string> allowedLinks, IReadOnlySet<string> chartToolCallIds, IReadOnlySet<string>? proposedActionIds = null,
+            MarketEvidence? market = null)
         {
             var known = new HashSet<decimal>(supported.Select(Math.Abs));
             foreach (var n in Numbers(question)) known.Add(n.Value);
 
             var problems = new List<string>();
+            var wrongWay = new List<string>();
             foreach (var text in new[] { draft.Answer }.Concat(draft.Highlights.Select(h => h.Value)))
             {
-                foreach (var n in Numbers(text))
+                foreach (var n in Numbers(text, market != null))
                 {
-                    if (!IsSupported(n, known) && !problems.Contains(n.Text)) problems.Add(n.Text);
+                    var supportedHere = IsSupported(n, known, market);
+                    if (!supportedHere && !problems.Contains(n.Text)) problems.Add(n.Text);
+                    if (supportedHere && market != null && WrongWay(n, known, market) && !wrongWay.Contains(n.Text)) wrongWay.Add(n.Text);
                 }
             }
 
             var links = draft.Links.Where(l => allowedLinks.Contains(l.To) && IsAppRoute(l.To)).ToList();
+            var sources = market == null ? []
+                : (draft.Sources ?? []).Where(s => IsAllowedSource(s.Url, market)).DistinctBy(s => s.Url).Take(MaxSources)
+                    .Select(s => s with { Site = Site(s.Url) }).ToList();
             var chartOk = draft.ChartKind != "none" && chartToolCallIds.Contains(draft.ChartToolCallId);
             var proposed = proposedActionIds ?? new HashSet<string>();
             var cleaned = draft with
             {
+                Highlights = market == null ? draft.Highlights : [.. draft.Highlights.Select(h => Sourced(h, market))],
                 Links = links,
+                Sources = sources,
                 ChartToolCallId = chartOk ? draft.ChartToolCallId : "",
                 ChartKind = chartOk ? draft.ChartKind : "none",
                 ActionId = proposed.Contains(draft.ActionId) ? draft.ActionId : "",
             };
             // While anything is only proposed, the answer mustn't say it's done
             var claimsDone = proposed.Count > 0 && SaysDone(draft.Answer);
-            return new AnswerCheckResult(cleaned, problems, claimsDone);
+            var advice = AdviceIn(string.Join(" ", new[] { draft.Answer }.Concat(draft.Highlights.Select(h => $"{h.Label} {h.Value}"))), market != null);
+            return new AnswerCheckResult(cleaned, problems, claimsDone, wrongWay, advice);
         }
 
         /// <summary>"I've moved them", "Done!", "I updated your target": phrasing that says a change was already made</summary>
@@ -117,6 +153,35 @@ namespace Elysian.Application.Features.Assistant
 
         /// <summary>Only pages of this app, never another site or a script URL</summary>
         public static bool IsAppRoute(string to) => AppRoute().IsMatch(to);
+
+        /// <summary>
+        /// Telling the person what to do with their investments, or predicting a price, as the words that did it; null
+        /// when there's none. An analyst's rating or price target is allowed in a sentence that says it is the analysts'.
+        /// </summary>
+        public static string? AdviceIn(string text, bool market = true)
+        {
+            foreach (var sentence in Sentences().Split(text ?? ""))
+            {
+                var m = Advice().Match(sentence);
+                if (m.Success) return m.Value.Trim();
+                m = Valuation().Match(sentence);
+                if (m.Success) return m.Value.Trim();
+                m = AnalystWords().Match(sentence);
+                if (m.Success && !sentence.Contains("analyst", StringComparison.OrdinalIgnoreCase)) return m.Value.Trim();
+                if (!market) continue;
+                m = MarketAdvice().Match(sentence);
+                if (m.Success) return m.Value.Trim();
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// An outside page the answer may point to: one a market tool returned, on the allow-list (sec.gov filings,
+        /// FRED, Congress and the clerks, LDA, Bargo), or a headline's own https link
+        /// </summary>
+        public static bool IsAllowedSource(string url, MarketEvidence market) =>
+            (market.SourceUrls.Contains(url) && OutsideSource().IsMatch(url))
+            || (market.NewsUrls.Contains(url) && url.StartsWith("https://", StringComparison.Ordinal) && Uri.TryCreate(url, UriKind.Absolute, out _));
 
         /// <summary>Every number in a tool result, at any depth</summary>
         public static void CollectNumbers(JsonElement element, ICollection<decimal> into)
@@ -135,38 +200,197 @@ namespace Elysian.Application.Features.Assistant
             }
         }
 
-        public record FoundNumber(string Text, decimal Value, bool IsMoney, bool IsPercent);
+        /// <summary>
+        /// The facts in a market tool's result: each object in a "facts" array, at any depth. A fact without its own
+        /// provider or date takes the nearest enclosing object's "provider" and "as_of" (or "date").
+        /// </summary>
+        public static void CollectFacts(JsonElement element, string callId, ICollection<MarketFact> into, string? provider = null, string? date = null)
+        {
+            switch (element.ValueKind)
+            {
+                case JsonValueKind.Object:
+                    provider = Str(element, "provider") is { Length: > 0 } p ? p : provider;
+                    date = Str(element, "as_of") is { Length: > 0 } a ? a : Str(element, "date") is { Length: > 0 } d ? d : date;
+                    foreach (var prop in element.EnumerateObject())
+                    {
+                        if (prop.Name == "facts" && prop.Value.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var f in prop.Value.EnumerateArray())
+                            {
+                                if (f.ValueKind != JsonValueKind.Object || !f.TryGetProperty("value", out var v) || !v.TryGetDecimal(out var value)) continue;
+                                var factDate = Str(f, "date") is { Length: > 0 } fd ? fd : Str(f, "period") is { Length: > 0 } fp ? fp : date;
+                                into.Add(new MarketFact(callId, Str(f, "label"), value, Str(f, "unit"), Str(f, "provider") is { Length: > 0 } fpv ? fpv : provider ?? "", factDate));
+                            }
+                        }
+                        else
+                        {
+                            CollectFacts(prop.Value, callId, into, provider, date);
+                        }
+                    }
+                    break;
+                case JsonValueKind.Array:
+                    foreach (var item in element.EnumerateArray()) CollectFacts(item, callId, into, provider, date);
+                    break;
+            }
+        }
+
+        /// <summary>Outside pages in a market tool's result: "url" properties, and headlines' "news_url"</summary>
+        public static void CollectUrls(JsonElement element, ISet<string> sources, ISet<string> news)
+        {
+            switch (element.ValueKind)
+            {
+                case JsonValueKind.Object:
+                    foreach (var p in element.EnumerateObject())
+                    {
+                        if (p.Value.ValueKind == JsonValueKind.String && p.Name == "url") sources.Add(p.Value.GetString()!);
+                        else if (p.Value.ValueKind == JsonValueKind.String && p.Name == "news_url") news.Add(p.Value.GetString()!);
+                        else CollectUrls(p.Value, sources, news);
+                    }
+                    break;
+                case JsonValueKind.Array:
+                    foreach (var item in element.EnumerateArray()) CollectUrls(item, sources, news);
+                    break;
+            }
+        }
+
+        /// <param name="Scale">1, or 1,000 for "k" and "thousand", up to a trillion</param>
+        /// <param name="Decimals">Digits after the point as written: "2.1 trillion" has 1</param>
+        /// <param name="Before">The words just before it in the same clause, lower case</param>
+        /// <param name="After">The words just after it, lower case</param>
+        /// <param name="Sign">-1 or 1 when written with a sign ("-4.2%", "+$3"), else 0</param>
+        public record FoundNumber(string Text, decimal Value, bool IsMoney, bool IsPercent, decimal Scale = 1, int Decimals = 0,
+            string Before = "", string After = "", int Sign = 0);
 
         /// <summary>Amounts, percentages and counts in a piece of text, leaving out dates and years</summary>
-        public static List<FoundNumber> Numbers(string text)
+        public static List<FoundNumber> Numbers(string text) => Numbers(text, false);
+
+        /// <param name="market">Also leave out names with numbers in them: "S&amp;P 500", "10-K", "52-week", "Item 2.02"</param>
+        public static List<FoundNumber> Numbers(string text, bool market)
         {
-            var withoutDates = Dates().Replace(text ?? "", " ");
+            var cleaned = Dates().Replace(text ?? "", " ");
+            if (market) cleaned = MarketNames().Replace(SplitRatio().Replace(cleaned, " for one"), " ");
             var found = new List<FoundNumber>();
-            foreach (Match m in Number().Matches(withoutDates))
+            foreach (Match m in Number().Matches(cleaned))
             {
                 if (!decimal.TryParse(m.Groups["num"].Value.Replace(",", ""), NumberStyles.Number, CultureInfo.InvariantCulture, out var value)) continue;
-                if (m.Groups["k"].Success) value *= 1000;
-                found.Add(new FoundNumber(m.Value.Trim(), value, m.Groups["cur"].Success, m.Groups["pct"].Success));
+                var scale = m.Groups["k"].Success ? 1000m : m.Groups["scale"].Success ? ScaleOf(m.Groups["scale"].Value) : 1m;
+                var dot = m.Groups["num"].Value.IndexOf('.');
+                var decimals = dot < 0 ? 0 : m.Groups["num"].Value.Length - dot - 1;
+                var before = Clause(cleaned[..m.Index], fromEnd: true);
+                var after = Clause(cleaned[(m.Index + m.Length)..], fromEnd: false);
+                found.Add(new FoundNumber(m.Value.Trim(), value * scale, m.Groups["cur"].Success, m.Groups["pct"].Success, scale, decimals,
+                    before, after, SignBefore(cleaned, m.Index)));
             }
             return found;
         }
 
-        private static bool IsSupported(FoundNumber n, HashSet<decimal> known)
+        private static bool IsSupported(FoundNumber n, HashSet<decimal> known, MarketEvidence? market)
         {
-            if (!n.IsMoney && !n.IsPercent && n.Value == Math.Floor(n.Value) && n.Value <= FreeSmallNumber) return true;
-            if (known.Contains(n.Value)) return true;
-
-            foreach (var s in known)
-            {
-                if (Math.Abs(s - n.Value) < 0.005m) return true;
-                // Rounded to the dollar or whole percent ($574.83 → $575), or to one decimal place (7.24% → 7.2%)
-                if (n.Value == Math.Floor(n.Value) && Math.Round(s, 0, MidpointRounding.AwayFromZero) == n.Value) return true;
-                if (Math.Round(s, 1, MidpointRounding.AwayFromZero) == n.Value) return true;
-                // "$1.2k"
-                if (n.Value >= 1000 && Math.Abs(s - n.Value) <= 50 && n.Text.EndsWith('k')) return true;
-            }
-            return false;
+            if (!n.IsMoney && !n.IsPercent && n.Value == Math.Floor(n.Value) && n.Value <= FreeSmallNumber && n.Scale == 1
+                && (market == null || IsCount(n))) return true;
+            if (known.Any(s => Matches(n, s))) return true;
+            return market != null && market.Facts.Any(f => UnitFits(n, f) && Matches(n, Math.Abs(f.Value)));
         }
+
+        /// <summary>Whether a written number could be this source value, as written: exact, or rounded the way people round</summary>
+        private static bool Matches(FoundNumber n, decimal s)
+        {
+            if (n.Value == s || Math.Abs(s - n.Value) < 0.005m) return true;
+            if (n.Scale > 1000)
+            {
+                // "$2.1 trillion" for 2,147,000,000,000: the source rounded to the places written, in that scale
+                return Math.Round(s / n.Scale, n.Decimals, MidpointRounding.AwayFromZero) * n.Scale == n.Value;
+            }
+            // Rounded to the dollar or whole percent ($574.83 → $575), or to one decimal place (7.24% → 7.2%)
+            if (n.Value == Math.Floor(n.Value) && Math.Round(s, 0, MidpointRounding.AwayFromZero) == n.Value) return true;
+            if (Math.Round(s, 1, MidpointRounding.AwayFromZero) == n.Value) return true;
+            // "$1.2k"
+            return n.Scale == 1000 && n.Value >= 1000 && Math.Abs(s - n.Value) <= 50;
+        }
+
+        /// <summary>A dollar amount needs a dollar figure and a percent a percent; a bare number can be any but those two</summary>
+        private static bool UnitFits(FoundNumber n, MarketFact f) =>
+            n.IsPercent ? f.Unit == "percent"
+            : n.IsMoney ? f.Unit == "usd"
+            : n.After.StartsWith("dollar", StringComparison.Ordinal) ? f.Unit == "usd"
+            : f.Unit != "percent" || n.After.StartsWith("point", StringComparison.Ordinal);
+
+        /// <summary>A small number that counts something ("3 filings", "the last 4 quarters", "2 of them"), not a figure</summary>
+        private static bool IsCount(FoundNumber n) => CountAfter().IsMatch(n.After) || CountBefore().IsMatch(n.Before);
+
+        /// <summary>
+        /// Said as a rise when every market fact it could be is a fall, or the other way round. A number that a budget
+        /// tool or the question also gave, or that has no direction word next to it, isn't judged.
+        /// </summary>
+        private static bool WrongWay(FoundNumber n, HashSet<decimal> known, MarketEvidence market)
+        {
+            if (!n.IsPercent && !n.IsMoney) return false;
+            var claim = n.Sign != 0 ? n.Sign : Claimed(n);
+            if (claim == 0 || known.Any(s => Matches(n, s))) return false;
+            var candidates = market.Facts.Where(f => f.Value != 0 && UnitFits(n, f) && Matches(n, Math.Abs(f.Value))).ToList();
+            return candidates.Count > 0 && candidates.All(f => Math.Sign(f.Value) != claim);
+        }
+
+        /// <summary>1 for "rose 4.2%" or "a 4.2% gain", -1 for "fell 4.2%" or "a 4.2% drop"; 0 for "fell to 4.2%" (a level) or no such word</summary>
+        private static int Claimed(FoundNumber n)
+        {
+            if (LevelBefore().IsMatch(n.Before)) return 0;
+            var before = n.Before.Split(' ', StringSplitOptions.RemoveEmptyEntries).TakeLast(4).ToList();
+            for (var i = before.Count - 1; i >= 0; i--)
+            {
+                if (UpWord().IsMatch(before[i])) return 1;
+                if (DownWord().IsMatch(before[i])) return -1;
+            }
+            var next = n.After.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
+            if (UpWord().IsMatch(next)) return 1;
+            if (DownWord().IsMatch(next)) return -1;
+            return 0;
+        }
+
+        /// <summary>The highlight with the provider and date of the fact its value came from, when it came from one</summary>
+        private static AssistantHighlight Sourced(AssistantHighlight h, MarketEvidence market)
+        {
+            var n = Numbers(h.Value, true).FirstOrDefault();
+            if (n == null) return h;
+            var fits = market.Facts.Where(f => UnitFits(n, f) && Matches(n, Math.Abs(f.Value)));
+            var fact = fits.FirstOrDefault(f => f.CallId == h.CallId) ?? fits.FirstOrDefault();
+            return fact == null || fact.Provider.Length == 0 ? h : h with { Provider = fact.Provider, AsOf = fact.Date };
+        }
+
+        private static decimal ScaleOf(string word) => word.Trim().ToLowerInvariant() switch
+        {
+            "thousand" => 1_000m,
+            "million" or "m" => 1_000_000m,
+            "billion" or "b" or "bn" => 1_000_000_000m,
+            "trillion" or "t" => 1_000_000_000_000m,
+            _ => 1m,
+        };
+
+        /// <summary>The words up to the nearest punctuation or other number, on one side, lower case</summary>
+        private static string Clause(string text, bool fromEnd)
+        {
+            const int Max = 60;
+            var part = fromEnd ? text[Math.Max(0, text.Length - Max)..] : text[..Math.Min(text.Length, Max)];
+            var stops = ClauseStop().Matches(part);
+            if (stops.Count > 0)
+            {
+                part = fromEnd ? part[(stops[^1].Index + stops[^1].Length)..] : part[..stops[0].Index];
+            }
+            return Regex.Replace(part.ToLowerInvariant(), @"\s+", " ").Trim();
+        }
+
+        private static int SignBefore(string text, int index)
+        {
+            var i = index - 1;
+            if (i < 0) return 0;
+            var c = text[i];
+            if (c is not ('-' or '−' or '+')) return 0;
+            if (i > 0 && !(char.IsWhiteSpace(text[i - 1]) || text[i - 1] is '(' or ':')) return 0;
+            return c == '+' ? 1 : -1;
+        }
+
+        private static string Site(string url) =>
+            Uri.TryCreate(url, UriKind.Absolute, out var u) ? (u.Host.StartsWith("www.", StringComparison.Ordinal) ? u.Host[4..] : u.Host) : "";
 
         private static string Str(JsonElement e, string name) =>
             e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()!.Trim() : "";
@@ -177,11 +401,58 @@ namespace Elysian.Application.Features.Assistant
         [GeneratedRegex(@"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?|\b\d{4}-\d{2}(?:-\d{2})?\b|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b|\b(?:19|20)\d{2}\b|\b\d{1,2}(?:st|nd|rd|th)\b", RegexOptions.IgnoreCase)]
         private static partial Regex Dates();
 
-        [GeneratedRegex(@"(?<![\w.])(?<cur>\$)?(?<num>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?<k>k\b)?(?<pct>\s?%|\s?percent\b)?", RegexOptions.IgnoreCase)]
+        /// <summary>Names with numbers that aren't figures: indexes, forms, an 8-K's item numbers, and "52-week" style periods</summary>
+        [GeneratedRegex(@"S&P\s?500|S&P|Nasdaq[- ]100|Russell\s?2000|Dow\s?30|\b(?:10-K|10-Q|8-K|20-F|6-K|S-1|13F|DEF\s?14A)(?:/A)?s?\b|\bForm\s+[0-9]\b|\bItems?\s+\d\.\d{2}(?:\s*(?:,|and)\s*\d\.\d{2})*|\b\d{1,3}-(?:day|week|month|year|quarter)\b|\bQ[1-4]\b|\bH[12]\b|\bFY\s?\d{2,4}\b", RegexOptions.IgnoreCase)]
+        private static partial Regex MarketNames();
+
+        /// <summary>"4-for-1": the first number stays, as the split's factor; the 1 isn't a figure</summary>
+        [GeneratedRegex(@"-for-1\b", RegexOptions.IgnoreCase)]
+        private static partial Regex SplitRatio();
+
+        [GeneratedRegex(@"(?<![\w.])(?<cur>\$)?(?<num>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?:(?<k>k\b)|(?<scale>\s?(?:thousand|million|billion|trillion)\b|(?:bn|[mbt])\b))?(?<pct>\s?%|\s?percent\b)?", RegexOptions.IgnoreCase)]
         private static partial Regex Number();
 
-        [GeneratedRegex(@"^/(payday|months|accounts|transactions|budget|goals|debt|dashboard|cards|plan|plan/debt|plan/budget|views)(\?[A-Za-z0-9_=&%.\-]*)?$")]
+        [GeneratedRegex(@"[.;:!?()\[\]—]|,\s|\$?\d")]
+        private static partial Regex ClauseStop();
+
+        [GeneratedRegex(@"^(?:straight |consecutive |more |other |new |of |out of |largest |biggest |smallest |best |worst |trading )*(?:days?|weeks?|months?|years?|quarters?|sessions?|times?|trades?|filings?|reports?|analysts?|holdings?|stocks?|funds?|companies|company|members?|items?|headlines?|insiders?|buys?|sales?|sells|purchases?|transactions?|accounts?|categories|category|charges?|ratings?|dividends?|splits?|votes?|bills?|committees?|people|positions?|symbols?|highs?|lows?|drops?|moves?|gains?|losses|of|in a row)\b")]
+        private static partial Regex CountAfter();
+
+        [GeneratedRegex(@"\b(?:top|first|last|past|next|all|those|these|both|only)$")]
+        private static partial Regex CountBefore();
+
+        /// <summary>"fell to 4.2%", "rose from $10": a level, not a change</summary>
+        [GeneratedRegex(@"\b(?:to|from|at|of|near|around|was|is|were|are)$")]
+        private static partial Regex LevelBefore();
+
+        [GeneratedRegex(@"^(?:up|rose|risen|rise|rises|rising|gained|gain|gains|grew|grown|increased|increase|climbed|climb|jumped|jump|higher|advanced|rallied)$")]
+        private static partial Regex UpWord();
+
+        [GeneratedRegex(@"^(?:down|fell|fallen|fall|falls|falling|dropped|drop|drops|lost|loss|declined|decline|decreased|decrease|slid|slipped|lower|sank|sunk|tumbled)$")]
+        private static partial Regex DownWord();
+
+        [GeneratedRegex(@"(?<=[.!?])\s+")]
+        private static partial Regex Sentences();
+
+        [GeneratedRegex(@"\b(?:you should|you might want to|you may want to|I['’]d|I would|I (?:recommend|suggest)|(?:it['’]s|it is|now is|now['’]s|this is) (?:a )?(?:good|great|smart|wise|bad|the right) (?:time|idea|moment) to|consider|worth)\s+(?:(?:probably|definitely|also|just|seriously)\s+)?(?:buy(?:ing)?|sell(?:ing)?|trim(?:ming)?|short(?:ing)?|dump(?:ing)?|invest(?:ing)?\s+in|load(?:ing)?\s+up)\b", RegexOptions.IgnoreCase)]
+        private static partial Regex Advice();
+
+        [GeneratedRegex(@"\b(?:is|looks|seems|appears)\s+(?:\w+\s+)?(?:undervalued|overvalued|a (?:good|great|bad|strong|solid|smart) (?:buy|investment|stock to own|bargain))\b", RegexOptions.IgnoreCase)]
+        private static partial Regex Valuation();
+
+        [GeneratedRegex(@"\b(?:strong buy|price target)\b", RegexOptions.IgnoreCase)]
+        private static partial Regex AnalystWords();
+
+        // A forecast, but not one said can't be known: "no one can know whether it will go up" is fine
+        [GeneratedRegex(@"\byou should\b(?!\s+(?:see|find|check|look|know|ask|open))|(?<!\b(?:whether|if|predict|predicts|know|knows)\b[^.?!;]{0,40})\bwill (?:likely |probably |almost certainly )?(?:rise|fall|go up|go down|climb|drop|rebound|recover|crash|rally|outperform|underperform|keep (?:rising|falling|climbing))\b|\b(?:undervalued|overvalued)\b", RegexOptions.IgnoreCase)]
+        private static partial Regex MarketAdvice();
+
+        [GeneratedRegex(@"^/(payday|months|accounts|transactions|budget|goals|debt|dashboard|cards|plan|plan/debt|plan/budget|views|markets|markets/watch|markets/news|markets/calendar|markets/congress|markets/congress/members/[A-Z][0-9]{6}|markets/stocks/[A-Z0-9.\-]{1,12})(\?[A-Za-z0-9_=&%.\-]*)?$")]
         private static partial Regex AppRoute();
+
+        /// <summary>Outside pages an answer may link to (robsmitha.com docs/markets-assistant-review.md, Part 2 §5)</summary>
+        [GeneratedRegex(@"^https://(?:www\.sec\.gov/(?:Archives/edgar/data/[\w/.\-]+|cgi-bin/browse-edgar\?[\w=&.\-%]+)|www\.congress\.gov/bill/[\w/.\-]+|clerk\.house\.gov/[\w/.\-?=&%]*|www\.senate\.gov/legislative/[\w/.\-?=&%]*|lda\.(?:senate\.)?gov/[\w/.\-?=&%]*|fred\.stlouisfed\.org/[\w/.\-?=&%]*|www\.bargo\.ai/?)$")]
+        private static partial Regex OutsideSource();
 
         [GeneratedRegex(@"\bI(?:['’]ve| have)?\s+(?:now\s+|just\s+|already\s+|gone ahead and\s+)?(?:moved|changed|updated|set|created|made|added|renamed|merged|recategori[sz]ed|hid|hidden|marked|applied|switched|raised|lowered)\b|^\s*(?:done|all set)\b|\b(?:has|have) been (?:moved|changed|updated|set|created|added|renamed|merged|applied|hidden)\b", RegexOptions.IgnoreCase)]
         private static partial Regex DonePhrasing();

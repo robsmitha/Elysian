@@ -302,6 +302,9 @@ namespace Elysian.Tests.Investments
 
             public Task<SymbolHistory> GetAsync(string symbol, bool tracked, DateOnly today, CancellationToken cancellationToken) =>
                 Task.FromResult(new SymbolHistory(HistoryStates.Ready, null, null, null));
+
+            public Task<IReadOnlyList<(DateOnly ExDate, decimal Amount)>> GetDividendsAsync(string symbol, DateOnly after, DateOnly through,
+                CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<(DateOnly ExDate, decimal Amount)>>([]);
         }
     }
 }

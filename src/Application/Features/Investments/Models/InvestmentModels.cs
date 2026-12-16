@@ -309,7 +309,9 @@ namespace Elysian.Application.Features.Investments.Models
     /// <param name="WeightPercent">Its share of everything in their linked brokerages</param>
     /// <param name="Note">Why it is at the brokerage's price, when it is</param>
     public record StockPositionModel(decimal Shares, decimal Worth, decimal WeightPercent, decimal? DayChange, decimal? CostBasis, decimal? Gain,
-        decimal? GainPercent, decimal? AverageCost, string PriceSource, string? Note, List<HoldingAccountModel> Accounts);
+        decimal? GainPercent, decimal? AverageCost, string PriceSource, string? Note, List<HoldingAccountModel> Accounts,
+        /// <summary>For a price from the bank: the day the bank priced it</summary>
+        DateOnly? BankPriceAsOf = null);
 
     /// <param name="Label">5 days, 13 weeks, 26 weeks, This year or 52 weeks</param>
     /// <param name="Own">The stock's change in percent to the last close</param>
@@ -448,4 +450,54 @@ namespace Elysian.Application.Features.Investments.Models
         public bool ProviderDown { get; init; }
         public int? RetryAfterSeconds { get; init; }
     }
+
+    /// <summary>
+    /// One symbol's moves between two dates (GetPriceMovesQuery). Percents are percents with their sign. Only the
+    /// measures asked for are set; <see cref="Indexed"/> is for a chart and never goes to the model.
+    /// </summary>
+    public record SymbolMovesModel
+    {
+        public string Symbol { get; init; } = "";
+        /// <summary>ok, not-kept, loading, or a WindowProblems value</summary>
+        public string State { get; init; } = "";
+        public int? ReadyInMinutes { get; init; }
+        /// <summary>The first close read (the first saved, when the window starts before history)</summary>
+        public DateOnly? HistoryStarts { get; init; }
+        public DateOnly? LastSaved { get; init; }
+        /// <summary>The closes the window actually starts and ends on</summary>
+        public PriceWindow? Window { get; init; }
+        /// <summary>Where the end close came from: "massive" (the official close) or Finnhub's quote, until Massive's arrives</summary>
+        public string? EndSource { get; init; }
+        public decimal? ChangePercent { get; init; }
+        /// <summary>With dividends bought back in; null when none went ex in the window</summary>
+        public decimal? TotalReturnPercent { get; init; }
+        public decimal? DividendsPerShare { get; init; }
+        public List<DayMove>? BestDays { get; init; }
+        public List<DayMove>? WorstDays { get; init; }
+        public Drawdown? BiggestDrop { get; init; }
+        public Swings? Swings { get; init; }
+        /// <summary>-1 to 1</summary>
+        public decimal? MovesTogetherWithSpy { get; init; }
+        /// <summary>Splits after the window's start, which the closes are adjusted for</summary>
+        public List<SplitModel> SplitsAdjusted { get; init; } = [];
+        public List<CloseModel> Indexed { get; init; } = [];
+        /// <summary>SPY on the same days, from 100 at its own start, for a second line; null for SPY itself</summary>
+        public List<decimal?>? SpyIndexed { get; init; }
+    }
+
+    /// <summary>
+    /// What today's holdings would have done between two dates: today's shares at each date's close. It isn't what the
+    /// account did, since shares bought or sold in between aren't known.
+    /// </summary>
+    public record PortfolioMoveModel(DateOnly From, DateOnly To, decimal? StartWorth, decimal? EndWorth, decimal? Change, decimal? ChangePercent,
+        List<string> Included, List<string> LeftOut, decimal? SpyChangePercent);
+
+    /// <param name="Today">The New York trading day it was worked out on</param>
+    public record PriceMovesModel(DateOnly Today, List<SymbolMovesModel> Symbols, PortfolioMoveModel? Portfolio);
+
+    /// <param name="Industry">Finnhub's industry; null for a fund, or when it isn't known yet</param>
+    public record SymbolProfileModel(string Symbol, string? Name, string? Industry, bool IsFund);
+
+    /// <param name="Waiting">Symbols whose profile couldn't be asked for yet, because of the rate limit</param>
+    public record SymbolProfilesModel(List<SymbolProfileModel> Profiles, List<string> Waiting);
 }

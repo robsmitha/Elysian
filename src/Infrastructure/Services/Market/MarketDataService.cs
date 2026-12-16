@@ -308,7 +308,7 @@ namespace Elysian.Infrastructure.Services.Market
         {
             var wanted = InvestmentMath.Normalize(symbol);
             var closes = await context.MarketCloses.AsNoTracking().Where(c => c.Symbol == wanted && c.TradingDate >= from)
-                .OrderBy(c => c.TradingDate).Select(c => new SavedClose(c.TradingDate, c.Close)).ToListAsync(cancellationToken);
+                .OrderBy(c => c.TradingDate).Select(c => new SavedClose(c.TradingDate, c.Close, c.Source)).ToListAsync(cancellationToken);
             var splits = await context.MarketSplits.AsNoTracking().Where(s => s.Symbol == wanted && s.EffectiveDate >= from)
                 .OrderBy(s => s.EffectiveDate).Select(s => new SplitFound(s.EffectiveDate, s.Factor)).ToListAsync(cancellationToken);
             return new PriceHistory(closes, splits);

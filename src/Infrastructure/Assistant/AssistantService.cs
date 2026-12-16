@@ -33,6 +33,9 @@ namespace Elysian.Infrastructure.Assistant
         public const string TooSlow = "That took too long to work out. Try a narrower question, like one month or one category.";
         public const string Busy = "The assistant is busy right now. Try again in a minute.";
         public const string Refused = "I can’t help with that one. I can answer questions about your spending, budget, bills, goals and debt.";
+        public const string RefusedWithMarkets = "I can’t help with that one. I can answer questions about your spending, budget, bills, goals, debt and investments.";
+        /// <summary>Said instead when the answer still gives advice after being asked once not to</summary>
+        public const string FactsOnly = "I can give the facts about investments, with where they come from and when, but not advice on what to do. Ask about a stock’s figures, your holdings or what’s new.";
 
         /// <summary>Read on every request, so an instance never keeps settings it loaded before the app settings applied</summary>
         private AssistantSettings Settings => options.CurrentValue;
@@ -107,6 +110,12 @@ namespace Elysian.Infrastructure.Assistant
             public readonly List<decimal> Numbers = [];
             public readonly HashSet<string> Links = [];
             public readonly Dictionary<string, AssistantChart> Charts = [];
+            /// <summary>Market tools' figures, kept apart from the budget's numbers (docs/markets-assistant-review.md, Part 2 §1)</summary>
+            public readonly List<MarketFact> Facts = [];
+            public readonly HashSet<string> SourceUrls = [];
+            public readonly HashSet<string> NewsUrls = [];
+            public bool UsedMarkets;
+            public readonly List<AssistantCredit> Credits = [];
             /// <summary>Proposals this question made, by action id</summary>
             public readonly Dictionary<string, AssistantActionModel> Actions = [];
         }
@@ -128,17 +137,23 @@ namespace Elysian.Infrastructure.Assistant
                 .Select(c => new AssistantPrompt.ContextCategory(c.FinancialCategoryId, c.Name, c.Group.ToString()))
                 .ToListAsync(ct);
 
+            var markets = await tools.MarketsOnAsync(ct);
+            var definitions = markets ? AssistantTools.DefinitionsWithMarkets : AssistantTools.Definitions;
+            var system = AssistantPrompt.SystemFor(markets);
+            var refused = markets ? RefusedWithMarkets : Refused;
+
             var messages = History(request.History);
-            messages.Add(new UserText(AssistantPrompt.Context(today, request.Page, request.PageMonth, accounts, categories, request.Question)));
+            messages.Add(new UserText(AssistantPrompt.Context(today, request.Page, request.PageMonth, accounts, categories, request.Question,
+                request.Symbol, request.Bioguide)));
 
             for (var round = 0; round <= Settings.MaxRounds; round++)
             {
                 run.Rounds++;
-                var response = await model.CreateAsync(new ModelRequest(AssistantPrompt.System, AssistantTools.Definitions, messages, AssistantPrompt.AnswerSchema), ct);
+                var response = await model.CreateAsync(new ModelRequest(system, definitions, messages, AssistantPrompt.AnswerSchema), ct);
                 run.Usage = run.Usage.Add(response.Usage);
                 run.Model = response.Model;
 
-                if (response.Stop == ModelStop.Refusal) return (AssistantOutcome.Refused, Short("out_of_scope", Refused, run));
+                if (response.Stop == ModelStop.Refusal) return (AssistantOutcome.Refused, Short("out_of_scope", refused, run));
 
                 if (response.ToolCalls.Count > 0)
                 {
@@ -152,7 +167,7 @@ namespace Elysian.Infrastructure.Assistant
                         run.ToolCalls++;
                         run.ToolNames.Add(call.Name);
                         if (!run.Steps.Contains(result.Step)) run.Steps.Add(result.Step);
-                        if (!result.IsError) Remember(run, call.Id, result);
+                        if (!result.IsError) Remember(run, call, result);
                         results.Add(new ToolResult(call.Id, result.Json, result.IsError));
                     }
                     messages.Add(new ToolResults(results));
@@ -169,13 +184,22 @@ namespace Elysian.Infrastructure.Assistant
                     continue;
                 }
 
-                var check = AnswerChecks.Check(draft, run.Numbers, request.Question, run.Links, run.Charts.Keys.ToHashSet(), run.Actions.Keys.ToHashSet());
+                var evidence = run.UsedMarkets ? new MarketEvidence(run.Facts, run.SourceUrls, run.NewsUrls) : null;
+                var check = AnswerChecks.Check(draft, run.Numbers, request.Question, run.Links, run.Charts.Keys.ToHashSet(), run.Actions.Keys.ToHashSet(), evidence);
+                var wrongWay = check.WrongDirection ?? [];
                 if (!check.Passed)
                 {
                     if (run.Retried)
                     {
                         // The numbers were fine and a proposal is waiting: show the card with plain words rather than nothing
-                        if (check.UnsupportedNumbers.Count == 0) return (AssistantOutcome.Answered, Build(check.Draft with { Answer = ProposedOnly, Highlights = [] }, run, request.CanChange));
+                        if (check.UnsupportedNumbers.Count == 0 && wrongWay.Count == 0 && check.Advice == null)
+                        {
+                            return (AssistantOutcome.Answered, Build(check.Draft with { Answer = ProposedOnly, Highlights = [] }, run, request.CanChange));
+                        }
+                        if (check.Advice != null && check.UnsupportedNumbers.Count == 0 && wrongWay.Count == 0)
+                        {
+                            return (AssistantOutcome.Fallback, Short("fallback", FactsOnly, run));
+                        }
                         break;
                     }
                     run.Retried = true;
@@ -184,6 +208,14 @@ namespace Elysian.Infrastructure.Assistant
                     if (check.UnsupportedNumbers.Count > 0)
                     {
                         problems.Add($"these numbers don't appear in any tool result: {string.Join(", ", check.UnsupportedNumbers)}. Call a tool that returns them, or leave them out");
+                    }
+                    if (wrongWay.Count > 0)
+                    {
+                        problems.Add($"it says these went the wrong way: {string.Join(", ", wrongWay)}. In the facts, a negative value is a fall and a positive one a rise");
+                    }
+                    if (check.Advice != null)
+                    {
+                        problems.Add($"\"{check.Advice}\" is advice or a forecast. Give the facts, with their source and date, and leave the choice to the person");
                     }
                     if (check.ClaimsDone)
                     {
@@ -198,13 +230,26 @@ namespace Elysian.Infrastructure.Assistant
             return (AssistantOutcome.Fallback, Short("fallback", Fallback, run));
         }
 
-        /// <summary>What a tool result lets the answer use: its numbers, its links, and its series for a chart</summary>
-        private static void Remember(Run run, string callId, ToolOutcome result)
+        /// <summary>
+        /// What a tool result lets the answer use: its numbers (a market tool's only from its facts), its links and
+        /// outside pages, its series for a chart, and any notice its provider asks for
+        /// </summary>
+        private static void Remember(Run run, ModelToolCall call, ToolOutcome result)
         {
             using var doc = JsonDocument.Parse(result.Json);
-            AnswerChecks.CollectNumbers(doc.RootElement, run.Numbers);
+            if (AssistantTools.MarketToolNames.Contains(call.Name))
+            {
+                run.UsedMarkets = true;
+                AnswerChecks.CollectFacts(doc.RootElement, call.Id, run.Facts);
+                AnswerChecks.CollectUrls(doc.RootElement, run.SourceUrls, run.NewsUrls);
+                if (AssistantTools.CreditFor(call.Name) is { } credit && !run.Credits.Any(c => c.Kind == credit.Kind)) run.Credits.Add(credit);
+            }
+            else
+            {
+                AnswerChecks.CollectNumbers(doc.RootElement, run.Numbers);
+            }
             CollectLinks(doc.RootElement, run.Links);
-            if (result.Chart != null) run.Charts[callId] = result.Chart;
+            if (result.Chart != null) run.Charts[call.Id] = result.Chart;
             if (result.Action != null) run.Actions[result.Action.Id.ToString()] = result.Action;
         }
 
@@ -232,7 +277,9 @@ namespace Elysian.Infrastructure.Assistant
                 : draft.ActionId.Length == 0 && run.Actions.Count == 1 ? run.Actions.Values.First()
                 : null;
             return new AssistantReply(draft.Status, draft.Answer, draft.Highlights, chart, draft.Links, draft.FollowUps, [.. run.Steps], Empty,
-                action == null ? null : action with { CanConfirm = canChange });
+                action == null ? null : action with { CanConfirm = canChange },
+                Sources: draft.Sources is { Count: > 0 } sources ? sources : null,
+                Credits: run.Credits.Count > 0 ? [.. run.Credits] : null);
         }
 
         private static AssistantReply Short(string status, string text, Run run) => new(status, text, [], null, [], [], [.. run.Steps], Empty);
