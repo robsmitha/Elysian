@@ -23,7 +23,16 @@ namespace Elysian.Infrastructure.Assistant
         /// <summary>With the Congress section too, for a tenant whose drawer has get_congress</summary>
         public static readonly string WithCongress = WithMarkets.TrimEnd() + Environment.NewLine + Load($"{Version}-congress.md");
 
-        public static string SystemFor(bool markets, bool congress = false) => markets && congress ? WithCongress : markets ? WithMarkets : System;
+        private static readonly string Web = Load($"{Version}-web.md");
+        private static readonly string WithMarketsAndWeb = WithMarkets.TrimEnd() + Environment.NewLine + Web;
+        private static readonly string WithCongressAndWeb = WithCongress.TrimEnd() + Environment.NewLine + Web;
+
+        /// <summary>The prompt for a drawer's tools: the web section only beside the market tools and with search_web offered</summary>
+        public static string SystemFor(bool markets, bool congress = false, bool web = false) =>
+            markets && congress ? (web ? WithCongressAndWeb : WithCongress) : markets ? (web ? WithMarketsAndWeb : WithMarkets) : System;
+
+        /// <summary>The answer format, with quotes when search_web is offered</summary>
+        public static JsonElement AnswerSchemaFor(bool web) => web ? AnswerSchemaWithQuotes : AnswerSchema;
 
         public static readonly JsonElement AnswerSchema = JsonDocument.Parse("""
         {
@@ -67,6 +76,27 @@ namespace Elysian.Infrastructure.Assistant
           }
         }
         """).RootElement.Clone();
+
+        /// <summary>With quotes from web passages, each a passage's id and its words (robsmitha.com docs/markets-assistant-review.md, Phase 4)</summary>
+        public static readonly JsonElement AnswerSchemaWithQuotes = WithQuotes(AnswerSchema);
+
+        private static JsonElement WithQuotes(JsonElement schema)
+        {
+            var node = global::System.Text.Json.Nodes.JsonNode.Parse(schema.GetRawText())!.AsObject();
+            node["required"]!.AsArray().Add("quotes");
+            node["properties"]!.AsObject()["quotes"] = global::System.Text.Json.Nodes.JsonNode.Parse("""
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["passage_id", "text"],
+                    "properties": { "passage_id": { "type": "string" }, "text": { "type": "string" } }
+                  }
+                }
+                """);
+            return JsonDocument.Parse(node.ToJsonString()).RootElement.Clone();
+        }
 
         public record ContextAccount(string Name, string? Mask, string Type, string Role);
         public record ContextCategory(int Id, string Name, string Group);

@@ -17,15 +17,29 @@ namespace Elysian.Application.Features.Assistant
         /// <summary>A proposal from this question's propose_* calls, or "" (docs/assistant-actions-plan.md §6)</summary>
         string ActionId = "",
         /// <summary>Pages on other sites the answer points to; only ones a market tool returned survive the checks</summary>
-        List<AssistantSource>? Sources = null);
+        List<AssistantSource>? Sources = null,
+        /// <summary>Words quoted from web passages; only ones found word for word in their passage survive the checks</summary>
+        List<AnswerQuote>? Quotes = null);
+
+    /// <summary>A quote as the answer gives it: the passage's id and the words</summary>
+    public record AnswerQuote(string PassageId, string Text);
+
+    /// <summary>
+    /// A passage a web search cited (robsmitha.com docs/markets-assistant-review.md, Phase 4): the page's own text, never
+    /// the search's summary. Site and date are the server's.
+    /// </summary>
+    /// <param name="Date">The page's date as the search gave it (yyyy-MM-dd when it could be read as a date), or null</param>
+    public record WebPassage(string Id, string Text, string Title, string Url, string Site, string? Date);
 
     /// <param name="ClaimsDone">The answer says a change was made, but it's only proposed</param>
     /// <param name="WrongDirection">Figures said as a rise that the tools gave as a fall, or the other way round</param>
     /// <param name="Advice">Wording that tells the person what to do with their investments, or predicts a price</param>
     /// <param name="HalfRanges">One end of a reported range said without the other</param>
     /// <param name="CongressWording">Words that say or hint why a member traded, or rank or label members</param>
+    /// <param name="DroppedQuotes">Quotes that weren't word for word in their passage, so weren't kept</param>
     public record AnswerCheckResult(AnswerDraft Draft, List<string> UnsupportedNumbers, bool ClaimsDone = false,
-        List<string>? WrongDirection = null, string? Advice = null, List<string>? HalfRanges = null, string? CongressWording = null)
+        List<string>? WrongDirection = null, string? Advice = null, List<string>? HalfRanges = null, string? CongressWording = null,
+        int DroppedQuotes = 0)
     {
         public bool Passed => UnsupportedNumbers.Count == 0 && !ClaimsDone && (WrongDirection?.Count ?? 0) == 0 && Advice == null
             && (HalfRanges?.Count ?? 0) == 0 && CongressWording == null;
@@ -40,12 +54,16 @@ namespace Elysian.Application.Features.Assistant
     /// <param name="Provider">finnhub, massive, sec, fred or bank</param>
     /// <param name="Date">The day or period it is for</param>
     /// <param name="Other">For one end of a reported range ("range": "low" or "high"), the other end: the two are said together</param>
-    public record MarketFact(string CallId, string Label, decimal Value, string Unit, string Provider, string? Date, decimal? Other = null);
+    /// <param name="Quoted">A number inside a kept web quote: it backs the same number in the answer, with no direction of its own</param>
+    public record MarketFact(string CallId, string Label, decimal Value, string Unit, string Provider, string? Date, decimal? Other = null,
+        bool Quoted = false);
 
     /// <summary>What this question's market tools returned: their facts, and the outside pages they linked to</summary>
     /// <param name="NewsUrls">Headlines' own links, allowed when https</param>
     /// <param name="Congress">A result showed members' trades: the Congress wording check applies</param>
-    public record MarketEvidence(IReadOnlyList<MarketFact> Facts, IReadOnlySet<string> SourceUrls, IReadOnlySet<string> NewsUrls, bool Congress = false);
+    /// <param name="Passages">What a web search cited, for checking quotes</param>
+    public record MarketEvidence(IReadOnlyList<MarketFact> Facts, IReadOnlySet<string> SourceUrls, IReadOnlySet<string> NewsUrls, bool Congress = false,
+        IReadOnlyList<WebPassage>? Passages = null);
 
     /// <summary>
     /// The checks an answer passes before anyone sees it: every amount, percentage and count comes from a tool result
@@ -59,6 +77,9 @@ namespace Elysian.Application.Features.Assistant
         public const int MaxHighlights = 3;
         public const int MaxLinks = 2;
         public const int MaxSources = 3;
+        public const int MaxQuotes = 3;
+        /// <summary>A quote shorter than this many words says too little to check against its page</summary>
+        public const int MinQuoteWords = 3;
         public const int MaxFollowUps = 3;
         public const int MaxAnswer = 1200;
 
@@ -93,6 +114,10 @@ namespace Elysian.Application.Features.Assistant
                     .Select(s => new AssistantSource(Str(s, "label"), Str(s, "url")))
                     .Where(s => s.Label.Length > 0 && s.Url.Length > 0)
                     .Take(MaxSources).ToList();
+                var quotes = Array(root, "quotes")
+                    .Select(q => new AnswerQuote(Str(q, "passage_id"), Str(q, "text")))
+                    .Where(q => q.PassageId.Length > 0 && q.Text.Length > 0)
+                    .Take(MaxQuotes).ToList();
                 var followUps = Array(root, "follow_ups")
                     .Where(f => f.ValueKind == JsonValueKind.String).Select(f => f.GetString()!.Trim())
                     .Where(f => f.Length is > 0 and <= 120)
@@ -100,7 +125,7 @@ namespace Elysian.Application.Features.Assistant
                 var kind = Str(root, "chart_kind");
 
                 return new AnswerDraft(status, answer.Length > MaxAnswer ? answer[..MaxAnswer] : answer, highlights,
-                    Str(root, "chart_tool_call_id"), ChartKinds.Contains(kind) ? kind : "none", links, followUps, Str(root, "action_id"), sources);
+                    Str(root, "chart_tool_call_id"), ChartKinds.Contains(kind) ? kind : "none", links, followUps, Str(root, "action_id"), sources, quotes);
             }
             catch (JsonException)
             {
@@ -119,6 +144,11 @@ namespace Elysian.Application.Features.Assistant
         {
             var known = new HashSet<decimal>(supported.Select(Math.Abs));
             foreach (var n in Numbers(question)) known.Add(n.Value);
+
+            // A web figure is said only inside a kept quote: the quote's own numbers then back the same numbers in the answer
+            var quotes = market?.Passages is { Count: > 0 } passages ? KeptQuotes(draft.Quotes ?? [], passages) : [];
+            if (quotes.Count > 0) market = market! with { Facts = [.. market.Facts, .. quotes.SelectMany(q => QuotedFacts(q.Quote, q.Passage))] };
+            var droppedQuotes = (draft.Quotes?.Count ?? 0) - quotes.Count;
 
             var problems = new List<string>();
             var wrongWay = new List<string>();
@@ -146,6 +176,7 @@ namespace Elysian.Application.Features.Assistant
                 ChartToolCallId = chartOk ? draft.ChartToolCallId : "",
                 ChartKind = chartOk ? draft.ChartKind : "none",
                 ActionId = proposed.Contains(draft.ActionId) ? draft.ActionId : "",
+                Quotes = [.. quotes.Select(q => q.Quote)],
             };
             // While anything is only proposed, the answer mustn't say it's done
             var claimsDone = proposed.Count > 0 && SaysDone(draft.Answer);
@@ -153,8 +184,39 @@ namespace Elysian.Application.Features.Assistant
             var advice = AdviceIn(allText, market != null);
             var halfRanges = market == null ? [] : HalfRangesIn(draft, known, market);
             var congress = market?.Congress == true ? CongressWordingIn(allText) : null;
-            return new AnswerCheckResult(cleaned, problems, claimsDone, wrongWay, advice, halfRanges, congress);
+            return new AnswerCheckResult(cleaned, problems, claimsDone, wrongWay, advice, halfRanges, congress, droppedQuotes);
         }
+
+        /// <summary>
+        /// The quotes whose words are in their passage exactly (spacing, curly quotes and dashes aside), at least
+        /// <see cref="MinQuoteWords"/> words long, each once. A changed word, a joined pair of passages or an unknown id isn't kept.
+        /// </summary>
+        public static List<(AnswerQuote Quote, WebPassage Passage)> KeptQuotes(IReadOnlyList<AnswerQuote> quotes, IReadOnlyList<WebPassage> passages)
+        {
+            var kept = new List<(AnswerQuote, WebPassage)>();
+            foreach (var q in quotes)
+            {
+                var passage = passages.FirstOrDefault(p => string.Equals(p.Id, q.PassageId.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (passage == null) continue;
+                var text = QuoteEnds().Replace(QuoteEnds().Replace(q.Text, ""), "").Trim();
+                var words = QuoteText(text);
+                if (words.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length < MinQuoteWords) continue;
+                if (!QuoteText(passage.Text).Contains(words, StringComparison.Ordinal)) continue;
+                if (kept.Any(k => k.Item1.Text == text)) continue;
+                kept.Add((new AnswerQuote(passage.Id, text), passage));
+            }
+            return kept;
+        }
+
+        /// <summary>The numbers inside a kept quote, as facts from its site and date. A web number never feeds a calculation.</summary>
+        private static IEnumerable<MarketFact> QuotedFacts(AnswerQuote quote, WebPassage passage) =>
+            Numbers(quote.Text, true).Select(n => new MarketFact($"web:{passage.Id}", passage.Title, n.Value,
+                n.IsPercent ? "percent" : n.IsMoney ? "usd" : "count", passage.Site, passage.Date, Quoted: true));
+
+        /// <summary>Spacing, curly quotes and dashes made plain, so a quote is compared by its words</summary>
+        private static string QuoteText(string text) =>
+            Regex.Replace(text.Replace('‘', '\'').Replace('’', '\'').Replace('“', '"').Replace('”', '"').Replace('–', '-').Replace('—', '-')
+                .Replace('\u00a0', ' '), @"\s+", " ").Trim();
 
         /// <summary>
         /// Amounts said that can only be one end of a reported range ("$15,000" for "$1,001 - $15,000") with the other
@@ -387,7 +449,7 @@ namespace Elysian.Application.Features.Assistant
             if (!n.IsPercent && !n.IsMoney) return false;
             var claim = n.Sign != 0 ? n.Sign : Claimed(n);
             if (claim == 0 || known.Any(s => Matches(n, s))) return false;
-            var candidates = market.Facts.Where(f => f.Value != 0 && UnitFits(n, f) && Matches(n, Math.Abs(f.Value))).ToList();
+            var candidates = market.Facts.Where(f => f.Value != 0 && !f.Quoted && UnitFits(n, f) && Matches(n, Math.Abs(f.Value))).ToList();
             return candidates.Count > 0 && candidates.All(f => Math.Sign(f.Value) != claim);
         }
 
@@ -504,6 +566,10 @@ namespace Elysian.Application.Features.Assistant
 
         [GeneratedRegex(@"(?<=[.!?])\s+")]
         private static partial Regex Sentences();
+
+        /// <summary>Quote marks, ellipses and a closing stop around a quote, which aren't the page's words</summary>
+        [GeneratedRegex(@"^[\s""'“”‘’…]+|^\s*\.{3}|[\s""'“”‘’….,;:]+$")]
+        private static partial Regex QuoteEnds();
 
         [GeneratedRegex(@"\b(?:you should|you might want to|you may want to|I['’]d|I would|I (?:recommend|suggest)|(?:it['’]s|it is|now is|now['’]s|this is) (?:a )?(?:good|great|smart|wise|bad|the right) (?:time|idea|moment) to|consider|worth)\s+(?:(?:probably|definitely|also|just|seriously)\s+)?(?:buy(?:ing)?|sell(?:ing)?|trim(?:ming)?|short(?:ing)?|dump(?:ing)?|invest(?:ing)?\s+in|load(?:ing)?\s+up)\b", RegexOptions.IgnoreCase)]
         private static partial Regex Advice();

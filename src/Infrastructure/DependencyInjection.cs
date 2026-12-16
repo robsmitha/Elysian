@@ -375,6 +375,13 @@ namespace Elysian.Infrastructure
                 serviceProvider.GetRequiredService<IOptionsMonitor<AssistantSettings>>().CurrentValue.Provider == "anthropic"
                     ? serviceProvider.GetRequiredService<AnthropicAssistantModel>()
                     : serviceProvider.GetRequiredService<FakeAssistantModel>());
+            // The drawer's sealed web search (Assistant__WebSearch), from the same provider
+            services.AddSingleton<AnthropicWebSearch>();
+            services.AddSingleton<FakeWebSearch>();
+            services.AddTransient<IWebSearch>(serviceProvider =>
+                serviceProvider.GetRequiredService<IOptionsMonitor<AssistantSettings>>().CurrentValue.Provider == "anthropic"
+                    ? serviceProvider.GetRequiredService<AnthropicWebSearch>()
+                    : serviceProvider.GetRequiredService<FakeWebSearch>());
             services.AddTransient<AssistantLimiter>();
             services.AddTransient<IViewService, ViewService>();
             services.AddTransient<IPlannerNoticeService, PlannerNotices>();

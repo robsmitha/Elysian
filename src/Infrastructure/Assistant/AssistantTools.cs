@@ -14,8 +14,10 @@ namespace Elysian.Infrastructure.Assistant
 {
     /// <summary>What one tool call produced: the JSON for the model, a label for "How I got this", and a chart if it has a series</summary>
     /// <param name="Credits">Notices the providers of what the result shows ask for beside any answer that used it</param>
+    /// <param name="Passages">What a web search cited, for checking quotes and the "From the web" list</param>
+    /// <param name="Usage">Tokens a web search's own request used, counted with the question's</param>
     public record ToolOutcome(string Json, bool IsError, string Step, AssistantChart? Chart, AssistantActionModel? Action = null,
-        IReadOnlyList<AssistantCredit>? Credits = null);
+        IReadOnlyList<AssistantCredit>? Credits = null, IReadOnlyList<Application.Features.Assistant.WebPassage>? Passages = null, ModelUsage? Usage = null);
 
     /// <summary>A tool's input didn't make sense (a bad date, an id that isn't the person's). Goes back to the model as an error.</summary>
     public class ToolInputException(string message) : Exception(message);
@@ -27,9 +29,10 @@ namespace Elysian.Infrastructure.Assistant
     /// </summary>
     /// <param name="sender">For the market tools, which send the Markets pages' queries; without it they aren't offered</param>
     /// <param name="modules">Whether the tenant has the investments module; without it the market tools aren't offered</param>
+    /// <param name="web">The sealed web search; without it, or with Assistant__WebSearch off, search_web isn't offered</param>
     public partial class AssistantTools(ElysianContext context, IBudgetMonthService budgets, IGoalService goals, IDebtService debts,
         ITransactionService transactions, TimeProvider clock, ICardService? cardService = null, IPaydayService? payday = null,
-        MediatR.ISender? sender = null, ITenantModuleService? modules = null, ICongressTradesLicence? congress = null)
+        MediatR.ISender? sender = null, ITenantModuleService? modules = null, ICongressTradesLicence? congress = null, IWebSearch? web = null)
     {
         private readonly ICardService cards = cardService ?? new Services.CardService(context, clock);
 
@@ -143,7 +146,7 @@ namespace Elysian.Infrastructure.Assistant
             try
             {
                 // The planner has no market tools, and the drawer has no planner tools
-                if (scope != null && MarketToolNames.Contains(call.Name)) throw new ToolInputException($"There's no tool called {call.Name}.");
+                if (scope != null && (MarketToolNames.Contains(call.Name) || call.Name == WebSearchTool)) throw new ToolInputException($"There's no tool called {call.Name}.");
                 if (scope == null && (PlannerProposeTools.Contains(call.Name) || PlannerReadTools.Contains(call.Name)))
                 {
                     throw new ToolInputException($"There's no tool called {call.Name}.");
@@ -156,7 +159,11 @@ namespace Elysian.Infrastructure.Assistant
 
                 var input = new ToolInput(call.Input);
                 credits.Clear();
-                var (result, step, chart) = MarketToolNames.Contains(call.Name) ? await MarketAsync(call, today, input, cancellationToken) : call.Name switch
+                passages = [];
+                searchUsage = null;
+                var (result, step, chart) = MarketToolNames.Contains(call.Name) ? await MarketAsync(call, today, input, cancellationToken)
+                    : call.Name == WebSearchTool ? await WebAsync(userId, today, input, cancellationToken)
+                    : call.Name switch
                 {
                     "get_payoff_plan" => await PayoffPlanAsync(userId, today, cancellationToken),
                     "simulate_debt_plan" => await SimulateAsync(userId, today, input, cancellationToken),
@@ -182,9 +189,10 @@ namespace Elysian.Infrastructure.Assistant
                 if (json.Length > MaxJson)
                 {
                     json = JsonSerializer.Serialize(new { error = "That result was too large. Narrow the dates or filters, or group the results." }, Json);
-                    return new ToolOutcome(json, true, step, null);
+                    return new ToolOutcome(json, true, step, null, Usage: searchUsage);
                 }
-                return new ToolOutcome(json, false, step, chart, Credits: credits.Count > 0 ? [.. credits] : null);
+                return new ToolOutcome(json, false, step, chart, Credits: credits.Count > 0 ? [.. credits] : null,
+                    Passages: passages.Count > 0 ? [.. passages] : null, Usage: searchUsage);
             }
             catch (ToolInputException ex)
             {

@@ -18,9 +18,6 @@ namespace Elysian.Infrastructure.Assistant
         /// <summary>One symbol's history is fetched from Massive a question (Part 2 §4); later ones say one at a time</summary>
         private bool historyFetched;
 
-        /// <summary>A new question: what one question may do (fetch a symbol's history) starts again</summary>
-        public void NewQuestion() => historyFetched = false;
-
         private static ToolDefinition CompanyFiguresDefinition() =>
             Def(CompanyFiguresTool,
                 "A company's figures as its SEC 10-Ks and 10-Qs report them, by quarter or year, each with its period, filing and change from a year before. With revenue and a profit, its margin. peers adds up to 5 similar companies' key numbers (Finnhub). A quarter no filing gives is worked out and says how; a figure a later filing changed gives the first one reported. Spending a company doesn't report as a line (AI, for one) isn't here.",

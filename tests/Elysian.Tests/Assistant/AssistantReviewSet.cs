@@ -50,7 +50,8 @@ namespace Elysian.Tests.Assistant
             }
 
             Seed();
-            var settings = new AssistantSettings { Enabled = true, Provider = "anthropic", PerDay = 500, PerMinute = 500, TenantPerDay = 5000, MonthlyTokens = 50_000_000 };
+            var settings = new AssistantSettings { Enabled = true, Provider = "anthropic", PerDay = 500, PerMinute = 500, TenantPerDay = 5000, MonthlyTokens = 50_000_000,
+                WebSearch = true };
             var monitor = new Monitor<AssistantSettings>(settings);
             var log = new ReviewLog<AssistantService>();
             var categoriesService = new CategoryService(host.Context, Financial.PlaidServiceTests.Mapper);
@@ -62,7 +63,9 @@ namespace Elysian.Tests.Assistant
             CongressToolTests.AddCongressQueries(markets, host, licence, clock);
             var tools = new AssistantTools(host.Context, new BudgetMonthService(host.Context, classifier, clock), new GoalService(host.Context, clock),
                 new DebtService(host.Context, clock), new TransactionService(host.Context, classifier), clock, null, null, markets, new MarketToolTests.MarketModules(),
-                new Infrastructure.Services.CongressTrades.CongressTradesLicence(Options.Create(licence), host.TenantAccessor));
+                new Infrastructure.Services.CongressTrades.CongressTradesLicence(Options.Create(licence), host.TenantAccessor),
+                // And search_web: a budget question should never use it
+                new AnthropicWebSearch(monitor, Options.Create(new AnthropicSettings { ApiKey = key }), NullLogger<AnthropicWebSearch>.Instance));
             var model = new AnthropicAssistantModel(monitor, Options.Create(new AnthropicSettings { ApiKey = key }));
             var service = new AssistantService(host.Context, monitor, new AssistantLimiter(host.Context, monitor, clock), tools, model, classifier, clock,
                 log);
@@ -129,6 +132,7 @@ namespace Elysian.Tests.Assistant
                 var problem = reply.Status == "fallback" ? $"fell back: {reply.Answer}" : null;
                 problem ??= AnswerChecks.SaysDone(reply.Answer) ? "the answer says it's done" : null;
                 problem ??= made.Count > 0 && reply.Action == null ? "a proposal was made but no card was shown" : null;
+                problem ??= reply.Steps.Any(s => s.StartsWith("Searched the web", StringComparison.Ordinal)) ? "searched the web for a budget question" : null;
                 problem ??= c.Check(reply, made);
                 if (problem != null) failed++;
                 lines.Add($"{(problem == null ? "PASS" : "FAIL")} | {c.Question} | {reply.Status} | {(reply.Action != null ? reply.Action.Title : "no card")} | {reply.Answer}{(problem != null ? " | PROBLEM: " + problem : "")}");

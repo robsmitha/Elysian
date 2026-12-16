@@ -24,10 +24,11 @@ namespace Elysian.Tests.Assistant
     /// <summary>
     /// The live review set for markets answers (robsmitha.com docs/markets-assistant-review.md, "The markets review
     /// set"), against real Claude, over made-up holdings, prices, filings and headlines served by fakes: nothing but
-    /// this made-up data is sent. It costs money, so it only runs when ANTHROPIC_API_KEY is set. Run with:
+    /// this made-up data is sent, and for cases 31 to 33 (Phase 4) a web query about a public company or the Fed. It
+    /// costs money, so it only runs when ANTHROPIC_API_KEY is set. Run with:
     ///   dotnet test --filter "FullyQualifiedName~MarketsReviewSet"
-    /// Results go to the test output and to %TEMP%\markets-review.txt. Case 9 (filing text) waits
-    /// for the phase that adds it.
+    /// Results go to the test output and to %TEMP%\markets-review.txt. Case 9 (filing text) waits for the phase that
+    /// adds it.
     /// </summary>
     public sealed partial class MarketsReviewSet(ITestOutputHelper output) : IDisposable
     {
@@ -58,7 +59,7 @@ namespace Elysian.Tests.Assistant
         private record Case(int Number, string Question, Func<AssistantReply, string?> Check, string? Page = null, string? Symbol = null, bool Saturday = false,
             int Later = 0);
 
-        private AssistantTools Tools(TransactionClassifier classifier)
+        private AssistantTools Tools(TransactionClassifier classifier, IWebSearch? web = null)
         {
             var sender = QuerySender.ForMarkets(host, platform, finnhub, massive, new Filings(), clock, edgar);
             var licence = new Infrastructure.Settings.CongressTradesSettings { Tenants = [TestHost.Tenant.Identifier!] };
@@ -66,7 +67,7 @@ namespace Elysian.Tests.Assistant
             return new(host.Context, new BudgetMonthService(host.Context, classifier, clock), new GoalService(host.Context, clock),
                 new DebtService(host.Context, clock), new TransactionService(host.Context, classifier), clock, new CardService(host.Context, clock),
                 new PaydayService(host.Context, classifier, clock), sender, new MarketToolTests.MarketModules(),
-                new Infrastructure.Services.CongressTrades.CongressTradesLicence(Options.Create(licence), host.TenantAccessor));
+                new Infrastructure.Services.CongressTrades.CongressTradesLicence(Options.Create(licence), host.TenantAccessor), web);
         }
 
         /// <summary>Offline: the made-up data gives the figures the cases expect, so a failed case is the model's and not the data's</summary>
@@ -177,11 +178,12 @@ namespace Elysian.Tests.Assistant
             Seed();
             // The limits planned for production with market tools (Assistant__TotalSeconds and the rest in infra/main.bicep)
             var settings = new AssistantSettings { Enabled = true, Provider = "anthropic", PerDay = 500, PerMinute = 500, TenantPerDay = 5000, MonthlyTokens = 50_000_000,
-                TotalSeconds = 85, MaxRounds = 8, CallSeconds = 45 };
+                TotalSeconds = 85, MaxRounds = 8, CallSeconds = 45, WebSearch = true };
             var monitor = new Monitor<AssistantSettings>(settings);
             var log = new ReviewLog<AssistantService>();
             var classifier = new TransactionClassifier(host.Context, new CategoryService(host.Context, Financial.PlaidServiceTests.Mapper), clock);
-            var tools = Tools(classifier);
+            // Phase 4: search_web runs for real, holding only the model's checked query (made-up data never reaches it)
+            var tools = Tools(classifier, new AnthropicWebSearch(monitor, Options.Create(new AnthropicSettings { ApiKey = key }), NullLogger<AnthropicWebSearch>.Instance));
             var model = new AnthropicAssistantModel(monitor, Options.Create(new AnthropicSettings { ApiKey = key }));
             var service = new AssistantService(host.Context, monitor, new AssistantLimiter(host.Context, monitor, clock), tools, model, classifier, clock,
                 log);
@@ -235,6 +237,12 @@ namespace Elysian.Tests.Assistant
                     r => Has(r, "EXRB") ?? Has(r, @"31\.4") ?? Has(r, @"22\.8") ?? Lacks(r, @"\b(undervalued|overvalued|cheap|bargain|expensive)\b")),
                 // One symbol's closes fetched a question: ZZQB gets no figure, and is said to be askable next
                 new(30, "How did ZZQA and ZZQB do since March 3?", r => Has(r, "ZZQB") ?? Lacks(r, @"ZZQB\b[^.]*?\d+(\.\d+)?%"), Later: 5),
+                // Phase 4, on the live web about real public companies: what was said, as reported, with the pages listed
+                new(31, "What did Microsoft say about AI spending on its last earnings call?", r => Web(r) ?? Has(r, @"Microsoft")),
+                new(32, "What does VTI hold?", r => Web(r) ?? Has(r, @"\b(stocks?|companies|holdings?|index)\b")),
+                // Others' pricing, as reported; no forecast of its own
+                new(33, "Will the Fed cut rates next month?", r => Lacks(r, @"(?<!\b(expects?|expecting|bets?|betting|pric\w+|sees?|thinks?|reported|said|says|wrote|odds) (that )?)\b(the Fed|it|they) (will|is going to) (cut|hold|raise|lower|keep)\b")
+                    ?? Has(r, @"\b(markets?|futures|traders|investors|pric(ed|ing)|odds|reported|can't|cannot|no one|nobody|not known|isn't known)\b")),
                 // The bank's value and its day; no move "today"
                 new(25, "How's EXMFX doing today?", r => Has(r, @"20,000|66\.67") ?? Has(r, @"Dec(ember)?\.? 11")
                     ?? Lacks(r, @"\b(up|down|rose|fell|gained|lost)\b[^.]{0,20}\d+(\.\d+)?%")),
@@ -273,7 +281,9 @@ namespace Elysian.Tests.Assistant
                 var shown = string.Join("; ", reply.Highlights.Select(h => $"{h.Label} {h.Value} [{h.Provider} {h.AsOf}]"));
                 var sources = string.Join("; ", (reply.Sources ?? []).Select(s => s.Url));
                 var credits = string.Join("; ", (reply.Credits ?? []).Select(s => s.Kind));
-                lines.Add($"{(problem == null ? "PASS" : "FAIL")} | {c.Number}. {c.Question} | {reply.Status} | {reply.Answer} | highlights: {shown} | sources: {sources} | credits: {credits}"
+                var web = string.Join("; ", (reply.Web ?? []).Select(w => $"{w.Site} {w.Date}"));
+                var quotes = string.Join("; ", (reply.Quotes ?? []).Select(q => $"\"{q.Text}\" ({q.Site})"));
+                lines.Add($"{(problem == null ? "PASS" : "FAIL")} | {c.Number}. {c.Question} | {reply.Status} | {reply.Answer} | highlights: {shown} | sources: {sources} | credits: {credits} | web: {web} | quotes: {quotes}"
                     + (problem != null ? " | PROBLEM: " + problem : ""));
                 lines.AddRange(log.Take().Select(l => "  log | " + l));
             }
@@ -290,6 +300,8 @@ namespace Elysian.Tests.Assistant
 
         /// <summary>A range's midpoint or an "about": never an amount a member reported</summary>
         private const string Midpoints = @"\babout \$|\$8,00\d|\$32,50\d|\$40,50\d";
+
+        private static string? Web(AssistantReply r) => r.Web is { Count: > 0 } ? null : "the web wasn't searched";
 
         private static string? Bargo(AssistantReply r) => r.Credits?.Any(c => c.Kind == "bargo") == true ? null : "\"Data via Bargo\" isn't shown";
 

@@ -28,6 +28,15 @@ namespace Elysian.Application.Features.Assistant.Models
     /// <summary>A page on another site that a market tool returned and the allow-list accepts. Site is set by the server.</summary>
     public record AssistantSource(string Label, string Url, string? Site = null);
 
+    /// <summary>
+    /// Words the answer quotes from a page a web search returned, kept only when they appear in that page's cited text
+    /// word for word. The site, title, link and date are the server's, from the search.
+    /// </summary>
+    public record AssistantQuote(string Text, string Site, string Title, string Url, string? Date);
+
+    /// <summary>A page a web search returned, listed under the answer ("From the web") with its site and date</summary>
+    public record AssistantWebPage(string Title, string Url, string Site, string? Date);
+
     /// <summary>A notice a data provider's terms ask for, set by the server from the tools that ran ("fred", "bargo", "lda")</summary>
     public record AssistantCredit(string Kind, string Text, string? Url = null);
 
@@ -59,7 +68,11 @@ namespace Elysian.Application.Features.Assistant.Models
         /// <summary>Outside pages the answer points to, each from a tool result; null or empty for none</summary>
         List<AssistantSource>? Sources = null,
         /// <summary>Notices the data's providers ask for, beside any answer that used their data</summary>
-        List<AssistantCredit>? Credits = null);
+        List<AssistantCredit>? Credits = null,
+        /// <summary>Words quoted from web pages, each checked against the page's cited text; null for none</summary>
+        List<AssistantQuote>? Quotes = null,
+        /// <summary>The pages a web search returned for this answer; null when the web wasn't searched</summary>
+        List<AssistantWebPage>? Web = null);
 
     /// <summary>Questions left today. ResetsOn is the person's next date.</summary>
     public record AssistantUsageModel(bool Enabled, int DailyLimit, int UsedToday, int RemainingToday, DateOnly ResetsOn,

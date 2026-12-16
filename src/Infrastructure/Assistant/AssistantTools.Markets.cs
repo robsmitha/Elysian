@@ -121,9 +121,20 @@ namespace Elysian.Infrastructure.Assistant
             return congressOn.Value;
         }
 
-        /// <summary>The tools this tenant's drawer offers. The same list on every request, so it's cached.</summary>
-        public async Task<IReadOnlyList<ToolDefinition>> DefinitionsForAsync(CancellationToken cancellationToken) =>
-            await CongressOnAsync(cancellationToken) ? DefinitionsWithCongress : await MarketsOnAsync(cancellationToken) ? DefinitionsWithMarkets : Definitions;
+        private static IReadOnlyList<ToolDefinition>? withMarketsAndWeb, withCongressAndWeb;
+
+        /// <summary>With search_web last, for a drawer with Assistant__WebSearch on</summary>
+        public static IReadOnlyList<ToolDefinition> DefinitionsWithMarketsAndWeb => withMarketsAndWeb ??= [.. DefinitionsWithMarkets, WebSearchDefinition()];
+        public static IReadOnlyList<ToolDefinition> DefinitionsWithCongressAndWeb => withCongressAndWeb ??= [.. DefinitionsWithCongress, WebSearchDefinition()];
+
+        /// <summary>The tools this tenant's drawer offers. The same list on every request (for the same settings), so it's cached.</summary>
+        public async Task<IReadOnlyList<ToolDefinition>> DefinitionsForAsync(CancellationToken cancellationToken)
+        {
+            var webOn = await WebOnAsync(cancellationToken);
+            if (await CongressOnAsync(cancellationToken)) return webOn ? DefinitionsWithCongressAndWeb : DefinitionsWithCongress;
+            if (await MarketsOnAsync(cancellationToken)) return webOn ? DefinitionsWithMarketsAndWeb : DefinitionsWithMarkets;
+            return Definitions;
+        }
 
         private async Task<(object, string, AssistantChart?)> MarketAsync(ModelToolCall call, DateOnly today, ToolInput input, CancellationToken ct)
         {
