@@ -125,6 +125,13 @@ namespace Elysian.Infrastructure.Context
         public DbSet<WatchListItem> WatchListItems { get; set; }
         public DbSet<InvestmentSettings> InvestmentSettings { get; set; }
 
+        // Congress trades: licensed to one person, so tenant rows (robsmitha.com docs/congress-trades-plan.md)
+        public DbSet<CongressTrade> CongressTrades { get; set; }
+        public DbSet<CongressTradeSync> CongressTradeSyncs { get; set; }
+        public DbSet<CongressMemberMatch> CongressMemberMatches { get; set; }
+        public DbSet<LobbyingClientMatch> LobbyingClientMatches { get; set; }
+        public DbSet<CongressTradeLink> CongressTradeLinks { get; set; }
+
         // Shared market data, with no tenant: declared here so the migrations create the tables. Requests read and
         // write them through PlatformContext.
         public DbSet<MarketDataEntry> MarketData { get; set; }
@@ -134,6 +141,19 @@ namespace Elysian.Infrastructure.Context
         public DbSet<MarketHistorySymbol> MarketHistorySymbols { get; set; }
         public DbSet<MarketHistoryDay> MarketHistoryDays { get; set; }
         public DbSet<MarketApiCall> MarketApiCalls { get; set; }
+
+        // Shared public facts about Congress (members, votes, committees, lobbying), read and written through PlatformContext
+        public DbSet<CongressMember> CongressMembers { get; set; }
+        public DbSet<CongressMemberTerm> CongressMemberTerms { get; set; }
+        public DbSet<CongressSourceRun> CongressSourceRuns { get; set; }
+        public DbSet<CongressBill> CongressBills { get; set; }
+        public DbSet<CongressVote> CongressVotes { get; set; }
+        public DbSet<CongressVoteCast> CongressVoteCasts { get; set; }
+        public DbSet<CongressCommittee> CongressCommittees { get; set; }
+        public DbSet<CongressCommitteeSeat> CongressCommitteeSeats { get; set; }
+        public DbSet<LobbyingReport> LobbyingReports { get; set; }
+        public DbSet<LobbyingReportBill> LobbyingReportBills { get; set; }
+        public DbSet<LobbyingFetch> LobbyingFetches { get; set; }
         public DbSet<TenantContactEmail> TenantContactEmails { get; set; }
         public DbSet<TenantDomain> TenantDomains { get; set; }
         public DbSet<TenantEmailCount> TenantEmailCounts { get; set; }

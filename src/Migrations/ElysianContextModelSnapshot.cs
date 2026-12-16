@@ -2800,6 +2800,622 @@ namespace Elysian.Migrations
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.CongressBill", b =>
+                {
+                    b.Property<int>("Congress")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Type")
+                        .HasMaxLength(10)
+                        .HasColumnType("nvarchar(10)");
+
+                    b.Property<int>("Number")
+                        .HasColumnType("int");
+
+                    b.Property<string>("FamilyKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTimeOffset>("FetchedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<bool>("Found")
+                        .HasColumnType("bit");
+
+                    b.Property<DateOnly?>("IntroducedOn")
+                        .HasColumnType("date");
+
+                    b.Property<string>("SponsorBioguide")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.HasKey("Congress", "Type", "Number");
+
+                    b.HasIndex("FamilyKey")
+                        .HasDatabaseName("IX_CongressBill_Family");
+
+                    b.ToTable("CongressBill", (string)null);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.CongressCommittee", b =>
+                {
+                    b.Property<string>("ThomasId")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("Chamber")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<string>("ParentId")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("Url")
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.HasKey("ThomasId");
+
+                    b.ToTable("CongressCommittee", (string)null);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.CongressCommitteeSeat", b =>
+                {
+                    b.Property<int>("CongressCommitteeSeatId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("CongressCommitteeSeatId"));
+
+                    b.Property<string>("Bioguide")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<int>("Congress")
+                        .HasColumnType("int");
+
+                    b.Property<DateOnly>("FirstSeen")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("LastSeen")
+                        .HasColumnType("date");
+
+                    b.Property<int?>("Rank")
+                        .HasColumnType("int");
+
+                    b.Property<string>("ThomasId")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("Title")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.HasKey("CongressCommitteeSeatId");
+
+                    b.HasIndex("Bioguide", "ThomasId")
+                        .HasDatabaseName("IX_CongressCommitteeSeat_Member");
+
+                    b.ToTable("CongressCommitteeSeat", (string)null);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.CongressMember", b =>
+                {
+                    b.Property<string>("Bioguide")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<bool>("Current")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("FirstName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("LastName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("Lis")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("Nickname")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("OfficialName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<DateTimeOffset>("SeenAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Suffix")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.HasKey("Bioguide");
+
+                    b.HasIndex("Lis")
+                        .HasDatabaseName("IX_CongressMember_Lis");
+
+                    b.ToTable("CongressMember", (string)null);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.CongressMemberMatch", b =>
+                {
+                    b.Property<int>("CongressMemberMatchId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("CongressMemberMatchId"));
+
+                    b.Property<string>("Bioguide")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("Candidates")
+                        .HasMaxLength(400)
+                        .HasColumnType("nvarchar(400)");
+
+                    b.Property<string>("MemberSlug")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("CongressMemberMatchId");
+
+                    b.HasIndex("TenantId", "MemberSlug")
+                        .IsUnique()
+                        .HasDatabaseName("AK_CongressMemberMatch_Tenant_Slug");
+
+                    b.ToTable("CongressMemberMatch", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.CongressMemberTerm", b =>
+                {
+                    b.Property<int>("CongressMemberTermId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("CongressMemberTermId"));
+
+                    b.Property<string>("Bioguide")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("Chamber")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<int?>("District")
+                        .HasColumnType("int");
+
+                    b.Property<DateOnly>("End")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Party")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<DateOnly>("Start")
+                        .HasColumnType("date");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(2)
+                        .HasColumnType("nvarchar(2)");
+
+                    b.HasKey("CongressMemberTermId");
+
+                    b.HasIndex("Bioguide");
+
+                    b.HasIndex("Chamber", "State", "End")
+                        .HasDatabaseName("IX_CongressMemberTerm_Seat");
+
+                    b.ToTable("CongressMemberTerm", (string)null);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.CongressSourceRun", b =>
+                {
+                    b.Property<string>("Source")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<string>("Cursor")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("ETag")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<DateTimeOffset?>("LastGoodAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset?>("LastTriedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Outcome")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.HasKey("Source");
+
+                    b.ToTable("CongressSourceRun", (string)null);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.CongressTrade", b =>
+                {
+                    b.Property<int>("CongressTradeId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("CongressTradeId"));
+
+                    b.Property<long?>("AmountHigh")
+                        .HasColumnType("bigint");
+
+                    b.Property<long?>("AmountLow")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("AmountRange")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Asset")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<string>("Bioguide")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("Chamber")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<int>("Count")
+                        .HasColumnType("int");
+
+                    b.Property<DateOnly>("DisclosureDate")
+                        .HasColumnType("date");
+
+                    b.Property<int?>("District")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Fingerprint")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTimeOffset>("FirstSeenAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset>("LastSeenAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("MemberName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("MemberSlug")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<DateTimeOffset?>("RelatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("RelatedReason")
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<string>("RelatedState")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(2)
+                        .HasColumnType("nvarchar(2)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Ticker")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<DateOnly>("TransactionDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.HasKey("CongressTradeId");
+
+                    b.HasIndex("TenantId", "DisclosureDate")
+                        .HasDatabaseName("IX_CongressTrade_Tenant_Disclosure");
+
+                    b.HasIndex("TenantId", "Fingerprint")
+                        .IsUnique()
+                        .HasDatabaseName("AK_CongressTrade_Tenant_Fingerprint");
+
+                    b.HasIndex("TenantId", "MemberSlug")
+                        .HasDatabaseName("IX_CongressTrade_Tenant_Member");
+
+                    b.HasIndex("TenantId", "Ticker")
+                        .HasDatabaseName("IX_CongressTrade_Tenant_Ticker");
+
+                    b.ToTable("CongressTrade", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.CongressTradeLink", b =>
+                {
+                    b.Property<int>("CongressTradeLinkId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("CongressTradeLinkId"));
+
+                    b.Property<string>("Basis")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<int?>("BillCongress")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("BillNumber")
+                        .HasColumnType("int");
+
+                    b.Property<string>("BillType")
+                        .HasMaxLength(10)
+                        .HasColumnType("nvarchar(10)");
+
+                    b.Property<int?>("BillsInReport")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Cast")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("CommitteeId")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<int>("CongressTradeId")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("CongressVoteId")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("DaysFromVote")
+                        .HasColumnType("int");
+
+                    b.Property<string>("FilingUuid")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<int>("Rank")
+                        .HasColumnType("int");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("CongressTradeLinkId");
+
+                    b.HasIndex("CongressTradeId");
+
+                    b.ToTable("CongressTradeLink", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.CongressTradeSync", b =>
+                {
+                    b.Property<int>("CongressTradeSyncId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("CongressTradeSyncId"));
+
+                    b.Property<DateTimeOffset?>("BlockedUntil")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset?>("LastFullSweepAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("LastOutcome")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<DateTimeOffset?>("LastRunAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateOnly?>("NextWindowEnd")
+                        .HasColumnType("date");
+
+                    b.Property<int?>("RequestsLeft")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("RowsLeft")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset?>("SweepStartedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("CongressTradeSyncId");
+
+                    b.HasIndex("TenantId")
+                        .IsUnique()
+                        .HasDatabaseName("AK_CongressTradeSync_Tenant");
+
+                    b.ToTable("CongressTradeSync", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.CongressVote", b =>
+                {
+                    b.Property<int>("CongressVoteId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("CongressVoteId"));
+
+                    b.Property<int?>("BillNumber")
+                        .HasColumnType("int");
+
+                    b.Property<string>("BillType")
+                        .HasMaxLength(10)
+                        .HasColumnType("nvarchar(10)");
+
+                    b.Property<string>("Chamber")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<int>("Congress")
+                        .HasColumnType("int");
+
+                    b.Property<DateOnly>("Date")
+                        .HasColumnType("date");
+
+                    b.Property<int>("No")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Number")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Question")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<string>("Result")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<int>("Session")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Title")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<string>("Url")
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<int>("Yes")
+                        .HasColumnType("int");
+
+                    b.HasKey("CongressVoteId");
+
+                    b.HasIndex("Date")
+                        .HasDatabaseName("IX_CongressVote_Date");
+
+                    b.HasIndex("Congress", "BillType", "BillNumber")
+                        .HasDatabaseName("IX_CongressVote_Bill");
+
+                    b.HasIndex("Chamber", "Congress", "Session", "Number")
+                        .IsUnique()
+                        .HasDatabaseName("AK_CongressVote_Roll");
+
+                    b.ToTable("CongressVote", (string)null);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.CongressVoteCast", b =>
+                {
+                    b.Property<int>("CongressVoteId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Bioguide")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("Cast")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.HasKey("CongressVoteId", "Bioguide");
+
+                    b.HasIndex("Bioguide")
+                        .HasDatabaseName("IX_CongressVoteCast_Member");
+
+                    b.ToTable("CongressVoteCast", (string)null);
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.Contract", b =>
                 {
                     b.Property<Guid>("ContractId")
@@ -4345,6 +4961,201 @@ namespace Elysian.Migrations
                     b.ToTable("InvoicePayment", (string)null);
 
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.LobbyingClientMatch", b =>
+                {
+                    b.Property<int>("LobbyingClientMatchId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("LobbyingClientMatchId"));
+
+                    b.Property<string>("ClientKey")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<string>("ClientName")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<string>("Company")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<DateTimeOffset?>("DecidedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int>("Records")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Ticker")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("LobbyingClientMatchId");
+
+                    b.HasIndex("TenantId", "Ticker", "ClientKey")
+                        .IsUnique()
+                        .HasDatabaseName("AK_LobbyingClientMatch_Tenant_Ticker_Client");
+
+                    b.ToTable("LobbyingClientMatch", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.LobbyingFetch", b =>
+                {
+                    b.Property<string>("ClientKey")
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<int>("Year")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Period")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<DateTimeOffset>("FetchedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int>("Reports")
+                        .HasColumnType("int");
+
+                    b.HasKey("ClientKey", "Year", "Period");
+
+                    b.ToTable("LobbyingFetch", (string)null);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.LobbyingReport", b =>
+                {
+                    b.Property<string>("FilingUuid")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<int>("BillsNamed")
+                        .HasColumnType("int");
+
+                    b.Property<int>("ClientId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("ClientKey")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<string>("ClientName")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<string>("DocumentUrl")
+                        .HasMaxLength(400)
+                        .HasColumnType("nvarchar(400)");
+
+                    b.Property<decimal?>("Expenses")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<DateTimeOffset>("FetchedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("FilingType")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<decimal?>("Income")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<string>("Period")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<DateTimeOffset?>("PostedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Registrant")
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<int>("Year")
+                        .HasColumnType("int");
+
+                    b.HasKey("FilingUuid");
+
+                    b.HasIndex("ClientKey", "Year", "Period")
+                        .HasDatabaseName("IX_LobbyingReport_Client_Period");
+
+                    b.ToTable("LobbyingReport", (string)null);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.LobbyingReportBill", b =>
+                {
+                    b.Property<int>("LobbyingReportBillId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("LobbyingReportBillId"));
+
+                    b.Property<string>("Check")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<int>("Congress")
+                        .HasColumnType("int");
+
+                    b.Property<string>("FilingUuid")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<int>("Number")
+                        .HasColumnType("int");
+
+                    b.Property<string>("TitleWritten")
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("nvarchar(10)");
+
+                    b.Property<string>("Written")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.HasKey("LobbyingReportBillId");
+
+                    b.HasIndex("FilingUuid");
+
+                    b.HasIndex("Congress", "Type", "Number")
+                        .HasDatabaseName("IX_LobbyingReportBill_Bill");
+
+                    b.ToTable("LobbyingReportBill", (string)null);
                 });
 
             modelBuilder.Entity("Elysian.Domain.Data.Mailing", b =>
@@ -8449,6 +9260,33 @@ namespace Elysian.Migrations
                     b.Navigation("Gallery");
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.CongressMemberTerm", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.CongressMember", null)
+                        .WithMany("Terms")
+                        .HasForeignKey("Bioguide")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.CongressTradeLink", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.CongressTrade", null)
+                        .WithMany("Links")
+                        .HasForeignKey("CongressTradeId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.CongressVoteCast", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.CongressVote", null)
+                        .WithMany("Casts")
+                        .HasForeignKey("CongressVoteId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.Debt", b =>
                 {
                     b.HasOne("Elysian.Domain.Data.FinancialAccount", "FinancialAccount")
@@ -8568,6 +9406,15 @@ namespace Elysian.Migrations
                         .IsRequired();
 
                     b.Navigation("FinancialAccount");
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.LobbyingReportBill", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.LobbyingReport", null)
+                        .WithMany("Bills")
+                        .HasForeignKey("FilingUuid")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Elysian.Domain.Data.ManagedUser", b =>
@@ -8799,6 +9646,21 @@ namespace Elysian.Migrations
                     b.Navigation("Sets");
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.CongressMember", b =>
+                {
+                    b.Navigation("Terms");
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.CongressTrade", b =>
+                {
+                    b.Navigation("Links");
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.CongressVote", b =>
+                {
+                    b.Navigation("Casts");
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.FinancialAccount", b =>
                 {
                     b.Navigation("Holdings");
@@ -8816,6 +9678,11 @@ namespace Elysian.Migrations
                     b.Navigation("AccessUsers");
 
                     b.Navigation("Accounts");
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.LobbyingReport", b =>
+                {
+                    b.Navigation("Bills");
                 });
 
             modelBuilder.Entity("Elysian.Domain.Data.SavingsGoal", b =>

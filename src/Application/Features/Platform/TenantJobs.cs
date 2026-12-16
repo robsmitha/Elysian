@@ -55,6 +55,26 @@ namespace Elysian.Application.Features.Platform
         /// <summary>The host's timer for <see cref="MarketHistory"/>, in UTC: every 10 minutes from 4 past, off the five-minute sweeps</summary>
         public const string MarketHistoryCron = "0 4-59/10 * * * *";
 
+        /// <summary>
+        /// Congress trades: saves the last 3 months of members' stock trades from the trade data provider, a week
+        /// at a time, within its daily allowance (robsmitha.com docs/congress-trades-plan.md). Only for the sites in
+        /// CongressTrades:Tenants, whatever has the module. Twice a day (<see cref="CongressTradesCron"/>).
+        /// </summary>
+        public const string CongressTrades = "congress-trades";
+
+        /// <summary>The host's timer for <see cref="CongressTrades"/>, in UTC: 3:20 and 15:20, off the market jobs' minutes</summary>
+        public const string CongressTradesCron = "0 20 3,15 * * *";
+
+        /// <summary>
+        /// Congress record: members, votes, committees and lobbying from public sources, then what ties each trade
+        /// to its member's record (robsmitha.com docs/congress-trades-plan.md). Each step reads its source only when
+        /// what it saved is old enough. Only for the sites in CongressTrades:Tenants. Hourly (<see cref="CongressRecordCron"/>).
+        /// </summary>
+        public const string CongressRecord = "congress-record";
+
+        /// <summary>The host's timer for <see cref="CongressRecord"/>, in UTC: 40 past each hour, off the other jobs' minutes</summary>
+        public const string CongressRecordCron = "0 40 * * * *";
+
         /// <summary>The queued half of deleting a site (see DeleteTenantCommand)</summary>
         public const string DeleteSite = "delete-site";
 
@@ -138,6 +158,8 @@ namespace Elysian.Application.Features.Platform
             new(CongressRefresh, ModuleNames.Congress, () => new RefreshTrackedBillsCommand()),
             new(MarketCloses, ModuleNames.Investments, () => new Investments.Commands.SaveMarketClosesCommand()),
             new(MarketHistory, ModuleNames.Investments, () => new Investments.Commands.SaveMarketHistoryCommand()),
+            new(CongressTrades, ModuleNames.Investments, () => new Features.CongressTrades.Commands.SaveCongressTradesCommand()),
+            new(CongressRecord, ModuleNames.Investments, () => new Features.CongressTrades.Commands.SaveCongressRecordCommand()),
             new(DeleteSite, null, () => new Commands.PurgeSiteCommand(), OnRequest: true),
             new(PaymentSettle, ModuleNames.Booking, () => new SettleBookingPaymentsCommand(), OnRequest: true),
             new(PaymentAccountCheck, ModuleNames.Booking, () => new CheckPaymentAccountCommand()),
