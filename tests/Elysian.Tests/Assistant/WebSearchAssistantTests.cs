@@ -215,6 +215,13 @@ namespace Elysian.Tests.Assistant
             host.Context.SavingsGoals.Add(new SavingsGoal { UserId = Me, Name = "Lake House Fund", TargetAmount = 20_000m, DueDate = Today.AddYears(2), CycleStart = Today });
             host.Context.FinancialCategories.Add(new FinancialCategory { UserId = Me, Name = "Kids Swim Lessons", Group = CategoryGroup.Flexible, SystemKey = "swim" });
             host.Context.CongressMembers.Add(new CongressMember { Bioguide = "E000001", FirstName = "Ada", LastName = "Example", OfficialName = "Ada Example", Current = true, SeenAt = AfterTheClose });
+            // A note the person wrote on a transaction
+            var item = SeedBank(host, Protector(Settings())).Item;
+            var checking = new FinancialAccount { PlaidAccountId = "chk", Name = "Checking", Mask = "4410", Type = "depository", InstitutionAccessItemId = item.InstitutionAccessItemId, BudgetRole = AccountBudgetRole.Spending };
+            host.Context.FinancialAccounts.Add(checking);
+            host.Context.SaveChanges();
+            host.Context.BankTransactions.Add(new BankTransaction { PlaidTransactionId = "t1", FinancialAccountId = checking.FinancialAccountId, Amount = 40m, Name = "Venmo",
+                Date = Today.AddDays(-3), BudgetDate = Today.AddDays(-3), Treatment = Treatment.Spending, Notes = "Paid back Aunt Mae" });
             host.Context.SaveChanges();
             web.Outcome = new WebSearchOutcome(WebSearchStates.Found, [Capex, Rating, Plain, Injected], new ModelUsage(1000, 200, 0, 0), 2);
         }
@@ -275,6 +282,13 @@ namespace Elysian.Tests.Assistant
             // A new question starts again
             tools.NewQuestion();
             Assert.False((await Search("ACME news")).IsError);
+
+            // A transaction's note is the person's own too
+            tools.NewQuestion();
+            var note = await Search("paid back aunt mae venmo limits");
+            Assert.True(note.IsError);
+            Assert.Contains("Paid back Aunt Mae", note.Json);
+            Assert.Single(web.Requests);
         }
 
         [Fact]

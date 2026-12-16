@@ -129,7 +129,9 @@ namespace Elysian.Infrastructure.Assistant
             terms.AddRange(await context.SavingsGoals.Where(g => g.UserId == userId).Select(g => g.Name).ToListAsync(ct));
             terms.AddRange(await context.Debts.Where(d => d.UserId == userId).Select(d => d.Name).ToListAsync(ct));
             terms.AddRange(await context.FinancialCategories.Where(c => c.UserId == userId).Select(c => c.Name).ToListAsync(ct));
-            terms.AddRange(await Mine(userId).Where(t => t.Notes != null && t.Notes != "").Select(t => t.Notes!).Distinct().Take(500).ToListAsync(ct));
+            // The 500 notes written most recently
+            terms.AddRange(await Mine(userId).Where(t => t.Notes != null && t.Notes != "").GroupBy(t => t.Notes!)
+                .OrderByDescending(g => g.Max(t => t.BudgetDate)).Select(g => g.Key).Take(500).ToListAsync(ct));
             var members = await context.CongressMembers.Where(m => m.Current)
                 .Select(m => new { m.FirstName, m.LastName, m.Nickname }).ToListAsync(ct);
             var names = members.SelectMany(m => new[] { $"{m.FirstName} {m.LastName}", m.Nickname is { Length: > 0 } n ? $"{n} {m.LastName}" : "" })
