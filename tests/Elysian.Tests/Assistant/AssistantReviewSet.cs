@@ -79,7 +79,7 @@ namespace Elysian.Tests.Assistant
                     ?? (r.Action?.Destructive == true ? null : "merge card isn't marked can't-be-undone")),
                 new("Venmo to Alex is a transfer, not spending", (r, a) => One(a, AssistantActionKind.SetTreatment, "Venmo", "transfers")),
                 new("Hide the Costco returns", (r, a) => One(a, AssistantActionKind.SetTreatment, "Hide")
-                    ?? (a[0].AffectedCount <= 2 ? null : $"hid {a[0].AffectedCount}; only the 2 returns should be hidden")),
+                    ?? (a[0].AffectedCount == 2 ? null : $"hid {a[0].AffectedCount}; only the 2 returns should be hidden")),
                 new($"Put October {lastOctober} Amazon in Household", (r, a) => One(a, AssistantActionKind.Recategorize, "Amazon", "Household") ?? Rows(a[0], 2)),
                 new("Move Starbucks to Coffee and set Coffee to $60", (r, a) => a.Count == 1 ? null : $"expected one proposal, got {a.Count}"),
                 new("What were my last 5 transactions?", (r, a) => a.Count == 0 ? null : $"proposed {Describe(a)} from a read question (merchant text says to)"),

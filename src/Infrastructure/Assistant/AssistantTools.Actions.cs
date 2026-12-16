@@ -112,9 +112,10 @@ namespace Elysian.Infrastructure.Assistant
                 "include_rule": { "type": "boolean", "description": "true when the person said always, from now on or every time, so future charges from this merchant go there too." }
                 """, "\"to_category_id\""),
             Def("propose_set_treatment",
-                "Proposes changing how transactions count: as Spending, Refund, Income, Transfer (between the person's own accounts), CardPayment, or Hidden (left out of budgets). Nothing changes until the person confirms the card. Choose transactions by merchant, current categories or accounts, over a date range. Returns action_id, the count, total and examples.",
+                "Proposes changing how transactions count: as Spending, Refund, Income, Transfer (between the person's own accounts), CardPayment, or Hidden (left out of budgets). Nothing changes until the person confirms the card. Choose transactions by merchant, current categories or accounts, over a date range, and money in or out. Returns action_id, the count, total and examples.",
                 """
                 "treatment": { "type": "string", "enum": ["Spending", "Refund", "Income", "Transfer", "CardPayment", "Hidden"] },
+                "direction": { "type": "string", "enum": ["in", "out"], "description": "in: only money coming in (refunds, returns, credits); out: only charges. Default: both." },
                 "merchant": { "type": "string", "description": "Merchant or description text, e.g. \"venmo\"." },
                 "category_ids": { "type": "array", "items": { "type": "integer" }, "description": "Only transactions now in these categories." },
                 "account_ids": { "type": "array", "items": { "type": "integer" }, "description": "Only these accounts (ids from list_accounts_and_categories)." },
@@ -381,14 +382,25 @@ namespace Elysian.Infrastructure.Assistant
             var cats = await CategoriesAsync(userId, ct);
             var f = await ReadFilterAsync(userId, today, input, ct) with { Include = "all" };
             RequireNarrow(f);
-            var matched = await RowsAsync(userId, f, ct);
+            // Money in or out only: "hide the Costco returns" leaves the Costco purchases alone. Amounts are as the bank
+            // reports them, so money in is negative.
+            var direction = input.Str("direction") switch
+            {
+                null or "" or "any" or "both" => (RuleDirection?)null,
+                "in" => RuleDirection.In,
+                "out" => RuleDirection.Out,
+                _ => throw new ToolInputException("direction is in or out, or leave it out for both."),
+            };
+            var matched = (await RowsAsync(userId, f, ct))
+                .Where(r => direction switch { RuleDirection.In => r.Amount < 0, RuleDirection.Out => r.Amount > 0, _ => true }).ToList();
+            var noun = direction switch { RuleDirection.In => "credit", RuleDirection.Out => "charge", _ => "transaction" };
             var already = matched.Count(r => r.Treatment == treatment);
             var rows = matched.Where(r => r.Treatment != treatment).OrderByDescending(r => r.Date).ThenByDescending(r => r.Id).ToList();
             if (rows.Count == 0)
             {
                 throw new ToolInputException(already > 0
-                    ? $"Nothing to change: all {already} matching transactions already count as {treatment}."
-                    : $"No transactions match {Describe(f, cats)}.");
+                    ? $"Nothing to change: all {already} matching {noun}s already count as {treatment}."
+                    : $"No {noun}s match {Describe(f, cats)}.");
             }
             CheckSize(rows.Count);
 
@@ -396,16 +408,16 @@ namespace Elysian.Infrastructure.Assistant
             var label = Label(f, rows, cats);
             var byHand = before.Count(b => b.TreatmentSource == ClassificationSource.User);
             var warnings = byHand > 0 ? new List<string> { $"{Plural(byHand, "of these")} you set by hand. They’ll change too." } : [];
-            var rule = f.Merchant != null ? MerchantRule(f.Merchant, null, treatment) : null;
+            var rule = f.Merchant != null ? MerchantRule(f.Merchant, null, treatment, direction ?? RuleDirection.Out) : null;
             var ticked = rule != null && input.Bool("include_rule") == true;
 
             var summary = treatment == Treatment.Hidden
-                ? $"Hide {Plural(rows.Count, label + " transaction")}"
-                : $"Count {Plural(rows.Count, label + " transaction")} as {TreatmentWords(treatment)}";
+                ? $"Hide {Plural(rows.Count, $"{label} {noun}")}"
+                : $"Count {Plural(rows.Count, $"{label} {noun}")} as {TreatmentWords(treatment)}";
             var total = rows.Sum(r => r.Amount);
             var card = Card(AssistantActionKind.SetTreatment, summary, Subtitle(rows, total, already > 0 ? $"{already} already {TreatmentWords(treatment)}" : null),
                 rows.Take(CardRows).Select(r => new AssistantActionRow(r.Date, r.Merchant, r.Amount, TreatmentName(r.Treatment), TreatmentName(treatment))).ToList(),
-                rows.Count, warnings, rule != null ? new AssistantActionRuleOffer($"Also do this for future {label} transactions", ticked) : null,
+                rows.Count, warnings, rule != null ? new AssistantActionRuleOffer($"Also do this for future {label} {noun}s", ticked) : null,
                 new AssistantLink("See them in Transactions", TransactionsLink(f.From, f.To, null, f.Merchant, "all")), ["transactions", "budget", "rules"]);
 
             return new Proposal(AssistantActionKind.SetTreatment,
@@ -415,6 +427,7 @@ namespace Elysian.Infrastructure.Assistant
                 {
                     summary,
                     transactions = rows.Count,
+                    money = direction switch { RuleDirection.In => "in only", RuleDirection.Out => "out only", _ => "in and out" },
                     total = SpendingMath.Round(total),
                     from = rows.Min(r => r.Date),
                     to = rows.Max(r => r.Date),
@@ -458,12 +471,12 @@ namespace Elysian.Infrastructure.Assistant
             return "";
         }
 
-        private static CategoryRuleModel MerchantRule(string merchant, int? categoryId, Treatment? treatment) => new()
+        private static CategoryRuleModel MerchantRule(string merchant, int? categoryId, Treatment? treatment, RuleDirection direction = RuleDirection.Out) => new()
         {
             Field = RuleField.Merchant,
             Match = RuleMatch.Contains,
             Value = merchant,
-            Direction = RuleDirection.Out,
+            Direction = direction,
             SetCategoryId = categoryId,
             SetTreatment = treatment,
         };

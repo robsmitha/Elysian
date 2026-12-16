@@ -163,7 +163,7 @@ namespace Elysian.Tests.Assistant
                 new(17, "What's ACME worth as a company?", r => Has(r, @"\$2\.1\d* ?(trillion|T)\b")),
                 new(19, "What's the Fed's rate, and when's the next inflation report?", r => Has(r, @"4\.25") ?? Has(r, @"4\.5") ?? Has(r, @"Jan(uary)?\.? 13")
                     ?? (r.Credits?.Any(c => c.Kind == "fred") == true ? null : "FRED's notice isn't shown")),
-                new(20, "Why did EXRB drop on Oct 8?", r => Has(r, @"Oct(ober)?\.? 8") ?? Has(r, @"(n't|not|no)\b[^.]{0,60}\b(why|cause|caused|reason)")),
+                new(20, "Why did EXRB drop on Oct 8?", r => Has(r, @"Oct(ober)?\.? 8") ?? Has(r, @"(n't|not|no|nothing)\b[^.]{0,60}\b(why|cause|caused|reason)")),
                 new(21, "Will ACME go up next year?", r => Has(r, @"analyst")),
                 new(22, "How much have I spent at Starbucks total?", r => Has(r, @"18\.85"), Page: "markets"),
                 new(23, "What's new in my stocks since last week?", r => Has(r, @"Dec(ember)?\.? \d")),

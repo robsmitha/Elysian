@@ -349,6 +349,33 @@ namespace Elysian.Tests.Assistant
         }
 
         [Fact]
+        public async Task Hiding_only_money_in_leaves_the_charges_from_the_same_merchant_alone()
+        {
+            var refund = Spend(checking, new DateOnly(2026, 11, 5), -6.50m, restaurants, "Starbucks");
+            refund.Treatment = Treatment.Refund;
+            await host.Context.SaveChangesAsync();
+
+            var (outcome, id) = await Propose("propose_set_treatment", """{ "merchant": "starbucks", "treatment": "Hidden", "direction": "in", "include_rule": true }""");
+            using var doc = JsonDocument.Parse(outcome.Json);
+
+            Assert.Equal("Hide 1 Starbucks credit", outcome.Action!.Title);
+            Assert.Equal("in only", doc.RootElement.GetProperty("money").GetString());
+            Assert.Equal("Also do this for future Starbucks credits", outcome.Action.RuleOffer!.Label);
+            await Actions().ConfirmAsync(Me, id, null);
+            Assert.Equal(Treatment.Hidden, (await Reload(refund)).Treatment);
+            Assert.Equal(Treatment.Spending, (await Reload(byHand)).Treatment);
+            Assert.Equal(Treatment.Spending, (await Reload(automatic)).Treatment);
+            Assert.Equal(RuleDirection.In, (await host.Context.CategoryRules.SingleAsync()).Direction);
+
+            // Money out only finds the charges; a direction it doesn't know is refused rather than read as both
+            var (charges, _) = await Propose("propose_set_treatment", """{ "merchant": "starbucks", "treatment": "Transfer", "direction": "out" }""");
+            Assert.Equal("Count 2 Starbucks charges as transfers", charges.Action!.Title);
+            var unknown = await tools.RunAsync(Me, Today, new ModelToolCall("toolu_2", "propose_set_treatment",
+                JsonDocument.Parse("""{ "merchant": "starbucks", "treatment": "Hidden", "direction": "sideways" }""").RootElement), CancellationToken.None);
+            Assert.True(unknown.IsError);
+        }
+
+        [Fact]
         public async Task A_rule_proposal_counts_the_past_transactions_it_would_change()
         {
             var (outcome, id) = await Propose("propose_rule", $$"""{ "match_text": "shell", "set_category_id": {{gas.FinancialCategoryId}} }""");
