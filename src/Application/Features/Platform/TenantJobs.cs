@@ -75,6 +75,29 @@ namespace Elysian.Application.Features.Platform
         /// <summary>The host's timer for <see cref="CongressRecord"/>, in UTC: 40 past each hour, off the other jobs' minutes</summary>
         public const string CongressRecordCron = "0 40 * * * *";
 
+        /// <summary>
+        /// Market briefings (robsmitha.com docs/market-briefings-review.md): builds each person's digest in the half
+        /// hour before its time, as the person, and at its time emails it or puts it on the page. Only for the sites
+        /// in Briefings:Tenants. Every five minutes (<see cref="BriefingsDueCron"/>).
+        /// </summary>
+        public const string BriefingsDue = "briefings-due";
+
+        /// <summary>The host's timer for <see cref="BriefingsDue"/>, in UTC: every five minutes from 1 past, off the quarter-hour sweeps</summary>
+        public const string BriefingsDueCron = "0 1-59/5 * * * *";
+
+        /// <summary>
+        /// Market briefings: refreshes insiders' trades, the earnings of stocks reporting yesterday or today, and
+        /// headlines when anyone has them on, before the morning digests and after the evening's filings. Only for
+        /// the sites in Briefings:Tenants, and only when someone has briefings on.
+        /// </summary>
+        public const string MarketWatch = "market-watch";
+
+        /// <summary>The morning timer for <see cref="MarketWatch"/>, in UTC: 10:15 and 11:15 on weekdays, one of which is 6:15 AM in New York</summary>
+        public const string MarketWatchMorningCron = "0 15 10,11 * * 1-5";
+
+        /// <summary>The evening timer for <see cref="MarketWatch"/>, in UTC: 0:45 and 1:45 every day, one of which is 8:45 PM in New York</summary>
+        public const string MarketWatchEveningCron = "0 45 0,1 * * *";
+
         /// <summary>The queued half of deleting a site (see DeleteTenantCommand)</summary>
         public const string DeleteSite = "delete-site";
 
@@ -160,6 +183,8 @@ namespace Elysian.Application.Features.Platform
             new(MarketHistory, ModuleNames.Investments, () => new Investments.Commands.SaveMarketHistoryCommand()),
             new(CongressTrades, ModuleNames.Investments, () => new Features.CongressTrades.Commands.SaveCongressTradesCommand()),
             new(CongressRecord, ModuleNames.Investments, () => new Features.CongressTrades.Commands.SaveCongressRecordCommand()),
+            new(BriefingsDue, ModuleNames.Investments, () => new Briefings.Commands.SendDueBriefingsCommand()),
+            new(MarketWatch, ModuleNames.Investments, () => new Briefings.Commands.WatchMarketCommand()),
             new(DeleteSite, null, () => new Commands.PurgeSiteCommand(), OnRequest: true),
             new(PaymentSettle, ModuleNames.Booking, () => new SettleBookingPaymentsCommand(), OnRequest: true),
             new(PaymentAccountCheck, ModuleNames.Booking, () => new CheckPaymentAccountCommand()),

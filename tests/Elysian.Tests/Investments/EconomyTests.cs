@@ -50,7 +50,8 @@ namespace Elysian.Tests.Investments
         {
             var panel = await Panel();
 
-            Assert.Equal(new FedRateModel(4.00m, 4.25m, new DateOnly(2026, 12, 10), null), panel.FedRate);
+            // FRED's newest day for the range says how far its answer goes: a decision after it isn't known yet
+            Assert.Equal(new FedRateModel(4.00m, 4.25m, new DateOnly(2026, 12, 10), null, new DateOnly(2026, 12, 14)), panel.FedRate);
             Assert.Equal(new TreasuryModel(4.88m, new DateOnly(2026, 12, 11), 4.40m), panel.Treasury10);
             // October's CPI is FRED's blank: November's is the newest real one
             Assert.Equal(new InflationModel(3.73m, new DateOnly(2026, 11, 1), new DateOnly(2026, 12, 10), 2.93m), panel.Inflation);
@@ -66,7 +67,7 @@ namespace Elysian.Tests.Investments
 
             var panel = await Panel();
 
-            Assert.Equal(new FedRateModel(4.00m, 4.25m, null, new DateOnly(2026, 12, 14).AddDays(-399)), panel.FedRate);
+            Assert.Equal(new FedRateModel(4.00m, 4.25m, null, new DateOnly(2026, 12, 14).AddDays(-399), new DateOnly(2026, 12, 14)), panel.FedRate);
         }
 
         [Fact]

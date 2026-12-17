@@ -166,6 +166,12 @@ namespace Elysian.Domain.Responses.Finnhub
 
         [JsonPropertyName("transactionPrice")] public decimal? TransactionPrice { get; set; }
         [JsonPropertyName("isDerivative")] public bool? IsDerivative { get; set; }
+
+        /// <summary>Shares the insider held after the filing's trades. Kept for market briefings, which say how big a trade is against it.</summary>
+        [JsonPropertyName("share")] public decimal? Share { get; set; }
+
+        /// <summary>The day the Form 4 was filed, yyyy-MM-dd</summary>
+        [JsonPropertyName("filingDate")] public string? FilingDate { get; set; }
     }
 
     /// <summary>/company-news: one headline. The summary and image aren't kept.</summary>

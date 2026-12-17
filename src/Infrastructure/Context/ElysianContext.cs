@@ -125,6 +125,13 @@ namespace Elysian.Infrastructure.Context
         public DbSet<WatchListItem> WatchListItems { get; set; }
         public DbSet<InvestmentSettings> InvestmentSettings { get; set; }
 
+        // Market briefings: one person's, within a tenant (robsmitha.com docs/market-briefings-review.md)
+        public DbSet<BriefingSettings> BriefingSettings { get; set; }
+        public DbSet<Briefing> Briefings { get; set; }
+        public DbSet<BriefingSent> BriefingSent { get; set; }
+        public DbSet<BriefingCorrection> BriefingCorrections { get; set; }
+        public DbSet<BriefingStopToken> BriefingStopTokens { get; set; }
+
         // Congress trades: licensed to one person, so tenant rows (robsmitha.com docs/congress-trades-plan.md)
         public DbSet<CongressTrade> CongressTrades { get; set; }
         public DbSet<CongressTradeSync> CongressTradeSyncs { get; set; }

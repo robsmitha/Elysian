@@ -60,6 +60,7 @@ namespace Elysian.Application.Features.CongressTrades.Queries
         {
             var list = new TradeListModel { Page = request.Page };
             if (!GetCongressTradesPageQueryHandler.Licensed(settings.Value, tenants)) return list;
+            list.Licensed = true;
 
             list.SavedFrom = await context.CongressTrades.AsNoTracking().MinAsync(t => (DateOnly?)t.TransactionDate, cancellationToken);
             list.AsOf = await CongressReader.AsOfAsync(context, cancellationToken);

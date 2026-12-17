@@ -28,8 +28,8 @@ namespace Elysian.Application.Features.Investments
                 var current = upper[0].Value;
                 var changedAt = upper.FindIndex(o => o.Value != current);
                 fed = changedAt > 0
-                    ? new FedRateModel(lower[0].Value!.Value, current!.Value, upper[changedAt - 1].Date, null)
-                    : new FedRateModel(lower[0].Value!.Value, current!.Value, null, upper[^1].Date);
+                    ? new FedRateModel(lower[0].Value!.Value, current!.Value, upper[changedAt - 1].Date, null, upper[0].Date)
+                    : new FedRateModel(lower[0].Value!.Value, current!.Value, null, upper[^1].Date, upper[0].Date);
             }
 
             var tenYear = Values("DGS10");

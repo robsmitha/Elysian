@@ -55,6 +55,13 @@ namespace Elysian.Application.Features.Investments
             return list;
         }
 
+        /// <summary>
+        /// Every rule each stock matches, in the rules' order, with nothing dropped: the market briefing's view of the
+        /// same rules (robsmitha.com docs/market-briefings-review.md). The page keeps the first per stock and five in all.
+        /// </summary>
+        public static List<AlertModel> All(IEnumerable<AlertCandidate> candidates, decimal? spyPercent, DateOnly today) =>
+            [.. candidates.SelectMany(c => Matches(c, spyPercent, today).Select(m => m.Alert))];
+
         public static List<AlertModel> Find(IEnumerable<AlertCandidate> candidates, decimal? spyPercent, DateOnly today) =>
             [.. candidates
                 .Select(c => (Candidate: c, Found: Check(c, spyPercent, today)))
@@ -66,7 +73,15 @@ namespace Elysian.Application.Features.Investments
                 .Take(Most)
                 .Select(x => x.Found!.Value.Alert)];
 
+        /// <summary>The page's alert for a stock: the first rule it matches</summary>
         private static (int Rank, AlertModel Alert)? Check(AlertCandidate c, decimal? spyPercent, DateOnly today)
+        {
+            foreach (var match in Matches(c, spyPercent, today)) return match;
+            return null;
+        }
+
+        /// <summary>Every rule a stock matches, most important first</summary>
+        private static IEnumerable<(int Rank, AlertModel Alert)> Matches(AlertCandidate c, decimal? spyPercent, DateOnly today)
         {
             var quote = c.Quote;
             var change = Round2(quote?.ChangePercent);
@@ -74,9 +89,10 @@ namespace Elysian.Application.Features.Investments
 
             // 1. A serious filing
             var filing = c.IsStock ? CompanyFilings.ForAlert(c.Filings, today) : null;
-            if (filing != null && CompanyFilings.Weight(filing) == CompanyFilings.Serious)
+            var serious = filing != null && CompanyFilings.Weight(filing) == CompanyFilings.Serious;
+            if (serious)
             {
-                return (1, Alert(AlertKinds.Filing, change) with { Filing = filing });
+                yield return (1, Alert(AlertKinds.Filing, change) with { Filing = filing });
             }
 
             // 2. A new 52-week high or low
@@ -84,11 +100,11 @@ namespace Elysian.Application.Features.Investments
             {
                 if (quote.High is decimal high && high > 0 && metric.High52 is decimal high52 && high52 > 0 && high >= high52)
                 {
-                    return (2, Alert(AlertKinds.NewHigh, change));
+                    yield return (2, Alert(AlertKinds.NewHigh, change));
                 }
-                if (!c.SplitToday && quote.Low is decimal low && low > 0 && metric.Low52 is decimal low52 && low52 > 0 && low <= low52)
+                else if (!c.SplitToday && quote.Low is decimal low && low > 0 && metric.Low52 is decimal low52 && low52 > 0 && low <= low52)
                 {
-                    return (2, Alert(AlertKinds.NewLow, change));
+                    yield return (2, Alert(AlertKinds.NewLow, change));
                 }
             }
 
@@ -96,13 +112,13 @@ namespace Elysian.Application.Features.Investments
             if (c.IsStock && c.Earnings?.Where(e => e.EpsActual != null && e.Date <= today && e.Date >= today.AddDays(-ReportedWithinDays))
                     .OrderByDescending(e => e.Date).FirstOrDefault() is { } report)
             {
-                return (3, new AlertModel(c.Symbol, AlertKinds.Reported, c.Owned, quote?.Price, change, report.EpsActual, report.EpsEstimate, report.Date));
+                yield return (3, new AlertModel(c.Symbol, AlertKinds.Reported, c.Owned, quote?.Price, change, report.EpsActual, report.EpsEstimate, report.Date));
             }
 
             // 4. Another filing worth a line
-            if (filing != null)
+            if (filing != null && !serious)
             {
-                return (4, Alert(AlertKinds.Filing, change) with { Filing = filing });
+                yield return (4, Alert(AlertKinds.Filing, change) with { Filing = filing });
             }
 
             // 5. Near the 52-week high
@@ -110,16 +126,15 @@ namespace Elysian.Application.Features.Investments
             {
                 var high = Math.Max(yearHigh, quote.High ?? 0);
                 var below = (high - quote.Price) / high * 100m;
-                if (below >= 0 && below < NearHighPercent) return (5, Alert(AlertKinds.NearHigh, Round2(below)));
+                if (below >= 0 && below < NearHighPercent) yield return (5, Alert(AlertKinds.NearHigh, Round2(below)));
             }
 
             // 6. A big move against the market
             if (change is decimal moved && spyPercent is decimal market
                 && Math.Abs(moved) > BigMoveTimesMarket * Math.Abs(market) && Math.Abs(moved) >= BigMoveAtLeast)
             {
-                return (6, Alert(AlertKinds.BigMove, moved));
+                yield return (6, Alert(AlertKinds.BigMove, moved));
             }
-            return null;
         }
 
         private static decimal? Round2(decimal? value) => value is decimal v ? Math.Round(v, 2, MidpointRounding.AwayFromZero) : null;

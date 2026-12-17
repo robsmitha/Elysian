@@ -40,6 +40,9 @@ namespace Elysian.Application.Features.CongressTrades.Models
 
     public class TradeListModel
     {
+        /// <summary>The site is covered by the trade data licence; when it isn't, the list is empty and nothing was checked</summary>
+        public bool Licensed { get; set; }
+
         public List<TradeGroupModel> Groups { get; set; } = [];
         public bool More { get; set; }
         public int Page { get; set; }

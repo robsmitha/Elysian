@@ -65,7 +65,9 @@ namespace Elysian.Infrastructure.Services
                 message.Headers = email.Headers.ToDictionary(h => h.Key, h => h.Value.ReplaceLineEndings(" "));
             }
 
-            var sent = await resend.EmailSendAsync(message, cancellationToken);
+            var sent = string.IsNullOrEmpty(email.IdempotencyKey)
+                ? await resend.EmailSendAsync(message, cancellationToken)
+                : await resend.EmailSendAsync(email.IdempotencyKey, message, cancellationToken);
             return sent is { Success: true } && sent.Content != Guid.Empty ? sent.Content.ToString("D") : null;
         }
 

@@ -12,8 +12,10 @@ namespace Elysian.Application.Features.Investments.Queries
     /// and gain since bought. Asked again every minute while the page is open and the market is open; each time
     /// only prices that went out of date are asked of the provider.
     /// </summary>
+    /// <param name="EveryMatch">Alerts holds every rule each stock matches rather than the page's five: a market briefing's
+    /// view, run as the person (robsmitha.com docs/market-briefings-review.md)</param>
     [Authorize(Policy = PolicyNames.BudgetRead)]
-    public record GetInvestmentsQuery : IRequest<InvestmentsModel>;
+    public record GetInvestmentsQuery(bool EveryMatch = false) : IRequest<InvestmentsModel>;
 
     public class GetInvestmentsQueryHandler(ElysianContext context, IMarketData market, IFilingData filings, IClaimsPrincipalAccessor principal)
         : IRequestHandler<GetInvestmentsQuery, InvestmentsModel>
@@ -37,7 +39,7 @@ namespace Elysian.Application.Features.Investments.Queries
             // Each stock's recent 8-Ks from the SEC, usually saved by the market-history job a few minutes before
             var filed = await filings.GetAsync(stocks, MarketCaller.Page, cancellationToken);
 
-            return InvestmentMath.Build(lots, quotes, state, new MarketExtras(watch, metrics, earnings, splits, filed));
+            return InvestmentMath.Build(lots, quotes, state, new MarketExtras(watch, metrics, earnings, splits, filed), request.EveryMatch);
         }
     }
 

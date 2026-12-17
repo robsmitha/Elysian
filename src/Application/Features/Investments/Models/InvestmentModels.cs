@@ -402,7 +402,8 @@ namespace Elysian.Application.Features.Investments.Models
 
     /// <param name="SetOn">The day the range last changed</param>
     /// <param name="SetBefore">When no change was found in the days read back, the oldest of them</param>
-    public record FedRateModel(decimal Low, decimal High, DateOnly? SetOn, DateOnly? SetBefore);
+    /// <param name="AsOf">FRED's newest day for the range: until it is past a decision, whether the range changed isn't known</param>
+    public record FedRateModel(decimal Low, decimal High, DateOnly? SetOn, DateOnly? SetBefore, DateOnly? AsOf = null);
 
     /// <param name="Date">Its newest business day</param>
     /// <param name="YearEarlier">FRED's value on the same day a year before, or the business day before it</param>

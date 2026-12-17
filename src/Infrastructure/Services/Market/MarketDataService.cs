@@ -283,23 +283,24 @@ namespace Elysian.Infrastructure.Services.Market
                 caller, cancellationToken);
 
         public Task<DataBatch<IReadOnlyList<InsiderTrade>>> GetInsiderTradesAsync(IReadOnlyCollection<string> symbols, DateOnly today,
-            MarketCaller caller, CancellationToken cancellationToken) =>
-            BatchAsync<FinnhubInsiderTransactions, List<FinnhubInsiderTrade>, IReadOnlyList<InsiderTrade>>(InsidersEndpoint, symbols, InsidersFresh,
+            MarketCaller caller, CancellationToken cancellationToken, TimeSpan? freshFor = null) =>
+            BatchAsync<FinnhubInsiderTransactions, List<FinnhubInsiderTrade>, IReadOnlyList<InsiderTrade>>(InsidersEndpoint, symbols,
+                Shorter(InsidersFresh, freshFor),
                 (symbol, token) => finnhub.GetInsiderTradesAsync(symbol, today.AddDays(-InsiderDaysBack), today, token),
                 response => response.Data,
                 (_, trades) => [.. trades
                     .Select(t => Date(t.TransactionDate) is DateOnly date && t.Change is decimal change && !string.IsNullOrWhiteSpace(t.Name)
                         ? new InsiderTrade(t.Name.Trim(), change, date, Text(t.TransactionCode)?.ToUpperInvariant(), t.TransactionPrice is > 0 ? t.TransactionPrice : null,
-                            t.IsDerivative == true)
+                            t.IsDerivative == true, t.Share is >= 0 ? t.Share : null, Date(t.FilingDate))
                         : null)
                     .OfType<InsiderTrade>()
                     .OrderByDescending(t => t.Date)],
                 caller, cancellationToken);
 
         public Task<DataBatch<IReadOnlyList<NewsHeadline>>> GetNewsAsync(IReadOnlyCollection<string> symbols, DateOnly today, bool marketOpen,
-            MarketCaller caller, CancellationToken cancellationToken)
+            MarketCaller caller, CancellationToken cancellationToken, TimeSpan? freshFor = null)
         {
-            var fresh = marketOpen ? NewsFreshWhileOpen : NewsFreshWhileClosed;
+            var fresh = Shorter(marketOpen ? NewsFreshWhileOpen : NewsFreshWhileClosed, freshFor);
             // Trimmed before saving: the headline, where it's from, when, its link and its symbols, and nothing else
             return BatchAsync<List<FinnhubNewsItem>, List<FinnhubNewsItem>, IReadOnlyList<NewsHeadline>>(NewsEndpoint, symbols, fresh,
                 (symbol, token) => finnhub.GetCompanyNewsAsync(symbol, today.AddDays(-NewsDaysBack), today, token),
@@ -354,6 +355,9 @@ namespace Elysian.Infrastructure.Services.Market
             var waiting = stale.Where(s => !fetched.Contains(s)).ToHashSet();
             return new DataBatch<TOut>(values, waiting, waiting.Count == 0 ? null : retryAfter, failed, fetched.Count);
         }
+
+        /// <summary>A job's own freshness, which may only ask for newer than the usual, never older</summary>
+        private static TimeSpan Shorter(TimeSpan usual, TimeSpan? asked) => asked is TimeSpan wanted && wanted < usual ? wanted : usual;
 
         /// <summary>A link that is safe to open: http or https only, so a javascript: or data: link never reaches a page</summary>
         public static string? SafeLink(string? url) =>
