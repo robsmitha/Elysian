@@ -38,6 +38,9 @@ namespace Elysian.Application.Features.Briefings.Commands
         /// <summary>A build stops at this, so it's over before another sweep may take it up (<see cref="RetryAfter"/>)</summary>
         public static readonly TimeSpan MostBuildTime = TimeSpan.FromMinutes(3);
 
+        /// <summary>The assistant's writing ends this long before the build's limit, so the code version still goes in time</summary>
+        public static readonly TimeSpan WritingMargin = TimeSpan.FromSeconds(20);
+
         /// <summary>Kept this long, then forgotten: briefings, what they told, and stop links</summary>
         public const int KeepBriefingDays = 400;
         public const int KeepStopTokenDays = 90;
@@ -176,11 +179,12 @@ namespace Elysian.Application.Features.Briefings.Commands
             var user = await context.Users.AsNoTracking().FirstOrDefaultAsync(u => u.ExternalUserId == person.UserId, cancellationToken);
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(MostBuildTime);
+            var writeBy = clock.GetUtcNow() + MostBuildTime - WritingMargin;
             try
             {
                 if (user == null) throw new ForbiddenAccessException();
                 await builder.BuildAsync(row, person, user, slot.Day, slot.DueAt, now,
-                    (query, ct) => people.RunAsync(user.ExternalUserId, (sender, c) => sender.Send(query, c), ct), limit.Token);
+                    (query, ct) => people.RunAsync(user.ExternalUserId, (sender, c) => sender.Send(query, c), ct), limit.Token, writeBy);
             }
             catch (Exception ex) when (ex is ForbiddenAccessException or UnauthorizedAccessException or ModuleNotEnabledException)
             {
@@ -408,6 +412,8 @@ namespace Elysian.Application.Features.Briefings.Commands
 
             var tokensBefore = now.AddDays(-KeepStopTokenDays);
             context.BriefingStopTokens.RemoveRange(await context.BriefingStopTokens.Where(t => t.CreatedAt < tokensBefore).ToListAsync(cancellationToken));
+            // The cost ledger, as long as the briefings it paid for
+            context.BriefingUsage.RemoveRange(await context.BriefingUsage.Where(u => u.CreatedAt < briefingsBefore).ToListAsync(cancellationToken));
             await context.SaveChangesAsync(cancellationToken);
         }
     }

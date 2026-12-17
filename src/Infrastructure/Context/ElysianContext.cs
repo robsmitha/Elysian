@@ -133,6 +133,7 @@ namespace Elysian.Infrastructure.Context
         public DbSet<BriefingStopToken> BriefingStopTokens { get; set; }
         public DbSet<BriefingFeedback> BriefingFeedback { get; set; }
         public DbSet<BriefingMute> BriefingMutes { get; set; }
+        public DbSet<BriefingUsage> BriefingUsage { get; set; }
 
         // Congress trades: licensed to one person, so tenant rows (robsmitha.com docs/congress-trades-plan.md)
         public DbSet<CongressTrade> CongressTrades { get; set; }

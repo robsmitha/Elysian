@@ -83,6 +83,15 @@ namespace Elysian.Domain.Data
         public decimal InsiderMinPercent { get; set; } = 10;
         public decimal StockLimitPercent { get; set; } = 25;
 
+        /// <summary>The assistant writes the digest's short text, within <see cref="MonthlyLimit"/>. Off: code writes it all.</summary>
+        public bool AiWriting { get; set; } = true;
+
+        /// <summary>What the assistant's writing may cost the person in a month, New York time, in dollars</summary>
+        public decimal MonthlyLimit { get; set; } = 10;
+
+        /// <summary>"2027-01": the month an email has already said the limit was reached, so it's said once</summary>
+        public string? LimitToldMonth { get; set; }
+
         /// <summary>The next digest's time, worked out at each sweep, for the page</summary>
         public DateTimeOffset? NextDueAt { get; set; }
 
@@ -131,6 +140,8 @@ namespace Elysian.Domain.Data
                 builder.Property(s => s.InsiderMinDollars).HasPrecision(18, 2);
                 builder.Property(s => s.InsiderMinPercent).HasPrecision(9, 2);
                 builder.Property(s => s.StockLimitPercent).HasPrecision(9, 2);
+                builder.Property(s => s.MonthlyLimit).HasPrecision(9, 2);
+                builder.Property(s => s.LimitToldMonth).HasMaxLength(7);
                 builder.Property(s => s.PausedReason).HasMaxLength(32);
                 builder.Property(s => s.ConfirmedEmail).HasMaxLength(320);
                 builder.Property(s => s.CodeHash).HasMaxLength(128);
@@ -402,6 +413,80 @@ namespace Elysian.Domain.Data
                 builder.ToTable("BriefingMute").IsMultiTenant();
                 builder.HasIndex(["TenantId", nameof(UserId), nameof(Section), nameof(Symbol)]).IsUnique()
                     .HasDatabaseName("AK_BriefingMute_Tenant_User_Section_Symbol");
+            }
+        }
+    }
+
+    /// <summary>What came of one model call made for a briefing</summary>
+    public static class BriefingUsageOutcomes
+    {
+        /// <summary>It passed every check, and its text went out</summary>
+        public const string Written = "written";
+
+        /// <summary>It failed a check, and the model was asked once more</summary>
+        public const string Retried = "retried";
+
+        /// <summary>It failed a check with no try left (or no time for one): the code version went out</summary>
+        public const string Fallback = "fallback";
+
+        /// <summary>The model declined to write it: the code version went out</summary>
+        public const string Refused = "refused";
+
+        /// <summary>The model couldn't be reached, or ran out of time: the code version went out. Its use isn't known, so it costs $0 here.</summary>
+        public const string Error = "error";
+        public const string Time = "time";
+    }
+
+    /// <summary>
+    /// The briefings' cost ledger (robsmitha.com docs/market-briefings-review.md, Part 6 §8): one row per model call, for
+    /// the person's monthly limit and the site's. Separate from the chat's limits. It holds no text: never the facts
+    /// sent, nor what came back.
+    /// </summary>
+    public class BriefingUsage
+    {
+        public int BriefingUsageId { get; set; }
+        public string UserId { get; set; } = "";
+
+        /// <summary>The briefing it was for, by its public id (a preview's row isn't saved yet when it's written)</summary>
+        public string? BriefingPublicId { get; set; }
+
+        /// <summary>The briefing's kind: digest or preview</summary>
+        public string Kind { get; set; } = "";
+
+        /// <summary>The model that answered, which a refusal fallback can make another than the one asked</summary>
+        public string Model { get; set; } = "";
+        public string PromptVersion { get; set; } = "";
+        public int InputTokens { get; set; }
+        public int OutputTokens { get; set; }
+        public int CacheReadTokens { get; set; }
+        public int CacheWriteTokens { get; set; }
+
+        /// <summary>Web searches made; none yet (topics, later, may search)</summary>
+        public int Searches { get; set; }
+
+        /// <summary>Dollars, from the tokens at the model's list prices</summary>
+        public decimal Cost { get; set; }
+
+        /// <summary><see cref="BriefingUsageOutcomes"/></summary>
+        public string Outcome { get; set; } = "";
+
+        public DateTimeOffset CreatedAt { get; set; }
+
+        public class Configuration : IEntityTypeConfiguration<BriefingUsage>
+        {
+            public void Configure(EntityTypeBuilder<BriefingUsage> builder)
+            {
+                builder.HasKey(u => u.BriefingUsageId);
+                builder.Property(u => u.UserId).HasMaxLength(200).IsRequired();
+                builder.Property(u => u.BriefingPublicId).HasMaxLength(32);
+                builder.Property(u => u.Kind).HasMaxLength(20).IsRequired();
+                builder.Property(u => u.Model).HasMaxLength(64).IsRequired();
+                builder.Property(u => u.PromptVersion).HasMaxLength(40).IsRequired();
+                builder.Property(u => u.Cost).HasPrecision(18, 6);
+                builder.Property(u => u.Outcome).HasMaxLength(20).IsRequired();
+                builder.ToTable("BriefingUsage").IsMultiTenant();
+                builder.HasIndex(["TenantId", nameof(UserId), nameof(CreatedAt)]).HasDatabaseName("IX_BriefingUsage_Tenant_User_Created");
+                builder.HasIndex(["TenantId", nameof(CreatedAt)]).HasDatabaseName("IX_BriefingUsage_Tenant_Created");
             }
         }
     }

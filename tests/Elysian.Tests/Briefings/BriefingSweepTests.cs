@@ -4,6 +4,7 @@ using Elysian.Application.Features.Briefings.Models;
 using Elysian.Application.Features.Briefings.Queries;
 using Elysian.Application.Features.Investments.Models;
 using Elysian.Domain.Data;
+using Elysian.Infrastructure.Assistant;
 using Elysian.Infrastructure.Services;
 using Elysian.Infrastructure.Settings;
 using Elysian.Tests.Assistant;
@@ -67,13 +68,18 @@ namespace Elysian.Tests.Briefings
             return settings;
         }
 
+        /// <summary>The model that writes the digest's short text; with none, code writes everything</summary>
+        private IAssistantModel? writing;
+
         private SendDueBriefingsCommandHandler Sweep(string tenant = "test", string? sender = "Example <briefings@example.com>")
         {
-            var builder = new BriefingBuilder(host.Context, new FixedTenantSettings<BriefingsSettings>(new BriefingsSettings
+            var settings = new FixedTenantSettings<BriefingsSettings>(new BriefingsSettings
             {
                 FromEmailAddress = sender,
                 SiteUrl = "https://example.com",
-            }));
+            });
+            var writer = writing == null ? null : new BriefingWriter(host.Context, writing, settings, clock, new Logger<BriefingWriter>(new LoggerFactory([log])));
+            var builder = new BriefingBuilder(host.Context, settings, writer);
             return new SendDueBriefingsCommandHandler(host.Context, builder, scope, emails, Options.Create(new BriefingsSettings { Tenants = [tenant] }),
                 host.TenantAccessor, clock, new Logger<SendDueBriefingsCommandHandler>(new LoggerFactory([log])));
         }
@@ -117,6 +123,41 @@ namespace Elysian.Tests.Briefings
             Assert.Equal(1, await host.Context.BriefingStopTokens.CountAsync());
             // The 8-K, the move, being over the limit, and CPI
             Assert.Equal(4, await host.Context.BriefingSent.CountAsync());
+        }
+
+        [Fact]
+        public async Task With_the_writer_on_the_assistants_version_is_emailed_and_the_cost_ledger_is_kept_as_long_as_the_briefings()
+        {
+            await PersonAsync();
+            BriefingUsage Used(int daysAgo) => new()
+            {
+                UserId = Person,
+                Kind = BriefingKinds.Digest,
+                Model = "claude-opus-5-5",
+                PromptVersion = BriefingWriter.PromptVersion,
+                Outcome = BriefingUsageOutcomes.Written,
+                Cost = 0.02m,
+                CreatedAt = BuildTime.AddDays(-daysAgo),
+            };
+            host.Context.BriefingUsage.AddRange(Used(SendDueBriefingsCommandHandler.KeepBriefingDays + 1), Used(7));
+            await host.Context.SaveChangesAsync();
+            writing = new FakeAssistantModel();
+
+            await RunAsync(BuildTime);
+            await RunAsync(SendTime);
+
+            var email = Assert.Single(emails.Sent);
+            Assert.Contains("Sample: updates on ", email.TextBody);
+            Assert.Contains(BriefingEmail.WrittenLine, email.TextBody);
+            // The subject and what's emailed are code's, whoever wrote the text
+            Assert.Equal("Market briefing · Tue, Jan 12 · 3 updates", email.Subject);
+            var sent = await RowAsync(Tuesday);
+            Assert.Equal(BriefingWriters.Assistant, BriefingBuilder.Deserialize(sent.Content)!.WrittenBy);
+
+            var ledger = await host.Context.BriefingUsage.AsNoTracking().OrderBy(u => u.CreatedAt).ToListAsync();
+            Assert.Equal([BuildTime.AddDays(-7), BuildTime], ledger.Select(u => u.CreatedAt));
+            Assert.Equal(sent.PublicId, ledger[1].BriefingPublicId);
+            Assert.Contains(log.Lines, l => l.StartsWith("Briefing writing: written, 1 call(s)", StringComparison.Ordinal));
         }
 
         [Fact]

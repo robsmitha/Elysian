@@ -96,7 +96,8 @@ namespace Elysian.Infrastructure.Assistant
             {
                 new() { Text = request.System, CacheControl = new BetaCacheControlEphemeral() },
             },
-            Tools = request.Tools.Select(ToTool).ToList(),
+            // A request with no tools (the briefing writer) leaves the field out rather than sending an empty list
+            Tools = request.Tools.Count == 0 ? null : request.Tools.Select(ToTool).ToList(),
             Messages = request.Messages.Select(ToParam).ToList(),
             OutputConfig = new BetaOutputConfig
             {

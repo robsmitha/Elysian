@@ -160,7 +160,7 @@ namespace Elysian.Infrastructure.Assistant
             return sb.ToString();
         }
 
-        private static string Load(string file)
+        public static string Load(string file)
         {
             var name = $"Elysian.Assistant.Prompts.{file}";
             using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(name)

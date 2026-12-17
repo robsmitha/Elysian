@@ -30,6 +30,9 @@ namespace Elysian.Application.Features.Briefings
         public const string BargoUrl = "https://www.bargo.ai";
         public const string NotAdvice = "Moves and news are matched by date only. Nothing here says why a price moved. Facts, not advice.";
 
+        /// <summary>When the assistant wrote the short text: said in every such email</summary>
+        public const string WrittenLine = "The assistant wrote the short text from the facts code found, and code checked every number and date in it against them.";
+
         public static string PagePath(string publicId) => $"{SettingsPath}/{publicId}";
 
         public static RenderedBriefing Render(BriefingContent content, string publicId, string site, string stopToken, bool showAmounts)
@@ -60,6 +63,11 @@ namespace Elysian.Application.Features.Briefings
             text.AppendLine($"Market briefing, {Long(today)}");
             text.AppendLine(Covers(content));
             text.AppendLine();
+            if (!string.IsNullOrWhiteSpace(content.Summary))
+            {
+                text.AppendLine(content.Summary);
+                text.AppendLine();
+            }
             text.AppendLine("Read the full briefing:");
             text.AppendLine(page);
             text.AppendLine();
@@ -83,7 +91,7 @@ namespace Elysian.Application.Features.Briefings
             foreach (var item in content.Items.Take(content.EmailCount))
             {
                 text.AppendLine($"{item.Number}. {item.Heading}{(item.Relation == null ? "" : $" ({item.Relation})")}");
-                foreach (var line in Sentences(item))
+                foreach (var line in Told(item))
                 {
                     text.AppendLine($"   {line}");
                 }
@@ -130,6 +138,7 @@ namespace Elysian.Application.Features.Briefings
                 text.AppendLine($"Not checked: {And(content.NotChecked)}. Everything else is current.");
                 text.AppendLine();
             }
+            if (content.WrittenBy == BriefingWriters.Assistant) text.AppendLine(WrittenLine);
             text.AppendLine(NotAdvice);
             if (content.Sources.Count > 0) text.AppendLine($"Sources: {And(content.Sources)}.");
             if (content.FredNotice) text.AppendLine(FredNotice);
@@ -158,6 +167,10 @@ namespace Elysian.Application.Features.Briefings
             html.Append($"""<div style="{Body} max-width: 600px; margin: 0 auto; padding: 8px 4px;">""");
             html.Append($"""<h1 style="{Font} font-size: 22px; line-height: 1.3; margin: 0 0 4px;">Market briefing</h1>""");
             html.Append($"""<p style="{Small} margin: 0 0 12px;">{E(Long(today))}. {E(Covers(content))}</p>""");
+            if (!string.IsNullOrWhiteSpace(content.Summary))
+            {
+                html.Append($"""<p style="margin: 0 0 16px;">{E(content.Summary)}</p>""");
+            }
             html.Append($"""<p style="margin: 0 0 16px;"><a href="{E(page)}" style="display: inline-block; padding: 12px 20px; border: 1px solid #1f1f1f; border-radius: 6px; color: #1f1f1f; text-decoration: none; font-weight: 600;">Read the full briefing</a></p>""");
             if (content.CongressCredit)
             {
@@ -175,7 +188,7 @@ namespace Elysian.Application.Features.Briefings
             {
                 html.Append("""<div style="margin: 0 0 20px;">""");
                 html.Append($"""<p style="margin: 0 0 4px;"><strong>{item.Number}. {E(item.Heading)}</strong>{(item.Relation == null ? "" : $" <span style=\"color: #555555;\">({E(item.Relation)})</span>")}</p>""");
-                foreach (var line in Sentences(item))
+                foreach (var line in Told(item))
                 {
                     html.Append($"""<p style="margin: 0 0 4px;">{E(line)}</p>""");
                 }
@@ -220,7 +233,7 @@ namespace Elysian.Application.Features.Briefings
                 html.Append($"""<p style="margin: 0 0 20px;">Not checked: {E(And(content.NotChecked))}. Everything else is current.</p>""");
             }
             html.Append($"""<hr style="border: 0; border-top: 1px solid #cccccc; margin: 24px 0 12px;">""");
-            html.Append($"""<p style="{Small} margin: 0 0 8px;">{E(NotAdvice)}{(content.Sources.Count > 0 ? $" Sources: {E(And(content.Sources))}." : "")}{(content.FredNotice ? $" {E(FredNotice)}" : "")}</p>""");
+            html.Append($"""<p style="{Small} margin: 0 0 8px;">{(content.WrittenBy == BriefingWriters.Assistant ? $"{E(WrittenLine)} " : "")}{E(NotAdvice)}{(content.Sources.Count > 0 ? $" Sources: {E(And(content.Sources))}." : "")}{(content.FredNotice ? $" {E(FredNotice)}" : "")}</p>""");
             html.Append($"""<p style="{Small} margin: 0;">You get this weekday briefing from {E(host)} at your sign-in address.<br><a href="{E(settings)}" style="{TapLink} color: #555555;">Settings</a> &nbsp;·&nbsp; <a href="{E(stop)}" style="{TapLink} color: #555555;">Stop these emails</a></p>""");
             html.Append("</div>");
             return html.ToString();
@@ -242,6 +255,9 @@ namespace Elysian.Application.Features.Briefings
             }
             return sentences;
         }
+
+        /// <summary>The item as the email tells it: the assistant's checked text when it wrote one, else code's sentences</summary>
+        public static List<string> Told(BriefingItemModel item) => string.IsNullOrWhiteSpace(item.Written) ? Sentences(item) : [item.Written];
 
         /// <summary>Each source once, in the lines' order</summary>
         public static List<string> Sources(BriefingItemModel item) => [.. item.Lines.Select(l => l.Source).Distinct()];
