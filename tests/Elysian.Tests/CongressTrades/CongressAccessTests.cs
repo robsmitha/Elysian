@@ -54,7 +54,7 @@ namespace Elysian.Tests.CongressTrades
         public void Every_request_a_page_can_send_needs_budget_read_or_write()
         {
             var pageRequests = Requests.Except(Jobs).ToList();
-            Assert.Equal(8, pageRequests.Count);
+            Assert.Equal(9, pageRequests.Count);
             foreach (var request in pageRequests)
             {
                 var policies = request.GetCustomAttributes<AuthorizeAttribute>().Select(a => a.Policy).ToList();

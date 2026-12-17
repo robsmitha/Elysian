@@ -38,6 +38,10 @@ namespace Elysian.Application.Features.CongressTrades.Models
     /// <summary>One member's trades disclosed on one day: the page shows the first and "and N more"</summary>
     public record TradeGroupModel(TradeMemberModel Member, DateOnly DisclosureDate, List<TradeModel> Trades);
 
+    /// <summary>One trade and who made it, for the table a page of trades at a time</summary>
+    /// <param name="FilingTrades">How many trades the member disclosed that day, this one included, whatever the filters</param>
+    public record TradeRowModel(TradeMemberModel Member, TradeModel Trade, int FilingTrades);
+
     public class TradeListModel
     {
         /// <summary>The site is covered by the trade data licence; when it isn't, the list is empty and nothing was checked</summary>
@@ -46,6 +50,14 @@ namespace Elysian.Application.Features.CongressTrades.Models
         public List<TradeGroupModel> Groups { get; set; } = [];
         public bool More { get; set; }
         public int Page { get; set; }
+
+        /// <summary>A page of trades, one row each, when asked for by page size (Groups is empty then)</summary>
+        public List<TradeRowModel> Rows { get; set; } = [];
+
+        /// <summary>How many trades match, when asked for by page size; null for members' disclosure days</summary>
+        public int? Total { get; set; }
+
+        public int? PageSize { get; set; }
 
         /// <summary>The earliest trade date saved: the provider serves 3 months, so anything before is unknown, not "none"</summary>
         public DateOnly? SavedFrom { get; set; }
@@ -179,15 +191,31 @@ namespace Elysian.Application.Features.CongressTrades.Models
         public List<MemberReviewModel> Members { get; set; } = [];
         public List<ClientReviewModel> Clients { get; set; } = [];
         public List<BillCheckModel> BillChecks { get; set; } = [];
+
+        /// <summary>Names the person chose a member for, or said are no member, newest first, so a choice can be changed</summary>
+        public List<DecidedMemberModel> DecidedMembers { get; set; } = [];
     }
 
     /// <summary>A name from the trades no single member fits, with those who could be meant</summary>
+    /// <param name="FirstTraded">The first and last trade dates under this name</param>
     public record MemberReviewModel(string Slug, string Name, string Chamber, string State, int? District, int Trades,
-        List<TradeMemberModel> Candidates);
+        List<ReviewCandidateModel> Candidates, DateOnly? FirstTraded = null, DateOnly? LastTraded = null);
+
+    /// <summary>A member a name could mean: their seat when the name last traded, and the years they've served</summary>
+    /// <param name="FirstYear">The year their first term began</param>
+    /// <param name="LastYear">The year their last term ended, or null while they serve</param>
+    public record ReviewCandidateModel(string Slug, string Name, string? Bioguide, string Chamber, string State, int? District, string? Party,
+        int? FirstYear = null, int? LastYear = null);
+
+    /// <summary>A name the person decided: the member they chose, or null for "not a member of Congress"</summary>
+    public record DecidedMemberModel(string Slug, string Name, int Trades, ReviewCandidateModel? Chosen, DateTimeOffset DecidedAt);
 
     /// <summary>A lobbying client a ticker could be, waiting for Approve or Reject</summary>
     /// <param name="Records">How many of LDA's client records carry this name (one per lobbying firm)</param>
-    public record ClientReviewModel(string Ticker, string Company, string ClientName, int Records, string Status);
+    /// <param name="Exact">The name is the company's own once "Inc.", "Corp." and the like are set aside: the usual case</param>
+    /// <param name="Trades">Members' trades in the company: what the choice decides links for</param>
+    public record ClientReviewModel(string Ticker, string Company, string ClientName, int Records, string Status,
+        bool Exact = false, bool Held = false, bool Watching = false, int Trades = 0, DateTimeOffset? DecidedAt = null);
 
     /// <summary>A bill number in a lobbying report whose title doesn't fit it: shown, never linked</summary>
     public record BillCheckModel(string Client, string Period, string BillWritten, string? TitleWritten, string? ActualTitle, string Check);
