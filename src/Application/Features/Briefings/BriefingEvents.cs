@@ -135,20 +135,39 @@ namespace Elysian.Application.Features.Briefings
                 if (filing.Amended || filing.FiledOn < since || filing.FiledOn > today || filing.Items.Count == 0) continue;
                 var symbol = item.Symbols.Where(s => stocks.ContainsKey(s)).OrderByDescending(s => stocks[s].Owned).FirstOrDefault() ?? item.Symbols.FirstOrDefault();
                 if (symbol == null) continue;
-                var serious = CompanyFilings.Weight(filing) == CompanyFilings.Serious;
-                var said = And([.. filing.Items.Select(i => $"{i.Text} (item {i.Code})")]);
-                var others = item.Symbols.Where(s => s != symbol).ToList();
-                var also = others.Count == 0 ? "" : $" It covers {And(others)} too.";
-                add(BriefingTopics.Stock, symbol, new BriefingLineModel(
-                    $"8k:{Accession(filing.Url)}", Hash(filing.FiledOn, string.Join(",", filing.Items.Select(i => i.Code))), BriefingEventKinds.Filing,
-                    filing.FiledOn,
-                    $"Filed an 8-K saying it {said}.{also}",
-                    $"it filed an 8-K saying it {said}",
-                    $"8-K, filed {Short(filing.FiledOn, today)}. SEC EDGAR.")
-                {
-                    Tier = serious ? 1 : 2,
-                });
+                add(BriefingTopics.Stock, symbol, FilingLine(filing, today, others: [.. item.Symbols.Where(s => s != symbol)]));
             }
+        }
+
+        /// <summary>An 8-K's event: the digest and an alert both use it, so a filing told in one isn't told again in the other</summary>
+        public static string FilingKey(string url) => $"8k:{Accession(url)}";
+
+        /// <summary>
+        /// An 8-K's line, as the digest and an alert both tell it: the same key and the same hash of its facts. With the
+        /// time EDGAR accepted it (an alert's), the sentence says when.
+        /// </summary>
+        /// <param name="others">The other share classes it covers</param>
+        public static BriefingLineModel FilingLine(FilingModel filing, DateOnly today, DateTimeOffset? acceptedAt = null, IReadOnlyList<string>? others = null)
+        {
+            var serious = CompanyFilings.Weight(filing) == CompanyFilings.Serious;
+            var said = And([.. filing.Items.Select(i => $"{i.Text} (item {i.Code})")]);
+            var also = others is { Count: > 0 } ? $" It covers {And(others)} too." : "";
+            var at = "";
+            if (acceptedAt is DateTimeOffset accepted)
+            {
+                var newYork = MarketTime.ToNewYork(accepted);
+                var day = DateOnly.FromDateTime(newYork);
+                at = $" at {Time(TimeOnly.FromDateTime(newYork))} ET{(day == today ? "" : $" on {Day(day, today)}")}";
+            }
+            return new BriefingLineModel(
+                FilingKey(filing.Url), Hash(filing.FiledOn, string.Join(",", filing.Items.Select(i => i.Code))), BriefingEventKinds.Filing,
+                filing.FiledOn,
+                $"Filed an 8-K{at} saying it {said}.{also}",
+                $"it filed an 8-K{at} saying it {said}",
+                $"8-K, filed {Short(filing.FiledOn, today)}. SEC EDGAR.")
+            {
+                Tier = serious ? 1 : 2,
+            };
         }
 
         /// <summary>The filing's accession number from its address on sec.gov, or a hash of the address</summary>

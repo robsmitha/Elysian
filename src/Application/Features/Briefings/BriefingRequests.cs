@@ -35,7 +35,8 @@ namespace Elysian.Application.Features.Briefings
     public record SaveBriefingSettingsCommand(bool? On = null, bool? EmailOn = null, List<string>? Days = null, string? SendAt = null,
         List<string>? Sections = null, int? Length = null, bool? NothingNewLine = null, bool? ShowAmounts = null, decimal? HoldingMovePercent = null,
         decimal? WatchMovePercent = null, decimal? InsiderMinDollars = null, decimal? InsiderMinPercent = null, decimal? StockLimitPercent = null,
-        bool? AiWriting = null, decimal? MonthlyLimit = null)
+        bool? AiWriting = null, decimal? MonthlyLimit = null, bool? AlertsOn = null, List<string>? AlertKinds = null, int? AlertsPerDay = null,
+        string? QuietFrom = null, string? QuietTo = null)
         : IRequest<BriefingSettingsModel>;
 
     public class SaveBriefingSettingsCommandValidator : AbstractValidator<SaveBriefingSettingsCommand>
@@ -54,12 +55,22 @@ namespace Elysian.Application.Features.Briefings
             RuleFor(c => c.StockLimitPercent).InclusiveBetween(5, 100).When(c => c.StockLimitPercent != null);
             RuleFor(c => c.MonthlyLimit).Must(l => BriefingWriter.LimitChoices.Contains(l!.Value)).When(c => c.MonthlyLimit != null)
                 .WithMessage($"The monthly limit is {string.Join(", ", BriefingWriter.LimitChoices.Select(BriefingText.Dollars))}.");
+            RuleFor(c => c.AlertKinds).Must(k => k!.Count > 0).When(c => c.AlertKinds != null).WithMessage("Pick at least one kind of alert, or turn alerts off.");
+            RuleForEach(c => c.AlertKinds).Must(k => BriefingAlertKinds.All.Contains(k)).WithMessage($"Alert kinds are {string.Join(", ", BriefingAlertKinds.All)}.");
+            RuleFor(c => c.AlertsPerDay).InclusiveBetween(1, BriefingAlerts.MostPerDay).When(c => c.AlertsPerDay != null)
+                .WithMessage($"Alerts a day are 1 to {BriefingAlerts.MostPerDay}.");
+            RuleFor(c => c.QuietFrom).Must(t => BriefingPages.IsChoice(t, BriefingAlerts.QuietFromChoices)).When(c => c.QuietFrom != null)
+                .WithMessage("Quiet hours start from 6:00 PM to 11:00 PM.");
+            RuleFor(c => c.QuietTo).Must(t => BriefingPages.IsChoice(t, BriefingAlerts.QuietToChoices)).When(c => c.QuietTo != null)
+                .WithMessage("Quiet hours end from 5:00 AM to 9:00 AM.");
         }
     }
 
     public class SaveBriefingSettingsCommandHandler(ElysianContext context, BriefingPages pages, TimeProvider clock)
         : IRequestHandler<SaveBriefingSettingsCommand, BriefingSettingsModel>
     {
+        public const string AlertsNeedAddress = "Alerts only come by email. Confirm your address first.";
+
         public async Task<BriefingSettingsModel> Handle(SaveBriefingSettingsCommand request, CancellationToken cancellationToken)
         {
             pages.RequireAvailable();
@@ -90,6 +101,20 @@ namespace Elysian.Application.Features.Briefings
                 if (!pages.LimitChoices.Contains(monthly)) throw new ConflictException("That limit is above this site's own. Pick a lower one.");
                 person.MonthlyLimit = monthly;
             }
+            if (request.AlertsOn is bool alertsOn)
+            {
+                // Alerts are only ever emails: to the sign-in address, once it's confirmed
+                if (alertsOn && !person.AlertsOn)
+                {
+                    var user = await pages.UserAsync(cancellationToken);
+                    if (person.ConfirmedEmail == null || person.ConfirmedEmail != BriefingBuilder.Normalize(user.Email)) throw new ConflictException(AlertsNeedAddress);
+                }
+                person.AlertsOn = alertsOn;
+            }
+            if (request.AlertKinds != null) person.AlertKinds = BriefingAlertKinds.Join(request.AlertKinds);
+            if (request.AlertsPerDay is int perDay) person.AlertsPerDay = perDay;
+            if (request.QuietFrom != null) person.QuietFrom = TimeOnly.ParseExact(request.QuietFrom, "HH:mm");
+            if (request.QuietTo != null) person.QuietTo = TimeOnly.ParseExact(request.QuietTo, "HH:mm");
             person.UpdatedAt = now;
             person.NextDueAt = person.On && person.PausedReason == null ? BriefingSchedule.Next(person.Days, person.SendAt, now)?.DueAt : null;
             await context.SaveChangesAsync(cancellationToken);
@@ -299,6 +324,16 @@ namespace Elysian.Application.Features.Briefings
                 .OrderByDescending(c => c.LastAt).Take(MaxQuestions)
                 .Select(c => new BriefingQuestionModel(c.AssistantConversationId, c.Title, c.LastAt))
                 .ToListAsync(cancellationToken);
+            var sameDay = new List<PastBriefingModel>();
+            if (row.Kind == BriefingKinds.Alert)
+            {
+                var day = MarketTime.NewYorkDate(row.CreatedAt);
+                var (from, to) = (BriefingSchedule.At(day, TimeOnly.MinValue), BriefingSchedule.At(day.AddDays(1), TimeOnly.MinValue));
+                var others = await context.Briefings.AsNoTracking()
+                    .Where(b => b.UserId == userId && b.Kind == BriefingKinds.Alert && b.BriefingId != row.BriefingId && b.CreatedAt >= from && b.CreatedAt < to)
+                    .OrderBy(b => b.CreatedAt).ToListAsync(cancellationToken);
+                sameDay = [.. others.Select(BriefingPages.Past)];
+            }
             return new BriefingPageModel
             {
                 Id = row.PublicId,
@@ -314,6 +349,7 @@ namespace Elysian.Application.Features.Briefings
                 Starters = BriefingStarters.ForBriefing(content),
                 ItemStarters = [.. content.Items.Select(i => new ItemStartersModel(i.Number, BriefingStarters.ForItem(i)))],
                 Questions = questions,
+                SameDay = sameDay,
             };
         }
 
@@ -462,11 +498,14 @@ namespace Elysian.Application.Features.Briefings
         {
             var token = await BriefingPages.StopTokenAsync(context, request.Token, cancellationToken);
             var person = await context.BriefingSettings.AsNoTracking().FirstOrDefaultAsync(s => s.UserId == token.UserId, cancellationToken);
-            return new BriefingStopModel(token.Kind, person is not { EmailOn: true });
+            return new BriefingStopModel(token.Kind, token.Kind == BriefingKinds.Alert ? person is not { AlertsOn: true } : person is not { EmailOn: true });
         }
     }
 
-    /// <summary>Stops the digest's email for the link's person. The digest stays on the page.</summary>
+    /// <summary>
+    /// Stops the link's kind of email for its person: a digest's link stops the digest's email (the digest stays on the
+    /// page), and an alert's stops alerts. Neither can stop the other.
+    /// </summary>
     public record StopBriefingsCommand(string? Token) : IRequest<BriefingStopModel>
     {
         public override string ToString() => nameof(StopBriefingsCommand);
@@ -479,7 +518,12 @@ namespace Elysian.Application.Features.Briefings
             var now = clock.GetUtcNow();
             var token = await BriefingPages.StopTokenAsync(context, request.Token, cancellationToken);
             var person = await context.BriefingSettings.FirstOrDefaultAsync(s => s.UserId == token.UserId, cancellationToken);
-            if (person is { EmailOn: true })
+            if (token.Kind == BriefingKinds.Alert && person is { AlertsOn: true })
+            {
+                person.AlertsOn = false;
+                person.UpdatedAt = now;
+            }
+            else if (token.Kind != BriefingKinds.Alert && person is { EmailOn: true })
             {
                 person.EmailOn = false;
                 person.UpdatedAt = now;
@@ -549,8 +593,12 @@ namespace Elysian.Application.Features.Briefings
             var user = await UserAsync(cancellationToken);
             var person = await FindSettingsAsync(cancellationToken) ?? Defaults(user.ExternalUserId);
             var address = BriefingBuilder.Normalize(user.Email);
-            var past = await context.Briefings.AsNoTracking().Where(b => b.UserId == person.UserId)
-                .OrderByDescending(b => b.DueAt).Take(PastShown).ToListAsync(cancellationToken);
+            // The last 30 digests and previews, and the last 30 alerts, so a busy week of alerts doesn't push digests off
+            var past = (await context.Briefings.AsNoTracking().Where(b => b.UserId == person.UserId && b.Kind != BriefingKinds.Alert)
+                    .OrderByDescending(b => b.DueAt).Take(PastShown).ToListAsync(cancellationToken))
+                .Concat(await context.Briefings.AsNoTracking().Where(b => b.UserId == person.UserId && b.Kind == BriefingKinds.Alert)
+                    .OrderByDescending(b => b.DueAt).Take(PastShown).ToListAsync(cancellationToken))
+                .OrderByDescending(b => b.DueAt).ThenByDescending(b => b.BriefingId).ToList();
             var pastIds = past.Select(b => b.BriefingId).ToList();
             var marks = (await context.BriefingFeedback.AsNoTracking().Where(f => f.UserId == person.UserId && pastIds.Contains(f.BriefingId))
                     .Select(f => new { f.BriefingId, f.Useful }).ToListAsync(cancellationToken))
@@ -561,6 +609,10 @@ namespace Elysian.Application.Features.Briefings
             var month = await context.Briefings.AsNoTracking()
                 .Where(b => b.UserId == person.UserId && b.Kind == BriefingKinds.Digest && b.DueAt >= monthStart)
                 .Select(b => b.State).ToListAsync(cancellationToken);
+            var dayStart = BriefingSchedule.At(MarketTime.NewYorkDate(now), TimeOnly.MinValue);
+            var monthAlerts = await context.Briefings.AsNoTracking()
+                .Where(b => b.UserId == person.UserId && b.Kind == BriefingKinds.Alert && b.CreatedAt >= monthStart)
+                .Select(b => new { b.State, b.Reason, b.CreatedAt }).ToListAsync(cancellationToken);
             var spend = await BriefingWriter.SpendAsync(context, person.UserId, now, cancellationToken);
             var outcomes = await context.BriefingUsage.AsNoTracking()
                 .Where(u => u.UserId == person.UserId && u.CreatedAt >= monthStart && u.Kind == BriefingKinds.Digest)
@@ -608,6 +660,16 @@ namespace Elysian.Application.Features.Briefings
                 MonthWritten = outcomes.Count(o => o == BriefingUsageOutcomes.Written),
                 MonthFallbacks = outcomes.Count(o => o is BriefingUsageOutcomes.Fallback or BriefingUsageOutcomes.Refused or BriefingUsageOutcomes.Error
                     or BriefingUsageOutcomes.Time),
+                AlertsOn = person.AlertsOn,
+                AlertKinds = BriefingAlertKinds.Parse(person.AlertKinds),
+                AlertsPerDay = person.AlertsPerDay,
+                QuietFrom = person.QuietFrom.ToString("HH:mm"),
+                QuietTo = person.QuietTo.ToString("HH:mm"),
+                QuietFromChoices = [.. BriefingAlerts.QuietFromChoices.Select(t => t.ToString("HH:mm"))],
+                QuietToChoices = [.. BriefingAlerts.QuietToChoices.Select(t => t.ToString("HH:mm"))],
+                AlertsToday = monthAlerts.Count(a => a.State == BriefingStates.Sent && a.CreatedAt >= dayStart),
+                MonthAlerts = monthAlerts.Count(a => a.State == BriefingStates.Sent),
+                MonthAlertsHeld = monthAlerts.Count(a => a.Reason is BriefingReasons.AlertCap or BriefingReasons.SameStock),
             };
         }
 
@@ -620,6 +682,10 @@ namespace Elysian.Application.Features.Briefings
 
         /// <summary>"ACME's price moves and 52-week highs and lows"</summary>
         public static string MuteWords(string section, string symbol) => $"{symbol}'s {BriefingSections.Words(section)}";
+
+        /// <summary>A time given as "HH:mm" that's one of the choices</summary>
+        public static bool IsChoice(string? value, IReadOnlyList<TimeOnly> choices) =>
+            TimeOnly.TryParseExact(value, "HH:mm", out var time) && choices.Contains(time);
 
         public static async Task<BriefingStopToken> StopTokenAsync(ElysianContext context, string? token, CancellationToken cancellationToken)
         {

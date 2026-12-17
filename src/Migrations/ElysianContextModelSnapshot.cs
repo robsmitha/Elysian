@@ -1266,6 +1266,20 @@ namespace Elysian.Migrations
                     b.Property<bool>("AiWriting")
                         .HasColumnType("bit");
 
+                    b.Property<string>("AlertKinds")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<DateTimeOffset?>("AlertsCheckedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<bool>("AlertsOn")
+                        .HasColumnType("bit");
+
+                    b.Property<int>("AlertsPerDay")
+                        .HasColumnType("int");
+
                     b.Property<DateTimeOffset?>("CheckedAt")
                         .HasColumnType("datetimeoffset");
 
@@ -1343,6 +1357,12 @@ namespace Elysian.Migrations
                     b.Property<string>("PausedReason")
                         .HasMaxLength(32)
                         .HasColumnType("nvarchar(32)");
+
+                    b.Property<TimeOnly>("QuietFrom")
+                        .HasColumnType("time");
+
+                    b.Property<TimeOnly>("QuietTo")
+                        .HasColumnType("time");
 
                     b.Property<string>("Sections")
                         .IsRequired()

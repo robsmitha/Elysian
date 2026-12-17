@@ -70,6 +70,11 @@ namespace Elysian.Application.Features.Briefings
             var compose = new ComposeContext(row.Kind, today, coversFrom, dueAt, now, rules, person.Length, firstOfWeek,
                 last == null ? null : MarketTime.NewYorkDate(last.DueAt), preview || person.NothingNewLine);
             var content = BriefingComposer.Compose(facts, lines, compose, always: preview);
+            // Alerts held back since the last digest are noted once, in the next digest that goes
+            if (content != null && await HeldAlertsNoteAsync(person.UserId, coversFrom, dueAt, cancellationToken) is string held)
+            {
+                content = content with { Notes = [.. content.Notes, held] };
+            }
 
             row.BuiltAt = now;
             row.CoversFrom = coversFrom;
@@ -118,6 +123,16 @@ namespace Elysian.Application.Features.Briefings
             row.State = BriefingStates.Ready;
         }
 
+        /// <summary>"1 alert was held back since your last digest …": alerts past the day's most, or a second about a stock</summary>
+        private async Task<string?> HeldAlertsNoteAsync(string userId, DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken)
+        {
+            var reasons = await context.Briefings.AsNoTracking()
+                .Where(b => b.UserId == userId && b.Kind == BriefingKinds.Alert && b.State == BriefingStates.Skipped
+                    && (b.Reason == BriefingReasons.AlertCap || b.Reason == BriefingReasons.SameStock) && b.CreatedAt >= from && b.CreatedAt < to)
+                .Select(b => b.Reason).ToListAsync(cancellationToken);
+            return BriefingAlerts.DigestNote(reasons.Count(r => r == BriefingReasons.AlertCap), reasons.Count(r => r == BriefingReasons.SameStock));
+        }
+
         /// <summary>The one line an email gives when a limit stops the assistant's writing for the rest of the month</summary>
         public static string LimitLine(string note, decimal limit, DateOnly today)
         {
@@ -146,10 +161,14 @@ namespace Elysian.Application.Features.Briefings
                 .OrderBy(b => b.DueAt)
                 .FirstOrDefaultAsync(cancellationToken);
 
-        /// <summary>Whether a digest built now would be emailed, and if not, why</summary>
-        public async Task<(bool ToEmail, string? Reason)> EmailDecisionAsync(BriefingSettings person, User user, CancellationToken cancellationToken)
+        /// <summary>Whether a digest (or an alert) made now would be emailed, and if not, why</summary>
+        public async Task<(bool ToEmail, string? Reason)> EmailDecisionAsync(BriefingSettings person, User user, CancellationToken cancellationToken,
+            string kind = BriefingKinds.Digest)
         {
-            if (!person.EmailOn) return (false, BriefingReasons.PageOnly);
+            if (kind == BriefingKinds.Alert ? !person.AlertsOn : !person.EmailOn)
+            {
+                return (false, kind == BriefingKinds.Alert ? BriefingReasons.TurnedOff : BriefingReasons.PageOnly);
+            }
             if (string.IsNullOrWhiteSpace(settings.Value.FromEmailAddress) || await SiteAsync(cancellationToken) == null)
             {
                 return (false, BriefingReasons.NoSender);
@@ -169,7 +188,8 @@ namespace Elysian.Application.Features.Briefings
 
         public string? Sender => string.IsNullOrWhiteSpace(settings.Value.FromEmailAddress) ? null : settings.Value.FromEmailAddress;
 
-        private async Task<Dictionary<string, ToldEvent>> LedgerAsync(string userId, CancellationToken cancellationToken)
+        /// <summary>Every event the person has been told, with its facts as told</summary>
+        public async Task<Dictionary<string, ToldEvent>> LedgerAsync(string userId, CancellationToken cancellationToken)
         {
             var rows = await context.BriefingSent.AsNoTracking().Where(s => s.UserId == userId)
                 .Select(s => new ToldEvent(s.EventKey, s.FactsHash, s.BriefingId, s.ItemNumber, s.ToldOn))
@@ -200,7 +220,8 @@ namespace Elysian.Application.Features.Briefings
         /// </summary>
         public async Task MarkToldAsync(Briefing row, DateTimeOffset now, CancellationToken cancellationToken)
         {
-            if (row.Kind != BriefingKinds.Digest || Deserialize(row.Content) is not { } content) return;
+            // A digest delivered, or an alert emailed; a preview, or an alert held back, tells nothing
+            if (row.Kind is not (BriefingKinds.Digest or BriefingKinds.Alert) || Deserialize(row.Content) is not { } content) return;
             var keys = content.Items.SelectMany(i => i.Lines).SelectMany(l => l.Keys).Distinct().ToList();
             if (keys.Count == 0) return;
             var existing = await context.BriefingSent.Where(s => s.UserId == row.UserId && keys.Contains(s.EventKey))

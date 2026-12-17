@@ -40,7 +40,8 @@ namespace Elysian.Infrastructure.Services.Edgar
         private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
         private record SavedCik(long? Cik);
-        private record SavedFiling(string F, DateOnly D, List<string> I, string U);
+        /// <param name="A">When EDGAR accepted it, for an alert's "filed at 2:14 PM ET"; missing from what was saved before it was kept</param>
+        private record SavedFiling(string F, DateOnly D, List<string> I, string U, DateTimeOffset? A = null);
 
         /// <summary>Companies file 8-Ks on weekdays, mostly 6 AM to 10 PM ET (EDGAR accepts them until 10)</summary>
         public static TimeSpan FreshFor(DateTimeOffset now)
@@ -107,7 +108,7 @@ namespace Elysian.Infrastructure.Services.Edgar
                     if (result.Outcome is EdgarOutcome.Ok or EdgarOutcome.NotFound)
                     {
                         var kept = (result.Value ?? []).Where(f => f.FiledOn >= today.AddDays(-DaysKept))
-                            .Select(f => DocumentUrl(cik, f.Accession, f.PrimaryDocument) is { } url ? new SavedFiling(f.Form, f.FiledOn, [.. f.Items], url) : null)
+                            .Select(f => DocumentUrl(cik, f.Accession, f.PrimaryDocument) is { } url ? new SavedFiling(f.Form, f.FiledOn, [.. f.Items], url, f.AcceptedAt) : null)
                             .OfType<SavedFiling>().ToList();
                         var entry = Entry(filingRows, FilingsEndpoint, key);
                         entry.Json = JsonSerializer.Serialize(kept, Json);
@@ -148,7 +149,7 @@ namespace Elysian.Infrastructure.Services.Edgar
                 var key = Key(id);
                 if (filingRows.TryGetValue(key, out var entry) && Read<List<SavedFiling>>(entry.Json) is { } saved)
                 {
-                    values[symbol] = [.. saved.Select(f => new CompanyFiling(f.F, f.D, f.I, f.U))];
+                    values[symbol] = [.. saved.Select(f => new CompanyFiling(f.F, f.D, f.I, f.U, f.A))];
                 }
                 if (stale.Contains(key) && !done.Contains(key)) waiting.Add(symbol);
             }

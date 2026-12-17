@@ -41,7 +41,7 @@ namespace Elysian.Application.Features.Briefings.Models
         {
             BriefingEventKinds.Filing => Filings,
             BriefingEventKinds.EarningsResult or BriefingEventKinds.EarningsSoon => Earnings,
-            BriefingEventKinds.BigMove or BriefingEventKinds.NewHigh or BriefingEventKinds.NewLow => Moves,
+            BriefingEventKinds.BigMove or BriefingEventKinds.NewHigh or BriefingEventKinds.NewLow or BriefingEventKinds.IntradayMove => Moves,
             BriefingEventKinds.InsiderBuy or BriefingEventKinds.InsidersSeveral => Insiders,
             BriefingEventKinds.DividendDeclared or BriefingEventKinds.DividendChanged or BriefingEventKinds.DividendSpecial
                 or BriefingEventKinds.ExDividendSoon => Dividends,
@@ -87,6 +87,57 @@ namespace Elysian.Application.Features.Briefings.Models
         public const string SendFailed = "send-failed";
         public const string TurnedOff = "turned-off";
         public const string Failed = "build-failed";
+        /// <summary>An alert past the person's most a day: on the page, and its events in the next digest</summary>
+        public const string AlertCap = "alert-cap";
+        /// <summary>A second alert about a stock already alerted that day: on the page, and its events in the next digest</summary>
+        public const string SameStock = "same-stock";
+    }
+
+    /// <summary>
+    /// The kinds of alert (docs/market-briefings-review.md, Part 2 §5), each a switch on the settings page. Alerts are
+    /// only ever about a stock the person holds, and code writes every word of them.
+    /// </summary>
+    public static class BriefingAlertKinds
+    {
+        /// <summary>A serious 8-K: bankruptcy, a cybersecurity incident, a delisting notice, results that can't be relied on, a change in control</summary>
+        public const string Filings = "filings";
+
+        /// <summary>A move of 8% or more from the last close, and more than 3 times SPY's, while the market is open</summary>
+        public const string Moves = "moves";
+
+        /// <summary>Two or more insiders buying on the open market within 14 days, the newest filed today</summary>
+        public const string Insiders = "insiders";
+
+        public static readonly IReadOnlyList<string> All = [Filings, Moves, Insiders];
+        public static readonly IReadOnlyList<string> Default = [Filings, Moves];
+
+        /// <summary>The move from the last close that makes an alert, in percent, either way</summary>
+        public const decimal MovePercent = 8m;
+
+        /// <summary>…and how many times SPY's move it must be</summary>
+        public const decimal TimesMarket = 3m;
+
+        public static List<string> Parse(string? saved) =>
+            [.. (saved ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(All.Contains).Distinct()];
+
+        public static string Join(IEnumerable<string> kinds) => string.Join(",", All.Where(kinds.Contains));
+
+        /// <summary>"serious filings", for "you get alerts for serious filings and …"</summary>
+        public static string Words(string kind) => kind switch
+        {
+            Filings => "serious filings",
+            Moves => "moves of 8% or more in a day",
+            Insiders => "several insiders buying",
+            _ => kind,
+        };
+
+        /// <summary>The digest section an alert kind's events belong to, for the person's mutes</summary>
+        public static string Section(string kind) => kind switch
+        {
+            Moves => BriefingSections.Moves,
+            Insiders => BriefingSections.Insiders,
+            _ => BriefingSections.Filings,
+        };
     }
 
     /// <summary>
@@ -137,6 +188,29 @@ namespace Elysian.Application.Features.Briefings.Models
 
     public record LastWeekMove(string Symbol, string Name, decimal Shares, decimal StartClose, decimal EndClose, decimal? ChangePercent);
 
+    /// <summary>
+    /// What an alert check reads, gathered as the person: what they hold at live prices (only their own holdings and SPY
+    /// are priced, not the watch list), the 8-Ks saved for the stocks they hold, and the insiders' trades saved for them.
+    /// Lives only while the check runs; never saved.
+    /// </summary>
+    public record BriefingAlertFacts
+    {
+        public DateOnly Today { get; init; }
+        public DateTimeOffset GatheredAt { get; init; }
+
+        /// <summary>The holdings with their weights and today's change, the market's state and SPY's change; no watch list</summary>
+        public InvestmentsModel Investments { get; init; } = new();
+
+        /// <summary>Held stocks that split today: their change from the last close isn't a move</summary>
+        public IReadOnlySet<string> SplitToday { get; init; } = new HashSet<string>();
+
+        /// <summary>Each held stock's saved 8-Ks, with the time EDGAR accepted each when it's known</summary>
+        public Dictionary<string, IReadOnlyList<CompanyFiling>> Filings { get; init; } = [];
+
+        /// <summary>Each held stock's saved insider trades, newest first</summary>
+        public Dictionary<string, IReadOnlyList<InsiderTrade>> Insiders { get; init; } = [];
+    }
+
     /// <summary>"Stop telling me about this": a section left out for one stock, as "moves:ACME"</summary>
     public static class BriefingMutes
     {
@@ -163,6 +237,9 @@ namespace Elysian.Application.Features.Briefings.Models
         public const string CongressTrades = "congress-trades";
         public const string OverLimit = "over-limit";
         public const string BackUnderLimit = "under-limit";
+
+        /// <summary>An alert: a held stock 8% or more from its last close while the market is open</summary>
+        public const string IntradayMove = "intraday-move";
     }
 
     public static class BriefingTopics
@@ -243,6 +320,15 @@ namespace Elysian.Application.Features.Briefings.Models
 
         /// <summary>Why code wrote it when the assistant could have: <see cref="BriefingWritingNotes"/></summary>
         public string? WritingNote { get; init; }
+
+        /// <summary>
+        /// An alert's "why you got this": the kinds that are on, which alert of the day it is, and what the next digest
+        /// does with it. Written by code; null for a digest.
+        /// </summary>
+        public string? Why { get; init; }
+
+        /// <summary>An alert held back (past the day's most, or a second about the same stock): why it wasn't emailed</summary>
+        public string? HeldLine { get; init; }
     }
 
     /// <summary>Who wrote a briefing's short text</summary>
@@ -451,6 +537,26 @@ namespace Elysian.Application.Features.Briefings.Models
         /// <summary>This month's digests written by the assistant, and those that went out as code wrote them when it could have written them</summary>
         public int MonthWritten { get; init; }
         public int MonthFallbacks { get; init; }
+
+        /// <summary>Alerts are emailed (Phase 4)</summary>
+        public bool AlertsOn { get; init; }
+
+        /// <summary>The kinds on, from <see cref="BriefingAlertKinds"/></summary>
+        public List<string> AlertKinds { get; init; } = [];
+
+        /// <summary>The most emailed in a day, 1 to 5</summary>
+        public int AlertsPerDay { get; init; } = 3;
+
+        /// <summary>"21:00" and "07:00", New York time, and the choices for each</summary>
+        public string QuietFrom { get; init; } = "21:00";
+        public string QuietTo { get; init; } = "07:00";
+        public List<string> QuietFromChoices { get; init; } = [];
+        public List<string> QuietToChoices { get; init; } = [];
+
+        /// <summary>Alerts emailed today (New York), and this month; and those held back this month</summary>
+        public int AlertsToday { get; init; }
+        public int MonthAlerts { get; init; }
+        public int MonthAlertsHeld { get; init; }
     }
 
     /// <param name="Id">The briefing's public id, for its page; null for one with no page (skipped)</param>
@@ -490,6 +596,9 @@ namespace Elysian.Application.Features.Briefings.Models
 
         /// <summary>Kept conversations asked from this briefing, newest first; only when the person keeps their history</summary>
         public List<BriefingQuestionModel> Questions { get; init; } = [];
+
+        /// <summary>An alert's page: the person's other alerts that day, emailed or held back, oldest first</summary>
+        public List<PastBriefingModel> SameDay { get; init; } = [];
     }
 
     public record BriefingMarkModel(int Item, bool Useful);

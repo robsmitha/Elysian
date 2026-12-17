@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Briefings.Models;
+using Elysian.Application.Features.Briefings.Queries;
 using Elysian.Application.Features.Investments;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
@@ -53,19 +54,21 @@ namespace Elysian.Application.Features.Briefings.Commands
             if (!IsListed(hostSettings.Value, tenants)) return NotListed;
 
             var now = clock.GetUtcNow();
-            // What's due goes first, so a digest built next starts where the last one delivered stopped; then again,
-            // for one built late
+            // What's due goes first, so a digest built next starts where the last one delivered stopped. Alerts are
+            // checked after the digests are built, so what a waiting digest holds isn't alerted too. Then deliver again,
+            // for a digest built late and the alerts just found.
             var (sent, onPage, late, unknown) = await DeliverDueAsync(now, cancellationToken);
             var (built, skipped, failed) = await BuildDueAsync(now, cancellationToken);
-            if (built > 0)
+            var (alerts, held) = await CheckAlertsAsync(now, cancellationToken);
+            if (built + alerts > 0)
             {
                 var again = await DeliverDueAsync(now, cancellationToken);
                 (sent, onPage, late, unknown) = (sent + again.Sent, onPage + again.OnPage, late + again.Late, unknown + again.Unknown);
             }
             if (now.Minute < 5) await ForgetOldAsync(now, cancellationToken);
 
-            var line = $"built {built}, skipped {skipped}, failed {failed}; sent {sent}, on the page {onPage}, late {late}, unknown {unknown}";
-            if (built + skipped + failed + sent + onPage + late + unknown > 0) logger.LogInformation("Briefings: {Line}", line);
+            var line = $"built {built}, skipped {skipped}, failed {failed}; alerts {alerts}, held {held}; sent {sent}, on the page {onPage}, late {late}, unknown {unknown}";
+            if (built + skipped + failed + alerts + held + sent + onPage + late + unknown > 0) logger.LogInformation("Briefings: {Line}", line);
             return line;
         }
 
@@ -232,7 +235,8 @@ namespace Elysian.Application.Features.Briefings.Commands
         private async Task<(int Sent, int OnPage, int Late, int Unknown)> DeliverDueAsync(DateTimeOffset now, CancellationToken cancellationToken)
         {
             var due = await context.Briefings
-                .Where(b => b.Kind == BriefingKinds.Digest && b.DueAt <= now && (b.State == BriefingStates.Ready || b.State == BriefingStates.Sending))
+                .Where(b => (b.Kind == BriefingKinds.Digest || b.Kind == BriefingKinds.Alert) && b.DueAt <= now
+                    && (b.State == BriefingStates.Ready || b.State == BriefingStates.Sending))
                 .OrderBy(b => b.DueAt)
                 .ToListAsync(cancellationToken);
             var (sent, onPage, late, unknown) = (0, 0, 0, 0);
@@ -253,7 +257,8 @@ namespace Elysian.Application.Features.Briefings.Commands
         private async Task<string?> DeliverAsync(Briefing row, DateTimeOffset now, CancellationToken cancellationToken)
         {
             var person = await context.BriefingSettings.FirstOrDefaultAsync(s => s.UserId == row.UserId, cancellationToken);
-            if (person is not { On: true } || person.PausedReason != null)
+            var alert = row.Kind == BriefingKinds.Alert;
+            if (person is not { On: true } || person.PausedReason != null || (alert && !person.AlertsOn))
             {
                 // Turned off between building and its time. A send already tried may have gone: that one is Unknown.
                 if (row.State == BriefingStates.Sending && row.AttemptedAt > now - RetryAfter) return null;
@@ -288,9 +293,17 @@ namespace Elysian.Application.Features.Briefings.Commands
                 return row.State;
             }
 
-            // The address or the sender may have changed since it was built: then it's on the page only
+            // The address or the sender may have changed since it was built: then a digest is on the page only. An alert
+            // isn't anything if it isn't emailed: it's skipped, and its events wait for the next digest.
             var user = await context.Users.AsNoTracking().FirstOrDefaultAsync(u => u.ExternalUserId == row.UserId, cancellationToken);
-            var (toEmail, reason) = user == null ? (false, BriefingReasons.NoAccess) : await builder.EmailDecisionAsync(person, user, cancellationToken);
+            var (toEmail, reason) = user == null ? (false, BriefingReasons.NoAccess) : await builder.EmailDecisionAsync(person, user, cancellationToken, row.Kind);
+            if (!toEmail && row.State == BriefingStates.Ready && alert)
+            {
+                row.State = BriefingStates.Skipped;
+                row.Reason = reason;
+                await context.SaveChangesAsync(cancellationToken);
+                return null;
+            }
             if (!toEmail && row.State == BriefingStates.Ready) return await PutOnPageAsync(row, now, reason, cancellationToken);
             if (!toEmail)
             {
@@ -384,6 +397,179 @@ namespace Elysian.Application.Features.Briefings.Commands
             row.SendingSince = since;
             await context.SaveChangesAsync(cancellationToken);
             return true;
+        }
+
+        // ---- Alerts
+
+        /// <summary>An alert check stops at this, well inside <see cref="RetryAfter"/></summary>
+        public static readonly TimeSpan MostAlertTime = TimeSpan.FromMinutes(2);
+
+        /// <summary>
+        /// Once each New York quarter hour, outside the person's quiet hours, for each person with alerts on whose
+        /// address is confirmed: what's new in the stocks they hold, as the person. Everything one check finds goes in one
+        /// email; past the day's most, or for a stock already alerted today, it's held on the page instead.
+        /// </summary>
+        private async Task<(int Alerts, int Held)> CheckAlertsAsync(DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var everyone = await context.BriefingSettings.Where(s => s.On && s.AlertsOn && s.PausedReason == null).ToListAsync(cancellationToken);
+            var (slotStart, period) = BriefingAlerts.Slot(now);
+            var (alerts, held) = (0, 0);
+            foreach (var person in everyone)
+            {
+                if (person.AlertsCheckedAt >= slotStart) continue;
+                var muted = await context.BriefingMutes.AsNoTracking().Where(m => m.UserId == person.UserId)
+                    .Select(m => m.Section + ":" + m.Symbol).ToListAsync(cancellationToken);
+                var rules = AlertRules.From(person, muted);
+                if (rules.Kinds.Count == 0 || BriefingAlerts.IsQuiet(now, rules)) continue;
+                var user = await context.Users.AsNoTracking().FirstOrDefaultAsync(u => u.ExternalUserId == person.UserId, cancellationToken);
+                if (user == null || !(await builder.EmailDecisionAsync(person, user, cancellationToken, BriefingKinds.Alert)).ToEmail) continue;
+
+                // Checked, whatever comes of it: the next sweep in this quarter hour leaves it alone
+                person.AlertsCheckedAt = now;
+                await context.SaveChangesAsync(cancellationToken);
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                limit.CancelAfter(MostAlertTime);
+                try
+                {
+                    var made = await AlertOneAsync(person, user, rules, period, now, limit.Token);
+                    (alerts, held) = (alerts + made.Alerts, held + made.Held);
+                }
+                catch (Exception ex) when (ex is ForbiddenAccessException or UnauthorizedAccessException or ModuleNotEnabledException)
+                {
+                    // They can't see their investments any more: nothing more is made for them until they turn briefings on again
+                    Discard();
+                    person.PausedReason = BriefingReasons.NoAccess;
+                    person.NextDueAt = null;
+                    await context.SaveChangesAsync(cancellationToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    // The type only: a message can carry a symbol
+                    Discard();
+                    logger.LogWarning("Alerts couldn't be checked: {Error}", ex.GetType().Name);
+                }
+            }
+            return (alerts, held);
+        }
+
+        private async Task<(int Alerts, int Held)> AlertOneAsync(BriefingSettings person, User user, AlertRules rules, string period, DateTimeOffset now,
+            CancellationToken cancellationToken)
+        {
+            var today = MarketTime.NewYorkDate(now);
+            var facts = await people.RunAsync(user.ExternalUserId,
+                (sender, c) => sender.Send(new GetBriefingAlertFactsQuery(today, [.. rules.Kinds]), c), cancellationToken);
+            var told = await builder.LedgerAsync(person.UserId, cancellationToken);
+
+            // Already in an alert today, or in a digest that's built and waiting to be emailed: not alerted (again). One
+            // waiting for the page only doesn't stop an alert: alerts are how the person asked to hear at once.
+            var dayStart = BriefingSchedule.At(today, TimeOnly.MinValue);
+            var todays = await context.Briefings.AsNoTracking()
+                .Where(b => b.UserId == person.UserId && b.Kind == BriefingKinds.Alert && b.CreatedAt >= dayStart && b.State != BriefingStates.Failed)
+                .ToListAsync(cancellationToken);
+            var waiting = await context.Briefings.AsNoTracking()
+                .Where(b => b.UserId == person.UserId && b.Kind == BriefingKinds.Digest && b.ToEmail
+                    && (b.State == BriefingStates.Ready || b.State == BriefingStates.Sending))
+                .Select(b => b.Content).ToListAsync(cancellationToken);
+            var skip = todays.Select(b => b.Content).Concat(waiting).SelectMany(Keys).ToHashSet(StringComparer.Ordinal);
+
+            // An emailed digest still to come today tells what happened in quiet hours; without one, the first check after
+            // them sends it
+            var digestComing = person.EmailOn && BriefingSchedule.IsDigestDay(person.Days, today) && BriefingSchedule.At(today, person.SendAt) >= now;
+            var since = BriefingAlerts.Since(now, rules, digestComing);
+            var lines = BriefingAlerts.Find(facts, rules, now, since, told, skip);
+            if (lines.Count == 0) return (0, 0);
+
+            // The day's alerts that went, or may have: the most a day, and a second about a stock isn't sent
+            var emailed = todays.Where(b => b.ToEmail && b.State is BriefingStates.Ready or BriefingStates.Sending or BriefingStates.Sent
+                or BriefingStates.Unknown).ToList();
+            var alertedStocks = emailed.SelectMany(b => BriefingBuilder.Deserialize(b.Content)?.Items.Select(i => i.Symbol) ?? [])
+                .OfType<string>().ToHashSet(StringComparer.Ordinal);
+            var fresh = lines.Where(l => !alertedStocks.Contains(l.Symbol)).ToList();
+            var same = lines.Where(l => alertedStocks.Contains(l.Symbol)).ToList();
+            if (fresh.Count > 0 && emailed.Count >= rules.PerDay)
+            {
+                return (0, await HoldAlertAsync(person, facts, lines, rules, since, now, period, BriefingReasons.AlertCap, cancellationToken) ? 1 : 0);
+            }
+            var alerts = fresh.Count > 0 && await StartAlertAsync(person, facts, fresh, rules, since, now, period, emailed.Count + 1, cancellationToken) ? 1 : 0;
+            var held = same.Count > 0 && await HoldAlertAsync(person, facts, same, rules, since, now, period, BriefingReasons.SameStock, cancellationToken) ? 1 : 0;
+            return (alerts, held);
+        }
+
+        private static IEnumerable<string> Keys(string? content) =>
+            BriefingBuilder.Deserialize(content)?.Items.SelectMany(i => i.Lines).SelectMany(l => l.Keys) ?? [];
+
+        /// <summary>The alert, rendered once and saved before its first try, due now; false when another sweep made it first</summary>
+        private async Task<bool> StartAlertAsync(BriefingSettings person, BriefingAlertFacts facts, List<AlertLine> lines, AlertRules rules,
+            DateTimeOffset since, DateTimeOffset now, string period, int number, CancellationToken cancellationToken)
+        {
+            var content = BriefingAlerts.Compose(facts, lines, rules, since, now, number);
+            var site = await builder.SiteAsync(cancellationToken) ?? throw new InvalidOperationException("No site address.");
+            var earliest = lines.Min(l => l.At);
+            var row = AlertRow(person, content, period, now, since);
+            row.State = BriefingStates.Ready;
+            row.ToEmail = true;
+            row.EmailItemCount = content.EmailCount;
+            row.SendBy = earliest + BriefingAlerts.OnTime > now + BriefingAlerts.LeastSendTime ? earliest + BriefingAlerts.OnTime : now + BriefingAlerts.LeastSendTime;
+            var token = BriefingTokens.NewStopToken();
+            var email = BriefingEmail.RenderAlert(content, row.PublicId, site, token, person.ShowAmounts);
+            row.HtmlBody = email.Html;
+            row.TextBody = email.Text;
+            row.EmailHeaders = JsonSerializer.Serialize(email.Headers, BriefingBuilder.Json);
+            context.BriefingStopTokens.Add(new BriefingStopToken
+            {
+                UserId = person.UserId,
+                Kind = BriefingKinds.Alert,
+                TokenHash = BriefingTokens.HashStopToken(token),
+                CreatedAt = now,
+            });
+            return await AddAlertAsync(row, cancellationToken);
+        }
+
+        /// <summary>An alert not emailed: on the page, and its events left for the next digest</summary>
+        private async Task<bool> HoldAlertAsync(BriefingSettings person, BriefingAlertFacts facts, List<AlertLine> lines, AlertRules rules,
+            DateTimeOffset since, DateTimeOffset now, string period, string reason, CancellationToken cancellationToken)
+        {
+            var content = BriefingAlerts.Compose(facts, lines, rules, since, now, null, reason);
+            var row = AlertRow(person, content, period + "h", now, since);
+            row.State = BriefingStates.Skipped;
+            row.Reason = reason;
+            row.SendBy = now;
+            return await AddAlertAsync(row, cancellationToken);
+        }
+
+        private static Briefing AlertRow(BriefingSettings person, BriefingContent content, string period, DateTimeOffset now, DateTimeOffset since) => new()
+        {
+            PublicId = BriefingTokens.NewPublicId(),
+            UserId = person.UserId,
+            Kind = BriefingKinds.Alert,
+            Period = period,
+            Attempts = 1,
+            AttemptedAt = now,
+            CreatedAt = now,
+            DueAt = now,
+            BuiltAt = now,
+            CoversFrom = since,
+            CoversTo = now,
+            Content = BriefingBuilder.Serialize(content),
+            Subject = content.Subject,
+            Preview = content.Preview,
+            ItemCount = content.Items.Count,
+        };
+
+        private async Task<bool> AddAlertAsync(Briefing row, CancellationToken cancellationToken)
+        {
+            context.Briefings.Add(row);
+            try
+            {
+                await context.SaveChangesAsync(cancellationToken);
+                return true;
+            }
+            catch (DbUpdateException)
+            {
+                // Another sweep made this quarter hour's alert first
+                Discard();
+                return false;
+            }
         }
 
         // ---- Forgetting

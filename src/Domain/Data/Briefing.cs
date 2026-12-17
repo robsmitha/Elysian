@@ -12,6 +12,12 @@ namespace Elysian.Domain.Data
 
         /// <summary>"See today's on the page": built when asked, never emailed, and nothing in it counts as told</summary>
         public const string Preview = "preview";
+
+        /// <summary>
+        /// An email at once about a stock the person holds (Phase 4): written by code only. Its period is the New York
+        /// quarter hour of the check that found it, so a sweep that runs twice makes one.
+        /// </summary>
+        public const string Alert = "alert";
     }
 
     /// <summary>
@@ -92,6 +98,22 @@ namespace Elysian.Domain.Data
         /// <summary>"2027-01": the month an email has already said the limit was reached, so it's said once</summary>
         public string? LimitToldMonth { get; set; }
 
+        /// <summary>Alerts are emailed (Phase 4): only to the confirmed address, and stopped by their own link</summary>
+        public bool AlertsOn { get; set; }
+
+        /// <summary>The kinds of alert that are on, comma-separated: "filings,moves" at first</summary>
+        public string AlertKinds { get; set; } = "filings,moves";
+
+        /// <summary>The most alerts emailed in a New York day, 1 to 5; past it they're on the page and noted in the next digest</summary>
+        public int AlertsPerDay { get; set; } = 3;
+
+        /// <summary>No alert is emailed from this New York time until <see cref="QuietTo"/> the next morning</summary>
+        public TimeOnly QuietFrom { get; set; } = new(21, 0);
+        public TimeOnly QuietTo { get; set; } = new(7, 0);
+
+        /// <summary>When the sweep last checked for alerts: once each quarter hour</summary>
+        public DateTimeOffset? AlertsCheckedAt { get; set; }
+
         /// <summary>The next digest's time, worked out at each sweep, for the page</summary>
         public DateTimeOffset? NextDueAt { get; set; }
 
@@ -142,6 +164,7 @@ namespace Elysian.Domain.Data
                 builder.Property(s => s.StockLimitPercent).HasPrecision(9, 2);
                 builder.Property(s => s.MonthlyLimit).HasPrecision(9, 2);
                 builder.Property(s => s.LimitToldMonth).HasMaxLength(7);
+                builder.Property(s => s.AlertKinds).HasMaxLength(100).IsRequired();
                 builder.Property(s => s.PausedReason).HasMaxLength(32);
                 builder.Property(s => s.ConfirmedEmail).HasMaxLength(320);
                 builder.Property(s => s.CodeHash).HasMaxLength(128);
@@ -167,7 +190,7 @@ namespace Elysian.Domain.Data
         public string UserId { get; set; } = "";
         public string Kind { get; set; } = BriefingKinds.Digest;
 
-        /// <summary>A digest's New York date, yyyy-MM-dd; a preview's own time</summary>
+        /// <summary>A digest's New York date, yyyy-MM-dd; a preview's own time; an alert's check, yyyy-MM-ddTHH:mm New York time</summary>
         public string Period { get; set; } = "";
 
         /// <summary>One of <see cref="BriefingStates"/>. A concurrency token: of two sweeps, one claims a send.</summary>

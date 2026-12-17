@@ -82,7 +82,8 @@ namespace Elysian.Application.Interfaces
 
     /// <summary>An 8-K, as saved and shown</summary>
     /// <param name="Url">The filing's document on sec.gov</param>
-    public record CompanyFiling(string Form, DateOnly FiledOn, IReadOnlyList<string> Items, string Url)
+    /// <param name="AcceptedAt">When EDGAR accepted it; null for one saved before this was kept</param>
+    public record CompanyFiling(string Form, DateOnly FiledOn, IReadOnlyList<string> Items, string Url, DateTimeOffset? AcceptedAt = null)
     {
         public bool Amended => Form.EndsWith("/A", StringComparison.Ordinal);
     }
