@@ -25,10 +25,14 @@ namespace Elysian.Tests.Studio
         // 15:00 UTC is 10 am in New York, the zone the booking settings start with: inside sending hours
         private static readonly DateTimeOffset Now = new(2026, 12, 14, 15, 0, 0, TimeSpan.Zero);
 
-        private readonly TestHost host = new();
+        private readonly TestHost host;
         private readonly List<OutgoingEmail> sent = [];
         private DateTimeOffset now = Now;
         private Func<Exception?> failWith = () => null;
+
+        // Rows are stamped by the test's clock, not today's date: a contact added "now" is added before a reminder
+        // that falls later in the test, whatever day the tests run
+        public StudioEmailTests() => host = new TestHost(clock: Clock());
 
         public void Dispose() => host.Dispose();
 
