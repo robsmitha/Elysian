@@ -408,8 +408,11 @@ namespace Elysian.Application.Features.Briefings
         {
             var userId = principal.UserId!;
             var row = await GetBriefingQueryHandler.FindAsync(context, userId, request.Id, cancellationToken);
-            var item = BriefingBuilder.Deserialize(row.Content)?.Items.FirstOrDefault(i => i.Number == request.Item)
-                ?? throw new NotFoundException("That item isn't in this briefing.");
+            var content = BriefingBuilder.Deserialize(row.Content);
+            var item = content?.Items.FirstOrDefault(i => i.Number == request.Item);
+            // A topic's update has items of its own (Phase 5)
+            var topicItem = item == null ? content?.Topic?.Items.FirstOrDefault(i => i.Number == request.Item) : null;
+            if (item == null && topicItem == null) throw new NotFoundException("That item isn't in this briefing.");
             var mark = await context.BriefingFeedback
                 .FirstOrDefaultAsync(f => f.UserId == userId && f.BriefingId == row.BriefingId && f.ItemNumber == request.Item, cancellationToken);
             var now = clock.GetUtcNow();
@@ -430,8 +433,8 @@ namespace Elysian.Application.Features.Briefings
                     }).Entity;
                 }
                 mark.Useful = useful;
-                mark.Section = item.Lines.FirstOrDefault() is { } lead ? BriefingSections.Of(lead.Kind) : null;
-                mark.Symbol = item.Symbol;
+                mark.Section = item?.Lines.FirstOrDefault() is { } lead ? BriefingSections.Of(lead.Kind) : topicItem != null ? BriefingKinds.Topic : null;
+                mark.Symbol = item?.Symbol ?? topicItem?.Symbol;
                 mark.UpdatedAt = now;
             }
             try
@@ -498,13 +501,20 @@ namespace Elysian.Application.Features.Briefings
         {
             var token = await BriefingPages.StopTokenAsync(context, request.Token, cancellationToken);
             var person = await context.BriefingSettings.AsNoTracking().FirstOrDefaultAsync(s => s.UserId == token.UserId, cancellationToken);
-            return new BriefingStopModel(token.Kind, token.Kind == BriefingKinds.Alert ? person is not { AlertsOn: true } : person is not { EmailOn: true });
+            var stopped = token.Kind switch
+            {
+                BriefingKinds.Alert => person is not { AlertsOn: true },
+                BriefingKinds.Topic => !await context.BriefingTopics.AnyAsync(t => t.UserId == token.UserId && t.OwnEmail, cancellationToken),
+                _ => person is not { EmailOn: true },
+            };
+            return new BriefingStopModel(token.Kind, stopped);
         }
     }
 
     /// <summary>
     /// Stops the link's kind of email for its person: a digest's link stops the digest's email (the digest stays on the
-    /// page), and an alert's stops alerts. Neither can stop the other.
+    /// page), an alert's stops alerts, and a topic's moves every topic with its own email into the digest. None can stop
+    /// another.
     /// </summary>
     public record StopBriefingsCommand(string? Token) : IRequest<BriefingStopModel>
     {
@@ -522,6 +532,14 @@ namespace Elysian.Application.Features.Briefings
             {
                 person.AlertsOn = false;
                 person.UpdatedAt = now;
+            }
+            else if (token.Kind == BriefingKinds.Topic)
+            {
+                foreach (var topic in await context.BriefingTopics.Where(t => t.UserId == token.UserId && t.OwnEmail).ToListAsync(cancellationToken))
+                {
+                    topic.OwnEmail = false;
+                    topic.UpdatedAt = now;
+                }
             }
             else if (token.Kind != BriefingKinds.Alert && person is { EmailOn: true })
             {
@@ -593,10 +611,14 @@ namespace Elysian.Application.Features.Briefings
             var user = await UserAsync(cancellationToken);
             var person = await FindSettingsAsync(cancellationToken) ?? Defaults(user.ExternalUserId);
             var address = BriefingBuilder.Normalize(user.Email);
-            // The last 30 digests and previews, and the last 30 alerts, so a busy week of alerts doesn't push digests off
-            var past = (await context.Briefings.AsNoTracking().Where(b => b.UserId == person.UserId && b.Kind != BriefingKinds.Alert)
+            // The last 30 digests and previews, the last 30 alerts and the last 30 topic updates, so a busy week of one
+            // doesn't push the others off. A topic's preview isn't listed: it was shown once.
+            var past = (await context.Briefings.AsNoTracking()
+                    .Where(b => b.UserId == person.UserId && (b.Kind == BriefingKinds.Digest || b.Kind == BriefingKinds.Preview))
                     .OrderByDescending(b => b.DueAt).Take(PastShown).ToListAsync(cancellationToken))
                 .Concat(await context.Briefings.AsNoTracking().Where(b => b.UserId == person.UserId && b.Kind == BriefingKinds.Alert)
+                    .OrderByDescending(b => b.DueAt).Take(PastShown).ToListAsync(cancellationToken))
+                .Concat(await context.Briefings.AsNoTracking().Where(b => b.UserId == person.UserId && b.Kind == BriefingKinds.Topic)
                     .OrderByDescending(b => b.DueAt).Take(PastShown).ToListAsync(cancellationToken))
                 .OrderByDescending(b => b.DueAt).ThenByDescending(b => b.BriefingId).ToList();
             var pastIds = past.Select(b => b.BriefingId).ToList();

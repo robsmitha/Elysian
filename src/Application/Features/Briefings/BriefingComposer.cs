@@ -377,7 +377,7 @@ namespace Elysian.Application.Features.Briefings
 
         public static string Subject(DateOnly today, int updates) => $"Market briefing · {SubjectDay(today)} · {Plural(updates, "update", "updates")}";
 
-        private static string SubjectDay(DateOnly today) => today.ToString("ddd, MMM d", System.Globalization.CultureInfo.GetCultureInfo("en-US"));
+        public static string SubjectDay(DateOnly today) => today.ToString("ddd, MMM d", System.Globalization.CultureInfo.GetCultureInfo("en-US"));
 
         public static string Preview(IReadOnlyList<BriefingLineModel> lines, DateOnly today)
         {

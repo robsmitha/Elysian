@@ -37,6 +37,9 @@ namespace Elysian.Infrastructure.Assistant
         }
 
         /// <summary>What a call cost, in dollars, to the sixth decimal place</summary>
+        /// <summary>Anthropic's web search: $10 a thousand searches, on top of the tokens</summary>
+        public const decimal WebSearchEach = 0.01m;
+
         public static decimal Cost(string? model, ModelUsage usage)
         {
             var price = For(model);

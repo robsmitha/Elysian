@@ -69,7 +69,10 @@ namespace Elysian.Application.Features.Briefings
 
             var compose = new ComposeContext(row.Kind, today, coversFrom, dueAt, now, rules, person.Length, firstOfWeek,
                 last == null ? null : MarketTime.NewYorkDate(last.DueAt), preview || person.NothingNewLine);
-            var content = BriefingComposer.Compose(facts, lines, compose, always: preview);
+            // Topic updates waiting for a digest go in the next one, once, and are a reason to send one
+            var topics = await TopicUpdatesAsync(person.UserId, now, cancellationToken);
+            var content = BriefingComposer.Compose(facts, lines, compose, always: preview || topics.Count > 0);
+            if (content != null) content = WithTopics(content, topics);
             // Alerts held back since the last digest are noted once, in the next digest that goes
             if (content != null && await HeldAlertsNoteAsync(person.UserId, coversFrom, dueAt, cancellationToken) is string held)
             {
@@ -123,6 +126,62 @@ namespace Elysian.Application.Features.Briefings
             row.State = BriefingStates.Ready;
         }
 
+        /// <summary>How long a topic's update waits for a digest to carry it</summary>
+        public const int TopicCarryDays = 14;
+
+        /// <summary>
+        /// Topic runs with something new that weren't emailed on their own (for the digest, or their own email couldn't go
+        /// in time) and no digest has carried yet. "Run now" runs were seen on the page, so they aren't carried.
+        /// </summary>
+        public async Task<List<TopicCarryModel>> TopicUpdatesAsync(string userId, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var from = now.AddDays(-TopicCarryDays);
+            var rows = await context.Briefings.AsNoTracking()
+                .Where(b => b.UserId == userId && b.Kind == BriefingKinds.Topic && b.ItemCount > 0 && b.BuiltAt >= from && !b.Period.Contains("T")
+                    && ((b.State == BriefingStates.Ready && !b.ToEmail) || b.State == BriefingStates.OnPage || b.State == BriefingStates.Late))
+                .OrderBy(b => b.DueAt).ThenBy(b => b.BriefingId)
+                .ToListAsync(cancellationToken);
+            if (rows.Count == 0) return [];
+            var keys = rows.Select(r => new TopicCarryModel { Id = r.PublicId }.Key).ToList();
+            var carried = (await context.BriefingSent.AsNoTracking().Where(s => s.UserId == userId && keys.Contains(s.EventKey))
+                .Select(s => s.EventKey).ToListAsync(cancellationToken)).ToHashSet(StringComparer.Ordinal);
+            var updates = new List<TopicCarryModel>();
+            foreach (var row in rows)
+            {
+                if (Deserialize(row.Content)?.Topic is not { } run || run.NewCount == 0) continue;
+                var update = new TopicCarryModel { Id = row.PublicId };
+                if (carried.Contains(update.Key)) continue;
+                var lines = run.Items.Where(i => i.Mark != TopicMarks.Same).Take(TopicCarryModel.MostLines)
+                    .Select(i => $"{TopicMarks.Word(i.Mark)}: {i.Text}").ToList();
+                updates.Add(update with
+                {
+                    TopicId = run.TopicId,
+                    Title = run.Title,
+                    NewCount = run.NewCount,
+                    Date = MarketTime.NewYorkDate(row.DueAt),
+                    Lines = lines,
+                    More = run.Items.Count - lines.Count,
+                    WebUsed = run.WebUsed,
+                });
+            }
+            return updates;
+        }
+
+        /// <summary>The digest with its topic updates: they count in its subject, and a digest with nothing else says so</summary>
+        public static BriefingContent WithTopics(BriefingContent content, List<TopicCarryModel> topics)
+        {
+            if (topics.Count == 0) return content;
+            var count = BriefingText.Plural(topics.Count, "topic update", "topic updates");
+            return content.Items.Count == 0
+                ? content with
+                {
+                    TopicUpdates = topics,
+                    Subject = $"Market briefing · {BriefingComposer.SubjectDay(content.Date)} · {count}",
+                    Preview = $"Nothing new in your stocks. {BriefingText.Capital(count)} inside.",
+                }
+                : content with { TopicUpdates = topics, Subject = BriefingComposer.Subject(content.Date, content.Items.Count + topics.Count) };
+        }
+
         /// <summary>"1 alert was held back since your last digest …": alerts past the day's most, or a second about a stock</summary>
         private async Task<string?> HeldAlertsNoteAsync(string userId, DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken)
         {
@@ -165,7 +224,14 @@ namespace Elysian.Application.Features.Briefings
         public async Task<(bool ToEmail, string? Reason)> EmailDecisionAsync(BriefingSettings person, User user, CancellationToken cancellationToken,
             string kind = BriefingKinds.Digest)
         {
-            if (kind == BriefingKinds.Alert ? !person.AlertsOn : !person.EmailOn)
+            var off = kind switch
+            {
+                BriefingKinds.Alert => !person.AlertsOn,
+                // A topic with its own email: the topic's own choice is its switch
+                BriefingKinds.Topic => false,
+                _ => !person.EmailOn,
+            };
+            if (off)
             {
                 return (false, kind == BriefingKinds.Alert ? BriefingReasons.TurnedOff : BriefingReasons.PageOnly);
             }
@@ -222,7 +288,7 @@ namespace Elysian.Application.Features.Briefings
         {
             // A digest delivered, or an alert emailed; a preview, or an alert held back, tells nothing
             if (row.Kind is not (BriefingKinds.Digest or BriefingKinds.Alert) || Deserialize(row.Content) is not { } content) return;
-            var keys = content.Items.SelectMany(i => i.Lines).SelectMany(l => l.Keys).Distinct().ToList();
+            var keys = content.Items.SelectMany(i => i.Lines).SelectMany(l => l.Keys).Concat(content.TopicUpdates.Select(t => t.Key)).Distinct().ToList();
             if (keys.Count == 0) return;
             var existing = await context.BriefingSent.Where(s => s.UserId == row.UserId && keys.Contains(s.EventKey))
                 .ToDictionaryAsync(s => s.EventKey, StringComparer.Ordinal, cancellationToken);
@@ -258,6 +324,22 @@ namespace Elysian.Application.Features.Briefings
                         });
                     }
                 }
+            }
+
+            // A topic's update, carried once
+            foreach (var topic in content.TopicUpdates)
+            {
+                if (!existing.TryGetValue(topic.Key, out var sent))
+                {
+                    sent = new BriefingSent { UserId = row.UserId, EventKey = topic.Key };
+                    context.BriefingSent.Add(sent);
+                    existing[topic.Key] = sent;
+                }
+                sent.FactsHash = "carried";
+                sent.BriefingId = row.BriefingId;
+                sent.ItemNumber = 0;
+                sent.ToldAt = now;
+                sent.ToldOn = content.Date;
             }
         }
 

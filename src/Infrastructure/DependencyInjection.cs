@@ -304,6 +304,9 @@ namespace Elysian.Infrastructure
             services.Configure<BriefingsSettings>(configuration.GetSection(BriefingsSettings.SectionName));
             services.TryAddSingleton<IPersonScope, PersonScope>();
             services.TryAddScoped<Application.Features.Briefings.BriefingBuilder>();
+            // Topics (Phase 5): the runner works without the assistant, reading saved data, filings and headlines
+            services.TryAddScoped<Application.Features.Briefings.TopicRunner>();
+            services.TryAddScoped<Application.Features.Briefings.TopicPages>();
             services.TryAddScoped<Application.Features.Briefings.BriefingPages>();
             return services;
         }
@@ -424,6 +427,7 @@ namespace Elysian.Infrastructure
             // A market briefing's short text, through the same model client (robsmitha.com docs/market-briefings-review.md,
             // Phase 3). A host without the assistant has no writer, and its digests are written by code.
             services.TryAddScoped<Application.Features.Briefings.BriefingWriter>();
+            services.TryAddScoped<Application.Features.Briefings.TopicReader>();
             return services;
         }
 

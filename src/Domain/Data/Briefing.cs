@@ -18,6 +18,15 @@ namespace Elysian.Domain.Data
         /// quarter hour of the check that found it, so a sweep that runs twice makes one.
         /// </summary>
         public const string Alert = "alert";
+
+        /// <summary>
+        /// A topic's run (Phase 5): on its schedule, its period is the topic's id and the New York date; run from the page
+        /// ("Run now"), the topic's id and the New York minute. Kept on the page, and emailed when the topic has its own email.
+        /// </summary>
+        public const string Topic = "topic";
+
+        /// <summary>A topic's preview: run once on the page, never emailed, and nothing it finds is kept</summary>
+        public const string TopicPreview = "topic-preview";
     }
 
     /// <summary>
@@ -458,6 +467,9 @@ namespace Elysian.Domain.Data
         /// <summary>The model couldn't be reached, or ran out of time: the code version went out. Its use isn't known, so it costs $0 here.</summary>
         public const string Error = "error";
         public const string Time = "time";
+
+        /// <summary>A topic's web search (Phase 5): its searches and the tokens that read the pages</summary>
+        public const string Searched = "searched";
     }
 
     /// <summary>
@@ -473,7 +485,7 @@ namespace Elysian.Domain.Data
         /// <summary>The briefing it was for, by its public id (a preview's row isn't saved yet when it's written)</summary>
         public string? BriefingPublicId { get; set; }
 
-        /// <summary>The briefing's kind: digest or preview</summary>
+        /// <summary>The briefing's kind: digest, preview, topic or topic-preview; topic-reading for reading a new topic</summary>
         public string Kind { get; set; } = "";
 
         /// <summary>The model that answered, which a refusal fallback can make another than the one asked</summary>
@@ -484,8 +496,11 @@ namespace Elysian.Domain.Data
         public int CacheReadTokens { get; set; }
         public int CacheWriteTokens { get; set; }
 
-        /// <summary>Web searches made; none yet (topics, later, may search)</summary>
+        /// <summary>Web searches made: a topic's (Phase 5); a digest's writing makes none</summary>
         public int Searches { get; set; }
+
+        /// <summary>The topic it was for, so each topic can show what it cost this month</summary>
+        public int? TopicId { get; set; }
 
         /// <summary>Dollars, from the tokens at the model's list prices</summary>
         public decimal Cost { get; set; }

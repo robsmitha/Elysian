@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Elysian.Application.Features.Assistant.Models;
+using Elysian.Application.Features.Briefings;
 using Elysian.Application.Features.Financial.Budgeting;
 using Elysian.Application.Features.Financial.Models;
 using Elysian.Domain.Constants;
@@ -46,6 +47,8 @@ namespace Elysian.Infrastructure.Assistant
         public string? Symbol { get; init; }
         public string? HoldingKind { get; init; }
         public string? Section { get; init; }
+        /// <summary>A topic for the briefings, as checked when it was proposed</summary>
+        public TopicReading? Topic { get; init; }
     }
 
     public record RowBefore(long Id, int? CategoryId, ClassificationSource CategorySource, Treatment Treatment, ClassificationSource TreatmentSource);
@@ -68,7 +71,7 @@ namespace Elysian.Infrastructure.Assistant
 
     /// <summary>What applying created (AssistantAction.AppliedJson)</summary>
     public record ActionApplied(int? RuleId, int? CategoryId, int? DebtId = null, int? PaymentId = null, int? WatchId = null,
-        int? WatchListItemId = null, int? MuteId = null);
+        int? WatchListItemId = null, int? MuteId = null, int? TopicId = null);
 
     /// <summary>A worked-out proposal, before it's saved</summary>
     public record Proposal(AssistantActionKind Kind, ActionChange Change, ActionBefore Before, string Fingerprint, string Summary,
@@ -177,6 +180,7 @@ namespace Elysian.Infrastructure.Assistant
             "propose_watch" => AssistantActionKind.Watch,
             FollowTool => AssistantActionKind.Follow,
             MuteTool => AssistantActionKind.Mute,
+            TopicTool => AssistantActionKind.Topic,
             _ => throw new ToolInputException($"There's no tool called {tool}.")
         };
 
@@ -323,6 +327,7 @@ namespace Elysian.Infrastructure.Assistant
                 AssistantActionKind.Watch => WatchProposalAsync(userId, input, ct),
                 AssistantActionKind.Follow => FollowProposalAsync(userId, input, ct),
                 AssistantActionKind.Mute => MuteProposalAsync(userId, input, ct),
+                AssistantActionKind.Topic => TopicProposalAsync(userId, input, ct),
                 _ => CategoryAsync(userId, input, ct),
             };
 

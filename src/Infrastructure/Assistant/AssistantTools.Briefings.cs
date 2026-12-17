@@ -11,17 +11,19 @@ namespace Elysian.Infrastructure.Assistant
 {
     /// <summary>
     /// Asking about a market briefing (robsmitha.com docs/market-briefings-review.md, Part 4 §3): get_briefing reads the
-    /// one the question was asked from, as it was sent, with its figures marked as the briefing's; propose_follow and
-    /// propose_mute only propose. The browser sends the briefing's id and an item number, never what it says.
+    /// one the question was asked from, as it was sent, with its figures marked as the briefing's; propose_follow,
+    /// propose_mute and propose_topic (Phase 5) only propose. The browser sends the briefing's id and an item number, never
+    /// what it says.
     /// </summary>
     public partial class AssistantTools
     {
         public const string BriefingTool = "get_briefing";
         public const string FollowTool = "propose_follow";
         public const string MuteTool = "propose_mute";
+        public const string TopicTool = "propose_topic";
 
         /// <summary>The market proposals: offered beside the market tools, never to the planner</summary>
-        public static readonly HashSet<string> MarketProposeTools = [FollowTool, MuteTool];
+        public static readonly HashSet<string> MarketProposeTools = [FollowTool, MuteTool, TopicTool];
 
         /// <summary>The briefing this question was asked from, when it's the person's own; set before the question's first round</summary>
         private BriefingContext? briefing;
@@ -46,8 +48,22 @@ namespace Elysian.Infrastructure.Assistant
                 "Proposes leaving one kind of item out of the person's market briefings for one stock (\"stop telling me about ACME's price moves\"). Nothing changes until the person confirms the card; it can be undone, and turned back on from the Briefings page. Returns action_id.",
                 """
                 "symbol": { "type": "string", "description": "The stock, e.g. ACME." },
-                "section": { "type": "string", "enum": ["filings", "earnings", "moves", "insiders", "dividends", "limits", "headlines"], "description": "filings: 8-Ks. moves: big moves and 52-week highs and lows. insiders: insider purchases. limits: over the portfolio limit." }
+                "section": { "type": "string", "enum": ["filings", "earnings", "moves", "insiders", "insider-sales", "dividends", "lobbying", "limits", "headlines"], "description": "filings: 8-Ks. moves: big moves and 52-week highs and lows. insiders: insider purchases. insider-sales: large insider sales. dividends: dividends and splits. lobbying: votes on bills its lobbying reports name. limits: over the portfolio limit." }
                 """, "\"symbol\", \"section\""),
+            Def(TopicTool,
+                "Proposes a topic for the person's market briefings: something they want followed each week or month, such as rules on AI chip exports or what the banks they hold say about rates. Each run reads saved figures and events, what the followed companies wrote in their SEC filings, their headlines, and, only for what none of those can have, a web search of public words. Use the fewest sources that answer the question. Nothing changes until the person confirms the card; it can be undone, and changed, paused or deleted on the Briefings page. Returns action_id and anything code left out.",
+                $$"""
+                "title": { "type": "string", "description": "What it's about, at most 8 words." },
+                "question": { "type": "string", "description": "The question each run answers, in one sentence." },
+                "follows": { "type": "array", "items": { "type": "string" }, "description": "Symbols it follows, only stocks the person holds or watches; \"@held\" for every stock they hold, \"@all\" for every stock they hold or watch." },
+                "facts": { "type": "array", "items": { "type": "string", "enum": [{{string.Join(", ", TopicFacts.All.Select(f => $"\"{f}\""))}}] }, "description": "Saved figures and events it reads: fed, cpi, pce, jobs, gdp, treasury10, treasury2, claims (weekly jobless claims), mortgage, oil, gasoline, and the digest's sections for the stocks it follows." },
+                "sources": { "type": "array", "items": { "type": "string", "enum": ["saved", "filings", "headlines", "web"] } },
+                "filing_terms": { "type": "array", "items": { "type": "string" }, "description": "For filings: up to 6 short words or phrases a company's filing would use." },
+                "search_terms": { "type": "array", "items": { "type": "string" }, "description": "For web: up to 3 searches of public words. Never a stock the person holds or watches, an amount, a member of Congress, or anything about the person." },
+                "every": { "type": "string", "enum": ["week", "month"] },
+                "day": { "type": "string", "enum": ["mon", "tue", "wed", "thu", "fri"] },
+                "own_email": { "type": "boolean", "description": "true only when the person asked for it in an email of its own; otherwise it comes in their digest." }
+                """, "\"title\", \"question\", \"sources\""),
         ];
 
         /// <summary>
@@ -260,6 +276,57 @@ namespace Elysian.Infrastructure.Assistant
                 Hash($"follow|{symbol}"), summary, 1, true,
                 Card(AssistantActionKind.Follow, summary, subtitle, [], 0, [], null, new AssistantLink("Watch list", "/markets/watch"), ["watch"]),
                 new { summary, name });
+        }
+
+        /// <summary>
+        /// A topic, checked as the page checks one: it follows only stocks the person holds or watches, its searches pass
+        /// the web search's rules and name none of their stocks, and its schedule is one of the choices. What code left out
+        /// goes back to the model and onto the card.
+        /// </summary>
+        private async Task<Proposal> TopicProposalAsync(string userId, ToolInput input, CancellationToken ct)
+        {
+            if (!await context.BriefingSettings.AnyAsync(s => s.UserId == userId, ct))
+            {
+                throw new ToolInputException("This person hasn't set up market briefings, so a topic can't be added. They can turn briefings on at /markets/briefings.");
+            }
+            if (await context.BriefingTopics.CountAsync(t => t.UserId == userId && t.State != TopicStates.Draft, ct) >= BriefingTopic.MostPerPerson)
+            {
+                throw new ToolInputException($"This person has {BriefingTopic.MostPerPerson} topics, the most. They can delete one on the Briefings page.");
+            }
+            var reading = new TopicReading
+            {
+                Title = input.Str("title") ?? "",
+                Question = input.Str("question") ?? "",
+                Follows = input.StrList("follows") ?? [],
+                Sources = input.StrList("sources") ?? [],
+                Facts = input.StrList("facts") ?? [],
+                FilingTerms = input.StrList("filing_terms") ?? [],
+                SearchTerms = input.StrList("search_terms") ?? [],
+                Every = input.Str("every") ?? TopicEvery.Week,
+                Day = input.Str("day") ?? "fri",
+                OwnEmail = input.Bool("own_email") ?? false,
+            };
+            var stocks = await TopicPortfolio.LoadAsync(new SenderAsk(sender!), null, ct);
+            var (terms, members) = await WebPrivateNames.LoadAsync(context, userId, ct);
+            // No words typed on the page: a search may never name a stock the person holds or watches
+            var result = TopicReadingCheck.Check(reading, "", stocks, terms, members);
+            if (result.Reading.Sources.Count == 0)
+            {
+                throw new ToolInputException($"Nothing was left for the topic to read. {string.Join(" ", result.LeftOut)}");
+            }
+            var title = result.Reading.Title;
+            if (await context.BriefingTopics.AnyAsync(t => t.UserId == userId && t.State != TopicStates.Draft && t.Title == title, ct))
+            {
+                throw new ToolInputException($"This person already has a topic called {title}.");
+            }
+
+            var plain = TopicWords.Plain(result.Reading, stocks);
+            var summary = $"Follow a topic: {title}";
+            var subtitle = string.Join(". ", plain) + ". You can change, pause or delete it on the Briefings page.";
+            return new Proposal(AssistantActionKind.Topic, new ActionChange { Topic = result.Reading }, new ActionBefore(),
+                Hash($"topic|{ActionJson.Write(result.Reading)}"), summary, 1, true,
+                Card(AssistantActionKind.Topic, summary, subtitle, [], 0, result.LeftOut, null, new AssistantLink("Topics", "/markets/briefings#topics"), ["briefings"]),
+                new { summary, reads = plain, left_out = result.LeftOut });
         }
 
         private async Task<Proposal> MuteProposalAsync(string userId, ToolInput input, CancellationToken ct)

@@ -367,6 +367,33 @@ namespace Elysian.Application.Features.Briefings.Models
 
         /// <summary>An alert held back (past the day's most, or a second about the same stock): why it wasn't emailed</summary>
         public string? HeldLine { get; init; }
+
+        /// <summary>A topic's run (Phase 5): its update, story and threads. Null for a digest or an alert.</summary>
+        public TopicRunContent? Topic { get; init; }
+
+        /// <summary>A digest's topic updates: runs for the digest, and runs whose own email couldn't go, each carried once</summary>
+        public List<TopicCarryModel> TopicUpdates { get; init; } = [];
+    }
+
+    /// <summary>A topic's update as a digest carries it: its title, what's new, and its first items, linking to its own page</summary>
+    public record TopicCarryModel
+    {
+        /// <summary>Its most items in a digest's email; the rest are on its page</summary>
+        public const int MostLines = 3;
+
+        public string Id { get; init; } = "";
+        public int TopicId { get; init; }
+        public string Title { get; init; } = "";
+        public int NewCount { get; init; }
+        public DateOnly Date { get; init; }
+
+        /// <summary>"New: …", "Changed: …", as the run's checked items say them</summary>
+        public List<string> Lines { get; init; } = [];
+        public int More { get; init; }
+        public bool WebUsed { get; init; }
+
+        /// <summary>What a digest records to carry it once: "topic-run:{its public id}"</summary>
+        public string Key => $"topic-run:{Id}";
     }
 
     /// <summary>Who wrote a briefing's short text</summary>
