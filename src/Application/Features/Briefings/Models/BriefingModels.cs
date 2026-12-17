@@ -15,6 +15,12 @@ namespace Elysian.Application.Features.Briefings.Models
         /// <summary>Big moves, close to close, and new 52-week highs and lows</summary>
         public const string Moves = "moves";
         public const string Insiders = "insiders";
+
+        /// <summary>
+        /// Large open-market sales by insiders in stocks someone holds, from the SEC's Form 4s, and not under a
+        /// pre-planned trading plan (Phase 6). Off at first.
+        /// </summary>
+        public const string InsiderSales = "insider-sales";
         public const string Dividends = "dividends";
         public const string Economy = "economy";
         public const string Congress = "congress";
@@ -23,7 +29,13 @@ namespace Elysian.Application.Features.Briefings.Models
         /// <summary>Headlines published the same day as another item for the stock; off at first</summary>
         public const string Headlines = "headlines";
 
-        public static readonly IReadOnlyList<string> All = [Filings, Earnings, Moves, Insiders, Dividends, Economy, Congress, Limits, Headlines];
+        /// <summary>
+        /// A vote on passage of a bill a held company's own lobbying report names, in the first digest of a week (Phase 6,
+        /// row 36). Off at first.
+        /// </summary>
+        public const string Lobbying = "lobbying";
+
+        public static readonly IReadOnlyList<string> All = [Filings, Earnings, Moves, Insiders, InsiderSales, Dividends, Economy, Congress, Lobbying, Limits, Headlines];
 
         /// <summary>The starting set: everything but headlines</summary>
         public static readonly IReadOnlyList<string> Default = [Filings, Earnings, Moves, Insiders, Dividends, Economy, Congress, Limits];
@@ -34,7 +46,7 @@ namespace Elysian.Application.Features.Briefings.Models
         public static string Join(IEnumerable<string> sections) => string.Join(",", All.Where(sections.Contains));
 
         /// <summary>The sections that are about one stock: each can be left out for one stock ("stop telling me about ACME's moves")</summary>
-        public static readonly IReadOnlyList<string> PerStock = [Filings, Earnings, Moves, Insiders, Dividends, Limits, Headlines];
+        public static readonly IReadOnlyList<string> PerStock = [Filings, Earnings, Moves, Insiders, InsiderSales, Dividends, Lobbying, Limits, Headlines];
 
         /// <summary>The section a line's kind belongs to</summary>
         public static string Of(string eventKind) => eventKind switch
@@ -43,10 +55,12 @@ namespace Elysian.Application.Features.Briefings.Models
             BriefingEventKinds.EarningsResult or BriefingEventKinds.EarningsSoon => Earnings,
             BriefingEventKinds.BigMove or BriefingEventKinds.NewHigh or BriefingEventKinds.NewLow or BriefingEventKinds.IntradayMove => Moves,
             BriefingEventKinds.InsiderBuy or BriefingEventKinds.InsidersSeveral => Insiders,
+            BriefingEventKinds.InsiderSale => InsiderSales,
             BriefingEventKinds.DividendDeclared or BriefingEventKinds.DividendChanged or BriefingEventKinds.DividendSpecial
-                or BriefingEventKinds.ExDividendSoon => Dividends,
+                or BriefingEventKinds.ExDividendSoon or BriefingEventKinds.SplitSoon or BriefingEventKinds.SplitDay => Dividends,
             BriefingEventKinds.EconomyOut or BriefingEventKinds.EconomySoon => Economy,
             BriefingEventKinds.CongressTrades => Congress,
+            BriefingEventKinds.LobbyingVote => Lobbying,
             BriefingEventKinds.OverLimit or BriefingEventKinds.BackUnderLimit => Limits,
             _ => Filings,
         };
@@ -58,11 +72,13 @@ namespace Elysian.Application.Features.Briefings.Models
             Earnings => "earnings",
             Moves => "price moves and 52-week highs and lows",
             Insiders => "insider purchases",
-            Dividends => "dividends",
+            InsiderSales => "insider sales",
+            Dividends => "dividends and splits",
             Limits => "portfolio limit",
             Headlines => "headlines",
             Economy => "economy",
             Congress => "Congress trades",
+            Lobbying => "lobbying votes",
             _ => section,
         };
     }
@@ -175,6 +191,18 @@ namespace Elysian.Application.Features.Briefings.Models
         /// <summary>Saved dividends of held and watched stocks going ex within about a year either side, oldest first</summary>
         public List<CorporateDividend> Dividends { get; init; } = [];
 
+        /// <summary>Each big mover's sector fund and its change on the same session, when known (Phase 6, row 22)</summary>
+        public Dictionary<string, SectorMove> SectorMoves { get; init; } = [];
+
+        /// <summary>Votes on passage of bills held companies' lobbying reports name, last week's, for the first digest of a week (Phase 6)</summary>
+        public List<LobbyingVoteModel> LobbyingVotes { get; init; } = [];
+
+        /// <summary>Insiders' own Form 4s as the market-watch job read them, by symbol: roles, the pre-planned box and sales (Phase 6)</summary>
+        public Dictionary<string, IReadOnlyList<InsiderForm>> InsiderForms { get; init; } = [];
+
+        /// <summary>Splits still to come (or today's), as the actions job last saw them, by symbol (Phase 6)</summary>
+        public Dictionary<string, IReadOnlyList<CorporateSplit>> AnnouncedSplits { get; init; } = [];
+
         /// <summary>Held stocks' headlines, when the headlines section is on</summary>
         public NewsModel? News { get; init; }
 
@@ -232,6 +260,16 @@ namespace Elysian.Application.Features.Briefings.Models
         public const string DividendChanged = "dividend-changed";
         public const string DividendSpecial = "dividend-special";
         public const string ExDividendSoon = "ex-dividend-soon";
+
+        /// <summary>A vote on passage of a bill the company's lobbying report names (Phase 6, row 36)</summary>
+        public const string LobbyingVote = "lobbying-vote";
+
+        /// <summary>A large open-market sale, from the SEC's Form 4 (Phase 6)</summary>
+        public const string InsiderSale = "insider-sale";
+
+        /// <summary>A split still to come, told once; and on its day (Phase 6)</summary>
+        public const string SplitSoon = "split-soon";
+        public const string SplitDay = "split-day";
         public const string EconomySoon = "economy-soon";
         public const string EconomyOut = "economy-out";
         public const string CongressTrades = "congress-trades";
@@ -436,6 +474,14 @@ namespace Elysian.Application.Features.Briefings.Models
     }
 
     public record CorrectionRefModel(int BriefingId, int ItemNumber, string Was);
+
+    /// <summary>A vote on passage of a bill a company's own lobbying report named</summary>
+    /// <param name="Client">The client's name as LDA writes it</param>
+    /// <param name="Quarter">The report's quarter, "Q3 2026"</param>
+    /// <param name="Bill">"H.R. 1234"</param>
+    /// <param name="ReportUrl">The report on LDA.gov</param>
+    public record LobbyingVoteModel(string Symbol, string Client, string Quarter, string Bill, string Chamber, DateOnly Date, string Question, string? Result,
+        int Yes, int No, string? VoteUrl, string? ReportUrl, int VoteId);
 
     /// <param name="Href">A path on the site ("/markets/stocks/ACME") or a full https address (sec.gov)</param>
     public record BriefingLinkModel(string Label, string Href);

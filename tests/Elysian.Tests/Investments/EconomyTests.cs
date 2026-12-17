@@ -182,6 +182,50 @@ namespace Elysian.Tests.Investments
             Assert.Equal(8, fred.Asked.Count);
         }
 
+        /// <summary>The market briefings' own series (Phase 6): made-up values, asked for only by the briefings</summary>
+        [Fact]
+        public async Task The_briefings_series_are_asked_for_only_by_them_and_built_with_their_dates()
+        {
+            fred.Series["PAYEMS:chg"] = [new(new DateOnly(2026, 11, 1), 150m), new(new DateOnly(2026, 10, 1), -20m)];
+            fred.Series["PCEPI:pc1"] = [new(new DateOnly(2026, 10, 1), 2.5m)];
+            fred.Series["PCEPILFE:pc1"] = [new(new DateOnly(2026, 10, 1), 2.7m)];
+            fred.Series["A191RL1Q225SBEA"] = [new(new DateOnly(2026, 7, 1), 3.1m), new(new DateOnly(2026, 4, 1), 1.0m)];
+            fred.Series["GDPNOW"] = [new(new DateOnly(2026, 10, 1), 2.0m)];
+            fred.Series["ICSA"] = [new(new DateOnly(2026, 12, 5), 220000m), new(new DateOnly(2026, 11, 28), 230000m)];
+            fred.Series["DGS2"] = [new(new DateOnly(2026, 12, 11), 3.40m)];
+            fred.Series["MORTGAGE30US"] = [new(new DateOnly(2026, 12, 10), 6.50m), new(new DateOnly(2026, 12, 3), 6.60m)];
+            fred.Series["DCOILWTICO"] = [new(new DateOnly(2026, 12, 8), 70.00m)];
+            fred.Series["GASREGW"] = [new(new DateOnly(2026, 12, 7), 3.10m)];
+
+            var panel = await Panel();
+            Assert.Equal(8, fred.Asked.Count);
+            Assert.Null(panel.Payrolls);
+
+            // FRED's ten a second: the panel took eight, so the briefings' ten wait for the next second
+            clock.Now += TimeSpan.FromSeconds(2);
+            var handler = new GetEconomyQueryHandler(Service(), clock);
+            var economy = await handler.Handle(new GetEconomyQuery(Extras: true), default);
+
+            Assert.Equal(18, fred.Asked.Count);
+            Assert.Equal(new PayrollsModel(150m, new DateOnly(2026, 11, 1), new DateOnly(2026, 12, 4)), economy.Payrolls);
+            Assert.Equal(new InflationModel(2.5m, new DateOnly(2026, 10, 1), new DateOnly(2026, 11, 25), 2.7m), economy.Pce);
+            Assert.Equal(new GdpModel(3.1m, new DateOnly(2026, 7, 1), new DateOnly(2026, 11, 25)), economy.Gdp);
+            Assert.Equal((2.0m, new DateOnly(2026, 10, 1)), (economy.GdpNow!.Rate, economy.GdpNow.Quarter));
+            Assert.Equal(new TreasuryModel(3.40m, new DateOnly(2026, 12, 11), null), economy.Treasury2);
+            Assert.Equal(new EconomyFigureModel(220000m, new DateOnly(2026, 12, 5), 230000m, new DateOnly(2026, 11, 28), null), economy.JoblessClaims);
+            Assert.Equal(6.50m, economy.Mortgage30?.Value);
+            Assert.Equal(70.00m, economy.Oil?.Value);
+            Assert.Equal(3.10m, economy.Gasoline?.Value);
+            // Jobless claims' weekly report only decides when that series is asked for again: "Coming up" is unchanged
+            Assert.Equal(5, economy.Coming.Count);
+
+            // Within 6 hours, neither asks again; the panel still shows only its own
+            clock.Now += TimeSpan.FromHours(1);
+            await handler.Handle(new GetEconomyQuery(Extras: true), default);
+            await Panel();
+            Assert.Equal(18, fred.Asked.Count);
+        }
+
         /// <summary>FRED, scripted</summary>
         private sealed class FakeFred : IFredClient
         {

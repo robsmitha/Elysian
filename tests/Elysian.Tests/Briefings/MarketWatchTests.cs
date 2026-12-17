@@ -21,7 +21,7 @@ namespace Elysian.Tests.Briefings
             clock.Now = utc;
             // Nothing here reaches the market data: each run stops before it would ask
             return new WatchMarketCommandHandler(host.Context, null!, null!, Options.Create(new BriefingsSettings { Tenants = [tenant] }), host.TenantAccessor,
-                clock, NullLogger<WatchMarketCommandHandler>.Instance).Handle(new WatchMarketCommand(), default);
+                clock, NullLogger<WatchMarketCommandHandler>.Instance, null!, null!).Handle(new WatchMarketCommand(), default);
         }
 
         /// <summary>

@@ -16,14 +16,16 @@ namespace Elysian.Application.Features.Briefings.Commands
     /// <summary>
     /// market-watch (robsmitha.com docs/market-briefings-review.md, Part 6): before the morning digests and after the
     /// evening's filings, refreshes what a digest reads that the other jobs keep less fresh: insiders' trades, the
-    /// earnings calendar of stocks reporting yesterday or today, and headlines when anyone has them on. Saved data only
-    /// changes; nothing is sent. Only for the sites in Briefings:Tenants, and only when someone has briefings on.
+    /// earnings calendar of stocks reporting yesterday or today, and headlines when anyone has them on. Then insiders'
+    /// own Form 4s from the SEC, for their roles and the pre-planned box (Phase 6). Saved data only changes; nothing is
+    /// sent. Only for the sites in Briefings:Tenants, and only when someone has briefings on.
     /// </summary>
     /// <returns>Counts only, for the log</returns>
     public record WatchMarketCommand : IRequest<string>;
 
     public class WatchMarketCommandHandler(ElysianContext context, IMarketData market, MarketJobPacing pacing, IOptions<BriefingsSettings> hostSettings,
-        IMultiTenantContextAccessor<ElysianTenantInfo> tenants, TimeProvider clock, ILogger<WatchMarketCommandHandler> logger)
+        IMultiTenantContextAccessor<ElysianTenantInfo> tenants, TimeProvider clock, ILogger<WatchMarketCommandHandler> logger, IInsiderForms insiderForms,
+        IEconomyData economy)
         : IRequestHandler<WatchMarketCommand, string>
     {
         public const string NotTheTime = "Not the time: it runs about 6:15 AM on weekdays and 8:45 PM Sunday to Friday, New York time";
@@ -38,6 +40,9 @@ namespace Elysian.Application.Features.Briefings.Commands
 
         public const int MaxPasses = 5;
 
+        /// <summary>Looks at FRED at most: 18 calls when everything is stale, 10 a second</summary>
+        public const int EconomyLooks = 3;
+
         public async Task<string> Handle(WatchMarketCommand request, CancellationToken cancellationToken)
         {
             if (!SendDueBriefingsCommandHandler.IsListed(hostSettings.Value, tenants)) return SendDueBriefingsCommandHandler.NotListed;
@@ -51,12 +56,28 @@ namespace Elysian.Application.Features.Briefings.Commands
 
             var on = await context.BriefingSettings.AsNoTracking().Where(s => s.On && s.PausedReason == null).Select(s => s.Sections).ToListAsync(cancellationToken);
             if (on.Count == 0) return "Nobody has briefings on";
+
             var insidersOn = on.Any(s => BriefingSections.Parse(s).Contains(BriefingSections.Insiders));
+            var salesOn = on.Any(s => BriefingSections.Parse(s).Contains(BriefingSections.InsiderSales));
             var earningsOn = on.Any(s => BriefingSections.Parse(s).Contains(BriefingSections.Earnings));
             var headlinesOn = on.Any(s => BriefingSections.Parse(s).Contains(BriefingSections.Headlines));
 
             var (_, stocks) = await HoldingLots.TenantSymbolsAsync(context, cancellationToken);
             if (stocks.Count == 0) return "No stocks";
+
+            // The economy's series, the briefings' own included, before the digests read them: FRED gives a caller 10
+            // a second, so what one look can't take is taken a second later
+            var economyLooks = 0;
+            if (on.Any(s => BriefingSections.Parse(s).Contains(BriefingSections.Economy)))
+            {
+                while (economyLooks < EconomyLooks)
+                {
+                    economyLooks++;
+                    var data = await economy.GetAsync(MarketCaller.Job, cancellationToken, extras: true);
+                    if (data.RetryAfter is not TimeSpan wait) break;
+                    await pacing.WaitAsync(wait > TimeSpan.Zero && wait < TimeSpan.FromSeconds(5) ? wait : TimeSpan.FromSeconds(1), cancellationToken);
+                }
+            }
 
             // Stocks whose report was yesterday or today, by the calendar the evening close job keeps
             var reporting = new List<string>();
@@ -98,8 +119,13 @@ namespace Elysian.Application.Features.Briefings.Commands
                 await pacing.WaitAsync(wait ?? TimeSpan.FromMinutes(1), cancellationToken);
             }
 
-            var left = insidersLeft.Count + earningsLeft.Count + newsLeft.Count;
+            // The SEC's own Form 4s, after Finnhub's: a sale is told only from these, and a purchase's role comes from them
+            var forms = insidersOn || salesOn ? await insiderForms.RefreshAsync(stocks, cancellationToken) : null;
+
+            var left = insidersLeft.Count + earningsLeft.Count + newsLeft.Count + (forms?.Left ?? 0);
             var line = $"Refreshed insiders for {insiders}, earnings for {earnings} of {reporting.Count} reporting, headlines for {news}"
+                + (forms != null ? $", Form 4s read {forms.Read}" : "")
+                + (economyLooks > 0 ? $", FRED looks {economyLooks}" : "")
                 + (left > 0 ? $"; {left} left" : "");
             logger.LogInformation("Market watch: {Line}", line);
             return line;

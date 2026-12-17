@@ -177,6 +177,18 @@ namespace Elysian.Application.Features.Briefings
                 var filing = facts.Filings?.Items.FirstOrDefault(f => line.Key == $"8k:{BriefingEvents.Accession(f.Filing.Url)}");
                 if (filing != null && links.All(l => l.Href != filing.Filing.Url)) links.Add(new BriefingLinkModel("The 8-K on sec.gov", filing.Filing.Url));
             }
+            foreach (var vote in facts.LobbyingVotes.Where(v => lines.Any(l => l.Key == BriefingEvents.LobbyingKey(v))))
+            {
+                if (vote.ReportUrl is { Length: > 0 } report && links.All(l => l.Href != report)) links.Add(new BriefingLinkModel("The lobbying report on LDA.gov", report));
+                if (vote.VoteUrl is { Length: > 0 } record && links.All(l => l.Href != record)) links.Add(new BriefingLinkModel("The vote's record", record));
+            }
+            foreach (var line in lines.Where(l => l.Kind == BriefingEventKinds.InsiderSale))
+            {
+                if (BriefingEvents.SaleUrl(facts, symbol, line.Key) is { Length: > 0 } url && links.All(l => l.Href != url))
+                {
+                    links.Add(new BriefingLinkModel("The Form 4 on sec.gov", url));
+                }
+            }
             links.Add(new BriefingLinkModel($"{symbol}'s page", $"/markets/stocks/{Uri.EscapeDataString(symbol)}"));
             return links;
         }

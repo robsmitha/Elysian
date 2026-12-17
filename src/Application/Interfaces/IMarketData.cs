@@ -126,6 +126,14 @@ namespace Elysian.Application.Interfaces
         /// <summary>Which of <paramref name="symbols"/> the close job found split on <paramref name="day"/></summary>
         Task<IReadOnlySet<string>> SplitOnAsync(IReadOnlyCollection<string> symbols, DateOnly day, CancellationToken cancellationToken);
 
+        /// <summary>
+        /// Splits still to come, as the daily actions job last saw them (Massive): from <paramref name="from"/> on, by
+        /// symbol. Read only; never fetched here.
+        /// </summary>
+        Task<IReadOnlyDictionary<string, IReadOnlyList<CorporateSplit>>> GetAnnouncedSplitsAsync(IReadOnlyCollection<string> symbols, DateOnly from,
+            CancellationToken cancellationToken) => Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<CorporateSplit>>>(
+                new Dictionary<string, IReadOnlyList<CorporateSplit>>());
+
         Task<QuoteBatch> GetQuotesAsync(IReadOnlyCollection<string> symbols, MarketState market, MarketCaller caller,
             CancellationToken cancellationToken);
 
@@ -163,7 +171,9 @@ namespace Elysian.Application.Interfaces
 
     /// <param name="Hour">"before-open", "after-close", or null when not given</param>
     /// <param name="EpsActual">Set once the report is out</param>
-    public record EarningsDate(DateOnly Date, string? Hour, decimal? EpsEstimate, decimal? EpsActual);
+    /// <param name="RevenueEstimate">Dollars, when Finnhub's answer has it; null on a calendar saved before it was kept</param>
+    public record EarningsDate(DateOnly Date, string? Hour, decimal? EpsEstimate, decimal? EpsActual, decimal? RevenueEstimate = null,
+        decimal? RevenueActual = null);
 
     /// <param name="Values">What is known for each symbol, fresh or the last saved</param>
     /// <param name="Waiting">Symbols with nothing fresh yet because of the rate limit or a failure</param>

@@ -41,6 +41,12 @@ namespace Elysian.Infrastructure.Services.Market
         /// <summary>The daily look at splits and dividends, marked in MarketDataCache</summary>
         public const string ActionsEndpoint = "massive-actions";
 
+        /// <summary>
+        /// Splits Massive lists that haven't happened yet, one entry a symbol, for the market briefings (Phase 6). Kept
+        /// apart from MarketSplits, whose every split divides the closes before it.
+        /// </summary>
+        public const string AnnouncedSplitsEndpoint = "massive-splits-announced";
+
         /// <summary>The same split recorded by the close job (inferred) and by Massive within this many days is one split</summary>
         public const int SameSplitDays = 7;
 
@@ -259,6 +265,7 @@ namespace Elysian.Infrastructure.Services.Market
 
             var asked = symbols.ToHashSet(StringComparer.OrdinalIgnoreCase);
             var savedSplits = await SaveSplitsAsync([.. splits.Where(s => asked.Contains(s.Symbol) && s.Date <= today)], now, cancellationToken);
+            await SaveAnnouncedSplitsAsync(symbols, [.. splits.Where(s => asked.Contains(s.Symbol) && s.Date > today)], now, cancellationToken);
             var savedDividends = await SaveDividendsAsync([.. dividends.Where(d => asked.Contains(d.Symbol))], now, cancellationToken);
             await context.SaveChangesAsync(cancellationToken);
             return (savedSplits, savedDividends);
@@ -296,6 +303,41 @@ namespace Elysian.Infrastructure.Services.Market
                 }
             }
             return added;
+        }
+
+        private sealed record SavedAnnouncement(DateOnly D, decimal F, decimal? From, decimal? To);
+
+        private static readonly System.Text.Json.JsonSerializerOptions AnnouncedJson = new(System.Text.Json.JsonSerializerDefaults.Web);
+
+        /// <summary>
+        /// Each asked symbol's splits still to come, as Massive lists them now: a cancelled one drops off, and a symbol
+        /// with none has no entry
+        /// </summary>
+        private async Task SaveAnnouncedSplitsAsync(IReadOnlyCollection<string> symbols, List<CorporateSplit> coming, DateTimeOffset now,
+            CancellationToken cancellationToken)
+        {
+            var keys = symbols.Select(InvestmentMath.Normalize).Distinct().ToList();
+            var existing = await context.MarketData.Where(e => e.Endpoint == AnnouncedSplitsEndpoint && keys.Contains(e.Key))
+                .ToDictionaryAsync(e => e.Key, cancellationToken);
+            foreach (var symbol in keys)
+            {
+                var theirs = coming.Where(s => string.Equals(s.Symbol, symbol, StringComparison.OrdinalIgnoreCase)).DistinctBy(s => s.Date)
+                    .OrderBy(s => s.Date).Select(s => new SavedAnnouncement(s.Date, s.Factor, s.From, s.To)).ToList();
+                existing.TryGetValue(symbol, out var entry);
+                if (theirs.Count == 0)
+                {
+                    if (entry != null) context.MarketData.Remove(entry);
+                    continue;
+                }
+                if (entry == null)
+                {
+                    entry = new MarketDataEntry { Endpoint = AnnouncedSplitsEndpoint, Key = symbol };
+                    context.MarketData.Add(entry);
+                }
+                entry.Json = System.Text.Json.JsonSerializer.Serialize(theirs, AnnouncedJson);
+                entry.FetchedAt = now;
+                entry.FreshUntil = now.AddDays(2);
+            }
         }
 
         private async Task<int> SaveDividendsAsync(List<CorporateDividend> dividends, DateTimeOffset now, CancellationToken cancellationToken)

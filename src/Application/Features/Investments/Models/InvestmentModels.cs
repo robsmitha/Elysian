@@ -189,6 +189,10 @@ namespace Elysian.Application.Features.Investments.Models
     {
         /// <summary>filing: the 8-K, its most important item first</summary>
         public FilingModel? Filing { get; init; }
+
+        /// <summary>reported: revenue and analysts' estimate of it, in dollars, when Finnhub has them</summary>
+        public decimal? RevenueActual { get; init; }
+        public decimal? RevenueExpected { get; init; }
     }
 
     /// <param name="Text">What it says, to follow the symbol: "had a director or officer leave or join"</param>
@@ -417,6 +421,21 @@ namespace Elysian.Application.Features.Investments.Models
 
     public record UnemploymentModel(decimal Value, DateOnly Month, DateOnly? ReleasedOn);
 
+    /// <param name="ChangeThousands">Jobs added (or, below zero, lost) in the month, in thousands, as FRED works it out (units chg)</param>
+    public record PayrollsModel(decimal ChangeThousands, DateOnly Month, DateOnly? ReleasedOn);
+
+    /// <param name="Rate">Real GDP's change from the quarter before, at an annual rate, in percent (BEA's own figure)</param>
+    /// <param name="Quarter">The first day of the quarter it is for</param>
+    public record GdpModel(decimal Rate, DateOnly Quarter, DateOnly? ReleasedOn);
+
+    /// <param name="Rate">The Atlanta Fed's GDPNow model estimate of real GDP growth for the quarter, at an annual rate</param>
+    /// <param name="FetchedAt">When FRED gave it: GDPNow changes several times a month, and FRED's date is the quarter's</param>
+    public record GdpNowModel(decimal Rate, DateOnly Quarter, DateTimeOffset FetchedAt);
+
+    /// <summary>One figure as FRED gives it, with the one before (the week or day before) and a year before when kept</summary>
+    /// <param name="Date">The day, or the week's end, it is for</param>
+    public record EconomyFigureModel(decimal Value, DateOnly Date, decimal? Previous, DateOnly? PreviousDate, decimal? YearEarlier);
+
     public static class EconomyReports
     {
         public const string Cpi = "cpi";
@@ -437,6 +456,33 @@ namespace Elysian.Application.Features.Investments.Models
         public TreasuryModel? Treasury10 { get; init; }
         public InflationModel? Inflation { get; init; }
         public UnemploymentModel? Unemployment { get; init; }
+
+        // Phase 6 of the market briefings (robsmitha.com docs/market-briefings-review.md): for the digest and topics.
+        // The Investments page doesn't show them yet.
+
+        /// <summary>Payrolls: the jobs report's other figure</summary>
+        public PayrollsModel? Payrolls { get; init; }
+
+        /// <summary>PCE inflation, with core PCE as Core</summary>
+        public InflationModel? Pce { get; init; }
+
+        public GdpModel? Gdp { get; init; }
+        public GdpNowModel? GdpNow { get; init; }
+
+        /// <summary>The 2-year Treasury yield, in percent</summary>
+        public TreasuryModel? Treasury2 { get; init; }
+
+        /// <summary>First-time jobless claims for a week, seasonally adjusted (people)</summary>
+        public EconomyFigureModel? JoblessClaims { get; init; }
+
+        /// <summary>The 30-year fixed mortgage rate, Freddie Mac's weekly survey (percent)</summary>
+        public EconomyFigureModel? Mortgage30 { get; init; }
+
+        /// <summary>West Texas Intermediate crude oil, dollars a barrel</summary>
+        public EconomyFigureModel? Oil { get; init; }
+
+        /// <summary>Regular gasoline, the US average, dollars a gallon (weekly)</summary>
+        public EconomyFigureModel? Gasoline { get; init; }
 
         /// <summary>Soonest first, dated ones first; always all five</summary>
         public List<EconomyReportModel> Coming { get; init; } = [];
