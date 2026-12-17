@@ -15,10 +15,11 @@ namespace Elysian.Application.Features.Briefings
     public delegate Task<BriefingFacts> GatherFacts(GetBriefingFactsQuery query, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Builds a person's briefing from saved data, decides whether it is emailed, renders the email once and saves it
-    /// on the row; and, when a briefing is delivered, records what it told. Shared by the sweep and the preview.
+    /// Builds a person's briefing from saved data, decides whether it is emailed, has the assistant write its short text
+    /// (Phase 3; without a writer, code writes it all), renders the email once and saves it on the row; and, when a
+    /// briefing is delivered, records what it told. Shared by the sweep and the preview.
     /// </summary>
-    public class BriefingBuilder(ElysianContext context, ITenantSettings<BriefingsSettings> settings)
+    public class BriefingBuilder(ElysianContext context, ITenantSettings<BriefingsSettings> settings, BriefingWriter? writer = null)
     {
         public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -47,8 +48,9 @@ namespace Elysian.Application.Features.Briefings
         /// up to now, and is never emailed.
         /// </summary>
         /// <param name="dueAt">The digest's time, or the preview's own</param>
+        /// <param name="writeBy">When the assistant's writing must be over, so the build ends inside its own limit; none, its own limit only</param>
         public async Task BuildAsync(Briefing row, BriefingSettings person, User user, DateOnly today, DateTimeOffset dueAt, DateTimeOffset now,
-            GatherFacts gather, CancellationToken cancellationToken)
+            GatherFacts gather, CancellationToken cancellationToken, DateTimeOffset? writeBy = null)
         {
             var preview = row.Kind == BriefingKinds.Preview;
             var last = await LastDeliveredAsync(person.UserId, dueAt, cancellationToken);
@@ -80,6 +82,14 @@ namespace Elysian.Application.Features.Briefings
             }
 
             var (toEmail, reason) = preview ? (false, BriefingReasons.PageOnly) : await EmailDecisionAsync(person, user, cancellationToken);
+
+            // The assistant's short text, checked; or code's, with why
+            if (writer != null) content = await writer.WriteAsync(content, row, person, writeBy ?? DateTimeOffset.MaxValue, cancellationToken);
+            // A limit reached is said once a month, in one line of the next email
+            var month = BriefingWriter.MonthKey(today);
+            var tellLimit = toEmail && (content.WritingNote is BriefingWritingNotes.Limit or BriefingWritingNotes.SiteLimit) && person.LimitToldMonth != month;
+            if (tellLimit) content = content with { Notes = [.. content.Notes, LimitLine(content.WritingNote!, person.MonthlyLimit, today)] };
+
             row.Content = Serialize(content);
             row.Subject = Clip(content.Subject, 300);
             row.Preview = Clip(content.Preview, 300);
@@ -103,7 +113,19 @@ namespace Elysian.Application.Features.Briefings
                     CreatedAt = now,
                 });
             }
+            // Last, so a build that fails before here tells it again next time
+            if (tellLimit) person.LimitToldMonth = month;
             row.State = BriefingStates.Ready;
+        }
+
+        /// <summary>The one line an email gives when a limit stops the assistant's writing for the rest of the month</summary>
+        public static string LimitLine(string note, decimal limit, DateOnly today)
+        {
+            var next = new DateOnly(today.Year, today.Month, 1).AddMonths(1);
+            var until = $"{BriefingText.Month(next)} 1";
+            return note == BriefingWritingNotes.SiteLimit
+                ? $"This site's monthly limit for the assistant's writing is reached, so digests are written by code until {until}."
+                : $"Your {BriefingText.Dollars(limit)} monthly limit for the assistant's writing is reached, so digests are written by code until {until}. You can change it on the Briefings page.";
         }
 
         /// <summary>

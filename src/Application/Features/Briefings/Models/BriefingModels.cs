@@ -234,6 +234,47 @@ namespace Elysian.Application.Features.Briefings.Models
 
         public string Subject { get; init; } = "";
         public string Preview { get; init; } = "";
+
+        /// <summary>The assistant's one line at the top, checked against the emailed items' facts; null when code wrote it</summary>
+        public string? Summary { get; init; }
+
+        /// <summary>Which version went out: <see cref="BriefingWriters"/>; null for one with no items, or from before Phase 3</summary>
+        public string? WrittenBy { get; init; }
+
+        /// <summary>Why code wrote it when the assistant could have: <see cref="BriefingWritingNotes"/></summary>
+        public string? WritingNote { get; init; }
+    }
+
+    /// <summary>Who wrote a briefing's short text</summary>
+    public static class BriefingWriters
+    {
+        public const string Assistant = "assistant";
+        public const string Code = "code";
+    }
+
+    /// <summary>Why a digest went out as code wrote it</summary>
+    public static class BriefingWritingNotes
+    {
+        /// <summary>The person turned it off, or the host did</summary>
+        public const string Off = "off";
+
+        /// <summary>The person's monthly limit was reached</summary>
+        public const string Limit = "limit";
+
+        /// <summary>The site's monthly limit was reached</summary>
+        public const string SiteLimit = "site-limit";
+
+        /// <summary>The assistant's version failed a check, twice</summary>
+        public const string Checks = "checks";
+
+        /// <summary>The model declined to write it</summary>
+        public const string Refused = "refused";
+
+        /// <summary>It took too long</summary>
+        public const string Time = "time";
+
+        /// <summary>The model couldn't be reached</summary>
+        public const string Error = "error";
     }
 
     /// <param name="Date">Its date</param>
@@ -273,6 +314,12 @@ namespace Elysian.Application.Features.Briefings.Models
 
         /// <summary>Tickers in a Congress item, with how many newly disclosed trades each</summary>
         public List<TickerCountModel> Tickers { get; init; } = [];
+
+        /// <summary>
+        /// The assistant's short version of the lines (up to 60 words), checked against this item's own facts; null when
+        /// code wrote it. The email shows it in place of the lines, and the page shows both.
+        /// </summary>
+        public string? Written { get; init; }
     }
 
     /// <summary>One event, told in words code wrote</summary>
@@ -378,6 +425,32 @@ namespace Elysian.Application.Features.Briefings.Models
         /// <summary>This month, New York time</summary>
         public int MonthBriefings { get; init; }
         public int MonthEmailed { get; init; }
+
+        /// <summary>The assistant writes the digest's short text (the person's switch)</summary>
+        public bool AiWriting { get; init; }
+
+        /// <summary>The host lets the assistant write digests at all (Briefings:Writing)</summary>
+        public bool WritingAvailable { get; init; }
+
+        /// <summary>The person's monthly limit for the assistant's writing, in dollars, and the choices for it</summary>
+        public decimal MonthlyLimit { get; init; }
+        public List<decimal> LimitChoices { get; init; } = [];
+
+        /// <summary>What the assistant's writing has cost the person this month, from the ledger</summary>
+        public decimal MonthSpent { get; init; }
+
+        /// <summary>The person's limit is reached: digests are written by code until <see cref="LimitResetsOn"/></summary>
+        public bool LimitReached { get; init; }
+
+        /// <summary>The site's limit is reached, which stops everyone's writing this month</summary>
+        public bool SiteLimitReached { get; init; }
+
+        /// <summary>The 1st of next month, New York time</summary>
+        public DateOnly LimitResetsOn { get; init; }
+
+        /// <summary>This month's digests written by the assistant, and those that went out as code wrote them when it could have written them</summary>
+        public int MonthWritten { get; init; }
+        public int MonthFallbacks { get; init; }
     }
 
     /// <param name="Id">The briefing's public id, for its page; null for one with no page (skipped)</param>

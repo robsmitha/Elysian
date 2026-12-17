@@ -17,6 +17,7 @@ namespace Elysian.Infrastructure.Assistant
         public async Task<ModelResponse> CreateAsync(ModelRequest request, CancellationToken cancellationToken)
         {
             await Task.Delay(400, cancellationToken);
+            if (request.Messages.OfType<UserText>().FirstOrDefault()?.Text is { } sent && sent.Contains("<briefing>", StringComparison.Ordinal)) return Briefing(sent);
             var question = request.Messages.OfType<UserText>().Select(m => m.Text).FirstOrDefault(t => t.Contains("Question:")) ?? "";
             var q = question[(question.LastIndexOf("Question:", StringComparison.Ordinal) + 9)..].Trim();
 
@@ -40,6 +41,31 @@ namespace Elysian.Infrastructure.Assistant
             var root = doc.RootElement;
             var answer = Answer(q, root, first, calls.FirstOrDefault()?.Name ?? "", q.Contains("#bad"));
             return new ModelResponse(ModelStop.EndTurn, answer, [], new ModelUsage(1800, 160, 0, 0), Name, null);
+        }
+
+        /// <summary>
+        /// A digest's short text (the briefing writer): each emailed item as its first fact, word for word, after any mark,
+        /// and a summary naming the first item, so the briefing checks pass offline
+        /// </summary>
+        private static ModelResponse Briefing(string message)
+        {
+            var start = message.IndexOf("<briefing>", StringComparison.Ordinal) + "<briefing>".Length;
+            var end = message.IndexOf("</briefing>", start, StringComparison.Ordinal);
+            using var facts = JsonDocument.Parse(message[start..end]);
+            var items = facts.RootElement.GetProperty("items").EnumerateArray().ToList();
+            var answer = JsonSerializer.Serialize(new
+            {
+                summary = items.Count == 0 ? "" : $"Sample: updates on {items[0].GetProperty("heading").GetString()}.",
+                items = items.Select(i =>
+                {
+                    var facts = i.GetProperty("facts").EnumerateArray().ToList();
+                    // An Update or Corrected on any of the item's facts is said, as the checks ask
+                    var mark = facts.Select(f => f.TryGetProperty("mark", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : null)
+                        .FirstOrDefault(m => m != null);
+                    return new { number = i.GetProperty("number").GetInt32(), text = (mark != null ? mark + ": " : "") + facts[0].GetProperty("text").GetString() };
+                }),
+            });
+            return new ModelResponse(ModelStop.EndTurn, answer, [], new ModelUsage(2000, 300, 0, 0), Name, null);
         }
 
         /// <summary>The person's category whose name the text names, from the context's "Name (Group, id N)" list</summary>

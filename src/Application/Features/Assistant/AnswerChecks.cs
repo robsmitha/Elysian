@@ -230,6 +230,23 @@ namespace Elysian.Application.Features.Assistant
         public static int Direction(FoundNumber n) => n.Sign != 0 ? n.Sign : Claimed(n);
 
         /// <summary>
+        /// The facts a written number could be: the same figure in the same unit (money, percent or neither), as written
+        /// or rounded the way people round. A briefing's checks ask this of each item's own facts only.
+        /// </summary>
+        public static List<FoundNumber> FactsFor(FoundNumber written, IEnumerable<FoundNumber> facts) =>
+            [.. facts.Where(f => f.IsMoney == written.IsMoney && f.IsPercent == written.IsPercent && Matches(written, Math.Abs(f.Value)))];
+
+        /// <summary>A whole number up to <see cref="FreeSmallNumber"/> that counts something ("3 filings"), not a figure</summary>
+        public static bool IsSmallCount(FoundNumber n) =>
+            !n.IsMoney && !n.IsPercent && n.Value == Math.Floor(n.Value) && n.Value <= FreeSmallNumber && n.Scale == 1 && IsCount(n);
+
+        /// <summary>"S&amp;P 500", "8-K", "52-week", "Item 2.02": the names with numbers in them that <see cref="Numbers(string, bool)"/> leaves out</summary>
+        public static List<string> MarketNamesIn(string text) => [.. MarketNames().Matches(text ?? "").Select(m => m.Value)];
+
+        /// <summary>Dates, years and ordinals ("Jan 13", "2027-01-13", "1/13", "2027", "13th"), which <see cref="Numbers(string)"/> leaves out</summary>
+        public static List<string> DatesIn(string text) => [.. Dates().Matches(text ?? "").Select(m => m.Value)];
+
+        /// <summary>
         /// The quotes whose words are in their passage exactly (spacing, curly quotes and dashes aside), at least
         /// <see cref="MinQuoteWords"/> words long, each once. A changed word, a joined pair of passages or an unknown id isn't kept.
         /// </summary>

@@ -34,7 +34,8 @@ namespace Elysian.Application.Features.Briefings
     [Authorize(Policy = PolicyNames.BudgetWrite)]
     public record SaveBriefingSettingsCommand(bool? On = null, bool? EmailOn = null, List<string>? Days = null, string? SendAt = null,
         List<string>? Sections = null, int? Length = null, bool? NothingNewLine = null, bool? ShowAmounts = null, decimal? HoldingMovePercent = null,
-        decimal? WatchMovePercent = null, decimal? InsiderMinDollars = null, decimal? InsiderMinPercent = null, decimal? StockLimitPercent = null)
+        decimal? WatchMovePercent = null, decimal? InsiderMinDollars = null, decimal? InsiderMinPercent = null, decimal? StockLimitPercent = null,
+        bool? AiWriting = null, decimal? MonthlyLimit = null)
         : IRequest<BriefingSettingsModel>;
 
     public class SaveBriefingSettingsCommandValidator : AbstractValidator<SaveBriefingSettingsCommand>
@@ -51,6 +52,8 @@ namespace Elysian.Application.Features.Briefings
             RuleFor(c => c.InsiderMinDollars).InclusiveBetween(0, 100_000_000).When(c => c.InsiderMinDollars != null);
             RuleFor(c => c.InsiderMinPercent).InclusiveBetween(0, 1000).When(c => c.InsiderMinPercent != null);
             RuleFor(c => c.StockLimitPercent).InclusiveBetween(5, 100).When(c => c.StockLimitPercent != null);
+            RuleFor(c => c.MonthlyLimit).Must(l => BriefingWriter.LimitChoices.Contains(l!.Value)).When(c => c.MonthlyLimit != null)
+                .WithMessage($"The monthly limit is {string.Join(", ", BriefingWriter.LimitChoices.Select(BriefingText.Dollars))}.");
         }
     }
 
@@ -80,6 +83,13 @@ namespace Elysian.Application.Features.Briefings
             if (request.InsiderMinDollars is decimal dollars) person.InsiderMinDollars = dollars;
             if (request.InsiderMinPercent is decimal percent) person.InsiderMinPercent = percent;
             if (request.StockLimitPercent is decimal limit) person.StockLimitPercent = limit;
+            if (request.AiWriting is bool writing) person.AiWriting = writing;
+            if (request.MonthlyLimit is decimal monthly)
+            {
+                // The site's limit stays above every person's
+                if (!pages.LimitChoices.Contains(monthly)) throw new ConflictException("That limit is above this site's own. Pick a lower one.");
+                person.MonthlyLimit = monthly;
+            }
             person.UpdatedAt = now;
             person.NextDueAt = person.On && person.PausedReason == null ? BriefingSchedule.Next(person.Days, person.SendAt, now)?.DueAt : null;
             await context.SaveChangesAsync(cancellationToken);
@@ -215,6 +225,9 @@ namespace Elysian.Application.Features.Briefings
         /// <summary>Below the 95 seconds the site's Worker gives BuildBriefingPreview, so the page hears why</summary>
         public static readonly TimeSpan MostTime = TimeSpan.FromSeconds(85);
 
+        /// <summary>The assistant's writing ends this long before <see cref="MostTime"/>, so the code version still comes back</summary>
+        public static readonly TimeSpan WritingMargin = TimeSpan.FromSeconds(10);
+
         public const string TookTooLong = "Building it took too long. Try again in a few minutes.";
 
         public async Task<PastBriefingModel> Handle(BuildBriefingPreviewCommand request, CancellationToken cancellationToken)
@@ -248,10 +261,13 @@ namespace Elysian.Application.Features.Briefings
                 limit.CancelAfter(MostTime);
                 try
                 {
-                    await builder.BuildAsync(row, person, user, today, now, now, (query, ct) => sender.Send(query, ct), limit.Token);
+                    await builder.BuildAsync(row, person, user, today, now, now, (query, ct) => sender.Send(query, ct), limit.Token,
+                        writeBy: clock.GetUtcNow() + MostTime - WritingMargin);
                 }
                 catch (OperationCanceledException) when (limit.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
                 {
+                    // What the assistant's calls cost is kept, though the preview isn't
+                    if (context.ChangeTracker.Entries<BriefingUsage>().Any(e => e.State == EntityState.Added)) await context.SaveChangesAsync(CancellationToken.None);
                     throw new ConflictException(TookTooLong);
                 }
             }
@@ -487,6 +503,9 @@ namespace Elysian.Application.Features.Briefings
 
         public bool Available => SendDueBriefingsCommandHandler.IsListed(hostSettings.Value, tenants);
 
+        /// <summary>The monthly limits a person may pick: those the site's own limit is above</summary>
+        public List<decimal> LimitChoices => [.. BriefingWriter.LimitChoices.Where(c => c < hostSettings.Value.TenantMonthlyDollars)];
+
         public void RequireAvailable()
         {
             if (!Available) throw new ConflictException(NotAvailable);
@@ -542,6 +561,11 @@ namespace Elysian.Application.Features.Briefings
             var month = await context.Briefings.AsNoTracking()
                 .Where(b => b.UserId == person.UserId && b.Kind == BriefingKinds.Digest && b.DueAt >= monthStart)
                 .Select(b => b.State).ToListAsync(cancellationToken);
+            var spend = await BriefingWriter.SpendAsync(context, person.UserId, now, cancellationToken);
+            var outcomes = await context.BriefingUsage.AsNoTracking()
+                .Where(u => u.UserId == person.UserId && u.CreatedAt >= monthStart && u.Kind == BriefingKinds.Digest)
+                .Select(u => u.Outcome).ToListAsync(cancellationToken);
+            var today = MarketTime.NewYorkDate(now);
             return new BriefingSettingsModel
             {
                 Available = Available,
@@ -573,6 +597,17 @@ namespace Elysian.Application.Features.Briefings
                 Mutes = [.. mutes.Select(m => new BriefingMuteModel(m.Section, m.Symbol, MuteWords(m.Section, m.Symbol), m.CreatedAt))],
                 MonthBriefings = month.Count(BriefingStates.Delivered),
                 MonthEmailed = month.Count(s => s == BriefingStates.Sent),
+                AiWriting = person.AiWriting,
+                WritingAvailable = hostSettings.Value.Writing,
+                MonthlyLimit = person.MonthlyLimit,
+                LimitChoices = this.LimitChoices,
+                MonthSpent = decimal.Round(spend.Person, 2, MidpointRounding.AwayFromZero),
+                LimitReached = spend.Person + BriefingWriter.ReservePerCall > person.MonthlyLimit,
+                SiteLimitReached = spend.Site + BriefingWriter.ReservePerCall > hostSettings.Value.TenantMonthlyDollars,
+                LimitResetsOn = new DateOnly(today.Year, today.Month, 1).AddMonths(1),
+                MonthWritten = outcomes.Count(o => o == BriefingUsageOutcomes.Written),
+                MonthFallbacks = outcomes.Count(o => o is BriefingUsageOutcomes.Fallback or BriefingUsageOutcomes.Refused or BriefingUsageOutcomes.Error
+                    or BriefingUsageOutcomes.Time),
             };
         }
 

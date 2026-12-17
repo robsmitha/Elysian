@@ -419,6 +419,9 @@ namespace Elysian.Infrastructure
             services.AddTransient<IAssistantDraftService>(serviceProvider => serviceProvider.GetRequiredService<AssistantActions>());
             services.AddTransient<IPaycheckPlanService, PaycheckPlanner>();
             services.Configure<PlannerSettings>(configuration.GetSection("Planner"));
+            // A market briefing's short text, through the same model client (robsmitha.com docs/market-briefings-review.md,
+            // Phase 3). A host without the assistant has no writer, and its digests are written by code.
+            services.TryAddScoped<Application.Features.Briefings.BriefingWriter>();
             return services;
         }
 
