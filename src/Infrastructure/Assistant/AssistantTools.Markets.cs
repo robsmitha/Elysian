@@ -20,7 +20,7 @@ namespace Elysian.Infrastructure.Assistant
     public partial class AssistantTools
     {
         public static readonly IReadOnlySet<string> MarketToolNames = new HashSet<string>(StringComparer.Ordinal)
-            { "get_portfolio", "get_stock", "get_price_moves", "get_market_updates", "get_economy", CompanyFiguresTool, FilingsTool, CongressTool };
+            { "get_portfolio", "get_stock", "get_price_moves", "get_market_updates", "get_economy", CompanyFiguresTool, FilingsTool, CongressTool, BriefingTool };
 
         /// <summary>Written like a ticker: capitals, with digits, dots or dashes after the first</summary>
         [GeneratedRegex(@"^[A-Z][A-Z0-9.\-]{0,9}$")]
@@ -97,7 +97,7 @@ namespace Elysian.Infrastructure.Assistant
         private static IReadOnlyList<ToolDefinition>? withMarkets;
 
         /// <summary>The drawer's tools for a tenant with the investments module</summary>
-        public static IReadOnlyList<ToolDefinition> DefinitionsWithMarkets => withMarkets ??= [.. Definitions, .. MarketDefinitions()];
+        public static IReadOnlyList<ToolDefinition> DefinitionsWithMarkets => withMarkets ??= [.. Definitions, .. MarketDefinitions(), .. BriefingDefinitions()];
 
         private bool? marketsOn;
 
@@ -150,6 +150,7 @@ namespace Elysian.Infrastructure.Assistant
                 CompanyFiguresTool => await CompanyFiguresAsync(input, ct),
                 FilingsTool => await FilingsAsync(input, ct),
                 CongressTool => await CongressAsync(today, input, ct),
+                BriefingTool => await BriefingAsync(input, ct),
                 _ => throw new ToolInputException($"There's no tool called {call.Name}.")
             };
         }

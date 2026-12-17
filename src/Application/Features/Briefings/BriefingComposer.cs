@@ -127,7 +127,8 @@ namespace Elysian.Application.Features.Briefings
                         Links = StockLinks(symbol, ordered, facts),
                         Then = stock == null ? null : new StockThenModel(stock.Price, facts.Investments.Market.SessionDate, stock.DayChangePercent,
                             stock.Shares, stock.Worth, stock.Owned ? stock.Weight : null),
-                        Headlines = context.Rules.Has(BriefingSections.Headlines) ? Headlines(facts.News, symbol, ordered) : [],
+                        Headlines = context.Rules.Has(BriefingSections.Headlines) && !context.Rules.IsMuted(BriefingSections.Headlines, symbol)
+                            ? Headlines(facts.News, symbol, ordered) : [],
                     });
                 }
                 else if (topic == BriefingTopics.Economy)

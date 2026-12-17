@@ -86,14 +86,16 @@ namespace Elysian.Infrastructure.Assistant
             finally
             {
                 await limiter.FinishAsync(usageId, outcome, run.Usage, run.Model, run.ToolCalls, AssistantPrompt.Version, CancellationToken.None);
+                // The kind of each refused number (money, percent…), never the number, and whether a briefing was open, never which
                 logger.LogInformation(
-                    "Assistant {Outcome} model={Model} prompt={Prompt} rounds={Rounds} toolCalls={ToolCalls} tools={Tools} retried={Retried} retryFor={RetryFor} passages={Passages} in={In} out={Out} cacheRead={CacheRead} cacheWrite={CacheWrite}",
+                    "Assistant {Outcome} model={Model} prompt={Prompt} rounds={Rounds} toolCalls={ToolCalls} tools={Tools} retried={Retried} retryFor={RetryFor} refused={Refused} briefing={Briefing} passages={Passages} in={In} out={Out} cacheRead={CacheRead} cacheWrite={CacheWrite}",
                     outcome, run.Model, AssistantPrompt.Version, run.Rounds, run.ToolCalls, string.Join(",", run.ToolNames), run.Retried, string.Join(",", run.RetryFor),
-                    run.Passages.Count, run.Usage.InputTokens, run.Usage.OutputTokens, run.Usage.CacheReadTokens, run.Usage.CacheWriteTokens);
+                    string.Join(",", run.Refused), run.BriefingId != null, run.Passages.Count, run.Usage.InputTokens, run.Usage.OutputTokens, run.Usage.CacheReadTokens,
+                    run.Usage.CacheWriteTokens);
             }
 
             var conversationId = history == null ? null
-                : await history.SaveAsync(userId, "drawer", request.ConversationId, request.Question, reply!.Answer, reply, CancellationToken.None);
+                : await history.SaveAsync(userId, "drawer", request.ConversationId, request.Question, reply!.Answer, reply, CancellationToken.None, run.BriefingId);
             var usage = await limiter.UsageAsync(userId, today, CancellationToken.None);
             return reply! with { Usage = usage, ConversationId = conversationId };
         }
@@ -108,6 +110,10 @@ namespace Elysian.Infrastructure.Assistant
             public bool Retried;
             /// <summary>Which checks sent the answer back, by name only: never the answer's words or numbers</summary>
             public readonly List<string> RetryFor = [];
+            /// <summary>The kinds of number the numbers check refused (money, percent, …), each once: never the numbers</summary>
+            public readonly List<string> Refused = [];
+            /// <summary>The briefing the question was asked from, when it's the person's own</summary>
+            public int? BriefingId;
             public readonly List<string> ToolNames = [];
             public readonly List<string> Steps = [];
             public readonly List<decimal> Numbers = [];
@@ -152,9 +158,13 @@ namespace Elysian.Infrastructure.Assistant
             var schema = AssistantPrompt.AnswerSchemaFor(markets);
             var refused = markets ? RefusedWithMarkets : Refused;
 
+            // A briefing's id from the page is read here, as the person's own or not at all
+            var briefing = markets ? await tools.AboutBriefingAsync(userId, request.Briefing, request.BriefingItem, ct) : null;
+            run.BriefingId = briefing?.BriefingId;
+
             var messages = History(request.History);
             messages.Add(new UserText(AssistantPrompt.Context(today, request.Page, request.PageMonth, accounts, categories, request.Question,
-                request.Symbol, request.Bioguide)));
+                request.Symbol, request.Bioguide, briefing)));
 
             for (var round = 0; round <= Settings.MaxRounds; round++)
             {
@@ -201,11 +211,13 @@ namespace Elysian.Infrastructure.Assistant
                 var check = AnswerChecks.Check(draft, run.Numbers, request.Question, run.Links, run.Charts.Keys.ToHashSet(), run.Actions.Keys.ToHashSet(), evidence);
                 var wrongWay = check.WrongDirection ?? [];
                 var halfRanges = check.HalfRanges ?? [];
+                var stale = check.StaleFigures ?? [];
+                foreach (var kind in check.UnsupportedNumbers.Select(AnswerChecks.KindOfNumber)) if (!run.Refused.Contains(kind)) run.Refused.Add(kind);
                 if (!check.Passed)
                 {
                     if (run.Retried)
                     {
-                        var figuresFine = check.UnsupportedNumbers.Count == 0 && wrongWay.Count == 0 && halfRanges.Count == 0;
+                        var figuresFine = check.UnsupportedNumbers.Count == 0 && wrongWay.Count == 0 && halfRanges.Count == 0 && stale.Count == 0;
                         // The numbers were fine and a proposal is waiting: show the card with plain words rather than nothing
                         if (figuresFine && check.Advice == null && check.CongressWording == null)
                         {
@@ -226,6 +238,7 @@ namespace Elysian.Infrastructure.Assistant
                     {
                         (check.UnsupportedNumbers.Count > 0, "numbers"), (wrongWay.Count > 0, "direction"), (check.Advice != null, "advice"),
                         (halfRanges.Count > 0, "halfRange"), (check.CongressWording != null, "congressWording"), (check.ClaimsDone, "claimsDone"),
+                        (stale.Count > 0, "thenAndNow"),
                     }.Where(c => c.Failed).Select(c => c.Name));
                     messages.Add(new AssistantResponse(response));
                     var problems = new List<string>();
@@ -249,6 +262,10 @@ namespace Elysian.Infrastructure.Assistant
                     if (check.CongressWording != null)
                     {
                         problems.Add($"\"{check.CongressWording}\" says or hints why a member traded, or ranks or labels members. Say only what was reported and when (\"3 days before the vote\"), the same way for every member and party");
+                    }
+                    if (stale.Count > 0)
+                    {
+                        problems.Add($"these figures are the briefing's, but they're said as if they were current: {string.Join(", ", stale)}. Say each as the briefing's, with its date (\"in your Jan 12 briefing\", \"at the Jan 11 close\"), or give the figure now from get_briefing's now facts or another tool, with its time");
                     }
                     if (check.ClaimsDone)
                     {

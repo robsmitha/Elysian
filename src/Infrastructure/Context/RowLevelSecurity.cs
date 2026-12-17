@@ -39,7 +39,7 @@ namespace Elysian.Infrastructure.Context
         /// </summary>
         public static readonly IReadOnlyList<string> ProtectedTables =
         [
-            "AssistantAction", "AssistantConversation", "AssistantDraft", "AssistantMessage", "AssistantUsage", "AssistantUserSetting", "AssistantWatch", "BankTransaction", "BillTracking", "BookingPayment", "Briefing", "BriefingCorrection", "BriefingSent", "BriefingSettings", "BriefingStopToken", "Budget", "BudgetAccessItem",
+            "AssistantAction", "AssistantConversation", "AssistantDraft", "AssistantMessage", "AssistantUsage", "AssistantUserSetting", "AssistantWatch", "BankTransaction", "BillTracking", "BookingPayment", "Briefing", "BriefingCorrection", "BriefingFeedback", "BriefingMute", "BriefingSent", "BriefingSettings", "BriefingStopToken", "Budget", "BudgetAccessItem",
             "BudgetCategory", "BudgetExcludedTransaction", "BudgetMonth", "BudgetTarget", "CategoryRule",
             "ClientGallery", "ClientGalleryActivity", "ClientGalleryArchive", "ClientGalleryComment", "ClientGalleryContact", "ClientGalleryDailyStat", "ClientGalleryDownload",
             "ClientGalleryDownloadGrant", "ClientGalleryEmail", "ClientGalleryEmailTemplate", "ClientGalleryFavorite", "ClientGalleryFavoriteList", "ClientGalleryFolder", "ClientGalleryMedia", "ClientGalleryPreset", "ClientGallerySet", "ClientGalleryVisitor", "ClientGalleryWatermark", "ClientLink", "CongressMemberMatch", "CongressTrade", "CongressTradeLink", "CongressTradeSync", "LobbyingClientMatch", "Contract", "ContractSignature", "ContractTemplate", "Debt",

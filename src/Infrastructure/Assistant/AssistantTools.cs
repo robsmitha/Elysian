@@ -146,12 +146,16 @@ namespace Elysian.Infrastructure.Assistant
             try
             {
                 // The planner has no market tools, and the drawer has no planner tools
-                if (scope != null && (MarketToolNames.Contains(call.Name) || call.Name == WebSearchTool)) throw new ToolInputException($"There's no tool called {call.Name}.");
+                if (scope != null && (MarketToolNames.Contains(call.Name) || call.Name == WebSearchTool || MarketProposeTools.Contains(call.Name)))
+                {
+                    throw new ToolInputException($"There's no tool called {call.Name}.");
+                }
+                if (MarketProposeTools.Contains(call.Name) && !await MarketsOnAsync(cancellationToken)) throw new ToolInputException($"There's no tool called {call.Name}.");
                 if (scope == null && (PlannerProposeTools.Contains(call.Name) || PlannerReadTools.Contains(call.Name)))
                 {
                     throw new ToolInputException($"There's no tool called {call.Name}.");
                 }
-                if (ProposeTools.Contains(call.Name) || PlannerProposeTools.Contains(call.Name))
+                if (ProposeTools.Contains(call.Name) || PlannerProposeTools.Contains(call.Name) || MarketProposeTools.Contains(call.Name))
                 {
                     var (proposal, proposed, card) = await ProposeAsync(userId, today, call, scope, cancellationToken);
                     return new ToolOutcome(JsonSerializer.Serialize(proposal, Json), false, proposed, null, card);

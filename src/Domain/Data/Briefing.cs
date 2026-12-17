@@ -342,4 +342,67 @@ namespace Elysian.Domain.Data
             }
         }
     }
+
+    /// <summary>
+    /// The person's mark on one item of their briefing: Useful or Not useful. Counted for the 30-day check and the
+    /// past list; never changes what a briefing holds.
+    /// </summary>
+    public class BriefingFeedback
+    {
+        public int BriefingFeedbackId { get; set; }
+        public string UserId { get; set; } = "";
+        public int BriefingId { get; set; }
+        public int ItemNumber { get; set; }
+        public bool Useful { get; set; }
+
+        /// <summary>The item's section ("moves") and stock when it was marked, for counting marks by kind</summary>
+        public string? Section { get; set; }
+        public string? Symbol { get; set; }
+
+        public DateTimeOffset CreatedAt { get; set; }
+        public DateTimeOffset UpdatedAt { get; set; }
+
+        public class Configuration : IEntityTypeConfiguration<BriefingFeedback>
+        {
+            public void Configure(EntityTypeBuilder<BriefingFeedback> builder)
+            {
+                builder.HasKey(f => f.BriefingFeedbackId);
+                builder.Property(f => f.UserId).HasMaxLength(200).IsRequired();
+                builder.Property(f => f.Section).HasMaxLength(20);
+                builder.Property(f => f.Symbol).HasMaxLength(12);
+                builder.ToTable("BriefingFeedback").IsMultiTenant();
+                builder.HasIndex(["TenantId", nameof(UserId), nameof(BriefingId), nameof(ItemNumber)]).IsUnique()
+                    .HasDatabaseName("AK_BriefingFeedback_Tenant_User_Briefing_Item");
+            }
+        }
+    }
+
+    /// <summary>
+    /// "Stop telling me about this": one section of the digest (filings, moves, …) left out for one stock. Made only when
+    /// the person confirms a proposal or taps on the page; removed on the Briefings page or by Undo.
+    /// </summary>
+    public class BriefingMute
+    {
+        public int BriefingMuteId { get; set; }
+        public string UserId { get; set; } = "";
+
+        /// <summary>A section that is about one stock: filings, earnings, moves, insiders, dividends, limits or headlines</summary>
+        public string Section { get; set; } = "";
+        public string Symbol { get; set; } = "";
+        public DateTimeOffset CreatedAt { get; set; }
+
+        public class Configuration : IEntityTypeConfiguration<BriefingMute>
+        {
+            public void Configure(EntityTypeBuilder<BriefingMute> builder)
+            {
+                builder.HasKey(m => m.BriefingMuteId);
+                builder.Property(m => m.UserId).HasMaxLength(200).IsRequired();
+                builder.Property(m => m.Section).HasMaxLength(20).IsRequired();
+                builder.Property(m => m.Symbol).HasMaxLength(12).IsRequired();
+                builder.ToTable("BriefingMute").IsMultiTenant();
+                builder.HasIndex(["TenantId", nameof(UserId), nameof(Section), nameof(Symbol)]).IsUnique()
+                    .HasDatabaseName("AK_BriefingMute_Tenant_User_Section_Symbol");
+            }
+        }
+    }
 }

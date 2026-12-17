@@ -42,6 +42,10 @@ namespace Elysian.Infrastructure.Assistant
         public CardJobChange? Card { get; init; }
         public List<TargetChange>? Targets { get; init; }
         public WatchChange? Watch { get; init; }
+        // From a market briefing (AssistantTools.Briefings.cs): the stock, its kind on the watch list, and the section left out
+        public string? Symbol { get; init; }
+        public string? HoldingKind { get; init; }
+        public string? Section { get; init; }
     }
 
     public record RowBefore(long Id, int? CategoryId, ClassificationSource CategorySource, Treatment Treatment, ClassificationSource TreatmentSource);
@@ -63,7 +67,8 @@ namespace Elysian.Infrastructure.Assistant
     }
 
     /// <summary>What applying created (AssistantAction.AppliedJson)</summary>
-    public record ActionApplied(int? RuleId, int? CategoryId, int? DebtId = null, int? PaymentId = null, int? WatchId = null);
+    public record ActionApplied(int? RuleId, int? CategoryId, int? DebtId = null, int? PaymentId = null, int? WatchId = null,
+        int? WatchListItemId = null, int? MuteId = null);
 
     /// <summary>A worked-out proposal, before it's saved</summary>
     public record Proposal(AssistantActionKind Kind, ActionChange Change, ActionBefore Before, string Fingerprint, string Summary,
@@ -170,6 +175,8 @@ namespace Elysian.Infrastructure.Assistant
             "propose_card_job" => AssistantActionKind.CardJob,
             "propose_targets" => AssistantActionKind.Targets,
             "propose_watch" => AssistantActionKind.Watch,
+            FollowTool => AssistantActionKind.Follow,
+            MuteTool => AssistantActionKind.Mute,
             _ => throw new ToolInputException($"There's no tool called {tool}.")
         };
 
@@ -314,6 +321,8 @@ namespace Elysian.Infrastructure.Assistant
                 AssistantActionKind.CardJob => CardJobProposalAsync(userId, input, ct),
                 AssistantActionKind.Targets => TargetsProposalAsync(userId, today, input, ct),
                 AssistantActionKind.Watch => WatchProposalAsync(userId, input, ct),
+                AssistantActionKind.Follow => FollowProposalAsync(userId, input, ct),
+                AssistantActionKind.Mute => MuteProposalAsync(userId, input, ct),
                 _ => CategoryAsync(userId, input, ct),
             };
 

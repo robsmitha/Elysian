@@ -57,7 +57,9 @@ namespace Elysian.Application.Features.Briefings
             var coversFrom = CoversFrom(last?.CoversTo ?? unsent?.CoversFrom, today, person.SendAt);
             var since = MarketTime.NewYorkDate(coversFrom);
             var firstOfWeek = last == null || MarketTime.NewYorkDate(last.DueAt) < BriefingSchedule.WeekStart(today);
-            var rules = BriefingRules.From(person);
+            var muted = await context.BriefingMutes.AsNoTracking().Where(m => m.UserId == person.UserId)
+                .Select(m => m.Section + ":" + m.Symbol).ToListAsync(cancellationToken);
+            var rules = BriefingRules.From(person, muted);
 
             var facts = await gather(new GetBriefingFactsQuery(today, since, [.. rules.Sections], firstOfWeek), cancellationToken);
             var told = await LedgerAsync(person.UserId, cancellationToken);

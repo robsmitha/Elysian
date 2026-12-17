@@ -117,14 +117,18 @@ namespace Elysian.Infrastructure.Assistant
             ["markets-congress"] = "Markets, Congress trades",
             ["markets-stock"] = "Markets, a stock's page",
             ["markets-member"] = "Markets, a member of Congress's page",
+            ["markets-briefings"] = "Markets, briefings",
+            ["markets-briefing"] = "Markets, a briefing's page",
         };
 
         /// <summary>
         /// The short block at the top of the question: today, where the drawer was opened (with the stock or member on
         /// that page), the person's accounts and categories
         /// </summary>
+        /// <param name="briefing">The briefing the question was asked from, when it's the person's own</param>
         public static string Context(DateOnly today, string? page, string? pageMonth, IReadOnlyList<ContextAccount> accounts,
-            IReadOnlyList<ContextCategory> categories, string question, string? symbol = null, string? bioguide = null)
+            IReadOnlyList<ContextCategory> categories, string question, string? symbol = null, string? bioguide = null,
+            AssistantTools.BriefingContext? briefing = null)
         {
             var sb = new StringBuilder();
             sb.Append("Today is ").Append(today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
@@ -139,6 +143,12 @@ namespace Elysian.Infrastructure.Assistant
                 sb.Append('.');
                 if (symbol != null && page == "markets-stock") sb.Append(" Looking at: ").Append(symbol).Append('.');
                 if (bioguide != null && page == "markets-member") sb.Append(" Looking at the member with Bioguide id ").Append(bioguide).Append('.');
+            }
+            if (briefing != null)
+            {
+                sb.Append(" Asked from the person's market briefing of ").Append(briefing.Date.ToString("dddd, MMM d, yyyy", CultureInfo.InvariantCulture));
+                if (briefing.Item is int item) sb.Append(", about item ").Append(item).Append(" (").Append(briefing.ItemHeading).Append(')');
+                sb.Append(". Call get_briefing first.");
             }
             sb.AppendLine();
             sb.Append("Accounts: ").AppendLine(accounts.Count == 0 ? "none linked."

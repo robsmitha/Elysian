@@ -128,6 +128,9 @@ namespace Elysian.Migrations
                     b.Property<Guid>("AssistantConversationId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<int?>("BriefingId")
+                        .HasColumnType("int");
+
                     b.Property<DateTimeOffset>("LastAt")
                         .HasColumnType("datetimeoffset");
 
@@ -155,6 +158,8 @@ namespace Elysian.Migrations
                         .HasColumnType("nvarchar(200)");
 
                     b.HasKey("AssistantConversationId");
+
+                    b.HasIndex("UserId", "BriefingId");
 
                     b.HasIndex("UserId", "LastAt");
 
@@ -1101,6 +1106,100 @@ namespace Elysian.Migrations
                         .HasDatabaseName("IX_BriefingCorrection_Tenant_Briefing");
 
                     b.ToTable("BriefingCorrection", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.BriefingFeedback", b =>
+                {
+                    b.Property<int>("BriefingFeedbackId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("BriefingFeedbackId"));
+
+                    b.Property<int>("BriefingId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int>("ItemNumber")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Section")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("Symbol")
+                        .HasMaxLength(12)
+                        .HasColumnType("nvarchar(12)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<bool>("Useful")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("BriefingFeedbackId");
+
+                    b.HasIndex("TenantId", "UserId", "BriefingId", "ItemNumber")
+                        .IsUnique()
+                        .HasDatabaseName("AK_BriefingFeedback_Tenant_User_Briefing_Item");
+
+                    b.ToTable("BriefingFeedback", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.BriefingMute", b =>
+                {
+                    b.Property<int>("BriefingMuteId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("BriefingMuteId"));
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Section")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasMaxLength(12)
+                        .HasColumnType("nvarchar(12)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("BriefingMuteId");
+
+                    b.HasIndex("TenantId", "UserId", "Section", "Symbol")
+                        .IsUnique()
+                        .HasDatabaseName("AK_BriefingMute_Tenant_User_Section_Symbol");
+
+                    b.ToTable("BriefingMute", (string)null);
 
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });

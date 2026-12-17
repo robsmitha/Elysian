@@ -23,7 +23,12 @@ namespace Elysian.Domain.Data
         /// <summary>Several budget targets for one month</summary>
         Targets,
         /// <summary>Something to check after each sync</summary>
-        Watch
+        Watch,
+        // From a market briefing (robsmitha.com docs/market-briefings-review.md, Part 4 §3)
+        /// <summary>Add a stock to the investments watch list</summary>
+        Follow,
+        /// <summary>Leave one section of the digest out for one stock</summary>
+        Mute
     }
 
     public enum AssistantActionStatus

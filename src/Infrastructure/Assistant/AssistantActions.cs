@@ -214,6 +214,10 @@ namespace Elysian.Infrastructure.Assistant
                 case AssistantActionKind.Target:
                     await SetTargetAsync(userId, c.Year!.Value, c.Month!.Value, c.CategoryId!.Value, c.Amount!.Value, c.Rollover, ct);
                     return (new ActionApplied(null, null), $"{c.CategoryName} set to {AssistantTools.Money(c.Amount!.Value)}.");
+                case AssistantActionKind.Follow:
+                    return await ApplyFollowAsync(userId, c, ct);
+                case AssistantActionKind.Mute:
+                    return await ApplyMuteAsync(userId, c, ct);
                 default:
                     switch (c.Op)
                     {
@@ -286,6 +290,10 @@ namespace Elysian.Infrastructure.Assistant
                     await SetTargetAsync(userId, c.Year!.Value, c.Month!.Value, c.CategoryId!.Value, before.TargetAmount ?? 0, before.TargetRollover, ct);
                     return $"Undone: {c.CategoryName} is back to {AssistantTools.Money(before.TargetAmount ?? 0)}.";
                 }
+                case AssistantActionKind.Follow:
+                    return await RevertFollowAsync(userId, c, applied, ct);
+                case AssistantActionKind.Mute:
+                    return await RevertMuteAsync(userId, c, applied, ct);
                 default:
                     switch (c.Op)
                     {
