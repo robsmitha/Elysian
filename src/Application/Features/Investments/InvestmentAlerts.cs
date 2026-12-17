@@ -112,7 +112,11 @@ namespace Elysian.Application.Features.Investments
             if (c.IsStock && c.Earnings?.Where(e => e.EpsActual != null && e.Date <= today && e.Date >= today.AddDays(-ReportedWithinDays))
                     .OrderByDescending(e => e.Date).FirstOrDefault() is { } report)
             {
-                yield return (3, new AlertModel(c.Symbol, AlertKinds.Reported, c.Owned, quote?.Price, change, report.EpsActual, report.EpsEstimate, report.Date));
+                yield return (3, new AlertModel(c.Symbol, AlertKinds.Reported, c.Owned, quote?.Price, change, report.EpsActual, report.EpsEstimate, report.Date)
+                {
+                    RevenueActual = report.RevenueActual,
+                    RevenueExpected = report.RevenueEstimate,
+                });
             }
 
             // 4. Another filing worth a line

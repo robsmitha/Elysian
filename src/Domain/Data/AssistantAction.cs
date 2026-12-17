@@ -28,7 +28,9 @@ namespace Elysian.Domain.Data
         /// <summary>Add a stock to the investments watch list</summary>
         Follow,
         /// <summary>Leave one section of the digest out for one stock</summary>
-        Mute
+        Mute,
+        /// <summary>Follow a topic in the briefings (Phase 5): it's added on, and Undo deletes it</summary>
+        Topic
     }
 
     public enum AssistantActionStatus

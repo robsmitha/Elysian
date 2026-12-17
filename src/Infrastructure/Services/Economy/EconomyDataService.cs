@@ -20,15 +20,18 @@ namespace Elysian.Infrastructure.Services.Economy
         public static readonly TimeSpan SeriesFresh = TimeSpan.FromHours(6);
         public static readonly TimeSpan CalendarFresh = TimeSpan.FromHours(24);
 
-        /// <summary>The release ids "Coming up" lists from FRED: CPI, the jobs report, GDP, and personal income and outlays (PCE)</summary>
-        public static readonly int[] Releases = [EconomyFigures.Cpi, EconomyFigures.Jobs, EconomyFigures.Gdp, EconomyFigures.Pce];
+        /// <summary>
+        /// The release ids "Coming up" lists from FRED: CPI, the jobs report, GDP, and personal income and outlays (PCE);
+        /// and the weekly jobless claims, kept only so that series is asked for again when its report is out
+        /// </summary>
+        public static readonly int[] Releases = [EconomyFigures.Cpi, EconomyFigures.Jobs, EconomyFigures.Gdp, EconomyFigures.Pce, EconomyFigures.Claims];
 
         /// <summary>
         /// The series, how many observations each needs, and the report that brings its new value. The Fed's upper
         /// bound reads back 400 days to find when the range last changed; the 10-year 300 business days to reach the
         /// same day a year before.
         /// </summary>
-        public static readonly IReadOnlyList<(string Id, string? Units, int Limit, int? Release)> AllSeries =
+        public static readonly IReadOnlyList<(string Id, string? Units, int Limit, int? Release)> PanelSeries =
         [
             ("DFEDTARU", null, 400, null),
             ("DFEDTARL", null, 5, null),
@@ -37,6 +40,28 @@ namespace Elysian.Infrastructure.Services.Economy
             ("CPILFESL", "pc1", 15, EconomyFigures.Cpi),
             ("UNRATE", null, 15, EconomyFigures.Jobs),
         ];
+
+        /// <summary>
+        /// For the market briefings' digest and topics (robsmitha.com docs/market-briefings-review.md, Phase 6): payrolls'
+        /// change in the month (FRED's chg), PCE and core PCE against a year before, real GDP's annual rate (BEA's own),
+        /// the Atlanta Fed's GDPNow, the 2-year, weekly jobless claims, the 30-year mortgage rate, oil and gasoline. Fetched
+        /// as the panel's are, but one missing never marks the panel missing or stale.
+        /// </summary>
+        public static readonly IReadOnlyList<(string Id, string? Units, int Limit, int? Release)> ExtraSeries =
+        [
+            ("PAYEMS", "chg", 15, EconomyFigures.Jobs),
+            ("PCEPI", "pc1", 15, EconomyFigures.Pce),
+            ("PCEPILFE", "pc1", 15, EconomyFigures.Pce),
+            ("A191RL1Q225SBEA", null, 8, EconomyFigures.Gdp),
+            ("GDPNOW", null, 4, null),
+            ("DGS2", null, 300, null),
+            ("ICSA", null, 60, EconomyFigures.Claims),
+            ("MORTGAGE30US", null, 60, null),
+            ("DCOILWTICO", null, 300, null),
+            ("GASREGW", null, 60, null),
+        ];
+
+        public static readonly IReadOnlyList<(string Id, string? Units, int Limit, int? Release)> AllSeries = [.. PanelSeries, .. ExtraSeries];
 
         public static string Key(string id, string? units) => units == null ? id : $"{id}:{units}";
 
@@ -52,15 +77,16 @@ namespace Elysian.Infrastructure.Services.Economy
 
         private record Saved(DateOnly D, decimal? V);
 
-        public async Task<EconomyData> GetAsync(MarketCaller caller, CancellationToken cancellationToken)
+        public async Task<EconomyData> GetAsync(MarketCaller caller, CancellationToken cancellationToken, bool extras = false)
         {
+            var asked = extras ? AllSeries : PanelSeries;
             var now = clock.GetUtcNow();
             var entries = await context.MarketData.Where(e => e.Endpoint == SeriesEndpoint || e.Endpoint == CalendarEndpoint)
                 .ToListAsync(cancellationToken);
             var savedCalendar = entries.FirstOrDefault(e => e.Endpoint == CalendarEndpoint && e.Key == "US");
             var calendar = ReadCalendar(savedCalendar);
 
-            var staleSeries = AllSeries.Where(s => entries.FirstOrDefault(e => e.Endpoint == SeriesEndpoint && e.Key == Key(s.Id, s.Units)) is not { } e
+            var staleSeries = asked.Where(s => entries.FirstOrDefault(e => e.Endpoint == SeriesEndpoint && e.Key == Key(s.Id, s.Units)) is not { } e
                 || e.FreshUntil <= now).ToList();
             var calendarStale = savedCalendar == null || savedCalendar.FreshUntil <= now;
 
@@ -129,6 +155,7 @@ namespace Elysian.Infrastructure.Services.Economy
                 context.ChangeTracker.Clear();
             }
 
+            // What's saved of every series is returned, the extras too when another caller fetched them
             var series = new Dictionary<string, EconomySeries>();
             foreach (var s in AllSeries)
             {
@@ -139,9 +166,10 @@ namespace Elysian.Infrastructure.Services.Economy
                     series[key] = new EconomySeries(key, [.. saved.Select(o => new FredObservation(o.D, o.V))], entry.FetchedAt);
                 }
             }
-            var stale = AllSeries.Any(s => series.TryGetValue(Key(s.Id, s.Units), out var found) && found.FetchedAt < now && staleSeries.Contains(s))
+            // The panel's own series decide whether it's stale or missing; the briefings' extra ones are best effort
+            var stale = PanelSeries.Any(s => series.TryGetValue(Key(s.Id, s.Units), out var found) && found.FetchedAt < now && staleSeries.Contains(s))
                 || (calendarStale && calendar != null && calendar.FetchedAt < now);
-            var missing = series.Count < AllSeries.Count;
+            var missing = PanelSeries.Any(s => !series.ContainsKey(Key(s.Id, s.Units)));
             TimeSpan? retry = granted < wanted || refused ? await limiter.TimeUntilRoomAsync(MarketProvider.Fred, caller, cancellationToken) : null;
             if (failed && retry == null && missing) retry = TimeSpan.FromMinutes(1);
             return new EconomyData(series, calendar, stale, missing, retry);

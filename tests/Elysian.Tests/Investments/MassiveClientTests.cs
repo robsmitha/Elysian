@@ -130,7 +130,9 @@ namespace Elysian.Tests.Investments
             stub.Respond("""{"status":"OK","results":[]}""");
             await Client().GetDividendsAsync(["AAPL", "MSFT"], new DateOnly(2026, 12, 8), dividends.Value!.Next, default);
 
-            Assert.Equal([new CorporateSplit("AAPL", new DateOnly(2020, 8, 31), 4m), new CorporateSplit("XYZ", new DateOnly(2026, 6, 1), 0.1m)], splits.Value!.Items);
+            // The ratio as Massive gives it is kept too, for a split still to come (market briefings, Phase 6)
+            Assert.Equal([new CorporateSplit("AAPL", new DateOnly(2020, 8, 31), 4m, 1m, 4m), new CorporateSplit("XYZ", new DateOnly(2026, 6, 1), 0.1m, 10m, 1m)],
+                splits.Value!.Items);
             Assert.Equal(new CorporateDividend("Efc2", "AAPL", new DateOnly(2026, 11, 12), new DateOnly(2026, 11, 16), new DateOnly(2026, 11, 12),
                 new DateOnly(2026, 11, 2), 0.27m, "USD", 4, "recurring"), dividends.Value.Items[0]);
             Assert.Equal(

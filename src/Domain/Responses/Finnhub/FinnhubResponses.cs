@@ -97,6 +97,10 @@ namespace Elysian.Domain.Responses.Finnhub
 
         [JsonPropertyName("epsEstimate")] public decimal? EpsEstimate { get; set; }
         [JsonPropertyName("epsActual")] public decimal? EpsActual { get; set; }
+
+        /// <summary>Dollars, when the plan's answer has them (market briefings, Phase 6); null otherwise</summary>
+        [JsonPropertyName("revenueEstimate")] public decimal? RevenueEstimate { get; set; }
+        [JsonPropertyName("revenueActual")] public decimal? RevenueActual { get; set; }
     }
 
     /// <summary>/search?q=…&amp;exchange=US</summary>

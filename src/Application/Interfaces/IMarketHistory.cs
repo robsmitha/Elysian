@@ -38,7 +38,9 @@ namespace Elysian.Application.Interfaces
     public record DailyBars(IReadOnlyList<DailyBar> Bars, int WeekendBars);
 
     /// <param name="Factor">Old price ÷ new price: split_to ÷ split_from, 4 for a 4-for-1 split</param>
-    public record CorporateSplit(string Symbol, DateOnly Date, decimal Factor);
+    /// <param name="From">split_from as Massive gives it: 1 in a 4-for-1 split, 10 in a 1-for-10 reverse split</param>
+    /// <param name="To">split_to: 4 in a 4-for-1 split</param>
+    public record CorporateSplit(string Symbol, DateOnly Date, decimal Factor, decimal? From = null, decimal? To = null);
 
     public record CorporateDividend(string Id, string Symbol, DateOnly ExDividendDate, DateOnly? PayDate, DateOnly? RecordDate,
         DateOnly? DeclarationDate, decimal CashAmount, string Currency, int Frequency, string DistributionType);

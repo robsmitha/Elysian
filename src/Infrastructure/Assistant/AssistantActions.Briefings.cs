@@ -6,7 +6,8 @@ namespace Elysian.Infrastructure.Assistant
 {
     /// <summary>
     /// Confirming and undoing the market proposals (robsmitha.com docs/market-briefings-review.md, Part 4 §3): adding a
-    /// stock to the watch list, and leaving a section out of the briefings for a stock. Only the card's buttons get here.
+    /// stock to the watch list, leaving a section out of the briefings for a stock, and following a topic (Phase 5). Only
+    /// the card's buttons get here.
     /// </summary>
     public partial class AssistantActions
     {
@@ -48,6 +49,36 @@ namespace Elysian.Infrastructure.Assistant
             var mute = context.BriefingMutes.Add(new BriefingMute { UserId = userId, Section = c.Section!, Symbol = c.Symbol!, CreatedAt = clock.GetUtcNow() }).Entity;
             await context.SaveChangesAsync(ct);
             return (new ActionApplied(null, null, MuteId: mute.BriefingMuteId), $"Your briefings will leave out {words}.");
+        }
+
+        /// <summary>The topic as it was checked, on at once: its first run is on its next day</summary>
+        private async Task<(ActionApplied, string)> ApplyTopicAsync(string userId, ActionChange c, CancellationToken ct)
+        {
+            var reading = c.Topic!;
+            if (await context.BriefingTopics.CountAsync(t => t.UserId == userId && t.State != TopicStates.Draft, ct) >= BriefingTopic.MostPerPerson)
+            {
+                throw new InvalidOperationException("The most topics.");
+            }
+            var person = await context.BriefingSettings.AsNoTracking().FirstOrDefaultAsync(s => s.UserId == userId, ct);
+            var now = clock.GetUtcNow();
+            var topic = new BriefingTopic { UserId = userId, State = TopicStates.On, CreatedAt = now, UpdatedAt = now };
+            reading.ApplyTo(topic);
+            topic.NextRunAt = TopicSchedule.Next(topic.Every, topic.Day, person?.SendAt ?? new BriefingSettings().SendAt, now);
+            context.BriefingTopics.Add(topic);
+            await context.SaveChangesAsync(ct);
+            var first = Application.Features.Investments.MarketTime.NewYorkDate(topic.NextRunAt.Value);
+            var where = topic.OwnEmail ? "in its own email" : "in your digest";
+            return (new ActionApplied(null, null, TopicId: topic.BriefingTopicId),
+                $"Added the topic {topic.Title}. Its first update comes {where} on {first.ToString("dddd, MMM d", System.Globalization.CultureInfo.GetCultureInfo("en-US"))}.");
+        }
+
+        private async Task<string> RevertTopicAsync(string userId, ActionApplied applied, CancellationToken ct)
+        {
+            if (applied.TopicId is not int id) return "No topic was added, so there's nothing to undo.";
+            var topic = await context.BriefingTopics.FirstOrDefaultAsync(t => t.BriefingTopicId == id && t.UserId == userId, ct);
+            if (topic == null) return "That topic was already deleted.";
+            context.BriefingTopics.Remove(topic);
+            return $"Undone: the topic {topic.Title} is deleted.";
         }
 
         private async Task<string> RevertMuteAsync(string userId, ActionChange c, ActionApplied applied, CancellationToken ct)

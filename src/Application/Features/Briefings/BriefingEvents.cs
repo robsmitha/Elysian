@@ -52,6 +52,18 @@ namespace Elysian.Application.Features.Briefings
         /// <summary>The look-back the page's insider list covers</summary>
         public const int InsiderDays = 90;
 
+        /// <summary>A Monday's lobbying votes reach back this far, so a week whose first digest was skipped isn't missed</summary>
+        public const int LobbyingVoteDays = 14;
+
+        /// <summary>The SEC's Form 4s a digest reads: a month's, so a correction finds the form it corrects</summary>
+        public const int InsiderFormDays = 30;
+
+        /// <summary>An insider's sale is told from this much (shares × price, from the form)...</summary>
+        public const decimal SaleMinDollars = 1_000_000m;
+
+        /// <summary>...or this share of what they held directly before it</summary>
+        public const decimal SaleMinPercent = 25m;
+
         /// <summary>A Congress line names at most this many stocks; the rest are "and N more"</summary>
         public const int CongressTickersNamed = 4;
 
@@ -108,9 +120,15 @@ namespace Elysian.Application.Features.Briefings
                 Moves(facts, stocks, rules, since, today, told, Add);
             }
             if (rules.Has(BriefingSections.Insiders)) Insiders(facts, stocks, rules, since, today, Add);
-            if (rules.Has(BriefingSections.Dividends)) Dividends(facts, stocks, since, today, Add);
+            if (rules.Has(BriefingSections.InsiderSales)) InsiderSales(facts, stocks, since, today, told, Add);
+            if (rules.Has(BriefingSections.Dividends))
+            {
+                Dividends(facts, stocks, since, today, Add);
+                Splits(facts, stocks, today, Add);
+            }
             if (rules.Has(BriefingSections.Economy)) Economy(facts, since, today, Add);
             if (rules.Has(BriefingSections.Congress) && facts.CongressLicensed) Congress(facts, told, Add);
+            if (rules.Has(BriefingSections.Lobbying)) LobbyingVotes(facts, stocks, today, Add);
             if (rules.Has(BriefingSections.Limits)) Limits(stocks, rules, today, told, Add);
             return lines;
         }
@@ -118,7 +136,7 @@ namespace Elysian.Application.Features.Briefings
         /// <summary>Insiders' and dividends' facts change only when the source corrects them; anything else is an update</summary>
         private static string MarkFor(string kind) => kind switch
         {
-            BriefingEventKinds.InsiderBuy or BriefingEventKinds.DividendDeclared or BriefingEventKinds.DividendChanged
+            BriefingEventKinds.InsiderBuy or BriefingEventKinds.InsiderSale or BriefingEventKinds.DividendDeclared or BriefingEventKinds.DividendChanged
                 or BriefingEventKinds.DividendSpecial or BriefingEventKinds.ExDividendSoon => BriefingMarks.Corrected,
             _ => BriefingMarks.Update,
         };
@@ -135,20 +153,39 @@ namespace Elysian.Application.Features.Briefings
                 if (filing.Amended || filing.FiledOn < since || filing.FiledOn > today || filing.Items.Count == 0) continue;
                 var symbol = item.Symbols.Where(s => stocks.ContainsKey(s)).OrderByDescending(s => stocks[s].Owned).FirstOrDefault() ?? item.Symbols.FirstOrDefault();
                 if (symbol == null) continue;
-                var serious = CompanyFilings.Weight(filing) == CompanyFilings.Serious;
-                var said = And([.. filing.Items.Select(i => $"{i.Text} (item {i.Code})")]);
-                var others = item.Symbols.Where(s => s != symbol).ToList();
-                var also = others.Count == 0 ? "" : $" It covers {And(others)} too.";
-                add(BriefingTopics.Stock, symbol, new BriefingLineModel(
-                    $"8k:{Accession(filing.Url)}", Hash(filing.FiledOn, string.Join(",", filing.Items.Select(i => i.Code))), BriefingEventKinds.Filing,
-                    filing.FiledOn,
-                    $"Filed an 8-K saying it {said}.{also}",
-                    $"it filed an 8-K saying it {said}",
-                    $"8-K, filed {Short(filing.FiledOn, today)}. SEC EDGAR.")
-                {
-                    Tier = serious ? 1 : 2,
-                });
+                add(BriefingTopics.Stock, symbol, FilingLine(filing, today, others: [.. item.Symbols.Where(s => s != symbol)]));
             }
+        }
+
+        /// <summary>An 8-K's event: the digest and an alert both use it, so a filing told in one isn't told again in the other</summary>
+        public static string FilingKey(string url) => $"8k:{Accession(url)}";
+
+        /// <summary>
+        /// An 8-K's line, as the digest and an alert both tell it: the same key and the same hash of its facts. With the
+        /// time EDGAR accepted it (an alert's), the sentence says when.
+        /// </summary>
+        /// <param name="others">The other share classes it covers</param>
+        public static BriefingLineModel FilingLine(FilingModel filing, DateOnly today, DateTimeOffset? acceptedAt = null, IReadOnlyList<string>? others = null)
+        {
+            var serious = CompanyFilings.Weight(filing) == CompanyFilings.Serious;
+            var said = And([.. filing.Items.Select(i => $"{i.Text} (item {i.Code})")]);
+            var also = others is { Count: > 0 } ? $" It covers {And(others)} too." : "";
+            var at = "";
+            if (acceptedAt is DateTimeOffset accepted)
+            {
+                var newYork = MarketTime.ToNewYork(accepted);
+                var day = DateOnly.FromDateTime(newYork);
+                at = $" at {Time(TimeOnly.FromDateTime(newYork))} ET{(day == today ? "" : $" on {Day(day, today)}")}";
+            }
+            return new BriefingLineModel(
+                FilingKey(filing.Url), Hash(filing.FiledOn, string.Join(",", filing.Items.Select(i => i.Code))), BriefingEventKinds.Filing,
+                filing.FiledOn,
+                $"Filed an 8-K{at} saying it {said}.{also}",
+                $"it filed an 8-K{at} saying it {said}",
+                $"8-K, filed {Short(filing.FiledOn, today)}. SEC EDGAR.")
+            {
+                Tier = serious ? 1 : 2,
+            };
         }
 
         /// <summary>The filing's accession number from its address on sec.gov, or a hash of the address</summary>
@@ -174,11 +211,26 @@ namespace Elysian.Application.Features.Briefings
                 var against = alert.EpsExpected is decimal expected
                     ? $"{(actual > expected ? "above" : actual < expected ? "below" : "matching")} the {Eps(expected)} analysts estimated"
                     : "analysts' estimate isn't known";
+                // Revenue when Finnhub has it: the hash grows only then, so a report told before it was kept isn't an update
+                var revenue = "";
+                if (alert.RevenueActual is decimal sales)
+                {
+                    if (alert.RevenueExpected is decimal salesExpected)
+                    {
+                        var (said, estimated) = Big(sales, salesExpected);
+                        revenue = $" Revenue was {said}, {(sales > salesExpected ? "above" : sales < salesExpected ? "below" : "matching")} the {estimated} analysts estimated.";
+                    }
+                    else
+                    {
+                        revenue = $" Revenue was {Big(sales)}.";
+                    }
+                }
                 add(BriefingTopics.Stock, alert.Symbol, new BriefingLineModel(
-                    $"earnings:{alert.Symbol}:{on:yyyy-MM-dd}", Hash(actual, alert.EpsExpected), BriefingEventKinds.EarningsResult, on,
-                    $"Reported quarterly earnings on {Day(on, today)}: {result}, {against}.",
+                    $"earnings:{alert.Symbol}:{on:yyyy-MM-dd}", revenue.Length == 0 ? Hash(actual, alert.EpsExpected) : Hash(actual, alert.EpsExpected, alert.RevenueActual, alert.RevenueExpected),
+                    BriefingEventKinds.EarningsResult, on,
+                    $"Reported quarterly earnings on {Day(on, today)}: {result}, {against}.{revenue}",
                     $"it reported quarterly earnings: {result}, {against}",
-                    "Earnings and estimate: Finnhub."));
+                    revenue.Length == 0 ? "Earnings and estimate: Finnhub." : "Earnings, revenue and estimates: Finnhub."));
             }
         }
 
@@ -221,6 +273,11 @@ namespace Elysian.Application.Features.Briefings
                     var floor = stock.Owned ? rules.HoldingMovePercent : rules.WatchMovePercent;
                     if (Math.Abs(moved) < floor) continue;
                     var market = spy is decimal s ? $", while SPY {RoseFell(s)}" : "";
+                    // Its sector fund's same session, when known: told beside it, never as a reason
+                    if (facts.SectorMoves.GetValueOrDefault(alert.Symbol) is { } sector)
+                    {
+                        market += $"{(market.Length == 0 ? ", while " : " and ")}{SectorFunds.Label(sector.Fund)} {RoseFell(sector.ChangePercent)}";
+                    }
                     add(BriefingTopics.Stock, alert.Symbol, new BriefingLineModel(
                         $"move:{alert.Symbol}:{session:yyyy-MM-dd}", Hash(Round1(moved)), BriefingEventKinds.BigMove, session,
                         $"Closed {UpDown(moved)} on {Day(session, today)}{market}.",
@@ -300,7 +357,9 @@ namespace Elysian.Application.Features.Briefings
                     var others = purchases.Count == 1
                         ? $" It's the only open-market purchase of {symbol} in the {InsiderDays} days we look at."
                         : $" It's one of {purchases.Count} open-market purchases of {symbol} in the {InsiderDays} days we look at.";
-                    var bought = $"{p.Name} bought {Count(p.Shares)} shares at {(p.OnePrice ? "" : "an average of ")}{Price(price)} on {Day(p.Date, today)}, {About(p.Value)}.";
+                    // Their role as their own Form 4 gives it, once the market-watch job has read it; never part of the hash
+                    var role = RoleOf(facts, symbol, p.Name, p.Date, "P") is { } words ? $" ({words})" : "";
+                    var bought = $"{p.Name}{role} bought {Count(p.Shares)} shares at {(p.OnePrice ? "" : "an average of ")}{Price(price)} on {Day(p.Date, today)}, {About(p.Value)}.";
                     add(BriefingTopics.Stock, symbol, new BriefingLineModel(
                         $"insider:{symbol}:{p.Name}:{p.Date:yyyy-MM-dd}:P", Hash(p.Shares, decimal.Round(price, 4), p.SharesAfter), BriefingEventKinds.InsiderBuy, p.Date,
                         $"An insider bought shares on the open market. {bought}{held}{others}",
@@ -326,6 +385,180 @@ namespace Elysian.Application.Features.Briefings
                     });
                 }
             }
+        }
+
+        /// <summary>
+        /// What a person filing is to the company, from the newest Form 4 of theirs with a trade of that code on that
+        /// day: the boxes they checked and the title they wrote. Names match whatever their order ("Example Jordan").
+        /// </summary>
+        private static string? RoleOf(BriefingFacts facts, string symbol, string name, DateOnly date, string code)
+        {
+            var wanted = NameKey(name);
+            foreach (var form in facts.InsiderForms.GetValueOrDefault(symbol) ?? [])
+            {
+                var owner = form.Owners.FirstOrDefault(o => NameKey(o.Name) == wanted);
+                if (owner != null && form.Trades.Any(t => t.Date == date && t.Code == code)) return owner.Roles.Words();
+            }
+            return null;
+        }
+
+        /// <summary>A name's words, upper case and in order, so "Jordan Q. Example" matches "EXAMPLE JORDAN Q"</summary>
+        private static string NameKey(string name) =>
+            string.Join(' ', new string([.. name.Select(c => char.IsLetter(c) ? char.ToUpperInvariant(c) : ' ')])
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries).Order(StringComparer.Ordinal));
+
+        // ---- Insider sales (Phase 6): open-market sales (code S) of shares, from the SEC's own Form 4s
+
+        /// <param name="Owner">The first person filing, as filed; <paramref name="Others"/> filed with them</param>
+        /// <param name="Value">Shares × price, when every row has a price</param>
+        /// <param name="HeldPercent">Of what they held directly before it, when every row is a direct holding with its after</param>
+        public record Sale(string Owner, int Others, InsiderRoles Roles, DateOnly Date, decimal Shares, decimal? Value, bool OnePrice, decimal? SharesAfter,
+            decimal? HeldPercent, bool PrePlanned, string Form, DateOnly FiledOn, string Url);
+
+        /// <summary>
+        /// Each person's open-market sales of shares on one day, from the newest form about them: a 4/A replaces what the
+        /// form it corrects said. Never awards, tax, exercises, gifts or a derivative row.
+        /// </summary>
+        public static List<Sale> Sales(IReadOnlyList<InsiderForm> forms)
+        {
+            var sales = new Dictionary<(string, DateOnly), Sale>();
+            foreach (var form in forms.OrderBy(f => f.FiledOn).ThenBy(f => f.Amended))
+            {
+                var owner = form.Owners[0];
+                foreach (var day in form.Trades.Where(t => t.Code == "S" && !t.Derivative && t.Disposed && t.Shares > 0).GroupBy(t => t.Date))
+                {
+                    var rows = day.ToList();
+                    var shares = rows.Sum(t => t.Shares);
+                    decimal? value = rows.All(t => t.Price is > 0) ? rows.Sum(t => t.Shares * t.Price!.Value) : null;
+                    decimal? after = rows.All(t => t.Direct && t.SharesAfter is >= 0) ? rows.Min(t => t.SharesAfter) : null;
+                    decimal? held = after is decimal a && a + shares > 0 ? shares / (a + shares) * 100m : null;
+                    var sale = new Sale(owner.Name, form.Owners.Count - 1, owner.Roles, day.Key, shares, value, rows.Select(t => t.Price).Distinct().Count() == 1,
+                        after, held, form.PrePlanned, form.Form, form.FiledOn, form.Url);
+                    // A later form about the same person and day replaces the earlier one's figures
+                    sales[(NameKey(owner.Name), day.Key)] = sale;
+                }
+            }
+            return [.. sales.Values.OrderByDescending(s => s.Date)];
+        }
+
+        public static string SaleKey(string symbol, Sale sale) => $"insider-sale:{symbol}:{NameKey(sale.Owner)}:{sale.Date:yyyy-MM-dd}";
+
+        /// <summary>
+        /// A large sale by an insider of a stock the person holds, filed in the briefing's days and not marked as made under
+        /// a pre-planned trading plan. One already told comes again only when a correction changed it, marked so.
+        /// </summary>
+        private static void InsiderSales(BriefingFacts facts, Dictionary<string, StockFacts> stocks, DateOnly since, DateOnly today,
+            IReadOnlyDictionary<string, ToldEvent> told, Action<string, string?, BriefingLineModel> add)
+        {
+            foreach (var (symbol, forms) in facts.InsiderForms)
+            {
+                if (!stocks.TryGetValue(symbol, out var stock) || !stock.IsStock || !stock.Owned) continue;
+                foreach (var sale in Sales(forms))
+                {
+                    var key = SaleKey(symbol, sale);
+                    if (!told.ContainsKey(key))
+                    {
+                        var big = sale.Value >= SaleMinDollars || sale.HeldPercent >= SaleMinPercent;
+                        if (sale.FiledOn < since || sale.FiledOn > today || !big || sale.PrePlanned) continue;
+                    }
+                    var who = sale.Owner + (sale.Others > 0 ? $" and {Plural(sale.Others, "other", "others")} filing with them" : "")
+                        + (sale.Roles.Words() is { } words ? $" ({words})" : "");
+                    var price = sale.Value is decimal v ? $" at {(sale.OnePrice ? "" : "an average of ")}{Price(v / sale.Shares)}" : "";
+                    var worth = sale.Value is decimal total ? $", {About(total)}" : "";
+                    var sold = $"{who} sold {Count(sale.Shares)} shares{price} on {Day(sale.Date, today)}{worth}.";
+                    var held = sale.SharesAfter == 0 ? " They held none directly after it."
+                        : sale.HeldPercent is decimal p ? $" That's {Percent(p)} of what they held directly." : "";
+                    var planned = sale.PrePlanned
+                        ? " The filing marks it as made under a pre-planned trading plan (Rule 10b5-1)."
+                        : " The filing doesn't mark it as made under a pre-planned trading plan (Rule 10b5-1).";
+                    add(BriefingTopics.Stock, symbol, new BriefingLineModel(key,
+                        Hash(sale.Shares, sale.Value is decimal h ? decimal.Round(h / sale.Shares, 4) : null, sale.SharesAfter, sale.PrePlanned),
+                        BriefingEventKinds.InsiderSale, sale.Date,
+                        $"An insider sold shares on the open market. {sold}{held}{planned}",
+                        $"an insider sold shares on the open market. {sold}{held}",
+                        $"Form {sale.Form}, filed {Short(sale.FiledOn, today)}. SEC EDGAR."));
+                }
+            }
+        }
+
+        // ---- Lobbying (Phase 6, row 36): a vote on passage of a bill the company's own lobbying report names
+
+        public static string LobbyingKey(LobbyingVoteModel vote) => $"lobbying-vote:{vote.Symbol}:{vote.VoteId}";
+
+        private static void LobbyingVotes(BriefingFacts facts, Dictionary<string, StockFacts> stocks, DateOnly today, Action<string, string?, BriefingLineModel> add)
+        {
+            foreach (var vote in facts.LobbyingVotes)
+            {
+                if (!stocks.TryGetValue(vote.Symbol, out var stock) || !stock.Owned) continue;
+                var chamber = vote.Chamber == "senate" ? "Senate" : "House";
+                var result = vote.Result ?? "";
+                var outcome = result.Contains("Pass", StringComparison.OrdinalIgnoreCase) || result.Contains("Agreed to", StringComparison.OrdinalIgnoreCase) && !result.Contains("Not Agreed", StringComparison.OrdinalIgnoreCase)
+                    ? $"The {chamber} passed it {vote.Yes}–{vote.No} on {Day(vote.Date, today)}."
+                    : result.Contains("Fail", StringComparison.OrdinalIgnoreCase) || result.Contains("Reject", StringComparison.OrdinalIgnoreCase)
+                        || result.Contains("Defeat", StringComparison.OrdinalIgnoreCase) || result.Contains("Not Agreed", StringComparison.OrdinalIgnoreCase)
+                        ? $"The {chamber} voted it down {vote.Yes}–{vote.No} on {Day(vote.Date, today)}."
+                        : $"The {chamber} voted on passing it on {Day(vote.Date, today)}: {vote.Yes}–{vote.No}{(result.Length > 0 ? $", {Lower(result)}" : "")}.";
+                add(BriefingTopics.Stock, vote.Symbol, new BriefingLineModel(LobbyingKey(vote), Hash(vote.Yes, vote.No, result), BriefingEventKinds.LobbyingVote, vote.Date,
+                    $"{vote.Client}'s lobbying report for {vote.Quarter} names {vote.Bill}. {outcome}",
+                    $"its lobbying report for {vote.Quarter} names {vote.Bill}, and {Lower(outcome.TrimEnd('.'))}",
+                    $"Lobbying report: LDA.gov. Vote: {(vote.Chamber == "senate" ? "senate.gov" : "the Clerk of the House")}."));
+            }
+        }
+
+        /// <summary>The Form 4 on sec.gov a sale's line was told from, for its link</summary>
+        public static string? SaleUrl(BriefingFacts facts, string symbol, string key) =>
+            Sales(facts.InsiderForms.GetValueOrDefault(symbol) ?? []).FirstOrDefault(s => SaleKey(symbol, s) == key)?.Url;
+
+        // ---- Splits announced, from Massive's saved list
+
+        /// <summary>
+        /// A split still to come, told the first time it's seen, and again on its day. Massive gives only when it takes
+        /// effect, not when it was announced, so neither line says when.
+        /// </summary>
+        private static void Splits(BriefingFacts facts, Dictionary<string, StockFacts> stocks, DateOnly today, Action<string, string?, BriefingLineModel> add)
+        {
+            foreach (var (symbol, splits) in facts.AnnouncedSplits)
+            {
+                if (!stocks.TryGetValue(symbol, out var stock) || !stock.IsStock) continue;
+                foreach (var split in splits.Where(s => s.Date >= today))
+                {
+                    var ratio = SplitRatio(split);
+                    var becomes = SplitBecomes(split);
+                    if (split.Date == today)
+                    {
+                        add(BriefingTopics.Stock, symbol, new BriefingLineModel($"split-day:{symbol}:{split.Date:yyyy-MM-dd}", Hash(split.Factor),
+                            BriefingEventKinds.SplitDay, split.Date,
+                            $"Its {ratio} takes effect today: {becomes}, and the price of each is adjusted to match, so what the shares are worth doesn't change.",
+                            $"its {ratio} takes effect today: {becomes}",
+                            "Split: Massive.")
+                        {
+                            Tier = 2,
+                        });
+                    }
+                    else
+                    {
+                        add(BriefingTopics.Stock, symbol, new BriefingLineModel($"split-soon:{symbol}:{split.Date:yyyy-MM-dd}", Hash(split.Factor),
+                            BriefingEventKinds.SplitSoon, split.Date,
+                            $"It has a {ratio} taking effect {Day(split.Date, today)}: {becomes}.",
+                            $"it has a {ratio} taking effect {Day(split.Date, today)}",
+                            "Split: Massive."));
+                    }
+                }
+            }
+        }
+
+        /// <summary>"4-for-1 split", "1-for-10 reverse split"</summary>
+        private static string SplitRatio(CorporateSplit split)
+        {
+            var (from, to) = (split.From ?? 1m, split.To ?? split.Factor);
+            return $"{Count(to)}-for-{Count(from)} {(to < from ? "reverse split" : "split")}";
+        }
+
+        /// <summary>"each share becomes 4", "every 10 shares become 1"</summary>
+        private static string SplitBecomes(CorporateSplit split)
+        {
+            var (from, to) = (split.From ?? 1m, split.To ?? split.Factor);
+            return from == 1m ? $"each share becomes {Count(to)}" : $"every {Count(from)} shares become {Count(to)}";
         }
 
         // ---- Dividends, from Massive's saved list
@@ -420,13 +653,42 @@ namespace Elysian.Application.Features.Briefings
             {
                 var month = FirstOfMonth(jobsOut).AddMonths(-1);
                 var current = jobs.Month == month;
+                // Payrolls, when FRED has the same month: the hash stays the rate's, so a payroll figure arriving later
+                // isn't told as an update
+                var payrolls = economy.Payrolls is { } p && p.Month == month ? $"the economy {(p.ChangeThousands < 0 ? "lost" : "added")} {Jobs(p.ChangeThousands)}, and " : "";
                 add(BriefingTopics.Economy, null, new BriefingLineModel($"jobs:{jobsOut:yyyy-MM-dd}",
                     current ? Hash(jobs.Month, jobs.Value) : "waiting", BriefingEventKinds.EconomyOut, jobsOut,
                     current
-                        ? $"The jobs report for {Month(month)} came out {Day(jobsOut, today)}: unemployment was {Percent(jobs.Value)}."
+                        ? $"The jobs report for {Month(month)} came out {Day(jobsOut, today)}: {payrolls}unemployment was {Percent(jobs.Value)}."
                         : $"The jobs report came out {Day(jobsOut, today)}. FRED doesn't have {Month(month)}'s figure yet.",
                     null,
-                    current ? $"{Month(month)}'s figure. {fred}" : "Release date: FRED."));
+                    current ? $"{Month(month)}'s {(payrolls.Length > 0 ? "figures" : "figure")}. {fred}" : "Release date: FRED."));
+            }
+            if (economy.Pce is { ReleasedOn: DateOnly pceOut } pce && pceOut >= since && pceOut <= today)
+            {
+                var month = FirstOfMonth(pceOut).AddMonths(-1);
+                var current = pce.Month == month;
+                var core = pce.Core is decimal c ? $"; {Percent(c)} {HigherLower(c)} leaving out food and energy" : "";
+                add(BriefingTopics.Economy, null, new BriefingLineModel($"pce:{pceOut:yyyy-MM-dd}",
+                    current ? Hash(pce.Month, pce.Value, pce.Core) : "waiting", BriefingEventKinds.EconomyOut, pceOut,
+                    current
+                        ? $"PCE inflation for {Month(month)} came out {Day(pceOut, today)}: prices were {Percent(pce.Value)} {HigherLower(pce.Value)} than a year before{core}."
+                        : $"PCE inflation came out {Day(pceOut, today)}. FRED doesn't have {Month(month)}'s figures yet.",
+                    null,
+                    current ? $"{Month(month)}'s figures. FRED (BEA)." : "Release date: FRED."));
+            }
+            if (economy.Gdp is { ReleasedOn: DateOnly gdpOut } gdp && gdpOut >= since && gdpOut <= today)
+            {
+                // A quarter's first figure comes the month after it ends, and two later estimates follow
+                var quarter = QuarterOf(gdpOut).AddMonths(-3);
+                var current = gdp.Quarter == quarter;
+                add(BriefingTopics.Economy, null, new BriefingLineModel($"gdp:{gdpOut:yyyy-MM-dd}",
+                    current ? Hash(gdp.Quarter, gdp.Rate) : "waiting", BriefingEventKinds.EconomyOut, gdpOut,
+                    current
+                        ? $"GDP for {Quarter(quarter, today)} came out {Day(gdpOut, today)}: adjusted for inflation, the economy {(gdp.Rate < 0 ? "shrank" : "grew")} at a {Percent(Math.Abs(gdp.Rate))} annual rate."
+                        : $"GDP came out {Day(gdpOut, today)}. FRED doesn't have {Quarter(quarter, today)}'s figure yet.",
+                    null,
+                    current ? $"Figure for {Quarter(quarter, today)}. FRED (BEA)." : "Release date: FRED."));
             }
             foreach (var decided in FomcCalendar.DecisionDays.Where(d => d >= since && d <= today))
             {
@@ -479,6 +741,31 @@ namespace Elysian.Application.Features.Briefings
                         { Tier = 3, Reminder = true });
                         break;
                     }
+                    case EconomyReports.Pce:
+                    {
+                        var month = FirstOfMonth(date).AddMonths(-1);
+                        var last = economy.Pce is { } lastPce
+                            ? $" Last time, prices were {Percent(lastPce.Value)} {HigherLower(lastPce.Value)} than a year before{(lastPce.Core is decimal lastCore ? $"; {Percent(lastCore)} {HigherLower(lastCore)} leaving out food and energy" : "")}."
+                            : "";
+                        add(BriefingTopics.Economy, null, new BriefingLineModel($"pce-soon:{date:yyyy-MM-dd}", Hash(date), BriefingEventKinds.EconomySoon, date,
+                            $"PCE inflation comes out {When(date, today)}, at 8:30 AM ET ({Month(month)}'s figures).{last}", null,
+                            economy.Pce is { } shown ? $"{Month(shown.Month)}'s figures. FRED (BEA)." : "Date: FRED.")
+                        { Tier = 3, Reminder = true });
+                        break;
+                    }
+                    case EconomyReports.Gdp:
+                    {
+                        var quarter = QuarterOf(date).AddMonths(-3);
+                        // The Atlanta Fed's model, only for the quarter about to be reported: never a forecast by economists
+                        var model = economy.GdpNow is { } now && now.Quarter == quarter
+                            ? $" The Atlanta Fed's running model (GDPNow) estimated {(now.Rate < 0 ? "a decline" : "growth")} at a {Percent(now.Rate)} annual rate, as of {Short(MarketTime.NewYorkDate(now.FetchedAt), today)}."
+                            : "";
+                        add(BriefingTopics.Economy, null, new BriefingLineModel($"gdp-soon:{date:yyyy-MM-dd}", Hash(date), BriefingEventKinds.EconomySoon, date,
+                            $"GDP comes out {When(date, today)}, at 8:30 AM ET ({Quarter(quarter, today)}).{model}", null,
+                            model.Length > 0 ? "Date: FRED. GDPNow: Federal Reserve Bank of Atlanta, via FRED." : "Date: FRED.")
+                        { Tier = 3, Reminder = true });
+                        break;
+                    }
                     case EconomyReports.Fed:
                     {
                         var now = economy.FedRate is { } rate
@@ -495,6 +782,16 @@ namespace Elysian.Application.Features.Briefings
         }
 
         private static DateOnly FirstOfMonth(DateOnly date) => new(date.Year, date.Month, 1);
+
+        /// <summary>The first day of the quarter <paramref name="date"/> is in</summary>
+        private static DateOnly QuarterOf(DateOnly date) => new(date.Year, (date.Month - 1) / 3 * 3 + 1, 1);
+
+        /// <summary>"the third quarter", or "the fourth quarter of 2026" when it isn't this year's</summary>
+        private static string Quarter(DateOnly start, DateOnly today) =>
+            $"the {((start.Month - 1) / 3) switch { 0 => "first", 1 => "second", 2 => "third", _ => "fourth" }} quarter{(start.Year == today.Year ? "" : $" of {start.Year}")}";
+
+        /// <summary>"150,000 jobs", from FRED's thousands</summary>
+        private static string Jobs(decimal thousands) => $"{Count(decimal.Round(Math.Abs(thousands) * 1000m))} jobs";
 
         private static string HigherLower(decimal percent) => percent < 0 ? "lower" : "higher";
 

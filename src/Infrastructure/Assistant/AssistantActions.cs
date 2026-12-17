@@ -218,6 +218,8 @@ namespace Elysian.Infrastructure.Assistant
                     return await ApplyFollowAsync(userId, c, ct);
                 case AssistantActionKind.Mute:
                     return await ApplyMuteAsync(userId, c, ct);
+                case AssistantActionKind.Topic:
+                    return await ApplyTopicAsync(userId, c, ct);
                 default:
                     switch (c.Op)
                     {
@@ -294,6 +296,8 @@ namespace Elysian.Infrastructure.Assistant
                     return await RevertFollowAsync(userId, c, applied, ct);
                 case AssistantActionKind.Mute:
                     return await RevertMuteAsync(userId, c, applied, ct);
+                case AssistantActionKind.Topic:
+                    return await RevertTopicAsync(userId, applied, ct);
                 default:
                     switch (c.Op)
                     {

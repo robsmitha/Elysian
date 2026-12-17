@@ -54,6 +54,27 @@ namespace Elysian.Application.Features.Briefings
             return $"about {Dollars(decimal.Round(value / unit, 0, MidpointRounding.AwayFromZero) * unit)}";
         }
 
+        /// <summary>"$5.21 billion", "$812.4 million": a company's figure as a source gave it, only shortened</summary>
+        /// <param name="places">More places, so two figures that differ don't read the same</param>
+        public static string Big(decimal value, int places = 0)
+        {
+            var size = Math.Abs(value);
+            if (size >= 1_000_000_000m) return $"{(value < 0 ? "-" : "")}{(size / 1_000_000_000m).ToString("$#,##0." + new string('0', 2 + places), Us)} billion";
+            if (size >= 1_000_000m) return $"{(value < 0 ? "-" : "")}{(size / 1_000_000m).ToString("$#,##0." + new string('0', 1 + places), Us)} million";
+            return Dollars(value);
+        }
+
+        /// <summary>Two figures shortened alike, with places added until they read differently (or they're equal)</summary>
+        public static (string A, string B) Big(decimal a, decimal b)
+        {
+            for (var places = 0; places < 3; places++)
+            {
+                var (x, y) = (Big(a, places), Big(b, places));
+                if (x != y || a == b) return (x, y);
+            }
+            return (Big(a, 3), Big(b, 3));
+        }
+
         /// <summary>"12,000"</summary>
         public static string Count(decimal value) =>
             decimal.Round(value, 0) == value ? value.ToString("#,##0", Us) : value.ToString("#,##0.###", Us);

@@ -116,6 +116,19 @@ namespace Elysian.Application.Features.Briefings
                 text.AppendLine($"{more} more on the page.");
                 text.AppendLine();
             }
+            if (content.TopicUpdates.Count > 0)
+            {
+                text.AppendLine("Your topics");
+                foreach (var topic in content.TopicUpdates)
+                {
+                    text.AppendLine($"  {topic.Title} · {TopicCount(topic.NewCount)}");
+                    foreach (var line in topic.Lines) text.AppendLine($"    {line}");
+                    if (topic.More > 0) text.AppendLine($"    {topic.More} more in the update.");
+                    text.AppendLine($"    Read the update: {Site(page)}{PagePath(topic.Id)}");
+                }
+                if (content.TopicUpdates.Any(t => t.WebUsed)) text.AppendLine($"  {WebLine}");
+                text.AppendLine();
+            }
             if (content.LastWeek.Count > 0)
             {
                 text.AppendLine("Last week");
@@ -212,6 +225,20 @@ namespace Elysian.Application.Features.Briefings
             {
                 html.Append($"""<p style="margin: 0 0 20px;"><a href="{E(page)}" style="{Link}">{more} more on the page</a></p>""");
             }
+            if (content.TopicUpdates.Count > 0)
+            {
+                html.Append($"""<h2 style="{Font} font-size: 17px; margin: 0 0 6px;">Your topics</h2>""");
+                foreach (var topic in content.TopicUpdates)
+                {
+                    html.Append("""<div style="margin: 0 0 16px;">""");
+                    html.Append($"""<p style="margin: 0 0 4px;"><strong>{E(topic.Title)}</strong> <span style="color: #555555;">· {E(TopicCount(topic.NewCount))}</span></p>""");
+                    foreach (var line in topic.Lines) html.Append($"""<p style="margin: 0 0 4px;">{E(line)}</p>""");
+                    if (topic.More > 0) html.Append($"""<p style="{Small} margin: 0;">{topic.More} more in the update.</p>""");
+                    html.Append($"""<a href="{E($"{Site(page)}{PagePath(topic.Id)}")}" style="{TapLink}">Read the update</a>""");
+                    html.Append("</div>");
+                }
+                if (content.TopicUpdates.Any(t => t.WebUsed)) html.Append($"""<p style="{Small} margin: 0 0 20px;">{E(WebLine)}</p>""");
+            }
             if (content.LastWeek.Count > 0)
             {
                 html.Append($"""<h2 style="{Font} font-size: 17px; margin: 0 0 6px;">Last week</h2><p style="margin: 0 0 4px;">{E(content.LastWeek[0])}</p>""");
@@ -237,6 +264,229 @@ namespace Elysian.Application.Features.Briefings
             html.Append($"""<p style="{Small} margin: 0;">You get this weekday briefing from {E(host)} at your sign-in address.<br><a href="{E(settings)}" style="{TapLink} color: #555555;">Settings</a> &nbsp;·&nbsp; <a href="{E(stop)}" style="{TapLink} color: #555555;">Stop these emails</a></p>""");
             html.Append("</div>");
             return html.ToString();
+        }
+
+        // ---- An alert (Phase 4): written by code only, about stocks the person holds
+
+        /// <summary>Where an alert's settings are on the settings page</summary>
+        public const string AlertsAnchor = "#alerts";
+
+        public const string AlertNotAdvice = "Facts, not advice.";
+
+        /// <summary>"2 things in Northwind Bank, NWBK" or "3 things in 2 stocks you hold"</summary>
+        public static string AlertTitle(BriefingContent content)
+        {
+            var lines = content.Items.Sum(i => i.Lines.Count);
+            if (content.Items.Count != 1) return $"{lines} things in {content.Items.Count} stocks you hold";
+            var item = content.Items[0];
+            var what = lines == 1 ? item.Lines[0].Kind switch
+            {
+                BriefingEventKinds.Filing => "a serious filing",
+                BriefingEventKinds.IntradayMove => "a move of 8% or more",
+                BriefingEventKinds.InsidersSeveral => "several insiders buying",
+                _ => "news",
+            } : $"{lines} things";
+            return $"{what} in {item.Heading}";
+        }
+
+        public static RenderedBriefing RenderAlert(BriefingContent content, string publicId, string site, string stopToken, bool showAmounts)
+        {
+            site = site.TrimEnd('/');
+            var page = $"{site}{PagePath(publicId)}";
+            var settings = $"{site}{SettingsPath}{AlertsAnchor}";
+            var stop = $"{site}{StopPath}#t.{stopToken}";
+            var host = Uri.TryCreate(site, UriKind.Absolute, out var uri) ? uri.Host : site;
+            var headers = new Dictionary<string, string>
+            {
+                ["List-Unsubscribe"] = $"<{site}{OneClickPath}{stopToken}>",
+                ["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click",
+            };
+            var when = $"{Long(content.Date)}, {Time(TimeOnly.FromDateTime(MarketTime.ToNewYork(content.BuiltAt)))} ET";
+            var title = $"Alert: {AlertTitle(content)}";
+
+            var text = new StringBuilder();
+            text.AppendLine(title);
+            text.AppendLine(when);
+            text.AppendLine();
+            text.AppendLine("Read the full alert:");
+            text.AppendLine(page);
+            text.AppendLine();
+            foreach (var item in content.Items)
+            {
+                text.AppendLine($"{item.Number}. {item.Heading}{(item.Relation == null ? "" : $" ({item.Relation})")}");
+                foreach (var line in Sentences(item)) text.AppendLine($"   {line}");
+                if (showAmounts && item.Then is { Shares: decimal shares, Worth: decimal worth })
+                {
+                    text.AppendLine($"   Your shares: {Count(shares)}, worth {Dollars(worth)} at the last price.");
+                }
+                foreach (var source in Sources(item)) text.AppendLine($"   {source}");
+                text.AppendLine($"   Open: {page}#item-{item.Number}");
+                text.AppendLine();
+            }
+            foreach (var note in content.Notes) text.AppendLine(note);
+            if (content.PricesLine != null) text.AppendLine(content.PricesLine);
+            if (content.Notes.Count > 0 || content.PricesLine != null) text.AppendLine();
+            if (content.Why != null)
+            {
+                text.AppendLine(content.Why);
+                text.AppendLine();
+            }
+            text.AppendLine($"{AlertNotAdvice} Sources: {And(content.Sources)}.");
+            text.AppendLine();
+            text.AppendLine($"You get these alerts from {host} at your sign-in address.");
+            text.AppendLine($"Alert settings: {settings}");
+            text.AppendLine($"Stop alerts: {stop}");
+
+            static string E(string value) => WebUtility.HtmlEncode(value);
+            var html = new StringBuilder();
+            html.Append($"""<div style="display: none; max-height: 0; overflow: hidden; opacity: 0;">{E(content.Preview)}</div>""");
+            html.Append($"""<div style="{Body} max-width: 600px; margin: 0 auto; padding: 8px 4px;">""");
+            html.Append($"""<h1 style="{Font} font-size: 22px; line-height: 1.3; margin: 0 0 4px;">{E(title)}</h1>""");
+            html.Append($"""<p style="{Small} margin: 0 0 12px;">{E(when)}</p>""");
+            html.Append($"""<p style="margin: 0 0 16px;"><a href="{E(page)}" style="display: inline-block; padding: 12px 20px; border: 1px solid #1f1f1f; border-radius: 6px; color: #1f1f1f; text-decoration: none; font-weight: 600;">Read the full alert</a></p>""");
+            foreach (var item in content.Items)
+            {
+                html.Append("""<div style="margin: 0 0 20px;">""");
+                html.Append($"""<p style="margin: 0 0 4px;"><strong>{item.Number}. {E(item.Heading)}</strong>{(item.Relation == null ? "" : $" <span style=\"color: #555555;\">({E(item.Relation)})</span>")}</p>""");
+                foreach (var line in Sentences(item)) html.Append($"""<p style="margin: 0 0 4px;">{E(line)}</p>""");
+                if (showAmounts && item.Then is { Shares: decimal shares, Worth: decimal worth })
+                {
+                    html.Append($"""<p style="margin: 0 0 4px;">Your shares: {E(Count(shares))}, worth {E(Dollars(worth))} at the last price.</p>""");
+                }
+                foreach (var source in Sources(item)) html.Append($"""<p style="{Small} margin: 0;">{E(source)}</p>""");
+                html.Append($"""<a href="{E($"{page}#item-{item.Number}")}" style="{TapLink}">Open</a>""");
+                html.Append("</div>");
+            }
+            foreach (var note in content.Notes) html.Append($"""<p style="margin: 0 0 12px;">{E(note)}</p>""");
+            if (content.PricesLine != null) html.Append($"""<p style="{Small} margin: 0 0 12px;">{E(content.PricesLine)}</p>""");
+            if (content.Why != null) html.Append($"""<p style="margin: 0 0 16px;">{E(content.Why)}</p>""");
+            html.Append($"""<hr style="border: 0; border-top: 1px solid #cccccc; margin: 24px 0 12px;">""");
+            html.Append($"""<p style="{Small} margin: 0 0 8px;">{E(AlertNotAdvice)} Sources: {E(And(content.Sources))}.</p>""");
+            html.Append($"""<p style="{Small} margin: 0;">You get these alerts from {E(host)} at your sign-in address.<br><a href="{E(settings)}" style="{TapLink} color: #555555;">Alert settings</a> &nbsp;·&nbsp; <a href="{E(stop)}" style="{TapLink} color: #555555;">Stop alerts</a></p>""");
+            html.Append("</div>");
+            return new RenderedBriefing(content.Subject, content.Preview, html.ToString(), text.ToString(), headers);
+        }
+
+        // ---- A topic's own email (Phase 5): its update, the story so far and what to watch for
+
+        /// <summary>Where topics are on the settings page</summary>
+        public const string TopicsAnchor = "#topics";
+
+        /// <summary>Said whenever an update used the web</summary>
+        public const string WebLine = "Web pages say what they said when the search found them. They aren't checked the way filings are.";
+
+        public static string TopicCount(int newCount) => newCount == 0 ? "nothing new" : $"{newCount} new";
+
+        /// <summary>The site's address from a page's: everything before "/markets/briefings/…"</summary>
+        private static string Site(string page) => page[..page.IndexOf(SettingsPath, StringComparison.Ordinal)];
+
+        public static RenderedBriefing RenderTopic(BriefingContent content, string publicId, string site, string stopToken)
+        {
+            var run = content.Topic ?? throw new InvalidOperationException("Not a topic's run.");
+            site = site.TrimEnd('/');
+            var page = $"{site}{PagePath(publicId)}";
+            var settings = $"{site}{SettingsPath}{TopicsAnchor}";
+            var stop = $"{site}{StopPath}#t.{stopToken}";
+            var host = Uri.TryCreate(site, UriKind.Absolute, out var uri) ? uri.Host : site;
+            var headers = new Dictionary<string, string>
+            {
+                ["List-Unsubscribe"] = $"<{site}{OneClickPath}{stopToken}>",
+                ["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click",
+            };
+            var title = $"Topic update: {run.Title}";
+            var when = $"{Long(content.Date)}. {run.Covers}";
+            var written = content.WrittenBy == BriefingWriters.Assistant
+                ? "The assistant wrote this update from what code found, and code checked every number, date and quote in it against the sources."
+                : "Code wrote this update from what it found.";
+
+            var text = new StringBuilder();
+            text.AppendLine(title);
+            text.AppendLine(when);
+            text.AppendLine();
+            text.AppendLine("Read the full update:");
+            text.AppendLine(page);
+            text.AppendLine();
+            text.AppendLine(run.Why);
+            text.AppendLine(run.LookedAt);
+            text.AppendLine();
+            foreach (var item in run.Items)
+            {
+                text.AppendLine($"{item.Number}. {TopicMarks.Word(item.Mark)}: {item.Text}");
+                if (item.Quote != null) text.AppendLine($"   “{item.Quote}”");
+                text.AppendLine($"   {item.Source}");
+                text.AppendLine($"   Open: {page}#item-{item.Number}");
+                text.AppendLine();
+            }
+            if (run.Story != null)
+            {
+                text.AppendLine(run.StorySince is DateOnly since ? $"The story so far (since {Short(since, content.Date)})" : "The story so far");
+                text.AppendLine(run.Story);
+                text.AppendLine();
+            }
+            if (run.Threads.Count > 0)
+            {
+                text.AppendLine("Open threads");
+                foreach (var thread in run.Threads) text.AppendLine($"  {Short(thread.Date, content.Date),-8}{thread.Text}");
+                text.AppendLine();
+            }
+            if (content.NotChecked.Count > 0)
+            {
+                foreach (var line in content.NotChecked) text.AppendLine(line);
+                text.AppendLine();
+            }
+            if (run.PauseLine != null)
+            {
+                text.AppendLine(run.PauseLine);
+                text.AppendLine();
+            }
+            if (run.WebUsed) text.AppendLine(WebLine);
+            text.AppendLine($"{written} {AlertNotAdvice}{(content.Sources.Count > 0 ? $" Sources: {And(content.Sources)}." : "")}");
+            if (content.FredNotice) text.AppendLine(FredNotice);
+            text.AppendLine();
+            text.AppendLine($"You get this topic's updates from {host} at your sign-in address, because you asked for them in their own email.");
+            text.AppendLine($"Topic settings: {settings}");
+            text.AppendLine($"Stop topic emails (updates come in your digest instead): {stop}");
+
+            static string E(string value) => WebUtility.HtmlEncode(value);
+            var html = new StringBuilder();
+            html.Append($"""<div style="display: none; max-height: 0; overflow: hidden; opacity: 0;">{E(content.Preview)}</div>""");
+            html.Append($"""<div style="{Body} max-width: 600px; margin: 0 auto; padding: 8px 4px;">""");
+            html.Append($"""<h1 style="{Font} font-size: 22px; line-height: 1.3; margin: 0 0 4px;">{E(title)}</h1>""");
+            html.Append($"""<p style="{Small} margin: 0 0 12px;">{E(when)}</p>""");
+            html.Append($"""<p style="margin: 0 0 16px;"><a href="{E(page)}" style="display: inline-block; padding: 12px 20px; border: 1px solid #1f1f1f; border-radius: 6px; color: #1f1f1f; text-decoration: none; font-weight: 600;">Read the full update</a></p>""");
+            html.Append($"""<p style="{Small} margin: 0 0 4px;">{E(run.Why)}</p>""");
+            html.Append($"""<p style="{Small} margin: 0 0 16px;">{E(run.LookedAt)}</p>""");
+            foreach (var item in run.Items)
+            {
+                html.Append("""<div style="margin: 0 0 20px;">""");
+                html.Append($"""<p style="margin: 0 0 4px;"><strong>{item.Number}. {E(TopicMarks.Word(item.Mark))}:</strong> {E(item.Text)}</p>""");
+                if (item.Quote != null) html.Append($"""<p style="margin: 0 0 4px; padding-left: 12px; border-left: 3px solid #cccccc;">{E(item.Quote)}</p>""");
+                html.Append($"""<p style="{Small} margin: 0;">{E(item.Source)}</p>""");
+                html.Append($"""<a href="{E($"{page}#item-{item.Number}")}" style="{TapLink}">Open</a>""");
+                html.Append("</div>");
+            }
+            if (run.Story != null)
+            {
+                html.Append($"""<h2 style="{Font} font-size: 17px; margin: 0 0 6px;">The story so far</h2>""");
+                if (run.StorySince is DateOnly since) html.Append($"""<p style="{Small} margin: 0 0 4px;">Since {E(Short(since, content.Date))}</p>""");
+                html.Append($"""<p style="margin: 0 0 20px;">{E(run.Story)}</p>""");
+            }
+            if (run.Threads.Count > 0)
+            {
+                html.Append($"""<h2 style="{Font} font-size: 17px; margin: 0 0 6px;">Open threads</h2><table role="presentation" style="border-collapse: collapse; margin: 0 0 20px;">""");
+                foreach (var thread in run.Threads)
+                {
+                    html.Append($"""<tr><td style="padding: 2px 16px 2px 0; white-space: nowrap; vertical-align: top;">{E(Short(thread.Date, content.Date))}</td><td style="padding: 2px 0;">{E(thread.Text)}</td></tr>""");
+                }
+                html.Append("</table>");
+            }
+            foreach (var line in content.NotChecked) html.Append($"""<p style="margin: 0 0 12px;">{E(line)}</p>""");
+            if (run.PauseLine != null) html.Append($"""<p style="margin: 0 0 16px;">{E(run.PauseLine)}</p>""");
+            html.Append($"""<hr style="border: 0; border-top: 1px solid #cccccc; margin: 24px 0 12px;">""");
+            html.Append($"""<p style="{Small} margin: 0 0 8px;">{(run.WebUsed ? $"{E(WebLine)} " : "")}{E(written)} {E(AlertNotAdvice)}{(content.Sources.Count > 0 ? $" Sources: {E(And(content.Sources))}." : "")}{(content.FredNotice ? $" {E(FredNotice)}" : "")}</p>""");
+            html.Append($"""<p style="{Small} margin: 0;">You get this topic's updates from {E(host)} at your sign-in address, because you asked for them in their own email.<br><a href="{E(settings)}" style="{TapLink} color: #555555;">Topic settings</a> &nbsp;·&nbsp; <a href="{E(stop)}" style="{TapLink} color: #555555;">Stop topic emails</a></p>""");
+            html.Append("</div>");
+            return new RenderedBriefing(content.Subject, content.Preview, html.ToString(), text.ToString(), headers);
         }
 
         // ---- Shared

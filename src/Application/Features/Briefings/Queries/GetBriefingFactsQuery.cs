@@ -20,7 +20,7 @@ namespace Elysian.Application.Features.Briefings.Queries
     [Authorize(Policy = PolicyNames.BudgetRead)]
     public record GetBriefingFactsQuery(DateOnly Today, DateOnly Since, IReadOnlyCollection<string> Sections, bool LastWeek) : IRequest<BriefingFacts>;
 
-    public class GetBriefingFactsQueryHandler(ISender sender, IMarketData market, IMarketHistory history, TimeProvider clock)
+    public class GetBriefingFactsQueryHandler(ISender sender, IMarketData market, IMarketHistory history, IInsiderForms insiderForms, TimeProvider clock)
         : IRequestHandler<GetBriefingFactsQuery, BriefingFacts>
     {
         /// <summary>Congress pages read at most, 20 groups each</summary>
@@ -37,7 +37,7 @@ namespace Elysian.Application.Features.Briefings.Queries
 
             var filings = Has(BriefingSections.Filings) ? await sender.Send(new GetInvestmentFilingsQuery(), cancellationToken) : null;
             var earnings = Has(BriefingSections.Earnings) ? await sender.Send(new GetInvestmentEarningsQuery(), cancellationToken) : null;
-            var economy = Has(BriefingSections.Economy) ? await sender.Send(new GetEconomyQuery(), cancellationToken) : null;
+            var economy = Has(BriefingSections.Economy) ? await sender.Send(new GetEconomyQuery(Extras: true), cancellationToken) : null;
 
             var licensed = false;
             DateTimeOffset? congressAsOf = null;
@@ -65,8 +65,24 @@ namespace Elysian.Application.Features.Briefings.Queries
                 insidersFailed = batch.ProviderFailed;
             }
 
+            // The SEC's Form 4s the market-watch job read: a month's, so a correction finds the form it corrects
+            var forms = (Has(BriefingSections.Insiders) || Has(BriefingSections.InsiderSales)) && stockSymbols.Count > 0
+                ? await insiderForms.GetAsync(stockSymbols, request.Today.AddDays(-BriefingEvents.InsiderFormDays), cancellationToken)
+                : new Dictionary<string, IReadOnlyList<InsiderForm>>();
+
             var dividends = Has(BriefingSections.Dividends) && stocks.Count > 0
                 ? await history.GetDividendsForAsync(stocks.Keys.ToList(), request.Today.AddDays(-400), cancellationToken)
+                : [];
+            var splits = Has(BriefingSections.Dividends) && stockSymbols.Count > 0
+                ? await market.GetAnnouncedSplitsAsync(stockSymbols, request.Today, cancellationToken)
+                : new Dictionary<string, IReadOnlyList<CorporateSplit>>();
+
+            var sectors = Has(BriefingSections.Moves) ? await SectorMovesAsync(investments, stocks, cancellationToken) : [];
+
+            // Lobbying votes in the first digest of a week: the two weeks before it, each told once
+            var held = stocks.Values.Where(s => s.Owned && s.IsStock).Select(s => s.Symbol).ToList();
+            var lobbying = Has(BriefingSections.Lobbying) && request.LastWeek && held.Count > 0
+                ? await sender.Send(new GetLobbyingVotesQuery(held, request.Today.AddDays(-BriefingEvents.LobbyingVoteDays), request.Today), cancellationToken)
                 : [];
 
             var news = Has(BriefingSections.Headlines) && stocks.Values.Any(s => s.Owned)
@@ -87,10 +103,43 @@ namespace Elysian.Application.Features.Briefings.Queries
                 Insiders = insiders,
                 InsidersNotChecked = insidersWaiting,
                 InsidersProviderFailed = insidersFailed,
+                InsiderForms = forms.ToDictionary(f => f.Key, f => f.Value),
                 Dividends = [.. dividends],
+                AnnouncedSplits = splits.ToDictionary(s => s.Key, s => s.Value),
+                SectorMoves = sectors,
+                LobbyingVotes = lobbying,
                 News = news,
                 LastWeek = request.LastWeek ? await LastWeekAsync(investments, request.Today, cancellationToken) : null,
             };
+        }
+
+        /// <summary>
+        /// The sector fund of each stock with a big move, and the fund's change on the same session: Finnhub's industry
+        /// (saved 30 days) and the fund's own quote. A fund whose quote is from another day is left out.
+        /// </summary>
+        private async Task<Dictionary<string, SectorMove>> SectorMovesAsync(InvestmentsModel investments, Dictionary<string, StockFacts> stocks,
+            CancellationToken cancellationToken)
+        {
+            var movers = investments.Alerts.Where(a => a.Kind == AlertKinds.BigMove && stocks.TryGetValue(a.Symbol, out var s) && s.IsStock)
+                .Select(a => a.Symbol).Distinct().ToList();
+            if (movers.Count == 0) return [];
+            var profiles = await market.GetProfilesAsync(movers, MarketCaller.Page, cancellationToken);
+            var funds = movers.Select(m => (Symbol: m, Fund: SectorFunds.For(profiles.Values.GetValueOrDefault(m)?.Industry, m)))
+                .Where(m => m.Fund != null).ToList();
+            if (funds.Count == 0) return [];
+
+            var state = await market.GetMarketStateAsync(MarketCaller.Page, cancellationToken);
+            var quotes = await market.GetQuotesAsync([.. funds.Select(f => f.Fund!).Distinct()], state, MarketCaller.Page, cancellationToken);
+            var session = investments.Market.SessionDate;
+            var found = new Dictionary<string, SectorMove>(StringComparer.Ordinal);
+            foreach (var (symbol, fund) in funds)
+            {
+                if (quotes.Quotes.GetValueOrDefault(fund!) is { ChangePercent: decimal change } quote && MarketTime.NewYorkDate(quote.QuotedAt) == session)
+                {
+                    found[symbol] = new SectorMove(fund!, decimal.Round(change, 2));
+                }
+            }
+            return found;
         }
 
         /// <summary>Today's live-priced holdings at last week's first and last closes, through the price-moves query</summary>

@@ -10,7 +10,7 @@ namespace Elysian.Application.Features.Investments
     /// </summary>
     public static class EconomyFigures
     {
-        public const int Cpi = 10, Jobs = 50, Gdp = 53, Pce = 54;
+        public const int Cpi = 10, Jobs = 50, Gdp = 53, Pce = 54, Claims = 180;
 
         /// <summary>FRED's reports come out at 8:30 AM ET</summary>
         public static readonly TimeOnly ReportTime = new(8, 30);
@@ -51,6 +51,13 @@ namespace Elysian.Application.Features.Investments
             UnemploymentModel? unemployment = jobless.Count == 0 ? null
                 : new UnemploymentModel(jobless[0].Value!.Value, jobless[0].Date, LastOut(data.Calendar, Jobs, now));
 
+            var payrolls = Values("PAYEMS:chg");
+            var pce = Values("PCEPI:pc1");
+            var corePce = Values("PCEPILFE:pc1");
+            var gdp = Values("A191RL1Q225SBEA");
+            var gdpNow = Values("GDPNOW");
+            var twoYear = Values("DGS2");
+
             var shown = data.Series.Values.ToList();
             return new EconomyModel
             {
@@ -58,6 +65,17 @@ namespace Elysian.Application.Features.Investments
                 Treasury10 = treasury,
                 Inflation = inflation,
                 Unemployment = unemployment,
+                Payrolls = payrolls.Count == 0 ? null : new PayrollsModel(payrolls[0].Value!.Value, payrolls[0].Date, LastOut(data.Calendar, Jobs, now)),
+                Pce = pce.Count == 0 ? null : new InflationModel(pce[0].Value!.Value, pce[0].Date, LastOut(data.Calendar, Pce, now),
+                    corePce.FirstOrDefault(o => o.Date == pce[0].Date)?.Value),
+                Gdp = gdp.Count == 0 ? null : new GdpModel(gdp[0].Value!.Value, gdp[0].Date, LastOut(data.Calendar, Gdp, now)),
+                GdpNow = gdpNow.Count == 0 ? null : new GdpNowModel(gdpNow[0].Value!.Value, gdpNow[0].Date, data.Series["GDPNOW"].FetchedAt),
+                Treasury2 = twoYear.Count == 0 ? null
+                    : new TreasuryModel(twoYear[0].Value!.Value, twoYear[0].Date, twoYear.FirstOrDefault(o => o.Date <= twoYear[0].Date.AddYears(-1))?.Value),
+                JoblessClaims = Figure(Values("ICSA")),
+                Mortgage30 = Figure(Values("MORTGAGE30US")),
+                Oil = Figure(Values("DCOILWTICO")),
+                Gasoline = Figure(Values("GASREGW")),
                 Coming = Coming(data.Calendar, now),
                 SavedAt = shown.Count == 0 ? null : shown.Min(s => s.FetchedAt),
                 Stale = data.Stale && shown.Count > 0,
@@ -65,6 +83,11 @@ namespace Elysian.Application.Features.Investments
                 RetryAfterSeconds = data.RetryAfter is TimeSpan retry && retry > TimeSpan.Zero ? (int)Math.Ceiling(retry.TotalSeconds) : null,
             };
         }
+
+        /// <summary>The newest value, the one before it, and the value a year before (or the nearest before that), as FRED gave them</summary>
+        private static EconomyFigureModel? Figure(List<FredObservation> values) => values.Count == 0 ? null
+            : new EconomyFigureModel(values[0].Value!.Value, values[0].Date, values.ElementAtOrDefault(1)?.Value, values.ElementAtOrDefault(1)?.Date,
+                values.FirstOrDefault(o => o.Date <= values[0].Date.AddYears(-1))?.Value);
 
         /// <summary>The five reports, soonest first, then those with no date posted yet in a fixed order</summary>
         public static List<EconomyReportModel> Coming(ReleaseCalendar? calendar, DateTimeOffset now)

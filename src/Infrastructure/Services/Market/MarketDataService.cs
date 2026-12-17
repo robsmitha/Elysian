@@ -206,13 +206,16 @@ namespace Elysian.Infrastructure.Services.Market
                 values[symbol] = [.. calendar.EarningsCalendar
                     .Where(e => e.Symbol == null || string.Equals(e.Symbol, symbol, StringComparison.OrdinalIgnoreCase))
                     .Select(e => DateOnly.TryParseExact(e.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
-                        ? new EarningsDate(date, Hour(e.Hour), e.EpsEstimate, e.EpsActual) : null)
+                        ? new EarningsDate(date, Hour(e.Hour), e.EpsEstimate, e.EpsActual, Positive(e.RevenueEstimate), Positive(e.RevenueActual)) : null)
                     .OfType<EarningsDate>()
                     .OrderBy(e => e.Date)];
             }
             var waiting = stale.Where(s => !fetched.Contains(s)).ToHashSet();
             return new DataBatch<IReadOnlyList<EarningsDate>>(values, waiting, waiting.Count == 0 ? null : retryAfter, failed, fetched.Count);
         }
+
+        /// <summary>A revenue figure is dollars above zero; Finnhub's 0 means it isn't known</summary>
+        private static decimal? Positive(decimal? value) => value > 0 ? value : null;
 
         public async Task<SymbolSearch> SearchAsync(string query, CancellationToken cancellationToken)
         {
@@ -365,6 +368,24 @@ namespace Elysian.Infrastructure.Services.Market
                 ? uri.AbsoluteUri : null;
 
         private static string? Text(string? text) => string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+
+        private sealed record SavedAnnouncement(DateOnly D, decimal F, decimal? From, decimal? To);
+
+        public async Task<IReadOnlyDictionary<string, IReadOnlyList<CorporateSplit>>> GetAnnouncedSplitsAsync(IReadOnlyCollection<string> symbols,
+            DateOnly from, CancellationToken cancellationToken)
+        {
+            var wanted = Normalize(symbols);
+            var entries = await context.MarketData.AsNoTracking()
+                .Where(e => e.Endpoint == MarketHistoryService.AnnouncedSplitsEndpoint && wanted.Contains(e.Key)).ToListAsync(cancellationToken);
+            var found = new Dictionary<string, IReadOnlyList<CorporateSplit>>(StringComparer.Ordinal);
+            foreach (var entry in entries)
+            {
+                if (Read<List<SavedAnnouncement>>(entry) is not { } saved) continue;
+                var coming = saved.Where(s => s.D >= from).Select(s => new CorporateSplit(entry.Key, s.D, s.F, s.From, s.To)).ToList();
+                if (coming.Count > 0) found[entry.Key] = coming;
+            }
+            return found;
+        }
 
         public async Task<IReadOnlySet<string>> SplitOnAsync(IReadOnlyCollection<string> symbols, DateOnly day, CancellationToken cancellationToken)
         {

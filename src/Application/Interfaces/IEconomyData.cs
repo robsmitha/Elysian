@@ -58,6 +58,10 @@ namespace Elysian.Application.Interfaces
     /// <summary>The economy panel's series and report dates from FRED, saved and shared, asked for at most every few hours</summary>
     public interface IEconomyData
     {
-        Task<EconomyData> GetAsync(MarketCaller caller, CancellationToken cancellationToken);
+        /// <param name="extras">
+        /// Also the series only the market briefings use (payrolls, PCE, GDP, GDPNow and the rest). The panel never asks
+        /// for them, so its calls stay within FRED's per-second share.
+        /// </param>
+        Task<EconomyData> GetAsync(MarketCaller caller, CancellationToken cancellationToken, bool extras = false);
     }
 }

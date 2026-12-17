@@ -84,7 +84,7 @@ namespace Elysian.Infrastructure.Services.Market
             {
                 if (r.Ticker is not { Length: > 0 } ticker || Date(r.ExecutionDate) is not DateOnly day
                     || r.SplitFrom is not > 0 || r.SplitTo is not > 0) continue;
-                splits.Add(new CorporateSplit(InvestmentMath.Normalize(ticker), day, Math.Round(r.SplitTo.Value / r.SplitFrom.Value, 8)));
+                splits.Add(new CorporateSplit(InvestmentMath.Normalize(ticker), day, Math.Round(r.SplitTo.Value / r.SplitFrom.Value, 8), r.SplitFrom, r.SplitTo));
             }
             return MassiveResult<Page<CorporateSplit>>.Ok(new Page<CorporateSplit>(splits, body.NextUrl));
         }

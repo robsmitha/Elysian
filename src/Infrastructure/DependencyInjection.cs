@@ -277,6 +277,8 @@ namespace Elysian.Infrastructure
             services.AddScoped<IFilingData>(provider => provider.GetRequiredService<EdgarFilingsService>());
             // Company figures from the SEC's company concept answers, for the assistant (docs/markets-assistant-review.md, Phase 3)
             services.AddScoped<ICompanyFigures, CompanyFiguresService>();
+            // Insiders' Form 4s, read from their XML by the market-watch job (docs/market-briefings-review.md, Phase 6)
+            services.AddScoped<IInsiderForms, InsiderFormsService>();
             // Filing text for search_filings (Phase 5), kept in the host's storage account when it has one (a private
             // container made on first use); without one, nothing is kept and each question reads from the SEC
             services.AddSingleton<IFilingTextStore>(provider =>
@@ -302,6 +304,9 @@ namespace Elysian.Infrastructure
             services.Configure<BriefingsSettings>(configuration.GetSection(BriefingsSettings.SectionName));
             services.TryAddSingleton<IPersonScope, PersonScope>();
             services.TryAddScoped<Application.Features.Briefings.BriefingBuilder>();
+            // Topics (Phase 5): the runner works without the assistant, reading saved data, filings and headlines
+            services.TryAddScoped<Application.Features.Briefings.TopicRunner>();
+            services.TryAddScoped<Application.Features.Briefings.TopicPages>();
             services.TryAddScoped<Application.Features.Briefings.BriefingPages>();
             return services;
         }
@@ -422,6 +427,7 @@ namespace Elysian.Infrastructure
             // A market briefing's short text, through the same model client (robsmitha.com docs/market-briefings-review.md,
             // Phase 3). A host without the assistant has no writer, and its digests are written by code.
             services.TryAddScoped<Application.Features.Briefings.BriefingWriter>();
+            services.TryAddScoped<Application.Features.Briefings.TopicReader>();
             return services;
         }
 
