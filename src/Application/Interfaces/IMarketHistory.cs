@@ -115,6 +115,12 @@ namespace Elysian.Application.Interfaces
         /// </summary>
         Task<SymbolHistory> FillNowAsync(string symbol, DateOnly today, CancellationToken cancellationToken);
 
+        /// <summary>
+        /// Every dividend saved for these symbols that goes ex on or after <paramref name="exFrom"/>, oldest first: what a
+        /// market briefing reads to find one declared, changed or about to go ex (never calls Massive)
+        /// </summary>
+        Task<IReadOnlyList<CorporateDividend>> GetDividendsForAsync(IReadOnlyCollection<string> symbols, DateOnly exFrom, CancellationToken cancellationToken);
+
         /// <summary>Cash dividends in US dollars that went ex after <paramref name="after"/> and on or before <paramref name="through"/>, oldest first</summary>
         Task<IReadOnlyList<(DateOnly ExDate, decimal Amount)>> GetDividendsAsync(string symbol, DateOnly after, DateOnly through, CancellationToken cancellationToken);
     }

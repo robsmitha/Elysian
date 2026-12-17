@@ -296,6 +296,13 @@ namespace Elysian.Infrastructure
             services.AddScoped<IFilingText, FilingTextService>();
 
             AddCongressTradeFeatures(services, configuration);
+
+            // Market briefings (robsmitha.com docs/market-briefings-review.md): only for the sites in Briefings:Tenants.
+            // A briefing run reads a person's investments as that person, through the pages' own checks.
+            services.Configure<BriefingsSettings>(configuration.GetSection(BriefingsSettings.SectionName));
+            services.TryAddSingleton<IPersonScope, PersonScope>();
+            services.TryAddScoped<Application.Features.Briefings.BriefingBuilder>();
+            services.TryAddScoped<Application.Features.Briefings.BriefingPages>();
             return services;
         }
 

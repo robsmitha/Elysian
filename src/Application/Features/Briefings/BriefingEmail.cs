@@ -1,0 +1,273 @@
+using System.Net;
+using System.Text;
+using System.Text.RegularExpressions;
+using Elysian.Application.Features.Briefings.Models;
+using Elysian.Application.Features.Investments;
+using Elysian.Application.Interfaces;
+using static Elysian.Application.Features.Briefings.BriefingText;
+
+namespace Elysian.Application.Features.Briefings
+{
+    /// <summary>A rendered briefing email, saved on its row before the first try so a retry sends the same bytes</summary>
+    public record RenderedBriefing(string Subject, string Preview, string Html, string Text, IReadOnlyDictionary<string, string> Headers);
+
+    /// <summary>
+    /// The email, from the saved content: one column, system fonts, no images, no remote content, no tracking, and a
+    /// plain-text part with the same words. Every value is HTML-encoded. Links are the site's own pages, sec.gov's and
+    /// the data provider's credit, all put there by code; nothing in a headline becomes a link.
+    /// </summary>
+    public static partial class BriefingEmail
+    {
+        /// <summary>The address a mail app's one-click "unsubscribe" posts to: it stops on a POST only</summary>
+        public const string OneClickPath = "/api/briefings/stop/";
+
+        /// <summary>The settings page, and the page a stop link opens</summary>
+        public const string SettingsPath = "/markets/briefings";
+        public const string StopPath = "/briefings/stop";
+
+        public const string FredNotice = "This product uses the FRED® API but is not endorsed or certified by the Federal Reserve Bank of St. Louis.";
+        public const string BargoCredit = "Data via Bargo: https://www.bargo.ai";
+        public const string BargoUrl = "https://www.bargo.ai";
+        public const string NotAdvice = "Moves and news are matched by date only. Nothing here says why a price moved. Facts, not advice.";
+
+        public static string PagePath(string publicId) => $"{SettingsPath}/{publicId}";
+
+        public static RenderedBriefing Render(BriefingContent content, string publicId, string site, string stopToken, bool showAmounts)
+        {
+            site = site.TrimEnd('/');
+            var page = $"{site}{PagePath(publicId)}";
+            var settings = $"{site}{SettingsPath}";
+            var stop = $"{site}{StopPath}#t.{stopToken}";
+            var host = Uri.TryCreate(site, UriKind.Absolute, out var uri) ? uri.Host : site;
+            var headers = new Dictionary<string, string>
+            {
+                // What puts an "unsubscribe" button in a mail app: one press, no visit (RFC 8058)
+                ["List-Unsubscribe"] = $"<{site}{OneClickPath}{stopToken}>",
+                ["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click",
+            };
+            return new RenderedBriefing(content.Subject, content.Preview,
+                Html(content, page, settings, stop, host, showAmounts),
+                Text(content, page, settings, stop, host, showAmounts),
+                headers);
+        }
+
+        // ---- Plain text
+
+        private static string Text(BriefingContent content, string page, string settings, string stop, string host, bool showAmounts)
+        {
+            var today = content.Date;
+            var text = new StringBuilder();
+            text.AppendLine($"Market briefing, {Long(today)}");
+            text.AppendLine(Covers(content));
+            text.AppendLine();
+            text.AppendLine("Read the full briefing:");
+            text.AppendLine(page);
+            text.AppendLine();
+            if (content.CongressCredit)
+            {
+                text.AppendLine($"This briefing includes Congress trade data. {BargoCredit}");
+                text.AppendLine();
+            }
+            foreach (var note in content.Notes)
+            {
+                text.AppendLine(note);
+            }
+            if (content.Notes.Count > 0) text.AppendLine();
+
+            if (content.NothingNewLine != null)
+            {
+                text.AppendLine(content.NothingNewLine);
+                text.AppendLine();
+            }
+
+            foreach (var item in content.Items.Take(content.EmailCount))
+            {
+                text.AppendLine($"{item.Number}. {item.Heading}{(item.Relation == null ? "" : $" ({item.Relation})")}");
+                foreach (var line in Sentences(item))
+                {
+                    text.AppendLine($"   {line}");
+                }
+                if (showAmounts && item.Then is { Shares: decimal shares, Worth: decimal worth })
+                {
+                    text.AppendLine($"   Your shares: {Count(shares)}, worth {Dollars(worth)}{PricesWhen(content)}.");
+                }
+                foreach (var headline in item.Headlines)
+                {
+                    text.AppendLine($"   Published the same day: \"{Unlinked(headline.Headline)}\" ({headline.Site}, {Time(TimeOnly.FromDateTime(MarketTime.ToNewYork(headline.At)))} ET)");
+                }
+                foreach (var source in Sources(item))
+                {
+                    text.AppendLine($"   {source}");
+                }
+                text.AppendLine($"   Open: {page}#item-{item.Number}");
+                text.AppendLine();
+            }
+            var more = content.Items.Count - content.EmailCount;
+            if (more > 0)
+            {
+                text.AppendLine($"{more} more on the page.");
+                text.AppendLine();
+            }
+            if (content.LastWeek.Count > 0)
+            {
+                text.AppendLine("Last week");
+                text.AppendLine($"  {content.LastWeek[0]}");
+                foreach (var line in content.LastWeek.Skip(1)) text.AppendLine($"  {line}");
+                text.AppendLine("  Closes: Massive.");
+                text.AppendLine();
+            }
+            if (content.Coming.Count > 0)
+            {
+                text.AppendLine(content.ComingTitle);
+                foreach (var c in content.Coming)
+                {
+                    text.AppendLine($"  {ComingDay(c.Date, today),-12}{c.Text}");
+                }
+                text.AppendLine();
+            }
+            if (content.NotChecked.Count > 0)
+            {
+                text.AppendLine($"Not checked: {And(content.NotChecked)}. Everything else is current.");
+                text.AppendLine();
+            }
+            text.AppendLine(NotAdvice);
+            if (content.Sources.Count > 0) text.AppendLine($"Sources: {And(content.Sources)}.");
+            if (content.FredNotice) text.AppendLine(FredNotice);
+            text.AppendLine();
+            text.AppendLine($"You get this weekday briefing from {host} at your sign-in address.");
+            text.AppendLine($"Settings: {settings}");
+            text.AppendLine($"Stop these emails: {stop}");
+            return text.ToString();
+        }
+
+        // ---- HTML: the same words
+
+        private const string Font = "font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;";
+        private const string Body = Font + " font-size: 16px; line-height: 1.5; color: #1f1f1f;";
+        private const string Small = Font + " font-size: 13px; line-height: 1.5; color: #555555;";
+        private const string Link = "color: #1f1f1f; text-decoration: underline;";
+        private const string TapLink = "display: inline-block; padding: 12px 0; color: #1f1f1f; text-decoration: underline;";
+
+        private static string Html(BriefingContent content, string page, string settings, string stop, string host, bool showAmounts)
+        {
+            static string E(string value) => WebUtility.HtmlEncode(value);
+            var today = content.Date;
+            var html = new StringBuilder();
+            // The preview a mail app shows beside the subject, kept out of sight in the email itself
+            html.Append($"""<div style="display: none; max-height: 0; overflow: hidden; opacity: 0;">{E(content.Preview)}</div>""");
+            html.Append($"""<div style="{Body} max-width: 600px; margin: 0 auto; padding: 8px 4px;">""");
+            html.Append($"""<h1 style="{Font} font-size: 22px; line-height: 1.3; margin: 0 0 4px;">Market briefing</h1>""");
+            html.Append($"""<p style="{Small} margin: 0 0 12px;">{E(Long(today))}. {E(Covers(content))}</p>""");
+            html.Append($"""<p style="margin: 0 0 16px;"><a href="{E(page)}" style="display: inline-block; padding: 12px 20px; border: 1px solid #1f1f1f; border-radius: 6px; color: #1f1f1f; text-decoration: none; font-weight: 600;">Read the full briefing</a></p>""");
+            if (content.CongressCredit)
+            {
+                html.Append($"""<p style="{Small} margin: 0 0 12px;">This briefing includes Congress trade data. <a href="{BargoUrl}" style="{Link}">Data via Bargo</a></p>""");
+            }
+            foreach (var note in content.Notes)
+            {
+                html.Append($"""<p style="margin: 0 0 12px;">{E(note)}</p>""");
+            }
+            if (content.NothingNewLine != null)
+            {
+                html.Append($"""<p style="margin: 0 0 16px;">{E(content.NothingNewLine)}</p>""");
+            }
+            foreach (var item in content.Items.Take(content.EmailCount))
+            {
+                html.Append("""<div style="margin: 0 0 20px;">""");
+                html.Append($"""<p style="margin: 0 0 4px;"><strong>{item.Number}. {E(item.Heading)}</strong>{(item.Relation == null ? "" : $" <span style=\"color: #555555;\">({E(item.Relation)})</span>")}</p>""");
+                foreach (var line in Sentences(item))
+                {
+                    html.Append($"""<p style="margin: 0 0 4px;">{E(line)}</p>""");
+                }
+                if (showAmounts && item.Then is { Shares: decimal shares, Worth: decimal worth })
+                {
+                    html.Append($"""<p style="margin: 0 0 4px;">Your shares: {E(Count(shares))}, worth {E(Dollars(worth))}{E(PricesWhen(content))}.</p>""");
+                }
+                foreach (var headline in item.Headlines)
+                {
+                    html.Append($"""<p style="{Small} margin: 0 0 4px;">Published the same day: “{E(Unlinked(headline.Headline))}” ({E(headline.Site)}, {E(Time(TimeOnly.FromDateTime(MarketTime.ToNewYork(headline.At))))} ET)</p>""");
+                }
+                foreach (var source in Sources(item))
+                {
+                    html.Append($"""<p style="{Small} margin: 0;">{E(source)}</p>""");
+                }
+                html.Append($"""<a href="{E($"{page}#item-{item.Number}")}" style="{TapLink}">Open</a>""");
+                html.Append("</div>");
+            }
+            var more = content.Items.Count - content.EmailCount;
+            if (more > 0)
+            {
+                html.Append($"""<p style="margin: 0 0 20px;"><a href="{E(page)}" style="{Link}">{more} more on the page</a></p>""");
+            }
+            if (content.LastWeek.Count > 0)
+            {
+                html.Append($"""<h2 style="{Font} font-size: 17px; margin: 0 0 6px;">Last week</h2><p style="margin: 0 0 4px;">{E(content.LastWeek[0])}</p>""");
+                html.Append("""<ul style="margin: 0 0 4px; padding-left: 20px;">""");
+                foreach (var line in content.LastWeek.Skip(1)) html.Append($"<li>{E(line)}</li>");
+                html.Append($"""</ul><p style="{Small} margin: 0 0 20px;">Closes: Massive.</p>""");
+            }
+            if (content.Coming.Count > 0)
+            {
+                html.Append($"""<h2 style="{Font} font-size: 17px; margin: 0 0 6px;">{E(content.ComingTitle)}</h2><table role="presentation" style="border-collapse: collapse; margin: 0 0 20px;">""");
+                foreach (var c in content.Coming)
+                {
+                    html.Append($"""<tr><td style="padding: 2px 16px 2px 0; white-space: nowrap; vertical-align: top;">{E(ComingDay(c.Date, today))}</td><td style="padding: 2px 0;">{E(c.Text)}</td></tr>""");
+                }
+                html.Append("</table>");
+            }
+            if (content.NotChecked.Count > 0)
+            {
+                html.Append($"""<p style="margin: 0 0 20px;">Not checked: {E(And(content.NotChecked))}. Everything else is current.</p>""");
+            }
+            html.Append($"""<hr style="border: 0; border-top: 1px solid #cccccc; margin: 24px 0 12px;">""");
+            html.Append($"""<p style="{Small} margin: 0 0 8px;">{E(NotAdvice)}{(content.Sources.Count > 0 ? $" Sources: {E(And(content.Sources))}." : "")}{(content.FredNotice ? $" {E(FredNotice)}" : "")}</p>""");
+            html.Append($"""<p style="{Small} margin: 0;">You get this weekday briefing from {E(host)} at your sign-in address.<br><a href="{E(settings)}" style="{TapLink} color: #555555;">Settings</a> &nbsp;·&nbsp; <a href="{E(stop)}" style="{TapLink} color: #555555;">Stop these emails</a></p>""");
+            html.Append("</div>");
+            return html.ToString();
+        }
+
+        // ---- Shared
+
+        /// <summary>An item's sentences: a second line of the same day reads "Also Monday: …", never "after" or "because"</summary>
+        public static List<string> Sentences(BriefingItemModel item)
+        {
+            var sentences = new List<string>();
+            BriefingLineModel? previous = null;
+            foreach (var line in item.Lines)
+            {
+                var mark = line.Mark == null ? "" : $"{line.Mark}: ";
+                var joined = previous != null && line.Mark == null && line.Also != null && !line.Reminder && !previous.Reminder && previous.Date == line.Date;
+                sentences.Add(joined ? $"Also {Weekday(line.Date)}: {line.Also}." : mark + (line.Mark == null ? line.Text : Lower(line.Text)));
+                previous = line;
+            }
+            return sentences;
+        }
+
+        /// <summary>Each source once, in the lines' order</summary>
+        public static List<string> Sources(BriefingItemModel item) => [.. item.Lines.Select(l => l.Source).Distinct()];
+
+        public static string Covers(BriefingContent content)
+        {
+            var from = MarketTime.ToNewYork(content.CoversFrom);
+            var to = MarketTime.ToNewYork(content.CoversTo);
+            static string At(DateTime t) => t.ToString("ddd h:mm tt", System.Globalization.CultureInfo.GetCultureInfo("en-US"));
+            return $"Covers {At(from)} to {At(to)} ET.{(content.PricesLine == null ? "" : $" {content.PricesLine}")}";
+        }
+
+        private static string PricesWhen(BriefingContent content) =>
+            content.PricesFrom is DateOnly day ? $" at {(day == content.Date ? "today" : Weekday(day))}'s close" : "";
+
+        private static string ComingDay(DateOnly date, DateOnly today) => date == today ? "Today" : date.ToString("ddd MMM d", System.Globalization.CultureInfo.GetCultureInfo("en-US"));
+
+        /// <summary>A headline is someone else's words: nothing in it becomes a link</summary>
+        public static string Unlinked(string headline) => LinkLike().Replace(headline, "[link]");
+
+        [GeneratedRegex(@"(?i)\b(?:https?://|www\.)\S+")]
+        private static partial Regex LinkLike();
+
+        /// <summary>The email for a person, ready to send: to their confirmed sign-in address, from the site's sender, with the briefing's id as its key</summary>
+        public static OutgoingEmail Outgoing(string to, string from, string idempotencyKey, string subject, string html, string text,
+            IReadOnlyDictionary<string, string> headers) =>
+            new(to, subject, html, text, From: from) { Headers = headers, IdempotencyKey = idempotencyKey };
+    }
+}

@@ -1,0 +1,414 @@
+using System.Text.Json;
+using Elysian.Application.Exceptions;
+using Elysian.Application.Features.Briefings.Models;
+using Elysian.Application.Features.Investments;
+using Elysian.Application.Interfaces;
+using Elysian.Domain.Data;
+using Elysian.Infrastructure.Context;
+using Elysian.Infrastructure.Settings;
+using Finbuckle.MultiTenant.Abstractions;
+using MediatR;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace Elysian.Application.Features.Briefings.Commands
+{
+    /// <summary>
+    /// The briefing sweep (robsmitha.com docs/market-briefings-review.md, Part 6), every five minutes for each site in
+    /// Briefings:Tenants. Builds each person's digest from saved data in the half hour before its time, as the person,
+    /// then at its time emails it or puts it on the page. A digest is one row per person and day, so a sweep that runs
+    /// twice makes one; a send is claimed before it's tried and keyed by the briefing, so it goes once.
+    /// </summary>
+    /// <returns>Counts only, for the log</returns>
+    public record SendDueBriefingsCommand : IRequest<string>;
+
+    public class SendDueBriefingsCommandHandler(ElysianContext context, BriefingBuilder builder, IPersonScope people, IEmailService email,
+        IOptions<BriefingsSettings> hostSettings, IMultiTenantContextAccessor<ElysianTenantInfo> tenants, TimeProvider clock,
+        ILogger<SendDueBriefingsCommandHandler> logger) : IRequestHandler<SendDueBriefingsCommand, string>
+    {
+        public const string NotListed = "Skipped: briefings aren't on for this site";
+
+        public const int MaxBuildAttempts = 3;
+        public const int MaxSendAttempts = 3;
+
+        /// <summary>Another sweep leaves a briefing it's building or sending alone for this long</summary>
+        public static readonly TimeSpan RetryAfter = TimeSpan.FromMinutes(4);
+
+        /// <summary>A build stops at this, so it's over before another sweep may take it up (<see cref="RetryAfter"/>)</summary>
+        public static readonly TimeSpan MostBuildTime = TimeSpan.FromMinutes(3);
+
+        /// <summary>Kept this long, then forgotten: briefings, what they told, and stop links</summary>
+        public const int KeepBriefingDays = 400;
+        public const int KeepStopTokenDays = 90;
+
+        /// <summary>The saved email is needed only while a send may be retried</summary>
+        public static readonly TimeSpan KeepEmailBodies = TimeSpan.FromDays(2);
+
+        public async Task<string> Handle(SendDueBriefingsCommand request, CancellationToken cancellationToken)
+        {
+            if (!IsListed(hostSettings.Value, tenants)) return NotListed;
+
+            var now = clock.GetUtcNow();
+            // What's due goes first, so a digest built next starts where the last one delivered stopped; then again,
+            // for one built late
+            var (sent, onPage, late, unknown) = await DeliverDueAsync(now, cancellationToken);
+            var (built, skipped, failed) = await BuildDueAsync(now, cancellationToken);
+            if (built > 0)
+            {
+                var again = await DeliverDueAsync(now, cancellationToken);
+                (sent, onPage, late, unknown) = (sent + again.Sent, onPage + again.OnPage, late + again.Late, unknown + again.Unknown);
+            }
+            if (now.Minute < 5) await ForgetOldAsync(now, cancellationToken);
+
+            var line = $"built {built}, skipped {skipped}, failed {failed}; sent {sent}, on the page {onPage}, late {late}, unknown {unknown}";
+            if (built + skipped + failed + sent + onPage + late + unknown > 0) logger.LogInformation("Briefings: {Line}", line);
+            return line;
+        }
+
+        public static bool IsListed(BriefingsSettings settings, IMultiTenantContextAccessor<ElysianTenantInfo> tenants) =>
+            tenants.MultiTenantContext?.TenantInfo?.Identifier is string tenant && settings.Tenants.Contains(tenant, StringComparer.OrdinalIgnoreCase);
+
+        // ---- Building
+
+        private async Task<(int Built, int Skipped, int Failed)> BuildDueAsync(DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var everyone = await context.BriefingSettings.Where(s => s.On).ToListAsync(cancellationToken);
+            var (built, skipped, failed) = (0, 0, 0);
+            foreach (var person in everyone)
+            {
+                person.CheckedAt = now;
+                person.NextDueAt = person.PausedReason == null ? BriefingSchedule.Next(person.Days, person.SendAt, now)?.DueAt : null;
+                await context.SaveChangesAsync(cancellationToken);
+                if (person.PausedReason != null) continue;
+
+                var slot = BriefingSchedule.Today(person.Days, person.SendAt, now);
+                if (slot == null || now < slot.BuildFrom) continue;
+
+                var row = await context.Briefings.FirstOrDefaultAsync(b => b.UserId == person.UserId && b.Kind == BriefingKinds.Digest
+                    && b.Period == slot.Period, cancellationToken);
+                if (row == null)
+                {
+                    // Past its time with nothing started (the host was down, or it was turned on late): it waits for tomorrow
+                    if (now > slot.SendBy) continue;
+                    row = await StartAsync(person.UserId, slot, now, cancellationToken);
+                    if (row == null) continue;
+                }
+                else if (row.State != BriefingStates.Building || row.AttemptedAt > now - RetryAfter)
+                {
+                    continue;
+                }
+                else if (row.Attempts >= MaxBuildAttempts || now > slot.SendBy)
+                {
+                    row.State = BriefingStates.Failed;
+                    row.Reason = BriefingReasons.Failed;
+                    await context.SaveChangesAsync(cancellationToken);
+                    failed++;
+                    continue;
+                }
+                else if (!await ClaimBuildAsync(row, now, cancellationToken))
+                {
+                    continue;
+                }
+
+                switch (await BuildOneAsync(row, person, slot, now, cancellationToken))
+                {
+                    case BriefingStates.Ready: built++; break;
+                    case BriefingStates.Skipped: skipped++; break;
+                    case BriefingStates.Failed: failed++; break;
+                }
+            }
+            return (built, skipped, failed);
+        }
+
+        /// <summary>The day's row, made once: of two sweeps making it at once, the second finds it taken</summary>
+        private async Task<Briefing?> StartAsync(string userId, DigestSlot slot, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var row = new Briefing
+            {
+                PublicId = BriefingTokens.NewPublicId(),
+                UserId = userId,
+                Kind = BriefingKinds.Digest,
+                Period = slot.Period,
+                State = BriefingStates.Building,
+                Attempts = 1,
+                AttemptedAt = now,
+                CreatedAt = now,
+                DueAt = slot.DueAt,
+                SendBy = slot.SendBy,
+                CoversFrom = slot.DueAt,
+                CoversTo = slot.DueAt,
+            };
+            context.Briefings.Add(row);
+            try
+            {
+                await context.SaveChangesAsync(cancellationToken);
+                return row;
+            }
+            catch (DbUpdateException)
+            {
+                context.Entry(row).State = EntityState.Detached;
+                return null;
+            }
+        }
+
+        private async Task<bool> ClaimBuildAsync(Briefing row, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var attempts = row.Attempts;
+            if (context.Database.IsRelational())
+            {
+                var claimed = await context.Briefings
+                    .Where(b => b.BriefingId == row.BriefingId && b.State == BriefingStates.Building && b.Attempts == attempts)
+                    .ExecuteUpdateAsync(set => set.SetProperty(b => b.Attempts, attempts + 1).SetProperty(b => b.AttemptedAt, now), cancellationToken);
+                if (claimed == 0) return false;
+                await context.Entry(row).ReloadAsync(cancellationToken);
+                return true;
+            }
+            row.Attempts = attempts + 1;
+            row.AttemptedAt = now;
+            await context.SaveChangesAsync(cancellationToken);
+            return true;
+        }
+
+        /// <returns>The row's state after this try</returns>
+        private async Task<string> BuildOneAsync(Briefing row, BriefingSettings person, DigestSlot slot, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var user = await context.Users.AsNoTracking().FirstOrDefaultAsync(u => u.ExternalUserId == person.UserId, cancellationToken);
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(MostBuildTime);
+            try
+            {
+                if (user == null) throw new ForbiddenAccessException();
+                await builder.BuildAsync(row, person, user, slot.Day, slot.DueAt, now,
+                    (query, ct) => people.RunAsync(user.ExternalUserId, (sender, c) => sender.Send(query, c), ct), limit.Token);
+            }
+            catch (Exception ex) when (ex is ForbiddenAccessException or UnauthorizedAccessException or ModuleNotEnabledException)
+            {
+                // They can't see their investments any more: nothing is built for them until they turn briefings on again
+                DropPending(row);
+                row.State = BriefingStates.Skipped;
+                row.Reason = BriefingReasons.NoAccess;
+                person.PausedReason = BriefingReasons.NoAccess;
+                person.NextDueAt = null;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                // The type only: a message can carry a symbol or an address
+                DropPending(row);
+                logger.LogWarning("A briefing couldn't be built (try {Attempt}): {Error}", row.Attempts, ex.GetType().Name);
+                if (row.Attempts >= MaxBuildAttempts)
+                {
+                    row.State = BriefingStates.Failed;
+                    row.Reason = BriefingReasons.Failed;
+                }
+            }
+            await context.SaveChangesAsync(cancellationToken);
+            return row.State == BriefingStates.Building ? BriefingStates.Failed : row.State;
+        }
+
+        /// <summary>A build that failed part way leaves nothing behind: no stop link, and the row as it was but for its tries</summary>
+        private void DropPending(Briefing row)
+        {
+            foreach (var entry in context.ChangeTracker.Entries<BriefingStopToken>().Where(e => e.State == EntityState.Added).ToList())
+            {
+                entry.State = EntityState.Detached;
+            }
+            var (attempts, attemptedAt) = (row.Attempts, row.AttemptedAt);
+            var tracked = context.Entry(row);
+            if (tracked.State == EntityState.Modified)
+            {
+                tracked.CurrentValues.SetValues(tracked.OriginalValues);
+                row.Attempts = attempts;
+                row.AttemptedAt = attemptedAt;
+            }
+        }
+
+        // ---- Delivering
+
+        private async Task<(int Sent, int OnPage, int Late, int Unknown)> DeliverDueAsync(DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var due = await context.Briefings
+                .Where(b => b.Kind == BriefingKinds.Digest && b.DueAt <= now && (b.State == BriefingStates.Ready || b.State == BriefingStates.Sending))
+                .OrderBy(b => b.DueAt)
+                .ToListAsync(cancellationToken);
+            var (sent, onPage, late, unknown) = (0, 0, 0, 0);
+            foreach (var row in due)
+            {
+                switch (await DeliverAsync(row, now, cancellationToken))
+                {
+                    case BriefingStates.Sent: sent++; break;
+                    case BriefingStates.OnPage: onPage++; break;
+                    case BriefingStates.Late: late++; break;
+                    case BriefingStates.Unknown: unknown++; break;
+                }
+            }
+            return (sent, onPage, late, unknown);
+        }
+
+        /// <returns>The row's new state, or null when it was left for later</returns>
+        private async Task<string?> DeliverAsync(Briefing row, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var person = await context.BriefingSettings.FirstOrDefaultAsync(s => s.UserId == row.UserId, cancellationToken);
+            if (person is not { On: true } || person.PausedReason != null)
+            {
+                // Turned off between building and its time. A send already tried may have gone: that one is Unknown.
+                if (row.State == BriefingStates.Sending && row.AttemptedAt > now - RetryAfter) return null;
+                row.State = row.State == BriefingStates.Sending ? BriefingStates.Unknown : BriefingStates.Skipped;
+                row.Reason = BriefingReasons.TurnedOff;
+                await context.SaveChangesAsync(cancellationToken);
+                return row.State == BriefingStates.Unknown ? row.State : null;
+            }
+
+            if (row.State == BriefingStates.Ready && !row.ToEmail)
+            {
+                return await PutOnPageAsync(row, now, row.Reason, cancellationToken);
+            }
+
+            if (row.State == BriefingStates.Sending)
+            {
+                if (row.AttemptedAt > now - RetryAfter) return null;
+                if (now > row.SendBy || row.SendAttempts >= MaxSendAttempts)
+                {
+                    // Tried, and not confirmed: it may have gone. What it told comes again in the next one.
+                    row.State = BriefingStates.Unknown;
+                    row.Reason = BriefingReasons.SendFailed;
+                    await context.SaveChangesAsync(cancellationToken);
+                    return row.State;
+                }
+            }
+            else if (now > row.SendBy)
+            {
+                row.State = BriefingStates.Late;
+                row.Reason = BriefingReasons.TooLate;
+                await context.SaveChangesAsync(cancellationToken);
+                return row.State;
+            }
+
+            // The address or the sender may have changed since it was built: then it's on the page only
+            var user = await context.Users.AsNoTracking().FirstOrDefaultAsync(u => u.ExternalUserId == row.UserId, cancellationToken);
+            var (toEmail, reason) = user == null ? (false, BriefingReasons.NoAccess) : await builder.EmailDecisionAsync(person, user, cancellationToken);
+            if (!toEmail && row.State == BriefingStates.Ready) return await PutOnPageAsync(row, now, reason, cancellationToken);
+            if (!toEmail)
+            {
+                // A send was tried already: Unknown, not on the page, so nothing is counted as told that may not have been
+                row.State = BriefingStates.Unknown;
+                row.Reason = reason;
+                await context.SaveChangesAsync(cancellationToken);
+                return row.State;
+            }
+
+            if (!await ClaimSendAsync(row, now, cancellationToken)) return null;
+            string? id;
+            try
+            {
+                var headers = string.IsNullOrEmpty(row.EmailHeaders) ? new Dictionary<string, string>()
+                    : JsonSerializer.Deserialize<Dictionary<string, string>>(row.EmailHeaders, BriefingBuilder.Json) ?? [];
+                id = await email.SendAsync(BriefingEmail.Outgoing(user!.Email, builder.Sender!, IdempotencyKey(row), row.Subject ?? "",
+                    row.HtmlBody ?? "", row.TextBody ?? "", headers), cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                // Left in Sending: the next sweep tries again with the same key, so it can't go twice
+                logger.LogWarning("A briefing email couldn't be sent (try {Attempt}): {Error}", row.SendAttempts, ex.GetType().Name);
+                return null;
+            }
+
+            row.State = BriefingStates.Sent;
+            row.ProviderId = id;
+            row.DeliveredAt = now;
+            await builder.MarkToldAsync(row, now, cancellationToken);
+            try
+            {
+                await context.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                // Another sweep changed it meanwhile; what this one would have recorded is dropped
+                Discard();
+                return null;
+            }
+            return row.State;
+        }
+
+        /// <summary>The email's key at the provider: a retry within a day returns the first send instead of sending again</summary>
+        public static string IdempotencyKey(Briefing row) => $"briefing-{row.PublicId}";
+
+        /// <summary>Drops what this sweep changed and didn't save, so one row's trouble doesn't reach the next</summary>
+        private void Discard()
+        {
+            foreach (var entry in context.ChangeTracker.Entries().Where(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted).ToList())
+            {
+                if (entry.State == EntityState.Added)
+                {
+                    entry.State = EntityState.Detached;
+                    continue;
+                }
+                entry.CurrentValues.SetValues(entry.OriginalValues);
+                entry.State = EntityState.Unchanged;
+            }
+        }
+
+        private async Task<string> PutOnPageAsync(Briefing row, DateTimeOffset now, string? reason, CancellationToken cancellationToken)
+        {
+            row.State = BriefingStates.OnPage;
+            row.Reason = reason;
+            row.ToEmail = false;
+            row.DeliveredAt = now;
+            await builder.MarkToldAsync(row, now, cancellationToken);
+            await context.SaveChangesAsync(cancellationToken);
+            return row.State;
+        }
+
+        /// <summary>Ready (or Sending, to try again) to Sending, by one sweep only</summary>
+        private async Task<bool> ClaimSendAsync(Briefing row, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var (state, attempts) = (row.State, row.SendAttempts);
+            var since = row.SendingSince ?? now;
+            if (context.Database.IsRelational())
+            {
+                var claimed = await context.Briefings
+                    .Where(b => b.BriefingId == row.BriefingId && b.State == state && b.SendAttempts == attempts)
+                    .ExecuteUpdateAsync(set => set.SetProperty(b => b.State, BriefingStates.Sending).SetProperty(b => b.SendAttempts, attempts + 1)
+                        .SetProperty(b => b.AttemptedAt, now).SetProperty(b => b.SendingSince, since), cancellationToken);
+                if (claimed == 0) return false;
+                await context.Entry(row).ReloadAsync(cancellationToken);
+                return true;
+            }
+            row.State = BriefingStates.Sending;
+            row.SendAttempts = attempts + 1;
+            row.AttemptedAt = now;
+            row.SendingSince = since;
+            await context.SaveChangesAsync(cancellationToken);
+            return true;
+        }
+
+        // ---- Forgetting
+
+        private async Task ForgetOldAsync(DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var bodiesBefore = now - KeepEmailBodies;
+            var done = await context.Briefings
+                .Where(b => b.HtmlBody != null && b.DueAt < bodiesBefore && b.State != BriefingStates.Ready && b.State != BriefingStates.Sending
+                    && b.State != BriefingStates.Building)
+                .ToListAsync(cancellationToken);
+            foreach (var row in done)
+            {
+                row.HtmlBody = null;
+                row.TextBody = null;
+                row.EmailHeaders = null;
+            }
+
+            var briefingsBefore = now.AddDays(-KeepBriefingDays);
+            var old = await context.Briefings.Where(b => b.DueAt < briefingsBefore).ToListAsync(cancellationToken);
+            var oldIds = old.Select(b => b.BriefingId).ToList();
+            context.Briefings.RemoveRange(old);
+            context.BriefingCorrections.RemoveRange(await context.BriefingCorrections
+                .Where(c => oldIds.Contains(c.BriefingId) || c.CorrectedAt < briefingsBefore).ToListAsync(cancellationToken));
+            context.BriefingSent.RemoveRange(await context.BriefingSent.Where(s => s.ToldAt < briefingsBefore).ToListAsync(cancellationToken));
+
+            var tokensBefore = now.AddDays(-KeepStopTokenDays);
+            context.BriefingStopTokens.RemoveRange(await context.BriefingStopTokens.Where(t => t.CreatedAt < tokensBefore).ToListAsync(cancellationToken));
+            await context.SaveChangesAsync(cancellationToken);
+        }
+    }
+}

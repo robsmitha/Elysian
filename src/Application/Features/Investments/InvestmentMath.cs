@@ -53,7 +53,9 @@ namespace Elysian.Application.Features.Investments
 
         public static bool IsSymbol(string? symbol) => symbol != null && SymbolPattern.IsMatch(symbol);
 
-        public static InvestmentsModel Build(IReadOnlyList<HoldingLot> lots, QuoteBatch batch, MarketState market, MarketExtras? extras = null)
+        /// <param name="everyMatch">Every alert rule each stock matches, for a market briefing, rather than the page's five</param>
+        public static InvestmentsModel Build(IReadOnlyList<HoldingLot> lots, QuoteBatch batch, MarketState market, MarketExtras? extras = null,
+            bool everyMatch = false)
         {
             var foreign = lots.Where(l => !IsDollars(l)).ToList();
             var dollars = lots.Where(IsDollars).ToList();
@@ -124,7 +126,8 @@ namespace Elysian.Application.Features.Investments
             var owned = holdings.Concat(other).Where(r => r.Symbol != null).Select(r => r.Symbol!).ToHashSet();
             var watch = WatchRows(extras, batch, owned);
             var today = market.NewYorkDate;
-            var alerts = InvestmentAlerts.Find(InvestmentAlerts.Candidates(holdings, watch, batch, extras), spy, today);
+            var candidates = InvestmentAlerts.Candidates(holdings, watch, batch, extras);
+            var alerts = everyMatch ? InvestmentAlerts.All(candidates, spy, today) : InvestmentAlerts.Find(candidates, spy, today);
             var symbolsOnPage = SymbolsFor(lots).Concat(extras.Watch.Select(w => w.Symbol)).Distinct().Count();
             var pending = new List<(string Part, TimeSpan? Retry)>();
             if (batch.Waiting.Count > 0) pending.Add((PendingParts.Quotes, batch.RetryAfter));

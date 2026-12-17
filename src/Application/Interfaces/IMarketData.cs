@@ -138,16 +138,16 @@ namespace Elysian.Application.Interfaces
         /// <summary>Analysts' counts by month, newest first, kept a week</summary>
         Task<DataBatch<IReadOnlyList<AnalystRatings>>> GetRatingsAsync(IReadOnlyCollection<string> symbols, MarketCaller caller, CancellationToken cancellationToken);
 
-        /// <summary>Insiders' trades in the 90 days to <paramref name="today"/>, newest first, kept 12 hours</summary>
+        /// <summary>Insiders' trades in the 90 days to <paramref name="today"/>, newest first, kept 12 hours unless <paramref name="freshFor"/> asks for newer</summary>
         Task<DataBatch<IReadOnlyList<InsiderTrade>>> GetInsiderTradesAsync(IReadOnlyCollection<string> symbols, DateOnly today, MarketCaller caller,
-            CancellationToken cancellationToken);
+            CancellationToken cancellationToken, TimeSpan? freshFor = null);
 
         /// <summary>
         /// Headlines from the 3 days to <paramref name="today"/>, newest first: kept 30 minutes while the market is
-        /// open and 2 hours otherwise. Only http and https links are kept.
+        /// open and 2 hours otherwise, unless <paramref name="freshFor"/> asks for newer. Only http and https links are kept.
         /// </summary>
         Task<DataBatch<IReadOnlyList<NewsHeadline>>> GetNewsAsync(IReadOnlyCollection<string> symbols, DateOnly today, bool marketOpen,
-            MarketCaller caller, CancellationToken cancellationToken);
+            MarketCaller caller, CancellationToken cancellationToken, TimeSpan? freshFor = null);
 
         /// <summary>The closes saved for a symbol from <paramref name="from"/>, as the market reported them, and the splits found</summary>
         Task<PriceHistory> GetClosesAsync(string symbol, DateOnly from, CancellationToken cancellationToken);
@@ -196,7 +196,10 @@ namespace Elysian.Application.Interfaces
 
     /// <param name="Change">Shares bought (positive) or sold (negative)</param>
     /// <param name="Code">The SEC's transaction code: P, S, A, M, F, G and others</param>
-    public record InsiderTrade(string Name, decimal Change, DateOnly Date, string? Code, decimal? Price, bool IsDerivative);
+    /// <param name="SharesAfter">Shares the insider held after the filing's trades, when Finnhub gives it (saved since Dec 2026)</param>
+    /// <param name="FiledOn">The day the Form 4 was filed, when Finnhub gives it</param>
+    public record InsiderTrade(string Name, decimal Change, DateOnly Date, string? Code, decimal? Price, bool IsDerivative,
+        decimal? SharesAfter = null, DateOnly? FiledOn = null);
 
     /// <param name="Related">The symbols Finnhub relates it to</param>
     public record NewsHeadline(long Id, string Headline, string Source, DateTimeOffset At, string Url, IReadOnlyList<string> Related);

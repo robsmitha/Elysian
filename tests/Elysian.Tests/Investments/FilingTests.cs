@@ -308,6 +308,9 @@ namespace Elysian.Tests.Investments
 
             public Task<IReadOnlyList<(DateOnly ExDate, decimal Amount)>> GetDividendsAsync(string symbol, DateOnly after, DateOnly through,
                 CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<(DateOnly ExDate, decimal Amount)>>([]);
+
+            public Task<IReadOnlyList<CorporateDividend>> GetDividendsForAsync(IReadOnlyCollection<string> symbols, DateOnly exFrom,
+                CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<CorporateDividend>>([]);
         }
     }
 }

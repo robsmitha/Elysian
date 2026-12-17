@@ -1,0 +1,380 @@
+using Elysian.Application.Features.CongressTrades.Models;
+using Elysian.Application.Features.Investments.Models;
+using Elysian.Application.Interfaces;
+
+namespace Elysian.Application.Features.Briefings.Models
+{
+    // Market briefings (robsmitha.com docs/market-briefings-review.md). Code finds every event and writes every word;
+    // a briefing is saved as it was built and never rewritten.
+
+    /// <summary>What a digest can hold, each a switch on the settings page</summary>
+    public static class BriefingSections
+    {
+        public const string Filings = "filings";
+        public const string Earnings = "earnings";
+        /// <summary>Big moves, close to close, and new 52-week highs and lows</summary>
+        public const string Moves = "moves";
+        public const string Insiders = "insiders";
+        public const string Dividends = "dividends";
+        public const string Economy = "economy";
+        public const string Congress = "congress";
+        /// <summary>One stock over the person's limit</summary>
+        public const string Limits = "limits";
+        /// <summary>Headlines published the same day as another item for the stock; off at first</summary>
+        public const string Headlines = "headlines";
+
+        public static readonly IReadOnlyList<string> All = [Filings, Earnings, Moves, Insiders, Dividends, Economy, Congress, Limits, Headlines];
+
+        /// <summary>The starting set: everything but headlines</summary>
+        public static readonly IReadOnlyList<string> Default = [Filings, Earnings, Moves, Insiders, Dividends, Economy, Congress, Limits];
+
+        public static List<string> Parse(string? saved) =>
+            [.. (saved ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(All.Contains).Distinct()];
+
+        public static string Join(IEnumerable<string> sections) => string.Join(",", All.Where(sections.Contains));
+    }
+
+    /// <summary>Why a briefing was skipped, late or not emailed</summary>
+    public static class BriefingReasons
+    {
+        public const string NothingNew = "nothing-new";
+        /// <summary>The person can't read their investments any more: no membership, no policy, or the module is off</summary>
+        public const string NoAccess = "no-access";
+        /// <summary>The sign-in address isn't the one that was confirmed</summary>
+        public const string AddressChanged = "address-changed";
+        /// <summary>Email is on, but no address has been confirmed</summary>
+        public const string NotConfirmed = "not-confirmed";
+        /// <summary>The site has no sender of its own, or no address for its links</summary>
+        public const string NoSender = "no-sender";
+        /// <summary>Email is off: page only</summary>
+        public const string PageOnly = "page-only";
+        /// <summary>Ready after its send-by time</summary>
+        public const string TooLate = "too-late";
+        /// <summary>Resend refused it, or the send couldn't be confirmed within 24 hours</summary>
+        public const string SendFailed = "send-failed";
+        public const string TurnedOff = "turned-off";
+        public const string Failed = "build-failed";
+    }
+
+    /// <summary>
+    /// Everything a digest is built from, gathered as the person by the pages' own queries, so every check they make
+    /// ran for this person this time. Lives only while a briefing is built; never saved.
+    /// </summary>
+    public record BriefingFacts
+    {
+        /// <summary>The New York date the briefing is for</summary>
+        public DateOnly Today { get; init; }
+        public DateTimeOffset GatheredAt { get; init; }
+
+        /// <summary>From the investments page, with every alert rule each stock matches</summary>
+        public InvestmentsModel Investments { get; init; } = new();
+        public FilingListModel? Filings { get; init; }
+        public EarningsModel? Earnings { get; init; }
+        public EconomyModel? Economy { get; init; }
+
+        /// <summary>False when the site isn't covered by the trade data licence: no Congress section and no "not checked" line</summary>
+        public bool CongressLicensed { get; init; }
+
+        /// <summary>Trades in held or watched stocks disclosed since the briefing's start. Only counts and tickers are kept.</summary>
+        public List<TradeModel> CongressTrades { get; init; } = [];
+
+        /// <summary>When the trades were last read in full; null while the first read is under way</summary>
+        public DateTimeOffset? CongressAsOf { get; init; }
+
+        /// <summary>Insiders' trades in held and watched stocks, newest first</summary>
+        public Dictionary<string, IReadOnlyList<InsiderTrade>> Insiders { get; init; } = [];
+
+        /// <summary>Stocks whose insider trades couldn't be refreshed: Finnhub's limit, or no answer</summary>
+        public List<string> InsidersNotChecked { get; init; } = [];
+        public bool InsidersProviderFailed { get; init; }
+
+        /// <summary>Saved dividends of held and watched stocks going ex within about a year either side, oldest first</summary>
+        public List<CorporateDividend> Dividends { get; init; } = [];
+
+        /// <summary>Held stocks' headlines, when the headlines section is on</summary>
+        public NewsModel? News { get; init; }
+
+        /// <summary>Last week's moves of today's holdings, for the first digest of a week</summary>
+        public LastWeekFacts? LastWeek { get; init; }
+    }
+
+    /// <param name="Moves">Each held symbol's closes at the week's ends (split-adjusted) and today's shares</param>
+    /// <param name="StartWorth">Today's holdings at the start's closes</param>
+    public record LastWeekFacts(DateOnly From, DateOnly To, decimal? StartWorth, List<LastWeekMove> Moves, List<string> LeftOut);
+
+    public record LastWeekMove(string Symbol, string Name, decimal Shares, decimal StartClose, decimal EndClose, decimal? ChangePercent);
+
+    /// <summary>The kind of thing a line tells, for the preview text, the page's grouping and the ledger</summary>
+    public static class BriefingEventKinds
+    {
+        public const string Filing = "filing";
+        public const string EarningsResult = "earnings-result";
+        public const string EarningsSoon = "earnings-soon";
+        public const string BigMove = "big-move";
+        public const string NewHigh = "new-high";
+        public const string NewLow = "new-low";
+        public const string InsiderBuy = "insider-buy";
+        public const string InsidersSeveral = "insiders-several";
+        public const string DividendDeclared = "dividend-declared";
+        public const string DividendChanged = "dividend-changed";
+        public const string DividendSpecial = "dividend-special";
+        public const string ExDividendSoon = "ex-dividend-soon";
+        public const string EconomySoon = "economy-soon";
+        public const string EconomyOut = "economy-out";
+        public const string CongressTrades = "congress-trades";
+        public const string OverLimit = "over-limit";
+        public const string BackUnderLimit = "under-limit";
+    }
+
+    public static class BriefingTopics
+    {
+        public const string Stock = "stock";
+        public const string Portfolio = "portfolio";
+        public const string Economy = "economy";
+        public const string Congress = "congress";
+    }
+
+    /// <summary>"Update:" when an event's facts changed since it was told; "Corrected:" when a source changed them</summary>
+    public static class BriefingMarks
+    {
+        public const string Update = "Update";
+        public const string Corrected = "Corrected";
+    }
+
+    /// <summary>
+    /// The frozen briefing, saved as JSON on its row: every item with its facts as words, sources and links, and the
+    /// lines around them. The email and the page are both made from it, so they can't disagree.
+    /// </summary>
+    public record BriefingContent
+    {
+        public const int CurrentVersion = 1;
+
+        public int Version { get; init; } = CurrentVersion;
+        public string Kind { get; init; } = "";
+
+        /// <summary>The New York date it is for</summary>
+        public DateOnly Date { get; init; }
+        public DateTimeOffset CoversFrom { get; init; }
+        public DateTimeOffset CoversTo { get; init; }
+        public DateTimeOffset BuiltAt { get; init; }
+
+        /// <summary>The trading day the prices are from</summary>
+        public DateOnly? PricesFrom { get; init; }
+
+        /// <summary>"Prices are Monday's close."</summary>
+        public string? PricesLine { get; init; }
+
+        /// <summary>Lines at the top: an early close, a market closed today</summary>
+        public List<string> Notes { get; init; } = [];
+
+        /// <summary>Every item, in order; the first <see cref="EmailCount"/> are in the email</summary>
+        public List<BriefingItemModel> Items { get; init; } = [];
+        public int EmailCount { get; init; }
+
+        /// <summary>The first digest of a week: the three holdings that moved the portfolio most last week</summary>
+        public List<string> LastWeek { get; init; } = [];
+
+        /// <summary>"This week" on the first digest of a week, otherwise "Coming up"</summary>
+        public string ComingTitle { get; init; } = "Coming up";
+        public List<ComingModel> Coming { get; init; } = [];
+
+        /// <summary>What couldn't be checked, by source and time: never "nothing found"</summary>
+        public List<string> NotChecked { get; init; } = [];
+
+        /// <summary>The sources it used, for the credits line</summary>
+        public List<string> Sources { get; init; } = [];
+
+        /// <summary>It holds Congress trade data: the provider's credit goes at the top and beside the item</summary>
+        public bool CongressCredit { get; init; }
+
+        /// <summary>It holds figures from FRED: the notice FRED asks for goes at the foot</summary>
+        public bool FredNotice { get; init; }
+
+        /// <summary>The one-line "nothing new" briefing: no items</summary>
+        public string? NothingNewLine { get; init; }
+
+        public string Subject { get; init; } = "";
+        public string Preview { get; init; } = "";
+    }
+
+    /// <param name="Date">Its date</param>
+    /// <param name="Text">"CPI, 8:30 AM ET", "Fabrikam Software (FBKM, watch list) reports after the close"</param>
+    public record ComingModel(DateOnly Date, string Text);
+
+    /// <summary>
+    /// One item: one stock, the economy, Congress or the portfolio, with a line for each event. The heading and the
+    /// relation come from code, as every word here does.
+    /// </summary>
+    public record BriefingItemModel
+    {
+        public int Number { get; init; }
+
+        /// <summary>1 serious, 2 an event, 3 a reminder</summary>
+        public int Tier { get; init; }
+        public string Topic { get; init; } = BriefingTopics.Stock;
+        public string? Symbol { get; init; }
+        public string? Name { get; init; }
+
+        /// <summary>"ACME", "Northwind Bank, NWBK", "Economy", "Congress"</summary>
+        public string Heading { get; init; } = "";
+
+        /// <summary>"you hold it, 12% of your portfolio", "on your watch list"; null for the economy and Congress</summary>
+        public string? Relation { get; init; }
+        public bool Owned { get; init; }
+        public List<BriefingLineModel> Lines { get; init; } = [];
+
+        /// <summary>Where to read more: sec.gov, the stock's page, the calendar, the Congress page</summary>
+        public List<BriefingLinkModel> Links { get; init; } = [];
+
+        /// <summary>The stock as it was when the briefing was built, for "then and now" on the page</summary>
+        public StockThenModel? Then { get; init; }
+
+        /// <summary>Headlines about the stock published the same day as one of its lines; untrusted text, shown in quotes</summary>
+        public List<HeadlineModel> Headlines { get; init; } = [];
+
+        /// <summary>Tickers in a Congress item, with how many newly disclosed trades each</summary>
+        public List<TickerCountModel> Tickers { get; init; } = [];
+    }
+
+    /// <summary>One event, told in words code wrote</summary>
+    /// <param name="Key">The event, for the ledger: "8k:000123456727000012"</param>
+    /// <param name="Hash">Its facts as told</param>
+    /// <param name="Text">The sentence on its own</param>
+    /// <param name="Also">The sentence after another line of the same day: "it closed down 4.1%, while SPY rose 0.3%"</param>
+    /// <param name="Source">"8-K, filed Jan 11. SEC EDGAR."</param>
+    /// <param name="Mark">Update or Corrected, or null</param>
+    public record BriefingLineModel(string Key, string Hash, string Kind, DateOnly Date, string Text, string? Also, string Source, string? Mark = null)
+    {
+        public int Tier { get; init; } = 2;
+
+        /// <summary>A reminder of something to come: never the reason a digest is sent</summary>
+        public bool Reminder { get; init; }
+
+        /// <summary>A small item: held up to 3 market days for a digest that's sent anyway</summary>
+        public bool Small { get; init; }
+
+        /// <summary>What a correction corrects: the briefing and item that told it, and what it said</summary>
+        public CorrectionRefModel? Corrects { get; init; }
+
+        /// <summary>More events the line tells, such as each newly disclosed trade in a Congress line, told with it</summary>
+        public List<string> MoreKeys { get; init; } = [];
+
+        /// <summary>Every event the line tells</summary>
+        public IEnumerable<string> Keys => MoreKeys.Prepend(Key);
+    }
+
+    public record CorrectionRefModel(int BriefingId, int ItemNumber, string Was);
+
+    /// <param name="Href">A path on the site ("/markets/stocks/ACME") or a full https address (sec.gov)</param>
+    public record BriefingLinkModel(string Label, string Href);
+
+    /// <param name="Price">The last price when it was built</param>
+    /// <param name="PriceDate">Its trading day</param>
+    /// <param name="Shares">The person's shares then; null when not held. Only on the page, or in an email with amounts on.</param>
+    public record StockThenModel(decimal? Price, DateOnly? PriceDate, decimal? DayChangePercent, decimal? Shares, decimal? Worth, decimal? WeightPercent);
+
+    public record HeadlineModel(string Headline, string Site, DateTimeOffset At, string Url);
+
+    public record TickerCountModel(string Ticker, int Trades);
+
+    // ---- The pages
+
+    /// <summary>The Briefings settings page</summary>
+    public record BriefingSettingsModel
+    {
+        /// <summary>The site is set up for briefings (Briefings:Tenants)</summary>
+        public bool Available { get; init; }
+
+        public bool On { get; init; }
+        public bool EmailOn { get; init; }
+
+        /// <summary>"mon" to "fri"</summary>
+        public List<string> Days { get; init; } = [];
+
+        /// <summary>"07:30", New York time</summary>
+        public string SendAt { get; init; } = "07:30";
+        public string TimeZone { get; init; } = "America/New_York";
+        public List<string> Sections { get; init; } = [];
+
+        /// <summary>5 (short) or 8 (normal) items in an email</summary>
+        public int Length { get; init; } = 8;
+        public bool NothingNewLine { get; init; }
+        public bool ShowAmounts { get; init; }
+        public decimal HoldingMovePercent { get; init; }
+        public decimal WatchMovePercent { get; init; }
+        public decimal InsiderMinDollars { get; init; }
+        public decimal InsiderMinPercent { get; init; }
+        public decimal StockLimitPercent { get; init; }
+
+        /// <summary>The sign-in address, masked: "y•••@example.com"; null when the account has none</summary>
+        public string? Address { get; init; }
+
+        /// <summary>The sign-in address is the one a code confirmed</summary>
+        public bool Confirmed { get; init; }
+        public DateTimeOffset? ConfirmedAt { get; init; }
+
+        /// <summary>An address was confirmed, but the sign-in address has changed since: email stopped until it's confirmed again</summary>
+        public bool AddressChanged { get; init; }
+
+        /// <summary>A code is waiting, until then</summary>
+        public DateTimeOffset? CodeExpiresAt { get; init; }
+
+        /// <summary>The site has its own sender and an address for links: without them nothing is emailed</summary>
+        public bool CanEmail { get; init; }
+
+        public DateTimeOffset? NextDueAt { get; init; }
+
+        /// <summary>When the 5-minute sweep last looked at this person</summary>
+        public DateTimeOffset? CheckedAt { get; init; }
+
+        /// <summary>Why briefings stopped by themselves ("no-access"), until turned on again</summary>
+        public string? PausedReason { get; init; }
+
+        /// <summary>The newest first, up to 30</summary>
+        public List<PastBriefingModel> Past { get; init; } = [];
+
+        /// <summary>This month, New York time</summary>
+        public int MonthBriefings { get; init; }
+        public int MonthEmailed { get; init; }
+    }
+
+    /// <param name="Id">The briefing's public id, for its page; null for one with no page (skipped)</param>
+    /// <param name="Items">Its updates</param>
+    public record PastBriefingModel(string? Id, string Kind, string Period, DateOnly Date, string State, string? Reason, int Items,
+        DateTimeOffset? DeliveredAt, DateTimeOffset? BuiltAt);
+
+    /// <summary>The full briefing page: the briefing as it was sent, and what has changed since</summary>
+    public record BriefingPageModel
+    {
+        public string Id { get; init; } = "";
+        public string Kind { get; init; } = "";
+        public string State { get; init; } = "";
+        public string? Reason { get; init; }
+        public DateTimeOffset? DeliveredAt { get; init; }
+
+        /// <summary>It went by email</summary>
+        public bool Emailed { get; init; }
+        public BriefingContent Content { get; init; } = new();
+
+        /// <summary>Corrections made after it was sent, beside the items they correct</summary>
+        public List<CorrectionModel> Corrections { get; init; } = [];
+
+        /// <summary>Prices now, for "then and now"; null when they couldn't be had</summary>
+        public NowModel? Now { get; init; }
+    }
+
+    public record CorrectionModel(int ItemNumber, DateTimeOffset CorrectedAt, string Was, string Now);
+
+    /// <param name="At">When the prices are from</param>
+    public record NowModel(DateTimeOffset? At, List<NowPriceModel> Prices);
+
+    /// <summary>
+    /// A stock's price now, beside the briefing's. No change between the two is worked out here: a split in between
+    /// would make it wrong, and the page shows both prices with their dates.
+    /// </summary>
+    public record NowPriceModel(string Symbol, decimal Price, decimal? DayChangePercent, decimal? Worth);
+
+    /// <summary>What a stop link may do: say which emails it stops, and nothing else</summary>
+    /// <param name="Kind">"digest"; null when the link isn't known</param>
+    public record BriefingStopModel(string? Kind, bool Stopped);
+}

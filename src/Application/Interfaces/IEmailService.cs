@@ -18,5 +18,11 @@ namespace Elysian.Application.Interfaces
         /// caller's own, never text someone typed.
         /// </summary>
         public IReadOnlyDictionary<string, string>? Headers { get; init; }
+
+        /// <summary>
+        /// Makes a retry safe: the provider sends an email with a key it has seen in the last 24 hours only once, and
+        /// answers a retry with its first answer. A retry must send the same email, word for word. 1 to 256 characters.
+        /// </summary>
+        public string? IdempotencyKey { get; init; }
     }
 }

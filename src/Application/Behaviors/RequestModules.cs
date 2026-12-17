@@ -22,6 +22,8 @@ namespace Elysian.Application.Behaviors
             ["Assistant"] = ModuleNames.Assistant,
             ["Billing"] = null,
             ["Booking"] = ModuleNames.Booking,
+            // Market briefings are made from the investments pages' own data, for the same people
+            ["Briefings"] = ModuleNames.Investments,
             ["ClientGalleries"] = ModuleNames.Delivery,
             ["CloudStorage"] = null,
             ["Code"] = ModuleNames.Code,
