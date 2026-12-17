@@ -99,6 +99,9 @@ namespace Elysian.Domain.Data
         public DateTimeOffset StartedAt { get; set; }
         public DateTimeOffset LastAt { get; set; }
 
+        /// <summary>The briefing it was started from, when it was asked from a briefing's page; its page lists it</summary>
+        public int? BriefingId { get; set; }
+
         public ICollection<AssistantMessage> Messages { get; set; } = [];
 
         public class Configuration : IEntityTypeConfiguration<AssistantConversation>
@@ -111,6 +114,7 @@ namespace Elysian.Domain.Data
                 builder.Property(c => c.Surface).HasMaxLength(16).IsRequired();
                 builder.Property(c => c.Title).HasMaxLength(120);
                 builder.HasIndex(c => new { c.UserId, c.LastAt });
+                builder.HasIndex(c => new { c.UserId, c.BriefingId });
                 builder.ToTable("AssistantConversation").IsMultiTenant();
             }
         }

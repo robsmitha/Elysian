@@ -40,12 +40,13 @@ namespace Elysian.Application.Features.Assistant
     /// <param name="HalfRanges">One end of a reported range said without the other</param>
     /// <param name="CongressWording">Words that say or hint why a member traded, or rank or label members</param>
     /// <param name="DroppedQuotes">Quotes that weren't word for word in their passage, so weren't kept</param>
+    /// <param name="StaleFigures">Figures only a briefing gave, said without a date or the briefing, as if they were current</param>
     public record AnswerCheckResult(AnswerDraft Draft, List<string> UnsupportedNumbers, bool ClaimsDone = false,
         List<string>? WrongDirection = null, string? Advice = null, List<string>? HalfRanges = null, string? CongressWording = null,
-        int DroppedQuotes = 0)
+        int DroppedQuotes = 0, List<string>? StaleFigures = null)
     {
         public bool Passed => UnsupportedNumbers.Count == 0 && !ClaimsDone && (WrongDirection?.Count ?? 0) == 0 && Advice == null
-            && (HalfRanges?.Count ?? 0) == 0 && CongressWording == null;
+            && (HalfRanges?.Count ?? 0) == 0 && CongressWording == null && (StaleFigures?.Count ?? 0) == 0;
     }
 
     /// <summary>
@@ -58,8 +59,9 @@ namespace Elysian.Application.Features.Assistant
     /// <param name="Date">The day or period it is for</param>
     /// <param name="Other">For one end of a reported range ("range": "low" or "high"), the other end: the two are said together</param>
     /// <param name="Quoted">A number inside a kept web quote: it backs the same number in the answer, with no direction of its own</param>
+    /// <param name="Briefing">The date of the briefing it's from, when get_briefing gave it as the briefing said it ("then")</param>
     public record MarketFact(string CallId, string Label, decimal Value, string Unit, string Provider, string? Date, decimal? Other = null,
-        bool Quoted = false);
+        bool Quoted = false, string? Briefing = null);
 
     /// <summary>What this question's market tools returned: their facts, and the outside pages they linked to</summary>
     /// <param name="NewsUrls">Headlines' own links, allowed when https</param>
@@ -187,8 +189,45 @@ namespace Elysian.Application.Features.Assistant
             var advice = AdviceIn(allText, market != null);
             var halfRanges = market == null ? [] : HalfRangesIn(draft, known, market);
             var congress = market?.Congress == true ? CongressWordingIn(allText) : null;
-            return new AnswerCheckResult(cleaned, problems, claimsDone, wrongWay, advice, halfRanges, congress, droppedQuotes);
+            var stale = market == null ? [] : StaleIn(draft.Answer, known, market);
+            return new AnswerCheckResult(cleaned, problems, claimsDone, wrongWay, advice, halfRanges, congress, droppedQuotes, stale);
         }
+
+        /// <summary>
+        /// Figures only a briefing gave, in a sentence with no date, weekday or mention of the briefing: read as current
+        /// they'd be wrong, so each must say when it's from (robsmitha.com docs/market-briefings-review.md, Part 6 §4).
+        /// A figure that a newer tool result also gave isn't judged.
+        /// </summary>
+        public static List<string> StaleIn(string answer, IReadOnlySet<decimal> known, MarketEvidence market)
+        {
+            var stale = new List<string>();
+            if (!market.Facts.Any(f => f.Briefing != null)) return stale;
+            foreach (var sentence in Sentences().Split(answer ?? ""))
+            {
+                if (Dates().IsMatch(sentence) || DatedWords().IsMatch(sentence)) continue;
+                foreach (var n in Numbers(sentence, true))
+                {
+                    if (!n.IsMoney && !n.IsPercent && n.Value == Math.Floor(n.Value) && n.Value <= FreeSmallNumber && IsCount(n)) continue;
+                    if (known.Any(s => Matches(n, s))) continue;
+                    var from = market.Facts.Where(f => UnitFits(n, f) && Matches(n, Math.Abs(f.Value))).ToList();
+                    if (from.Count > 0 && from.All(f => f.Briefing != null) && !stale.Contains(n.Text)) stale.Add(n.Text);
+                }
+            }
+            return stale;
+        }
+
+        /// <summary>What kind of number a refused one is, for the log: never its value</summary>
+        public static string KindOfNumber(string text)
+        {
+            var t = (text ?? "").Trim();
+            if (t.StartsWith('$')) return ScaleWord().IsMatch(t) ? "money-scaled" : "money";
+            if (t.EndsWith('%') || t.EndsWith("percent", StringComparison.OrdinalIgnoreCase)) return "percent";
+            if (ScaleWord().IsMatch(t)) return "scaled";
+            return t.Contains('.') ? "decimal" : "whole";
+        }
+
+        /// <summary>A number's direction as the words around it say: 1 a rise, -1 a fall, 0 a level or no such word</summary>
+        public static int Direction(FoundNumber n) => n.Sign != 0 ? n.Sign : Claimed(n);
 
         /// <summary>
         /// The quotes whose words are in their passage exactly (spacing, curly quotes and dashes aside), at least
@@ -317,13 +356,16 @@ namespace Elysian.Application.Features.Assistant
         /// The facts in a market tool's result: each object in a "facts" array, at any depth. A fact without its own
         /// provider or date takes the nearest enclosing object's "provider" and "as_of" (or "date").
         /// </summary>
-        public static void CollectFacts(JsonElement element, string callId, ICollection<MarketFact> into, string? provider = null, string? date = null)
+        /// <param name="briefing">Set from a "from_briefing" date above: these facts are a briefing's, as it said them</param>
+        public static void CollectFacts(JsonElement element, string callId, ICollection<MarketFact> into, string? provider = null, string? date = null,
+            string? briefing = null)
         {
             switch (element.ValueKind)
             {
                 case JsonValueKind.Object:
                     provider = Str(element, "provider") is { Length: > 0 } p ? p : provider;
                     date = Str(element, "as_of") is { Length: > 0 } a ? a : Str(element, "date") is { Length: > 0 } d ? d : date;
+                    briefing = Str(element, "from_briefing") is { Length: > 0 } b ? b : briefing;
                     foreach (var prop in element.EnumerateObject())
                     {
                         if (prop.Name == "facts" && prop.Value.ValueKind == JsonValueKind.Array)
@@ -333,8 +375,8 @@ namespace Elysian.Application.Features.Assistant
                             {
                                 if (f.ValueKind != JsonValueKind.Object || !f.TryGetProperty("value", out var v) || !v.TryGetDecimal(out var value)) continue;
                                 var factDate = Str(f, "date") is { Length: > 0 } fd ? fd : Str(f, "period") is { Length: > 0 } fp ? fp : date;
-                                array.Add((new MarketFact(callId, Str(f, "label"), value, Str(f, "unit"), Str(f, "provider") is { Length: > 0 } fpv ? fpv : provider ?? "", factDate),
-                                    Str(f, "range")));
+                                array.Add((new MarketFact(callId, Str(f, "label"), value, Str(f, "unit"), Str(f, "provider") is { Length: > 0 } fpv ? fpv : provider ?? "", factDate,
+                                    Briefing: briefing), Str(f, "range")));
                             }
                             // A reported range's two ends, side by side in one facts array, each knowing the other
                             var low = array.Where(a => a.Range == "low").Select(a => a.Fact).ToList();
@@ -349,12 +391,12 @@ namespace Elysian.Application.Features.Assistant
                         }
                         else
                         {
-                            CollectFacts(prop.Value, callId, into, provider, date);
+                            CollectFacts(prop.Value, callId, into, provider, date, briefing);
                         }
                     }
                     break;
                 case JsonValueKind.Array:
-                    foreach (var item in element.EnumerateArray()) CollectFacts(item, callId, into, provider, date);
+                    foreach (var item in element.EnumerateArray()) CollectFacts(item, callId, into, provider, date, briefing);
                     break;
             }
         }
@@ -481,7 +523,9 @@ namespace Elysian.Application.Features.Assistant
             // "3 days before the vote" isn't "3 bills in the report"
             var fact = market.Facts.Where(f => UnitFits(n, f) && Matches(n, Math.Abs(f.Value)))
                 .OrderByDescending(f => f.CallId == h.CallId).ThenByDescending(f => SharedWords(h.Label, f.Label)).FirstOrDefault();
-            return fact == null || fact.Provider.Length == 0 ? h : h with { Provider = fact.Provider, AsOf = fact.Date };
+            if (fact == null) return h;
+            var sourced = fact.Provider.Length == 0 ? h : h with { Provider = fact.Provider, AsOf = fact.Date };
+            return fact.Briefing == null ? sourced : sourced with { Briefing = fact.Briefing, AsOf = fact.Date };
         }
 
         private static readonly char[] WordBreaks = [' ', ',', '.', ':', ';', '(', ')', '-', '–', '/', '\'', '’'];
@@ -570,6 +614,13 @@ namespace Elysian.Application.Features.Assistant
         [GeneratedRegex(@"(?<=[.!?])\s+")]
         private static partial Regex Sentences();
 
+        /// <summary>Words that say when a figure is from: the briefing, a weekday, "then", "at the time"</summary>
+        [GeneratedRegex(@"\b(?:briefing|then|at the time|that day|when it was (?:sent|built|made)|(?:mon|tues|wednes|thurs|fri|satur|sun)day(?:['’]s)?|yesterday(?:['’]s)?|as of)\b", RegexOptions.IgnoreCase)]
+        private static partial Regex DatedWords();
+
+        [GeneratedRegex(@"\b(?:thousand|million|billion|trillion|bn)\b|\d(?:k|m|b|t)\b", RegexOptions.IgnoreCase)]
+        private static partial Regex ScaleWord();
+
         /// <summary>Quote marks, ellipses and a closing stop around a quote, which aren't the page's words</summary>
         [GeneratedRegex(@"^[\s""'“”‘’…]+|^\s*\.{3}|[\s""'“”‘’….,;:]+$")]
         private static partial Regex QuoteEnds();
@@ -594,7 +645,7 @@ namespace Elysian.Application.Features.Assistant
         [GeneratedRegex(@"\byou should\b(?!\s+(?:see|find|check|look|know|ask|open))|(?<!\b(?:whether|if|predict|predicts|know|knows)\b[^.?!;]{0,40})\bwill (?:likely |probably |almost certainly )?(?:rise|fall|go up|go down|climb|drop|rebound|recover|crash|rally|outperform|underperform|keep (?:rising|falling|climbing))\b|\b(?:undervalued|overvalued)\b", RegexOptions.IgnoreCase)]
         private static partial Regex MarketAdvice();
 
-        [GeneratedRegex(@"^/(payday|months|accounts|transactions|budget|goals|debt|dashboard|cards|plan|plan/debt|plan/budget|views|markets|markets/watch|markets/news|markets/calendar|markets/congress|markets/congress/members/[A-Z][0-9]{6}|markets/stocks/[A-Z0-9.\-]{1,12})(\?[A-Za-z0-9_=&%.\-]*)?$")]
+        [GeneratedRegex(@"^/(payday|months|accounts|transactions|budget|goals|debt|dashboard|cards|plan|plan/debt|plan/budget|views|markets|markets/watch|markets/news|markets/calendar|markets/congress|markets/congress/members/[A-Z][0-9]{6}|markets/stocks/[A-Z0-9.\-]{1,12}|markets/briefings|markets/briefings/[A-Za-z0-9_\-]{22})(\?[A-Za-z0-9_=&%.\-]*)?$")]
         private static partial Regex AppRoute();
 
         /// <summary>Outside pages an answer may link to (robsmitha.com docs/markets-assistant-review.md, Part 2 §5)</summary>

@@ -14,11 +14,15 @@ namespace Elysian.Application.Features.Assistant.Models
         /// <summary>The stock page's symbol, when the drawer was opened on one</summary>
         string? Symbol = null,
         /// <summary>The member page's Bioguide id, when the drawer was opened on one</summary>
-        string? Bioguide = null);
+        string? Bioguide = null,
+        /// <summary>The market briefing the question was asked from (its public id), and the item, when asked about one</summary>
+        string? Briefing = null,
+        int? BriefingItem = null);
 
     /// <param name="Provider">Where a market figure came from (finnhub, massive, sec, fred, bank), set by the server from the tool's fact</param>
     /// <param name="AsOf">The day or period that fact is for</param>
-    public record AssistantHighlight(string Label, string Value, string? Provider = null, string? AsOf = null)
+    /// <param name="Briefing">The date of the briefing the figure is from, as the briefing said it; null for a figure from now</param>
+    public record AssistantHighlight(string Label, string Value, string? Provider = null, string? AsOf = null, string? Briefing = null)
     {
         /// <summary>The tool call the model says the value came from. Used to find its source; never sent to the page.</summary>
         [System.Text.Json.Serialization.JsonIgnore]

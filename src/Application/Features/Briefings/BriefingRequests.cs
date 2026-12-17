@@ -272,16 +272,16 @@ namespace Elysian.Application.Features.Briefings
         public async Task<BriefingPageModel> Handle(GetBriefingQuery request, CancellationToken cancellationToken)
         {
             var userId = principal.UserId!;
-            if (!BriefingTokens.IsPublicId(request.Id)) throw new NotFoundException();
-            var row = await context.Briefings.AsNoTracking().FirstOrDefaultAsync(b => b.PublicId == request.Id && b.UserId == userId, cancellationToken)
-                ?? throw new NotFoundException();
-            if (row.State is BriefingStates.Building or BriefingStates.Failed || BriefingBuilder.Deserialize(row.Content) is not { } content)
-            {
-                throw new NotFoundException();
-            }
+            var row = await FindAsync(context, userId, request.Id, cancellationToken);
+            if (BriefingBuilder.Deserialize(row.Content) is not { } content) throw new NotFoundException();
             var corrections = await context.BriefingCorrections.AsNoTracking().Where(c => c.BriefingId == row.BriefingId && c.UserId == userId)
                 .OrderBy(c => c.CorrectedAt)
                 .Select(c => new CorrectionModel(c.ItemNumber, c.CorrectedAt, c.Was, c.Now))
+                .ToListAsync(cancellationToken);
+            var marks = await BriefingItemMarks.ForAsync(context, userId, row.BriefingId, cancellationToken);
+            var questions = await context.AssistantConversations.AsNoTracking().Where(c => c.UserId == userId && c.BriefingId == row.BriefingId)
+                .OrderByDescending(c => c.LastAt).Take(MaxQuestions)
+                .Select(c => new BriefingQuestionModel(c.AssistantConversationId, c.Title, c.LastAt))
                 .ToListAsync(cancellationToken);
             return new BriefingPageModel
             {
@@ -294,7 +294,24 @@ namespace Elysian.Application.Features.Briefings
                 Content = content,
                 Corrections = corrections,
                 Now = await NowAsync(content, cancellationToken),
+                Marks = marks,
+                Starters = BriefingStarters.ForBriefing(content),
+                ItemStarters = [.. content.Items.Select(i => new ItemStartersModel(i.Number, BriefingStarters.ForItem(i)))],
+                Questions = questions,
             };
+        }
+
+        /// <summary>The kept conversations listed under a briefing</summary>
+        public const int MaxQuestions = 20;
+
+        /// <summary>A briefing of the signed-in person's that has a page: built, and not one that failed</summary>
+        public static async Task<Briefing> FindAsync(ElysianContext context, string userId, string publicId, CancellationToken cancellationToken)
+        {
+            if (!BriefingTokens.IsPublicId(publicId)) throw new NotFoundException();
+            var row = await context.Briefings.AsNoTracking().FirstOrDefaultAsync(b => b.PublicId == publicId && b.UserId == userId, cancellationToken)
+                ?? throw new NotFoundException();
+            if (row.State is BriefingStates.Building or BriefingStates.Failed || row.Content == null) throw new NotFoundException();
+            return row;
         }
 
         /// <summary>The stocks' prices now, beside the briefing's: from the investments page's own query; none when it can't answer</summary>
@@ -315,6 +332,103 @@ namespace Elysian.Application.Features.Briefings
             var prices = symbols.Where(stocks.ContainsKey).Select(s => stocks[s]).Where(s => s.Price != null)
                 .Select(s => new NowPriceModel(s.Symbol, s.Price!.Value, s.DayChangePercent, s.Worth)).ToList();
             return new NowModel(investments.PricesAsOf, prices);
+        }
+    }
+
+    // ---- Marks: Useful or Not useful, on one item
+
+    /// <summary>Marks one item of the person's own briefing Useful or Not useful; null takes the mark off. Returns the briefing's marks.</summary>
+    [Authorize(Policy = PolicyNames.BudgetWrite)]
+    public record MarkBriefingItemCommand(string Id, int Item, bool? Useful) : IRequest<List<BriefingMarkModel>>;
+
+    public class MarkBriefingItemCommandValidator : AbstractValidator<MarkBriefingItemCommand>
+    {
+        public MarkBriefingItemCommandValidator()
+        {
+            RuleFor(c => c.Item).InclusiveBetween(1, 200).WithMessage("That isn't an item.");
+        }
+    }
+
+    public class MarkBriefingItemCommandHandler(ElysianContext context, IClaimsPrincipalAccessor principal, TimeProvider clock)
+        : IRequestHandler<MarkBriefingItemCommand, List<BriefingMarkModel>>
+    {
+        public async Task<List<BriefingMarkModel>> Handle(MarkBriefingItemCommand request, CancellationToken cancellationToken)
+        {
+            var userId = principal.UserId!;
+            var row = await GetBriefingQueryHandler.FindAsync(context, userId, request.Id, cancellationToken);
+            var item = BriefingBuilder.Deserialize(row.Content)?.Items.FirstOrDefault(i => i.Number == request.Item)
+                ?? throw new NotFoundException("That item isn't in this briefing.");
+            var mark = await context.BriefingFeedback
+                .FirstOrDefaultAsync(f => f.UserId == userId && f.BriefingId == row.BriefingId && f.ItemNumber == request.Item, cancellationToken);
+            var now = clock.GetUtcNow();
+            if (request.Useful is not bool useful)
+            {
+                if (mark != null) context.BriefingFeedback.Remove(mark);
+            }
+            else
+            {
+                if (mark == null)
+                {
+                    mark = context.BriefingFeedback.Add(new BriefingFeedback
+                    {
+                        UserId = userId,
+                        BriefingId = row.BriefingId,
+                        ItemNumber = request.Item,
+                        CreatedAt = now,
+                    }).Entity;
+                }
+                mark.Useful = useful;
+                mark.Section = item.Lines.FirstOrDefault() is { } lead ? BriefingSections.Of(lead.Kind) : null;
+                mark.Symbol = item.Symbol;
+                mark.UpdatedAt = now;
+            }
+            try
+            {
+                await context.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException)
+            {
+                // Two taps at once: the unique index kept one, and the marks below are what was saved
+                context.ChangeTracker.Clear();
+            }
+            return await BriefingItemMarks.ForAsync(context, userId, row.BriefingId, cancellationToken);
+        }
+    }
+
+    public static class BriefingItemMarks
+    {
+        public static Task<List<BriefingMarkModel>> ForAsync(ElysianContext context, string userId, int briefingId, CancellationToken cancellationToken) =>
+            context.BriefingFeedback.AsNoTracking().Where(f => f.UserId == userId && f.BriefingId == briefingId)
+                .OrderBy(f => f.ItemNumber).Select(f => new BriefingMarkModel(f.ItemNumber, f.Useful)).ToListAsync(cancellationToken);
+    }
+
+    /// <summary>Tells the person about a section for a stock again. Taking off a mute that isn't there is fine.</summary>
+    [Authorize(Policy = PolicyNames.BudgetWrite)]
+    public record UnmuteBriefingCommand(string Section, string Symbol) : IRequest<BriefingSettingsModel>;
+
+    public class UnmuteBriefingCommandValidator : AbstractValidator<UnmuteBriefingCommand>
+    {
+        public UnmuteBriefingCommandValidator()
+        {
+            RuleFor(c => c.Section).Must(s => BriefingSections.PerStock.Contains(s)).WithMessage("That isn't a section about one stock.");
+            RuleFor(c => c.Symbol).Must(s => InvestmentMath.IsSymbol(s?.Trim().ToUpperInvariant())).WithMessage("That isn't a symbol.");
+        }
+    }
+
+    public class UnmuteBriefingCommandHandler(ElysianContext context, IClaimsPrincipalAccessor principal, BriefingPages pages)
+        : IRequestHandler<UnmuteBriefingCommand, BriefingSettingsModel>
+    {
+        public async Task<BriefingSettingsModel> Handle(UnmuteBriefingCommand request, CancellationToken cancellationToken)
+        {
+            var userId = principal.UserId!;
+            var symbol = InvestmentMath.Normalize(request.Symbol);
+            var mute = await context.BriefingMutes.FirstOrDefaultAsync(m => m.UserId == userId && m.Section == request.Section && m.Symbol == symbol, cancellationToken);
+            if (mute != null)
+            {
+                context.BriefingMutes.Remove(mute);
+                await context.SaveChangesAsync(cancellationToken);
+            }
+            return await pages.SettingsAsync(cancellationToken);
         }
     }
 
@@ -418,6 +532,12 @@ namespace Elysian.Application.Features.Briefings
             var address = BriefingBuilder.Normalize(user.Email);
             var past = await context.Briefings.AsNoTracking().Where(b => b.UserId == person.UserId)
                 .OrderByDescending(b => b.DueAt).Take(PastShown).ToListAsync(cancellationToken);
+            var pastIds = past.Select(b => b.BriefingId).ToList();
+            var marks = (await context.BriefingFeedback.AsNoTracking().Where(f => f.UserId == person.UserId && pastIds.Contains(f.BriefingId))
+                    .Select(f => new { f.BriefingId, f.Useful }).ToListAsync(cancellationToken))
+                .GroupBy(f => f.BriefingId).ToDictionary(g => g.Key, g => (Useful: g.Count(f => f.Useful), Not: g.Count(f => !f.Useful)));
+            var mutes = await context.BriefingMutes.AsNoTracking().Where(m => m.UserId == person.UserId)
+                .OrderByDescending(m => m.CreatedAt).ToListAsync(cancellationToken);
             var monthStart = BriefingSchedule.At(new DateOnly(MarketTime.NewYorkDate(now).Year, MarketTime.NewYorkDate(now).Month, 1), TimeOnly.MinValue);
             var month = await context.Briefings.AsNoTracking()
                 .Where(b => b.UserId == person.UserId && b.Kind == BriefingKinds.Digest && b.DueAt >= monthStart)
@@ -449,15 +569,22 @@ namespace Elysian.Application.Features.Briefings
                 NextDueAt = person.On && person.PausedReason == null ? BriefingSchedule.Next(person.Days, person.SendAt, now)?.DueAt : null,
                 CheckedAt = person.CheckedAt,
                 PausedReason = person.PausedReason,
-                Past = [.. past.Select(Past)],
+                Past = [.. past.Select(b => Past(b, marks.GetValueOrDefault(b.BriefingId)))],
+                Mutes = [.. mutes.Select(m => new BriefingMuteModel(m.Section, m.Symbol, MuteWords(m.Section, m.Symbol), m.CreatedAt))],
                 MonthBriefings = month.Count(BriefingStates.Delivered),
                 MonthEmailed = month.Count(s => s == BriefingStates.Sent),
             };
         }
 
-        public static PastBriefingModel Past(Briefing row) => new(
+        public static PastBriefingModel Past(Briefing row) => Past(row, default);
+
+        public static PastBriefingModel Past(Briefing row, (int Useful, int Not) marks) => new(
             row.Content != null && row.State is not (BriefingStates.Building or BriefingStates.Failed) ? row.PublicId : null,
-            row.Kind, row.Period, MarketTime.NewYorkDate(row.DueAt), row.State, row.Reason, row.ItemCount, row.DeliveredAt, row.BuiltAt);
+            row.Kind, row.Period, MarketTime.NewYorkDate(row.DueAt), row.State, row.Reason, row.ItemCount, row.DeliveredAt, row.BuiltAt,
+            marks.Useful, marks.Not);
+
+        /// <summary>"ACME's price moves and 52-week highs and lows"</summary>
+        public static string MuteWords(string section, string symbol) => $"{symbol}'s {BriefingSections.Words(section)}";
 
         public static async Task<BriefingStopToken> StopTokenAsync(ElysianContext context, string? token, CancellationToken cancellationToken)
         {

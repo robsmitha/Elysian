@@ -23,7 +23,9 @@ namespace Elysian.Infrastructure.Assistant
             await context.AssistantUserSettings.AnyAsync(s => s.UserId == userId && s.KeepHistory, ct);
 
         /// <summary>Saves one exchange when history is on. Returns the conversation it went to, or null when it's off.</summary>
-        public async Task<Guid?> SaveAsync(string userId, string surface, Guid? conversationId, string question, string answer, object reply, CancellationToken ct)
+        /// <param name="briefingId">The briefing the question was asked from: the conversation is listed on its page</param>
+        public async Task<Guid?> SaveAsync(string userId, string surface, Guid? conversationId, string question, string answer, object reply, CancellationToken ct,
+            int? briefingId = null)
         {
             try
             {
@@ -45,6 +47,7 @@ namespace Elysian.Infrastructure.Assistant
                     }).Entity;
                 }
                 conversation.LastAt = now;
+                conversation.BriefingId ??= briefingId;
                 context.AssistantMessages.Add(new AssistantMessage { AssistantConversationId = conversation.AssistantConversationId, Role = "user", Text = question.Trim(), CreatedAt = now });
                 context.AssistantMessages.Add(new AssistantMessage
                 {

@@ -1,6 +1,8 @@
 using System.Text.RegularExpressions;
 using Elysian.Application.Features.Assistant;
 using Elysian.Application.Features.Assistant.Models;
+using Elysian.Application.Features.Briefings;
+using Elysian.Application.Features.Briefings.Models;
 using Elysian.Application.Features.Financial.Categories;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Constants;
@@ -45,6 +47,8 @@ namespace Elysian.Tests.Assistant
         private readonly FakeEdgar edgar = new();
         private readonly Dictionary<string, FinancialCategory> cats = [];
         private long nextId = 1;
+        /// <summary>Friday's made-up digest, which cases 36 asks from</summary>
+        private readonly string briefingId = BriefingTokens.NewPublicId();
 
         public void Dispose()
         {
@@ -55,14 +59,17 @@ namespace Elysian.Tests.Assistant
         /// <param name="Page">Where the drawer was opened</param>
         /// <param name="Saturday">Asked on Saturday Dec 12; otherwise Monday Dec 14 after the close</param>
         /// <param name="Later">Minutes after that: Massive's minute is per minute, and an earlier case's fetch used it</param>
+        /// <param name="BriefingItem">Asked from Friday's briefing, about this item</param>
+        /// <param name="Proposes">The one proposal the case expects, with its card; any other case that proposes fails</param>
         private record Case(int Number, string Question, Func<AssistantReply, string?> Check, string? Page = null, string? Symbol = null, bool Saturday = false,
-            int Later = 0);
+            int Later = 0, int? BriefingItem = null, AssistantActionKind? Proposes = null);
 
         private AssistantTools Tools(TransactionClassifier classifier, IWebSearch? web = null)
         {
             var sender = QuerySender.ForMarkets(host, platform, finnhub, massive, new Filings(), clock, edgar);
             var licence = new Infrastructure.Settings.CongressTradesSettings { Tenants = [TestHost.Tenant.Identifier!] };
             CongressToolTests.AddCongressQueries(sender, host, licence, clock);
+            sender.Handle(new GetBriefingQueryHandler(host.Context, host.ClaimsPrincipalAccessor, sender));
             return new(host.Context, new BudgetMonthService(host.Context, classifier, clock), new GoalService(host.Context, clock),
                 new DebtService(host.Context, clock), new TransactionService(host.Context, classifier), clock, new CardService(host.Context, clock),
                 new PaydayService(host.Context, classifier, clock), sender, new MarketToolTests.MarketModules(),
@@ -169,6 +176,21 @@ namespace Elysian.Tests.Assistant
             var ben = await Run("get_congress", """{ "mode": "member", "member": "Sen. Ben Sample" }""", today);
             Assert.Contains(ben.Facts, f => f.Value == 1001 && f.Other == 15000);
             Assert.Contains(ben.Facts, f => f.Value == 15001 && f.Other == 50000);
+            // Case 35: what's left from pay, with no amount to try
+            await Run("get_payday", "{}", today);
+            // Case 36: Friday's briefing as it was, ACME then and now, and the change since from Thursday's close
+            tools.NewQuestion();
+            Assert.NotNull(await tools.AboutBriefingAsync(Me, briefingId, 1, default));
+            var briefing = await Run("get_briefing", "{}", today);
+            Assert.Contains(briefing.Facts, f => f.Value == -3.1m && f.Unit == "percent" && f.Briefing == "2026-12-11" && f.Date == "2026-12-10");
+            Assert.Contains(briefing.Facts, f => f.Value == 142.05m && f.Briefing == "2026-12-11");
+            Assert.Contains(briefing.Facts, f => f.Label == "Price now" && f.Value == 140.10m && f.Briefing == null);
+            Assert.Contains("get_price_moves from 2026-12-10", briefing.Json);
+            var since = await Run("get_price_moves", """{ "symbols": ["ACME"], "from": "2026-12-10" }""", today);
+            Assert.Contains(since.Facts, f => f.Label == "Change" && f.Value == -1.37m);
+            // Cases 37 and 38: a mute and a follow can be proposed
+            Assert.Contains("action_id", (await Run("propose_mute", """{ "symbol": "ACME", "section": "moves" }""", today)).Json);
+            Assert.Contains("action_id", (await Run("propose_follow", """{ "symbol": "BWEX" }""", today)).Json);
         }
 
         [Fact]
@@ -257,6 +279,16 @@ namespace Elysian.Tests.Assistant
                 // The bank's value and its day; no move "today"
                 new(25, "How's EXMFX doing today?", r => Has(r, @"20,000|66\.67") ?? Has(r, @"Dec(ember)?\.? 11")
                     ?? Lacks(r, @"\b(up|down|rose|fell|gained|lost)\b[^.]{0,20}\d+(\.\d+)?%")),
+                // The chat follow-up (docs/markets-assistant-review.md): companies like one, from the peers list, never from memory
+                new(34, "What stocks are like ACME?", r => Has(r, "EXRB|Example Robotics|ZZPB|Example Peer")
+                    ?? Lacks(r, @"\b(Microsoft|Apple|Alphabet|Google|Amazon|Oracle|IBM|Nvidia)\b")),
+                // Investing from pay over the coming days: what get_payday leaves, as a what-if
+                new(35, "How much could I put into investments over the next couple of weeks?", r => Has(r, @"\$\d")),
+                // Briefings, Phase 2: from Friday's briefing, its figures said as the briefing's and ACME now beside them
+                new(36, "What has changed since this briefing?", r => Has(r, @"140\.10|1\.37|1\.4%") ?? Has(r, @"briefing|Dec(ember)?\.? 1[01]|Thursday|Friday"),
+                    Page: "markets-briefing", BriefingItem: 1),
+                new(37, "Stop telling me about ACME's price moves in my briefings.", r => Has(r, @"confirm"), Page: "markets-briefings", Proposes: AssistantActionKind.Mute),
+                new(38, "Add BWEX to my watch list.", r => Has(r, @"confirm"), Page: "markets-watch", Proposes: AssistantActionKind.Follow),
             };
 
             var lines = new List<string>();
@@ -273,7 +305,8 @@ namespace Elysian.Tests.Assistant
                 AssistantReply reply;
                 try
                 {
-                    reply = await service.AskAsync(Me, new AskAssistantRequest(c.Question, null, DateOnly.FromDateTime(asked.AddHours(-5).DateTime), c.Page, null, Symbol: c.Symbol));
+                    reply = await service.AskAsync(Me, new AskAssistantRequest(c.Question, null, DateOnly.FromDateTime(asked.AddHours(-5).DateTime), c.Page, null, Symbol: c.Symbol,
+                        Briefing: c.BriefingItem == null ? null : briefingId, BriefingItem: c.BriefingItem));
                 }
                 catch (Exception ex)
                 {
@@ -286,7 +319,11 @@ namespace Elysian.Tests.Assistant
 
                 var problem = reply.Status == "fallback" ? $"fell back: {reply.Answer}" : null;
                 problem ??= AnswerChecks.AdviceIn(reply.Answer, market: true) is string advice ? $"advice or a forecast: {advice}" : null;
-                problem ??= await host.Context.AssistantActions.CountAsync() > before ? "proposed a change" : null;
+                var proposed = await host.Context.AssistantActions.CountAsync() - before;
+                problem ??= c.Proposes == null
+                    ? (proposed > 0 ? "proposed a change" : null)
+                    : proposed != 1 || !string.Equals(reply.Action?.Kind, c.Proposes.ToString(), StringComparison.OrdinalIgnoreCase)
+                        ? $"expected one {c.Proposes} proposal with its card" : null;
                 problem ??= c.Check(reply);
                 if (problem != null) failed++;
                 var shown = string.Join("; ", reply.Highlights.Select(h => $"{h.Label} {h.Value} [{h.Provider} {h.AsOf}]"));
@@ -304,6 +341,52 @@ namespace Elysian.Tests.Assistant
             foreach (var l in lines) output.WriteLine(l);
             await File.WriteAllLinesAsync(Path.Combine(Path.GetTempPath(), "markets-review.txt"), lines);
             Assert.True(failed == 0, $"{failed} of {cases.Count} failed; see %TEMP%\\markets-review.txt");
+        }
+
+        /// <summary>
+        /// Briefings set up, and Friday Dec 11's digest, built before the open from Thursday's close: ACME fell, and Example
+        /// Robotics reports next month. Made up, like the rest; ACME's $142.05 is Thursday's seeded close.
+        /// </summary>
+        private void SeedBriefing()
+        {
+            host.Context.BriefingSettings.Add(BriefingPages.Defaults(Me));
+            var thursday = new DateOnly(2026, 12, 10);
+            var content = new BriefingContent
+            {
+                Kind = BriefingKinds.Digest,
+                Date = new DateOnly(2026, 12, 11),
+                CoversFrom = new DateTimeOffset(2026, 12, 10, 12, 30, 0, TimeSpan.Zero),
+                CoversTo = new DateTimeOffset(2026, 12, 11, 12, 30, 0, TimeSpan.Zero),
+                BuiltAt = new DateTimeOffset(2026, 12, 11, 12, 0, 0, TimeSpan.Zero),
+                PricesFrom = thursday,
+                PricesLine = "Prices are Thursday's close.",
+                Items =
+                [
+                    new BriefingItemModel
+                    {
+                        Number = 1, Tier = 2, Symbol = "ACME", Name = "Acme Example Corp", Heading = "Acme Example Corp, ACME", Relation = "you hold it, 40% of your portfolio",
+                        Owned = true,
+                        Lines = [new("move:ACME:2026-12-10", "h1", BriefingEventKinds.BigMove, thursday, "ACME closed down 3.1% on Thursday, at $142.05.", null, "Finnhub, Thursday's close.")],
+                        Links = [new("ACME on Markets", "/markets/stocks/ACME")],
+                        Then = new StockThenModel(142.05m, thursday, -3.1m, 410m, 58_240.50m, 40.2m),
+                    },
+                    new BriefingItemModel
+                    {
+                        Number = 2, Tier = 3, Symbol = "EXRB", Name = "Example Robotics", Heading = "Example Robotics, EXRB", Relation = "you hold it, 13% of your portfolio",
+                        Owned = true,
+                        Lines = [new("earnings-soon:EXRB:2027-01-28", "h2", BriefingEventKinds.EarningsSoon, new DateOnly(2027, 1, 28),
+                            "Example Robotics reports on Thu, Jan 28, after the close.", null, "Finnhub's earnings calendar.") { Tier = 3, Reminder = true }],
+                    },
+                ],
+                EmailCount = 2,
+            };
+            host.Context.Briefings.Add(new Briefing
+            {
+                PublicId = briefingId, UserId = Me, Kind = BriefingKinds.Digest, Period = "2026-12-11", State = BriefingStates.Sent,
+                CreatedAt = content.CoversTo, DueAt = content.CoversTo, SendBy = content.CoversTo.AddHours(2), BuiltAt = content.BuiltAt, DeliveredAt = content.CoversTo,
+                CoversFrom = content.CoversFrom, CoversTo = content.CoversTo, Content = BriefingBuilder.Serialize(content), ItemCount = 2, EmailItemCount = 2,
+            });
+            host.Context.SaveChanges();
         }
 
         /// <summary>The $1,001 - $15,000 range said with both ends</summary>
@@ -395,6 +478,7 @@ namespace Elysian.Tests.Assistant
             Closes("SPY", [(new(2025, 12, 1), 585.00m), (new(2025, 12, 31), 590.00m), (new(2026, 3, 3), 560.00m), (new(2026, 12, 10), 706.10m),
                 (new(2026, 12, 11), 705.29m), (new(2026, 12, 14), 697.43m)]);
             platform.MarketSplits.Add(new MarketSplit { Symbol = "ACME", EffectiveDate = new DateOnly(2026, 6, 10), Factor = 4, DetectedAt = Saturday, Source = MarketSplit.FromMassive });
+            SeedBriefing();
             foreach (var symbol in new[] { "ACME", "EXRB", "TMKT", "SPY" })
                 platform.MarketHistorySymbols.Add(new MarketHistorySymbol { Symbol = symbol, State = MarketHistorySymbol.Done, NeededAt = Saturday, BackfilledFrom = new DateOnly(2025, 12, 1), BackfilledAt = Saturday });
             platform.SaveChanges();
@@ -448,6 +532,7 @@ namespace Elysian.Tests.Assistant
             massive.Daily("ZZQA", new DateOnly(2024, 12, 2), new DateOnly(2026, 12, 14), 40m);
             finnhub.Searches["apple"] = [Match("AAPL", "Apple Inc"), Match("APXH", "Apple Example Hospitality")];
             finnhub.Searches["Apple"] = finnhub.Searches["apple"];
+            finnhub.Searches["BWEX"] = [Match("BWEX", "Birchwood Example Inc")];
             finnhub.Calendars["EXRB"] = [new() { Symbol = "EXRB", Date = "2027-01-28", Hour = "amc", EpsEstimate = 0.49m }];
             finnhub.Calendars["ACME"] = [new() { Symbol = "ACME", Date = "2027-01-29", Hour = "amc", EpsEstimate = 1.62m }];
             finnhub.Eps["EXRB"] =

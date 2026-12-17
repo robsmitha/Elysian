@@ -9,7 +9,7 @@ namespace Elysian.Application.Features.Assistant.Commands
     /// <summary>One question to the budget assistant. Only people who can read budgets; only their own data.</summary>
     [Authorize(Policy = PolicyNames.BudgetRead)]
     public record AskAssistantCommand(string Question, List<AssistantTurn>? History, DateOnly? Today, string? Page, string? PageMonth,
-        Guid? ConversationId = null, string? Symbol = null, string? Bioguide = null) : IRequest<AssistantReply>;
+        Guid? ConversationId = null, string? Symbol = null, string? Bioguide = null, string? Briefing = null, int? Item = null) : IRequest<AssistantReply>;
 
     public class AskAssistantCommandValidator : AbstractValidator<AskAssistantCommand>
     {
@@ -32,6 +32,9 @@ namespace Elysian.Application.Features.Assistant.Commands
             // The stock page's symbol and the member page's id, checked as those pages check them
             RuleFor(c => c.Symbol).Matches(@"^[A-Za-z0-9.\-]{1,12}$").When(c => c.Symbol != null).WithMessage("That isn't a symbol.");
             RuleFor(c => c.Bioguide).Matches(@"^[A-Z][0-9]{6}$").When(c => c.Bioguide != null).WithMessage("That isn't a member's id.");
+            // A briefing's page sends only the briefing's id and an item's number; the server reads the briefing itself
+            RuleFor(c => c.Briefing).Matches(@"^[A-Za-z0-9_\-]{22}$").When(c => c.Briefing != null).WithMessage("That isn't a briefing.");
+            RuleFor(c => c.Item).InclusiveBetween(1, 200).When(c => c.Item != null).WithMessage("That isn't an item.");
         }
     }
 
@@ -45,7 +48,7 @@ namespace Elysian.Application.Features.Assistant.Commands
             var canChange = await identity.AuthorizeAsync(user, PolicyNames.BudgetWrite);
             return await assistant.AskAsync(principal.UserId!,
                 new AskAssistantRequest(request.Question, request.History, request.Today, request.Page, request.PageMonth, canChange, request.ConversationId,
-                    request.Symbol?.Trim().ToUpperInvariant(), request.Bioguide), cancellationToken);
+                    request.Symbol?.Trim().ToUpperInvariant(), request.Bioguide, request.Briefing, request.Briefing == null ? null : request.Item), cancellationToken);
         }
     }
 

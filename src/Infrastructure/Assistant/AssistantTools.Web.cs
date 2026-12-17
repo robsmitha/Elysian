@@ -42,6 +42,7 @@ namespace Elysian.Infrastructure.Assistant
             webSearched = false;
             webRefusals = 0;
             this.answerBy = answerBy;
+            briefing = null;
         }
 
         /// <summary>Whether the drawer offers search_web: the market tools, and Assistant__WebSearch on</summary>

@@ -32,6 +32,39 @@ namespace Elysian.Application.Features.Briefings.Models
             [.. (saved ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(All.Contains).Distinct()];
 
         public static string Join(IEnumerable<string> sections) => string.Join(",", All.Where(sections.Contains));
+
+        /// <summary>The sections that are about one stock: each can be left out for one stock ("stop telling me about ACME's moves")</summary>
+        public static readonly IReadOnlyList<string> PerStock = [Filings, Earnings, Moves, Insiders, Dividends, Limits, Headlines];
+
+        /// <summary>The section a line's kind belongs to</summary>
+        public static string Of(string eventKind) => eventKind switch
+        {
+            BriefingEventKinds.Filing => Filings,
+            BriefingEventKinds.EarningsResult or BriefingEventKinds.EarningsSoon => Earnings,
+            BriefingEventKinds.BigMove or BriefingEventKinds.NewHigh or BriefingEventKinds.NewLow => Moves,
+            BriefingEventKinds.InsiderBuy or BriefingEventKinds.InsidersSeveral => Insiders,
+            BriefingEventKinds.DividendDeclared or BriefingEventKinds.DividendChanged or BriefingEventKinds.DividendSpecial
+                or BriefingEventKinds.ExDividendSoon => Dividends,
+            BriefingEventKinds.EconomyOut or BriefingEventKinds.EconomySoon => Economy,
+            BriefingEventKinds.CongressTrades => Congress,
+            BriefingEventKinds.OverLimit or BriefingEventKinds.BackUnderLimit => Limits,
+            _ => Filings,
+        };
+
+        /// <summary>A section in words, as in "ACME's price moves"</summary>
+        public static string Words(string section) => section switch
+        {
+            Filings => "8-K filings",
+            Earnings => "earnings",
+            Moves => "price moves and 52-week highs and lows",
+            Insiders => "insider purchases",
+            Dividends => "dividends",
+            Limits => "portfolio limit",
+            Headlines => "headlines",
+            Economy => "economy",
+            Congress => "Congress trades",
+            _ => section,
+        };
     }
 
     /// <summary>Why a briefing was skipped, late or not emailed</summary>
@@ -103,6 +136,12 @@ namespace Elysian.Application.Features.Briefings.Models
     public record LastWeekFacts(DateOnly From, DateOnly To, decimal? StartWorth, List<LastWeekMove> Moves, List<string> LeftOut);
 
     public record LastWeekMove(string Symbol, string Name, decimal Shares, decimal StartClose, decimal EndClose, decimal? ChangePercent);
+
+    /// <summary>"Stop telling me about this": a section left out for one stock, as "moves:ACME"</summary>
+    public static class BriefingMutes
+    {
+        public static string Key(string section, string symbol) => $"{section}:{symbol}";
+    }
 
     /// <summary>The kind of thing a line tells, for the preview text, the page's grouping and the ledger</summary>
     public static class BriefingEventKinds
@@ -333,6 +372,9 @@ namespace Elysian.Application.Features.Briefings.Models
         /// <summary>The newest first, up to 30</summary>
         public List<PastBriefingModel> Past { get; init; } = [];
 
+        /// <summary>Sections left out for one stock, newest first</summary>
+        public List<BriefingMuteModel> Mutes { get; init; } = [];
+
         /// <summary>This month, New York time</summary>
         public int MonthBriefings { get; init; }
         public int MonthEmailed { get; init; }
@@ -340,8 +382,12 @@ namespace Elysian.Application.Features.Briefings.Models
 
     /// <param name="Id">The briefing's public id, for its page; null for one with no page (skipped)</param>
     /// <param name="Items">Its updates</param>
+    /// <param name="Useful">Items the person marked Useful, and Not useful</param>
     public record PastBriefingModel(string? Id, string Kind, string Period, DateOnly Date, string State, string? Reason, int Items,
-        DateTimeOffset? DeliveredAt, DateTimeOffset? BuiltAt);
+        DateTimeOffset? DeliveredAt, DateTimeOffset? BuiltAt, int Useful = 0, int NotUseful = 0);
+
+    /// <param name="Words">"ACME's price moves and 52-week highs and lows"</param>
+    public record BriefingMuteModel(string Section, string Symbol, string Words, DateTimeOffset CreatedAt);
 
     /// <summary>The full briefing page: the briefing as it was sent, and what has changed since</summary>
     public record BriefingPageModel
@@ -361,7 +407,24 @@ namespace Elysian.Application.Features.Briefings.Models
 
         /// <summary>Prices now, for "then and now"; null when they couldn't be had</summary>
         public NowModel? Now { get; init; }
+
+        /// <summary>The person's marks, by item</summary>
+        public List<BriefingMarkModel> Marks { get; init; } = [];
+
+        /// <summary>Questions to ask about the whole briefing, and about each item, written by code from what the items are</summary>
+        public List<string> Starters { get; init; } = [];
+        public List<ItemStartersModel> ItemStarters { get; init; } = [];
+
+        /// <summary>Kept conversations asked from this briefing, newest first; only when the person keeps their history</summary>
+        public List<BriefingQuestionModel> Questions { get; init; } = [];
     }
+
+    public record BriefingMarkModel(int Item, bool Useful);
+
+    public record ItemStartersModel(int Item, List<string> Questions);
+
+    /// <param name="Id">The kept conversation, to open in the drawer</param>
+    public record BriefingQuestionModel(Guid Id, string Title, DateTimeOffset LastAt);
 
     public record CorrectionModel(int ItemNumber, DateTimeOffset CorrectedAt, string Was, string Now);
 

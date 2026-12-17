@@ -18,6 +18,9 @@ namespace Elysian.Application.Features.Briefings
         /// <summary>"Monday"</summary>
         public static string Weekday(DateOnly date) => date.ToString("dddd", Us);
 
+        /// <summary>"Jan 12"</summary>
+        public static string MonthDay(DateOnly date) => date.ToString("MMM d", Us);
+
         /// <summary>"Tuesday, January 12, 2027"</summary>
         public static string Long(DateOnly date) => date.ToString("dddd, MMMM d, yyyy", Us);
 

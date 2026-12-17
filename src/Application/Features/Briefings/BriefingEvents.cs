@@ -11,14 +11,19 @@ using static Elysian.Application.Features.Briefings.BriefingText;
 namespace Elysian.Application.Features.Briefings
 {
     /// <summary>The person's choices that decide what a digest holds</summary>
+    /// <param name="Muted">Sections left out for one stock, as "moves:ACME" (<see cref="BriefingMutes.Key"/>)</param>
     public record BriefingRules(IReadOnlyCollection<string> Sections, decimal HoldingMovePercent, decimal WatchMovePercent,
-        decimal InsiderMinDollars, decimal InsiderMinPercent, decimal StockLimitPercent)
+        decimal InsiderMinDollars, decimal InsiderMinPercent, decimal StockLimitPercent, IReadOnlySet<string>? Muted = null)
     {
         public bool Has(string section) => Sections.Contains(section);
 
-        public static BriefingRules From(BriefingSettings settings) =>
+        /// <summary>The person asked not to be told about this section for this stock</summary>
+        public bool IsMuted(string section, string? symbol) => symbol != null && Muted?.Contains(BriefingMutes.Key(section, symbol)) == true;
+
+        public static BriefingRules From(BriefingSettings settings, IEnumerable<string>? muted = null) =>
             new(BriefingSections.Parse(settings.Sections), settings.HoldingMovePercent, settings.WatchMovePercent,
-                settings.InsiderMinDollars, settings.InsiderMinPercent, settings.StockLimitPercent);
+                settings.InsiderMinDollars, settings.InsiderMinPercent, settings.StockLimitPercent,
+                muted == null ? null : new HashSet<string>(muted, StringComparer.Ordinal));
     }
 
     /// <summary>An event already told: its facts then, the briefing and item it was in, and the New York day</summary>
@@ -87,6 +92,8 @@ namespace Elysian.Application.Features.Briefings
                     line = line with { Mark = line.Mark ?? MarkFor(line.Kind) };
                     if (line.Mark == BriefingMarks.Corrected) line = line with { Corrects = new CorrectionRefModel(before.BriefingId, before.ItemNumber, "") };
                 }
+                // Left out for this stock at the person's word; a correction to something they were told still comes
+                if (topic == BriefingTopics.Stock && rules.IsMuted(BriefingSections.Of(line.Kind), symbol) && line.Mark != BriefingMarks.Corrected) return;
                 lines.Add(new EventLine(topic, symbol, line));
             }
 
