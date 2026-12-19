@@ -19,6 +19,9 @@ namespace Elysian.Infrastructure.Services
         /// <summary>Stripe's code for making something whose reference is already taken</summary>
         public const string AlreadyExists = "resource_already_exists";
 
+        /// <summary>Marks the portal settings made here, with the plan they are for</summary>
+        public const string PortalPlan = "elysian_plan";
+
         private readonly StripeSettings settings;
         private readonly Stripe.StripeClient? client;
 
@@ -483,21 +486,135 @@ namespace Elysian.Infrastructure.Services
             }
         }
 
-        public async Task<string> CreatePortalLinkAsync(string customerId, string returnUrl, CancellationToken cancellationToken = default)
+        public async Task<string> CreatePortalLinkAsync(string customerId, string returnUrl, PortalSwitching? switching = null, CancellationToken cancellationToken = default)
         {
             try
             {
-                var session = await Client.V1.BillingPortal.Sessions.CreateAsync(new Stripe.BillingPortal.SessionCreateOptions
+                var configuration = switching == null ? null : await SwitchingPortalAsync(switching, cancellationToken);
+                var options = new Stripe.BillingPortal.SessionCreateOptions { Customer = customerId, ReturnUrl = returnUrl };
+                if (configuration != null)
                 {
-                    Customer = customerId,
-                    ReturnUrl = returnUrl,
-                }, cancellationToken: cancellationToken);
+                    options.Configuration = configuration;
+                }
+
+                var session = await Client.V1.BillingPortal.Sessions.CreateAsync(options, cancellationToken: cancellationToken);
                 return session.Url;
             }
             catch (Stripe.StripeException ex)
             {
                 throw Failed("open the billing page", ex);
             }
+        }
+
+        /// <summary>
+        /// The portal's settings for customers of one plan. Stripe's portal offers every price it is set up with
+        /// to everyone, so a plan has settings of its own that list only its own two prices: with both plans in
+        /// the dashboard's settings, a customer could take the plan above without its setup fee or its features.
+        ///
+        /// Everything else is copied from the dashboard's settings each time, so those stay the one place to
+        /// change the portal. Stripe can't delete settings, only retire them, so a plan's are found and reused.
+        /// </summary>
+        /// <returns>Stripe's reference for the settings; null when the portal has never been set up in the dashboard</returns>
+        private async Task<string?> SwitchingPortalAsync(PortalSwitching switching, CancellationToken cancellationToken)
+        {
+            var portals = Client.V1.BillingPortal.Configurations;
+            Stripe.BillingPortal.Configuration? dashboard = null, existing = null;
+            await foreach (var portal in portals.ListAutoPagingAsync(new Stripe.BillingPortal.ConfigurationListOptions { Active = true, Limit = 100 }, cancellationToken: cancellationToken))
+            {
+                if (portal.IsDefault)
+                {
+                    dashboard = portal;
+                }
+                else if (portal.Metadata?.GetValueOrDefault(PortalPlan) == switching.PlanKey)
+                {
+                    existing ??= portal;
+                }
+            }
+
+            if (dashboard == null)
+            {
+                return null;
+            }
+
+            var features = PortalFeatures(dashboard.Features, switching);
+            var profile = PortalProfile(dashboard.BusinessProfile);
+
+            var settled = existing == null
+                ? await portals.CreateAsync(new Stripe.BillingPortal.ConfigurationCreateOptions
+                {
+                    Name = $"{ProductName(switching.PlanName, BillingPriceKinds.Monthly)}: monthly or yearly",
+                    BusinessProfile = profile,
+                    Features = features,
+                    Metadata = new Dictionary<string, string> { [PortalPlan] = switching.PlanKey },
+                }, cancellationToken: cancellationToken)
+                : await portals.UpdateAsync(existing.Id, new Stripe.BillingPortal.ConfigurationUpdateOptions
+                {
+                    BusinessProfile = profile,
+                    Features = features,
+                }, cancellationToken: cancellationToken);
+            return settled.Id;
+        }
+
+        /// <summary>
+        /// The words and links at the top of the portal. Stripe refuses to be sent a blank one, and its library
+        /// sends a property that was set to null as a blank, so a blank one is never set at all. Kept separate so
+        /// tests can check it without calling Stripe.
+        /// </summary>
+        public static Stripe.BillingPortal.ConfigurationBusinessProfileOptions PortalProfile(Stripe.BillingPortal.ConfigurationBusinessProfile? dashboard)
+        {
+            var profile = new Stripe.BillingPortal.ConfigurationBusinessProfileOptions();
+            if (!string.IsNullOrWhiteSpace(dashboard?.Headline)) profile.Headline = dashboard.Headline;
+            if (!string.IsNullOrWhiteSpace(dashboard?.PrivacyPolicyUrl)) profile.PrivacyPolicyUrl = dashboard.PrivacyPolicyUrl;
+            if (!string.IsNullOrWhiteSpace(dashboard?.TermsOfServiceUrl)) profile.TermsOfServiceUrl = dashboard.TermsOfServiceUrl;
+            return profile;
+        }
+
+        /// <summary>
+        /// The dashboard's portal features, with switching between one plan's two prices. Kept separate so tests
+        /// can check it without calling Stripe.
+        /// </summary>
+        public static Stripe.BillingPortal.ConfigurationFeaturesOptions PortalFeatures(Stripe.BillingPortal.ConfigurationFeatures? dashboard, PortalSwitching switching)
+        {
+            // Set only where the dashboard has a value, for the reason PortalProfile gives
+            var customer = new Stripe.BillingPortal.ConfigurationFeaturesCustomerUpdateOptions { Enabled = dashboard?.CustomerUpdate?.Enabled ?? false };
+            if (dashboard?.CustomerUpdate?.AllowedUpdates is { Count: > 0 } allowed) customer.AllowedUpdates = [.. allowed];
+
+            var card = new Stripe.BillingPortal.ConfigurationFeaturesPaymentMethodUpdateOptions { Enabled = dashboard?.PaymentMethodUpdate?.Enabled ?? false };
+            if (!string.IsNullOrEmpty(dashboard?.PaymentMethodUpdate?.PaymentMethodConfiguration)) card.PaymentMethodConfiguration = dashboard.PaymentMethodUpdate.PaymentMethodConfiguration;
+
+            var cancel = new Stripe.BillingPortal.ConfigurationFeaturesSubscriptionCancelOptions { Enabled = dashboard?.SubscriptionCancel?.Enabled ?? false };
+            if (!string.IsNullOrEmpty(dashboard?.SubscriptionCancel?.Mode)) cancel.Mode = dashboard.SubscriptionCancel.Mode;
+            if (!string.IsNullOrEmpty(dashboard?.SubscriptionCancel?.ProrationBehavior)) cancel.ProrationBehavior = dashboard.SubscriptionCancel.ProrationBehavior;
+            if (dashboard?.SubscriptionCancel?.CancellationReason is { Options.Count: > 0 } why) cancel.CancellationReason = new() { Enabled = why.Enabled, Options = [.. why.Options] };
+
+            return new()
+            {
+                CustomerUpdate = customer,
+                InvoiceHistory = new() { Enabled = dashboard?.InvoiceHistory?.Enabled ?? false },
+                PaymentMethodUpdate = card,
+                SubscriptionCancel = cancel,
+                SubscriptionUpdate = new()
+                {
+                    Enabled = true,
+                    // The price only: not how many of it, and not a promotion code
+                    DefaultAllowedUpdates = ["price"],
+                    Products =
+                    [
+                        new()
+                        {
+                            Product = ProductId(switching.PlanKey, BillingPriceKinds.Monthly),
+                            Prices = [switching.MonthlyPriceId, switching.YearlyPriceId],
+                        },
+                    ],
+                    // At once, as a change made in the back office is: what is left of the period counts towards
+                    // the new price, and anything over stays as credit for later bills. Not put off to the end of
+                    // the period, because Stripe then puts the subscription on a schedule, and a subscription on
+                    // one can't be cancelled or changed from here until it is taken off it.
+                    ProrationBehavior = "always_invoice",
+                    // Free time that was given is kept
+                    TrialUpdateBehavior = "continue_trial",
+                },
+            };
         }
 
         private static DateTimeOffset? When(DateTime? value) =>
