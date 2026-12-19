@@ -41,6 +41,8 @@ namespace Elysian.Application.Features.Platform.Commands
             ["checkout.session.async_payment_failed"] = TenantJobCatalog.PaymentSettle,
             // The photographer gave a deposit back, in their Stripe dashboard
             ["charge.refunded"] = TenantJobCatalog.PaymentRefundCheck,
+            // Stripe finished checking an account, wants something more for it, or paused it
+            ["account.updated"] = TenantJobCatalog.PaymentAccountCheck,
             // The account's owner cut it loose from the platform
             ["account.application.deauthorized"] = TenantJobCatalog.PaymentAccountCheck,
         };

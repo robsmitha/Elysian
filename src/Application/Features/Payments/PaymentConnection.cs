@@ -36,7 +36,7 @@ namespace Elysian.Application.Features.Payments
     /// </summary>
     /// <param name="Available">False when this site isn't offered payments (not set up on the platform, or not switched on for the site yet): nothing else is filled in and the admin app shows nothing</param>
     /// <param name="State">One of <see cref="PaymentConnectionStates"/></param>
-    /// <param name="NeedsInformation">Stripe is waiting on something from the owner. With <see cref="PaymentConnectionStates.Ready"/>, payments still work for now.</param>
+    /// <param name="NeedsInformation">Stripe is waiting on something from the owner. With <see cref="PaymentConnectionStates.Ready"/>, payments still work for now. False with <see cref="PaymentConnectionStates.SetupIncomplete"/> or <see cref="PaymentConnectionStates.Restricted"/>: Stripe is checking what it was given.</param>
     /// <param name="TestMode">The platform is running with a sandbox key: no real money moves</param>
     /// <param name="LastCheckedAt">When Stripe was last asked</param>
     public record PaymentConnectionModel(bool Available, string State, bool NeedsInformation, bool TestMode, DateTimeOffset? LastCheckedAt)

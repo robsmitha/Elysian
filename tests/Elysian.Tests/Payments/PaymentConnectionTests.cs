@@ -209,6 +209,19 @@ namespace Elysian.Tests.Payments
         }
 
         [Fact]
+        public async Task Coming_back_while_Stripe_is_still_checking_asks_nothing_more_of_the_owner()
+        {
+            await Start();
+            gateway.Status = new PaymentAccountStatus(false, false);
+
+            var model = await Check();
+
+            Assert.Equal(PaymentConnectionStates.SetupIncomplete, model.State);
+            Assert.False(model.NeedsInformation);
+            Assert.False(model.CanTakePayments);
+        }
+
+        [Fact]
         public async Task An_account_Stripe_stops_after_it_worked_is_restricted_not_unfinished()
         {
             await Start();
@@ -353,16 +366,29 @@ namespace Elysian.Tests.Payments
             Assert.Null(StripePaymentGateway.AccountOptions(new NewPaymentAccount("aspen", "Aspen Photo", " ")).ContactEmail);
 
         [Theory]
-        [InlineData("active", null, true, false)]
-        [InlineData("active", "eventually_due", true, false)]
-        [InlineData("active", "currently_due", true, true)]
-        [InlineData("pending", "currently_due", false, true)]
-        [InlineData("restricted", "past_due", false, true)]
-        [InlineData("rejected", null, false, false)]
-        [InlineData("unsupported", null, false, false)]
-        [InlineData(null, null, false, false)]
-        public void What_Stripe_reports_becomes_what_the_site_can_do(string? cardPayments, string? deadline, bool canTake, bool needs) =>
-            Assert.Equal(new PaymentAccountStatus(canTake, needs), StripePaymentGateway.Status(cardPayments, deadline));
+        [InlineData("active", null, null, true, false)]
+        [InlineData("active", "user", "eventually_due", true, false)]
+        [InlineData("active", "user", "currently_due", true, true)]
+        [InlineData("active", "stripe", "currently_due", true, false)]
+        [InlineData("pending", "user", "currently_due", false, true)]
+        [InlineData("restricted", "user", "past_due", false, true)]
+        // Stripe is checking what it was given
+        [InlineData("pending", null, null, false, false)]
+        [InlineData("pending", "stripe", "currently_due", false, false)]
+        [InlineData("restricted", "stripe", "past_due", false, false)]
+        // Not a review, though nothing is listed: the owner has to look at Stripe
+        [InlineData("restricted", null, null, false, true)]
+        [InlineData("rejected", null, null, false, true)]
+        [InlineData("unsupported", null, null, false, true)]
+        [InlineData(null, null, null, false, true)]
+        public void What_Stripe_reports_becomes_what_the_site_can_do(string? cardPayments, string? from, string? deadline, bool canTake, bool needs) =>
+            Assert.Equal(new PaymentAccountStatus(canTake, needs), StripePaymentGateway.Status(cardPayments,
+                from == null ? [] : [new StripePaymentGateway.AccountRequirement(from, deadline)]));
+
+        [Fact]
+        public void One_thing_still_wanted_from_the_owner_is_not_hidden_by_another_being_checked() =>
+            Assert.Equal(new PaymentAccountStatus(false, true), StripePaymentGateway.Status("pending",
+                [new("stripe", "currently_due"), new("user", "past_due")]));
 
         [Fact]
         public async Task A_gateway_with_no_key_is_not_configured_and_calls_nothing()

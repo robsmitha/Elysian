@@ -19,6 +19,8 @@ namespace Elysian.Infrastructure.Services
 
         /// <summary>Card payments are switched on and working</summary>
         public const string ActiveCapability = "active";
+        private const string PendingCapability = "pending";
+        private const string AwaitingStripe = "stripe";
 
         private readonly StripeSettings settings;
         private readonly Stripe.StripeClient? client;
@@ -127,7 +129,7 @@ namespace Elysian.Infrastructure.Services
                 }
 
                 return Status(account.Configuration?.Merchant?.Capabilities?.CardPayments?.Status,
-                    account.Requirements?.Summary?.MinimumDeadline?.Status);
+                    account.Requirements?.Entries?.Select(e => new AccountRequirement(e.AwaitingActionFrom, e.MinimumDeadline?.Status)) ?? []);
             }
             catch (Stripe.StripeException ex) when (ex.HttpStatusCode == HttpStatusCode.NotFound)
             {
@@ -323,10 +325,28 @@ namespace Elysian.Infrastructure.Services
             }
         }
 
-        /// <param name="cardPayments">The card payments capability's status; null when the account doesn't have it</param>
-        /// <param name="strictestDeadline">The most pressing of the account's requirements; null when it has none</param>
-        public static PaymentAccountStatus Status(string? cardPayments, string? strictestDeadline) =>
-            new(cardPayments == ActiveCapability, strictestDeadline is "currently_due" or "past_due");
+        /// <summary>
+        /// A requirement stays listed while Stripe looks at what was given for it, so a deadline alone doesn't
+        /// say whose turn it is. An account that can't take payments is only "waiting on Stripe" when Stripe
+        /// says so; anything else (a rejected account too, which lists nothing) is for its owner to see at Stripe.
+        /// </summary>
+        /// <param name="cardPayments">"active", "pending", "restricted" or "unsupported"</param>
+        public static PaymentAccountStatus Status(string? cardPayments, IEnumerable<AccountRequirement> requirements)
+        {
+            var listed = requirements.ToList();
+            var due = listed.Any(r => r.AwaitingActionFrom != AwaitingStripe && (r.Deadline is "currently_due" or "past_due"));
+            if (cardPayments == ActiveCapability)
+            {
+                return new PaymentAccountStatus(true, due);
+            }
+
+            var inReview = !due && (cardPayments == PendingCapability || listed.Any(r => r.AwaitingActionFrom == AwaitingStripe));
+            return new PaymentAccountStatus(false, !inReview);
+        }
+
+        /// <param name="AwaitingActionFrom">"user" or "stripe"</param>
+        /// <param name="Deadline">"currently_due", "past_due" or "eventually_due"</param>
+        public record AccountRequirement(string? AwaitingActionFrom, string? Deadline);
 
         /// <summary>
         /// Stripe's message can name the account or echo what was sent, so it stays in the log's exception
