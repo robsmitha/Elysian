@@ -585,7 +585,7 @@ namespace Elysian.Tests.Billing
         // ---- A bill for a site that already exists
 
         /// <summary>A site that was there before billing, marked as free, and a bill sent for it</summary>
-        private async Task<string> BilledAsync(string plan = "pro", int recurring = 20_00, int setup = 0)
+        private async Task<string> BilledAsync(string plan = "pro", int recurring = 20_00, int setup = 0, string interval = "monthly", string? description = null)
         {
             platform.Tenants.Add(new ElysianTenantInfo { Id = "t-old", Identifier = "old-site", Name = "Old Site", Platform = PlatformNames.Photography, Runtime = RuntimeNames.Cloud, Status = TenantStatusNames.Active });
             platform.TenantModules.Add(PlatformContext.Stamp(new TenantModule { TenantId = "t-old", ModuleKey = ModuleNames.Photos, Status = TenantModuleStatus.Active }, "seed", clock.Now));
@@ -595,7 +595,7 @@ namespace Elysian.Tests.Billing
             var admin = new Mock<IClaimsPrincipalAccessor>();
             var actions = new SiteBillingActions(platform, Options.Create(billing), clock, admin.Object, queue, NullLogger<SiteBillingActions>.Instance, gateway);
             var sent = await new SendSiteBillCommandHandler(actions, platform, Options.Create(billing), clock, NullLogger<SendSiteBillCommandHandler>.Instance, mailer)
-                .Handle(new SendSiteBillCommand("old-site", plan, "monthly", recurring, setup, "payer@example.com"), default);
+                .Handle(new SendSiteBillCommand("old-site", plan, interval, recurring, setup, "payer@example.com", Description: description), default);
             mailer.Sent.Clear();
             queue.Sent.Clear();
             return sent.Url.Split("bill=")[1];
@@ -718,6 +718,91 @@ namespace Elysian.Tests.Billing
             tenant = "aspensmitha";
             await Assert.ThrowsAsync<NotFoundException>(() => BillAsync(signup));
             await Assert.ThrowsAsync<NotFoundException>(() => PayBillAsync(signup));
+        }
+
+        // ---- A bill paid once
+
+        private Task<string> OnceAsync() => BilledAsync("custom", 0, 50_00, "once", "Domain setup");
+
+        private Task<SyncedSiteBilling> RunBillingJobAsync()
+        {
+            var accessor = new Mock<IMultiTenantContextAccessor<ElysianTenantInfo>>();
+            accessor.Setup(a => a.MultiTenantContext).Returns(() => new MultiTenantContext<ElysianTenantInfo>(new ElysianTenantInfo { Id = "t", Identifier = tenant }));
+            var sync = new SiteBilling(platform, clock, NullLogger<SiteBilling>.Instance, Options.Create(billing), accessor.Object, gateway);
+            return new SyncSiteBillingCommandHandler(sync, platform, NullLogger<SyncSiteBillingCommandHandler>.Instance).Handle(new SyncSiteBillingCommand(), default);
+        }
+
+        [Fact]
+        public async Task A_bill_paid_once_is_written_down_and_changes_nothing_about_the_site()
+        {
+            var token = await OnceAsync();
+            Assert.Equal(new SiteBillModel(SiteBillStates.Open, "Old Site", "once", 0, 50_00, false, "Domain setup"), await BillAsync(token));
+
+            await PayBillAsync(token);
+            var page = Assert.Single(gateway.Bills);
+            Assert.Equal(("once", 0, 50_00, "Domain setup"), (page.Interval, page.RecurringCents, page.SetupCents, page.Description));
+            gateway.PayBill();
+
+            var model = await CheckAsync(token);
+            Assert.Equal((SiteOrderStates.Ready, SiteOrderKinds.Bill, true), (model.State, model.Kind, model.Once));
+
+            var payment = await platform.SitePayments.SingleAsync();
+            Assert.Equal(("old-site", (string?)null, "pi_1", "paid", 50_00, 50_00, SiteBilling.OnceReason, "Domain setup", true),
+                (payment.TenantIdentifier, payment.ProviderSubscriptionId, payment.ProviderInvoiceId, payment.Status, payment.AmountDueCents, payment.AmountPaidCents, payment.Reason, payment.Description, payment.IsLive));
+
+            // Still free, still with the modules it had, and no subscription
+            Assert.Equal(SiteBillingKinds.Complimentary, (await platform.SiteSubscriptions.SingleAsync()).Kind);
+            Assert.Equal([ModuleNames.Photos], await platform.TenantModules.Select(m => m.ModuleKey).ToListAsync());
+
+            var told = Assert.Single(mailer.Sent);
+            Assert.Equal((Inbox, "Bill paid: Old Site"), (told.To, told.Subject));
+            Assert.Contains("$50 once, for Domain setup", told.TextBody);
+
+            // Looked at again, it is not written down twice
+            await CheckAsync(token);
+            Assert.Equal(1, await platform.SitePayments.CountAsync());
+            Assert.Equal(SiteBillStates.Paid, (await BillAsync(token)).State);
+        }
+
+        [Fact]
+        public async Task A_bill_paid_once_does_not_bring_back_a_site_billing_took_off()
+        {
+            var token = await OnceAsync();
+            (await platform.Tenants.SingleAsync()).Status = TenantStatusNames.Suspended;
+            await platform.SaveChangesAsync();
+
+            await PayBillAsync(token);
+            gateway.PayBill();
+            await CheckAsync(token);
+
+            platform.ChangeTracker.Clear();
+            Assert.Equal(TenantStatusNames.Suspended, (await platform.Tenants.SingleAsync()).Status);
+        }
+
+        [Fact]
+        public async Task A_refund_made_in_Stripe_of_a_payment_made_once_is_heard_and_written_down()
+        {
+            var token = await OnceAsync();
+            await PayBillAsync(token);
+            gateway.PayBill();
+            await CheckAsync(token);
+            queue.Sent.Clear();
+
+            gateway.Event = new BillingEvent("evt_1", "charge.refunded", true, true, PaymentId: "pi_1");
+            await new HandleBillingEventCommandHandler(queue, Options.Create(billing), NullLogger<HandleBillingEventCommandHandler>.Instance, gateway, platform, clock)
+                .Handle(new HandleBillingEventCommand("signed", "signature"), default);
+            Assert.Equal(new TenantJobMessage(Seller, TenantJobCatalog.SiteBillingSync), Assert.Single(queue.Sent));
+
+            // Stripe can't be reached: the payment stays marked, so it is asked about again
+            gateway.FailRead = true;
+            await Assert.ThrowsAnyAsync<Exception>(RunBillingJobAsync);
+            Assert.NotNull((await platform.SitePayments.AsNoTracking().SingleAsync()).SyncRequestedAt);
+
+            gateway.FailRead = false;
+            gateway.Once = new OncePaymentState(50_00, 20_00, true);
+            await RunBillingJobAsync();
+            var payment = await platform.SitePayments.AsNoTracking().SingleAsync();
+            Assert.Equal((50_00, 20_00, true, (DateTimeOffset?)null), (payment.AmountPaidCents, payment.RefundedCents, payment.IsDisputed, payment.SyncRequestedAt));
         }
 
         // ---- Not paid
@@ -1013,7 +1098,10 @@ namespace Elysian.Tests.Billing
             }
 
             private SiteCheckoutState State(string id) => states[id] == SiteCheckoutStatus.Paid
-                ? new SiteCheckoutState(SiteCheckoutStatus.Paid, "cus_1", "sub_1")
+                // One paid once starts no subscription, and Stripe makes no customer for it
+                ? Bills.Any(b => b.Interval == BillingIntervals.Once && id.Contains($"{b.OrderId:N}"))
+                    ? new SiteCheckoutState(SiteCheckoutStatus.Paid, PaymentId: "pi_1")
+                    : new SiteCheckoutState(SiteCheckoutStatus.Paid, "cus_1", "sub_1")
                 : new SiteCheckoutState(states[id]);
 
             public Task<SiteCheckoutState> GetSiteCheckoutAsync(string checkoutId, CancellationToken cancellationToken = default)
@@ -1052,6 +1140,10 @@ namespace Elysian.Tests.Billing
             /// <summary>The payer pays on the newest page made for a bill</summary>
             public void PayBill() => states[$"cs_bill_{Bills.Last().OrderId:N}_{Bills.Last().Attempt}"] = SiteCheckoutStatus.Paid;
 
+            public OncePaymentState? Once { get; set; }
+
+            public Task<OncePaymentState?> GetOncePaymentAsync(string paymentId, CancellationToken cancellationToken = default) =>
+                FailRead ? throw new PaymentGatewayException("Stripe couldn't read a payment.") : Task.FromResult(Once);
             public Task<int> RefundInvoiceAsync(string invoiceId, int? amountCents, string reference, CancellationToken cancellationToken = default) => throw new NotSupportedException();
             public Task CancelSubscriptionAsync(string subscriptionId, bool atPeriodEnd, CancellationToken cancellationToken = default) => throw new NotSupportedException();
             public Task ResumeSubscriptionAsync(string subscriptionId, CancellationToken cancellationToken = default) => throw new NotSupportedException();

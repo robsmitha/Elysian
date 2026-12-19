@@ -226,7 +226,9 @@ namespace Elysian.Application.Features.Billing
     }
 
     /// <param name="State">One of <see cref="SiteBillStates"/></param>
-    public record SiteBillModel(string State, string SiteName, string Interval, int RecurringCents, int SetupCents, bool TestMode);
+    /// <param name="Interval">"monthly", "yearly" or "once"</param>
+    /// <param name="Description">What a bill paid once is for</param>
+    public record SiteBillModel(string State, string SiteName, string Interval, int RecurringCents, int SetupCents, bool TestMode, string? Description = null);
 
     /// <summary>What a bill is for, for the page its link leads to. Whoever holds the link may see it.</summary>
     public record GetSiteBillQuery(string? Token) : IRequest<SiteBillModel>
@@ -253,7 +255,7 @@ namespace Elysian.Application.Features.Billing
                 SiteOrderStatuses.Closed => SiteBillStates.Closed,
                 _ => SiteBillStates.Paid,
             };
-            return new SiteBillModel(state, order.SiteName, order.Interval, order.RecurringCents, order.SetupCents, !order.IsLive);
+            return new SiteBillModel(state, order.SiteName, order.Interval, order.RecurringCents, order.SetupCents, !order.IsLive, order.Description);
         }
     }
 
@@ -443,6 +445,15 @@ namespace Elysian.Application.Features.Billing
         /// <returns>False when the event is about no subscription recorded here</returns>
         private async Task<bool> MarkAsync(BillingEvent billingEvent, CancellationToken cancellationToken)
         {
+            // A refund or a dispute of a payment made once, which no subscription will lead to
+            if (billingEvent.PaymentId is { } paymentId && await platform!.SitePayments
+                .FirstOrDefaultAsync(p => p.ProviderInvoiceId == paymentId && p.ProviderSubscriptionId == null && p.IsLive == billingEvent.IsLive, cancellationToken) is { } payment)
+            {
+                payment.SyncRequestedAt ??= (timeProvider ?? TimeProvider.System).GetUtcNow();
+                await platform.SaveChangesAsync(cancellationToken);
+                return true;
+            }
+
             var subscription = billingEvent.SubscriptionId;
             var customer = billingEvent.CustomerId;
             if (subscription == null && customer == null)

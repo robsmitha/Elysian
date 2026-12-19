@@ -46,8 +46,13 @@ namespace Elysian.Domain.Data
         public const string Monthly = "monthly";
         public const string Yearly = "yearly";
 
+        /// <summary>Paid once and never again. Only a bill can be: a plan is always paid each month or year, so <see cref="Find"/> never answers it.</summary>
+        public const string Once = "once";
+
         public static string? Find(string? interval) =>
             new[] { Monthly, Yearly }.FirstOrDefault(i => string.Equals(i, interval?.Trim(), StringComparison.OrdinalIgnoreCase));
+
+        public static bool IsOnce(string? interval) => string.Equals(interval?.Trim(), Once, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -69,6 +74,9 @@ namespace Elysian.Domain.Data
 
         /// <summary>One of <see cref="BillingIntervals"/></summary>
         public string Interval { get; set; }
+
+        /// <summary>For a bill paid once: what it is for, as its payer reads it ("Domain setup"). Null for anything else.</summary>
+        public string? Description { get; set; }
 
         public string SiteName { get; set; }
 
@@ -94,7 +102,7 @@ namespace Elysian.Domain.Data
         /// <summary>Made with a live key. A sandbox order never makes a site once the platform runs on a live one.</summary>
         public bool IsLive { get; set; }
 
-        /// <summary>What was charged once, as shown on the payment page</summary>
+        /// <summary>What was charged once, as shown on the payment page. All there is to pay, for a bill paid once.</summary>
         public int SetupCents { get; set; }
 
         /// <summary>What is charged each month or year</summary>
@@ -117,6 +125,9 @@ namespace Elysian.Domain.Data
         public string? ProviderCustomerId { get; set; }
 
         public string? ProviderSubscriptionId { get; set; }
+
+        /// <summary>The provider's reference for the payment, for a bill paid once. One that starts a subscription has that instead.</summary>
+        public string? ProviderPaymentId { get; set; }
 
         public DateTimeOffset? PaidAt { get; set; }
 
@@ -170,6 +181,8 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.CheckoutId).HasMaxLength(255);
                 builder.Property(e => e.ProviderCustomerId).HasMaxLength(255);
                 builder.Property(e => e.ProviderSubscriptionId).HasMaxLength(255);
+                builder.Property(e => e.ProviderPaymentId).HasMaxLength(255);
+                builder.Property(e => e.Description).HasMaxLength(200);
                 builder.Property(e => e.TenantIdentifier).HasMaxLength(63);
                 builder.Property(e => e.Address).HasMaxLength(253);
                 builder.Property(e => e.Problem).HasMaxLength(1000);

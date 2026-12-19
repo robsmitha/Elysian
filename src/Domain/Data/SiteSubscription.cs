@@ -151,9 +151,10 @@ namespace Elysian.Domain.Data
 
         public string TenantIdentifier { get; set; }
 
-        public string ProviderSubscriptionId { get; set; }
+        /// <summary>The subscription it was a bill of; null for a payment made once, which belongs to none</summary>
+        public string? ProviderSubscriptionId { get; set; }
 
-        /// <summary>The provider's reference for the invoice</summary>
+        /// <summary>The provider's reference for the invoice, or for the payment itself when it was made once and has no invoice</summary>
         public string ProviderInvoiceId { get; set; }
 
         /// <summary>The invoice's number as its payer sees it</summary>
@@ -177,6 +178,15 @@ namespace Elysian.Domain.Data
 
         public DateTimeOffset? PaidAt { get; set; }
 
+        /// <summary>What a payment made once was for ("Domain setup"); null for a subscription's bill</summary>
+        public string? Description { get; set; }
+
+        /// <summary>
+        /// For a payment made once: something about it may have changed (a refund, a dispute), and the provider
+        /// is to be asked. A subscription's bills are read along with it.
+        /// </summary>
+        public DateTimeOffset? SyncRequestedAt { get; set; }
+
         /// <summary>The provider's own page for the invoice, where it can be read and downloaded</summary>
         public string? InvoiceUrl { get; set; }
 
@@ -194,7 +204,8 @@ namespace Elysian.Domain.Data
             {
                 builder.HasKey(k => k.SitePaymentId);
                 builder.Property(e => e.TenantIdentifier).IsRequired().HasMaxLength(63);
-                builder.Property(e => e.ProviderSubscriptionId).IsRequired().HasMaxLength(255);
+                builder.Property(e => e.ProviderSubscriptionId).HasMaxLength(255);
+                builder.Property(e => e.Description).HasMaxLength(200);
                 builder.Property(e => e.ProviderInvoiceId).IsRequired().HasMaxLength(255);
                 builder.Property(e => e.Number).HasMaxLength(64);
                 builder.Property(e => e.Status).IsRequired().HasMaxLength(32);

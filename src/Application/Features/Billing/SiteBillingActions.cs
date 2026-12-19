@@ -340,9 +340,13 @@ namespace Elysian.Application.Features.Billing
 
             var refunded = await actions.AskAsync(stripe => stripe.RefundInvoiceAsync(payment.ProviderInvoiceId, amount, $"site:{site}", cancellationToken), "give a payment back");
             payment.RefundedCents += refunded;
-            actions.Log(site, BillingActionKinds.Refund, $"Refunded {SiteOrderEmails.Dollars(refunded)} of invoice {payment.Number ?? payment.ProviderInvoiceId}", request.Reason, refunded);
+            var what = payment.ProviderSubscriptionId == null ? $"the payment for {payment.Description}" : $"invoice {payment.Number ?? payment.ProviderInvoiceId}";
+            actions.Log(site, BillingActionKinds.Refund, $"Refunded {SiteOrderEmails.Dollars(refunded)} of {what}", request.Reason, refunded);
 
-            var row = await platform.SiteSubscriptions.FirstOrDefaultAsync(s => s.ProviderSubscriptionId == payment.ProviderSubscriptionId, cancellationToken);
+            // A payment made once belongs to no subscription: there is none to end, or to bring level
+            var row = payment.ProviderSubscriptionId == null
+                ? null
+                : await platform.SiteSubscriptions.FirstOrDefaultAsync(s => s.ProviderSubscriptionId == payment.ProviderSubscriptionId, cancellationToken);
             if (request.EndSubscription && row != null && !SubscriptionStatuses.IsOver(row.Status))
             {
                 // The refund is made and recorded whatever happens to this
@@ -463,12 +467,20 @@ namespace Elysian.Application.Features.Billing
     /// Sends the owner of a site that already exists a link to start paying for it: a plan's price or an
     /// amount agreed by hand, monthly or yearly, with or without a setup fee. This is how a custom build, and
     /// a site that existed before billing did, comes to be paid for. Nothing changes until it is paid.
+    ///
+    /// With the interval "once" it is a bill for a piece of work (setting up a domain) instead: one amount,
+    /// paid once. Any site can be sent one, whether it pays for a plan, is free or neither, and paying it
+    /// changes nothing about how the site itself is paid for.
     /// </summary>
     /// <param name="Plan">"basic" or "pro" to give the site that plan once it is paid; "custom" to leave the site as it is</param>
+    /// <param name="Interval">"monthly", "yearly" or "once"</param>
+    /// <param name="RecurringCents">What is charged each month or year; zero for a bill paid once</param>
+    /// <param name="SetupCents">What is charged once: with the first payment, or all there is of a bill paid once</param>
     /// <param name="Email">Who to send it to. Left out, the site's first owner.</param>
+    /// <param name="Description">What a bill paid once is for, as its payer reads it</param>
     [RequiresPlatformAdmin]
     public record SendSiteBillCommand(string? Identifier, string? Plan, string? Interval, int RecurringCents, int SetupCents, string? Email = null,
-        string? Name = null, string? Reason = null) : IRequest<SentSiteBill>
+        string? Name = null, string? Reason = null, string? Description = null) : IRequest<SentSiteBill>
     {
         public override string ToString() => $"{nameof(SendSiteBillCommand)} {{ Identifier = {Identifier}, Plan = {Plan} }}";
     }
@@ -483,13 +495,28 @@ namespace Elysian.Application.Features.Billing
                 .Must(p => string.Equals(p?.Trim(), Custom, StringComparison.OrdinalIgnoreCase) || SitePlanCatalog.Find(p) != null)
                 .WithMessage("Choose a plan, or custom.");
             RuleFor(v => v.Interval)
-                .Must(i => BillingIntervals.Find(i) != null).WithMessage("Please choose monthly or yearly.");
-            RuleFor(v => v.RecurringCents)
-                .InclusiveBetween(SaveBillingPlanCommandValidator.MinimumCents, SaveBillingPlanCommandValidator.MaximumCents)
-                .WithMessage("The price must be from $1 to $10,000.");
-            RuleFor(v => v.SetupCents)
-                .Must(c => c == 0 || (c >= SaveBillingPlanCommandValidator.MinimumCents && c <= SaveBillingPlanCommandValidator.MaximumCents))
-                .WithMessage("The setup fee must be nothing, or from $1 to $10,000.");
+                .Must(i => BillingIntervals.IsOnce(i) || BillingIntervals.Find(i) != null).WithMessage("Please choose one time, monthly or yearly.");
+            When(v => BillingIntervals.IsOnce(v.Interval), () =>
+            {
+                RuleFor(v => v.Plan)
+                    .Must(p => SitePlanCatalog.Find(p) == null).WithMessage("A plan is paid each month or year, so it can't be billed once.");
+                RuleFor(v => v.RecurringCents)
+                    .Equal(0).WithMessage("A bill paid once has nothing to pay each month or year.");
+                RuleFor(v => v.SetupCents)
+                    .InclusiveBetween(SaveBillingPlanCommandValidator.MinimumCents, SaveBillingPlanCommandValidator.MaximumCents)
+                    .WithMessage("The amount must be from $1 to $10,000.");
+                RuleFor(v => v.Description)
+                    .NotEmpty().WithMessage("Say what the bill is for. Whoever pays it sees this.")
+                    .MaximumLength(200).WithMessage("What it is for must be 200 characters or fewer.");
+            }).Otherwise(() =>
+            {
+                RuleFor(v => v.RecurringCents)
+                    .InclusiveBetween(SaveBillingPlanCommandValidator.MinimumCents, SaveBillingPlanCommandValidator.MaximumCents)
+                    .WithMessage("The price must be from $1 to $10,000.");
+                RuleFor(v => v.SetupCents)
+                    .Must(c => c == 0 || (c >= SaveBillingPlanCommandValidator.MinimumCents && c <= SaveBillingPlanCommandValidator.MaximumCents))
+                    .WithMessage("The setup fee must be nothing, or from $1 to $10,000.");
+            });
             RuleFor(v => v.Email)
                 .EmailAddress().WithMessage("Please enter a valid email address.")
                 .MaximumLength(320).WithMessage("Email must be 320 characters or fewer.")
@@ -520,7 +547,9 @@ namespace Elysian.Application.Features.Billing
             }
 
             var live = actions.IsLive;
-            var paying = await platform.SiteSubscriptions.AnyAsync(s => s.TenantIdentifier == site && s.Kind == SiteBillingKinds.Subscription && s.IsLive == live
+            var once = BillingIntervals.IsOnce(request.Interval);
+            // Two subscriptions would charge the site twice. Work paid for once is on top of whatever it pays.
+            var paying = !once && await platform.SiteSubscriptions.AnyAsync(s => s.TenantIdentifier == site && s.Kind == SiteBillingKinds.Subscription && s.IsLive == live
                 && s.Status != SubscriptionStatuses.Canceled && s.Status != SubscriptionStatuses.IncompleteExpired, cancellationToken);
             if (paying)
             {
@@ -544,7 +573,7 @@ namespace Elysian.Application.Features.Billing
             }
 
             var plan = SitePlanCatalog.Find(request.Plan);
-            var interval = BillingIntervals.Find(request.Interval)!;
+            var interval = once ? BillingIntervals.Once : BillingIntervals.Find(request.Interval)!;
             var now = timeProvider.GetUtcNow();
             var token = SiteOrderTokens.New();
             var order = PlatformContext.Stamp(new SiteOrder
@@ -553,6 +582,7 @@ namespace Elysian.Application.Features.Billing
                 Kind = SiteOrderKinds.Bill,
                 PlanKey = plan?.Key ?? SendSiteBillCommandValidator.Custom,
                 Interval = interval,
+                Description = once ? request.Description!.Trim() : null,
                 SiteName = tenant.Name ?? site,
                 Identifier = site,
                 OwnerName = string.IsNullOrWhiteSpace(request.Name) ? tenant.Name ?? site : request.Name.Trim(),
@@ -573,8 +603,9 @@ namespace Elysian.Application.Features.Billing
 
             var url = $"{settings.Page(SiteOrderLinks.PayPath)}?{SiteOrderLinks.BillParameter}={token}";
             var period = interval == BillingIntervals.Yearly ? "year" : "month";
-            actions.Log(site, BillingActionKinds.Bill,
-                $"Sent {email} a bill: {SiteOrderEmails.Dollars(request.RecurringCents)} a {period}{(request.SetupCents > 0 ? $" plus {SiteOrderEmails.Dollars(request.SetupCents)} once" : "")}, {plan?.Name ?? "custom"}",
+            actions.Log(site, BillingActionKinds.Bill, once
+                    ? $"Sent {email} a one-time bill: {SiteOrderEmails.Dollars(order.SetupCents)} for {order.Description}"
+                    : $"Sent {email} a bill: {SiteOrderEmails.Dollars(request.RecurringCents)} a {period}{(request.SetupCents > 0 ? $" plus {SiteOrderEmails.Dollars(request.SetupCents)} once" : "")}, {plan?.Name ?? "custom"}",
                 request.Reason, request.RecurringCents + request.SetupCents);
             await platform.SaveChangesAsync(cancellationToken);
 

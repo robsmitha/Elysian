@@ -136,7 +136,7 @@ namespace Elysian.Infrastructure.Services
             try
             {
                 var session = await Client.V1.Checkout.Sessions.GetAsync(checkoutId, cancellationToken: cancellationToken);
-                return State(session.Status, session.PaymentStatus, session.CustomerId, session.SubscriptionId);
+                return State(session.Status, session.PaymentStatus, session.CustomerId, session.SubscriptionId, session.PaymentIntentId);
             }
             catch (Stripe.StripeException ex)
             {
@@ -149,7 +149,7 @@ namespace Elysian.Infrastructure.Services
             try
             {
                 var session = await Client.V1.Checkout.Sessions.ExpireAsync(checkoutId, cancellationToken: cancellationToken);
-                return State(session.Status, session.PaymentStatus, session.CustomerId, session.SubscriptionId);
+                return State(session.Status, session.PaymentStatus, session.CustomerId, session.SubscriptionId, session.PaymentIntentId);
             }
             catch (Stripe.StripeException ex) when (ex.HttpStatusCode == HttpStatusCode.BadRequest)
             {
@@ -167,9 +167,9 @@ namespace Elysian.Infrastructure.Services
         /// A checkout is paid only when Stripe says it is complete and the money is in (or none was due).
         /// "Complete" alone can mean a payment still on its way.
         /// </summary>
-        public static SiteCheckoutState State(string? status, string? paymentStatus, string? customerId, string? subscriptionId) => status switch
+        public static SiteCheckoutState State(string? status, string? paymentStatus, string? customerId, string? subscriptionId, string? paymentId = null) => status switch
         {
-            "complete" when paymentStatus is "paid" or "no_payment_required" => new(SiteCheckoutStatus.Paid, customerId, subscriptionId),
+            "complete" when paymentStatus is "paid" or "no_payment_required" => new(SiteCheckoutStatus.Paid, customerId, subscriptionId, paymentId),
             "expired" => new(SiteCheckoutStatus.Closed),
             _ => new(SiteCheckoutStatus.Open),
         };
@@ -186,8 +186,8 @@ namespace Elysian.Infrastructure.Services
                 // Checks the signature and that the event is recent. Only a few plain fields are read, so
                 // the library and the endpoint being on different versions of the API is fine.
                 var stripeEvent = Stripe.EventUtility.ConstructEvent(payload, signature, settings.BillingWebhookSecret, throwOnApiVersionMismatch: false);
-                var (customer, subscription) = Subject(payload);
-                return new BillingEvent(stripeEvent.Id, stripeEvent.Type, stripeEvent.Livemode, string.IsNullOrEmpty(stripeEvent.Account), customer, subscription);
+                var (customer, subscription, payment) = Subject(payload);
+                return new BillingEvent(stripeEvent.Id, stripeEvent.Type, stripeEvent.Livemode, string.IsNullOrEmpty(stripeEvent.Account), customer, subscription, payment);
             }
             catch (Exception ex) when (ex is Stripe.StripeException or Newtonsoft.Json.JsonException or System.Text.Json.JsonException or ArgumentException or FormatException)
             {
@@ -198,16 +198,17 @@ namespace Elysian.Infrastructure.Services
         /// <summary>
         /// Who and what an event is about, read from its body as plain JSON so that it doesn't depend on
         /// which version of the API the event was written in. A subscription's own event carries its
-        /// reference as "id"; an invoice names its subscription, in one of two places by version.
+        /// reference as "id"; an invoice names its subscription, in one of two places by version. A charge and
+        /// a dispute name the payment they belong to.
         /// </summary>
-        public static (string? CustomerId, string? SubscriptionId) Subject(string payload)
+        public static (string? CustomerId, string? SubscriptionId, string? PaymentId) Subject(string payload)
         {
             try
             {
                 var subject = Newtonsoft.Json.Linq.JObject.Parse(payload)["data"]?["object"] as Newtonsoft.Json.Linq.JObject;
                 if (subject == null)
                 {
-                    return (null, null);
+                    return (null, null, null);
                 }
 
                 static string? Text(Newtonsoft.Json.Linq.JToken? token) =>
@@ -216,11 +217,11 @@ namespace Elysian.Infrastructure.Services
                 var subscription = (string?)subject["object"] == "subscription"
                     ? Text(subject["id"])
                     : Text(subject["subscription"]) ?? Text(subject["parent"]?["subscription_details"]?["subscription"]);
-                return (Text(subject["customer"]), subscription);
+                return (Text(subject["customer"]), subscription, Text(subject["payment_intent"]));
             }
             catch (Newtonsoft.Json.JsonException)
             {
-                return (null, null);
+                return (null, null, null);
             }
         }
 
@@ -296,8 +297,12 @@ namespace Elysian.Infrastructure.Services
         {
             try
             {
-                // The products a bill's amounts belong to, made the first time each is needed
-                foreach (var kind in checkout.SetupCents > 0 ? new[] { BillingPriceKinds.Monthly, BillingPriceKinds.Setup } : [BillingPriceKinds.Monthly])
+                // The products a bill's amounts belong to, made the first time each is needed. One paid once is
+                // for something different each time, so it names what it is for instead.
+                string[] kinds = checkout.Interval == BillingIntervals.Once ? []
+                    : checkout.SetupCents > 0 ? [BillingPriceKinds.Monthly, BillingPriceKinds.Setup]
+                    : [BillingPriceKinds.Monthly];
+                foreach (var kind in kinds)
                 {
                     try
                     {
@@ -329,6 +334,10 @@ namespace Elysian.Infrastructure.Services
                 ["plan"] = checkout.Product,
                 ["site"] = checkout.Identifier,
             };
+            if (checkout.Interval == BillingIntervals.Once)
+            {
+                return OnceOptions(checkout, metadata);
+            }
 
             var items = new List<Stripe.Checkout.SessionLineItemOptions>
             {
@@ -374,13 +383,74 @@ namespace Elysian.Infrastructure.Services
             };
         }
 
+        /// <summary>A bill paid once: one amount, no subscription, and the receipt emailed to its payer</summary>
+        private static Stripe.Checkout.SessionCreateOptions OnceOptions(NewBillCheckout checkout, Dictionary<string, string> metadata) => new()
+        {
+            Mode = "payment",
+            // What the bill and its page say: by card, which Apple Pay and Google Pay are too. Left to itself Stripe
+            // also offers bank payments, which take days to clear, and paying in instalments.
+            AllowedPaymentMethodTypes = ["card"],
+            LineItems =
+            [
+                new()
+                {
+                    Quantity = 1,
+                    PriceData = new Stripe.Checkout.SessionLineItemPriceDataOptions
+                    {
+                        Currency = StripePaymentGateway.Currency,
+                        UnitAmount = checkout.SetupCents,
+                        ProductData = new Stripe.Checkout.SessionLineItemPriceDataProductDataOptions { Name = checkout.Description },
+                    },
+                },
+            ],
+            CustomerEmail = checkout.Email,
+            ClientReferenceId = checkout.OrderId.ToString(),
+            SuccessUrl = checkout.SuccessUrl,
+            CancelUrl = checkout.CancelUrl,
+            ExpiresAt = checkout.ExpiresAt.UtcDateTime,
+            BillingAddressCollection = "required",
+            ManagedPayments = new Stripe.Checkout.SessionManagedPaymentsOptions { Enabled = false },
+            Metadata = metadata,
+            PaymentIntentData = new Stripe.Checkout.SessionPaymentIntentDataOptions
+            {
+                Description = $"{checkout.Description} ({checkout.Identifier})",
+                ReceiptEmail = checkout.Email,
+                Metadata = metadata,
+            },
+        };
+
+        public async Task<OncePaymentState?> GetOncePaymentAsync(string paymentId, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                var intent = await Client.V1.PaymentIntents.GetAsync(paymentId, new Stripe.PaymentIntentGetOptions { Expand = ["latest_charge"] },
+                    cancellationToken: cancellationToken);
+                return new OncePaymentState(Cents(intent.AmountReceived), Cents(intent.LatestCharge?.AmountRefunded), intent.LatestCharge?.Disputed == true);
+            }
+            catch (Stripe.StripeException ex) when (ex.HttpStatusCode == HttpStatusCode.NotFound)
+            {
+                return null;
+            }
+            catch (Stripe.StripeException ex)
+            {
+                throw Failed("read a payment", ex);
+            }
+        }
+
+        /// <summary>How Stripe's references to a payment start. Anything else a refund is asked for by is an invoice.</summary>
+        private const string PaymentPrefix = "pi_";
+
         public async Task<int> RefundInvoiceAsync(string invoiceId, int? amountCents, string reference, CancellationToken cancellationToken = default)
         {
             try
             {
-                var invoice = await Client.V1.Invoices.GetAsync(invoiceId, new Stripe.InvoiceGetOptions { Expand = ["payments"] }, cancellationToken: cancellationToken);
-                var paymentIntentId = (invoice.Payments?.Data ?? []).Select(p => p.Payment?.PaymentIntentId).FirstOrDefault(id => !string.IsNullOrEmpty(id))
-                    ?? throw new PaymentGatewayException("That invoice has no payment to give back.");
+                var paymentIntentId = invoiceId;
+                if (!invoiceId.StartsWith(PaymentPrefix, StringComparison.Ordinal))
+                {
+                    var invoice = await Client.V1.Invoices.GetAsync(invoiceId, new Stripe.InvoiceGetOptions { Expand = ["payments"] }, cancellationToken: cancellationToken);
+                    paymentIntentId = (invoice.Payments?.Data ?? []).Select(p => p.Payment?.PaymentIntentId).FirstOrDefault(id => !string.IsNullOrEmpty(id))
+                        ?? throw new PaymentGatewayException("That invoice has no payment to give back.");
+                }
 
                 var refund = await Client.V1.Refunds.CreateAsync(new Stripe.RefundCreateOptions
                 {

@@ -45,6 +45,9 @@ namespace Elysian.Application.Features.Billing
         /// <summary>How far back a bill's refund or dispute is still looked for. A dispute can arrive months after a payment.</summary>
         public static readonly TimeSpan ChargesWatched = TimeSpan.FromDays(120);
 
+        /// <summary>The reason recorded on a payment made once. A subscription's bills carry Stripe's own word instead.</summary>
+        public const string OnceReason = "one_time";
+
         public bool ProviderReady => gateway is { IsConfigured: true };
 
         public bool IsLive => gateway is { IsLive: true };
@@ -96,6 +99,42 @@ namespace Elysian.Application.Features.Billing
                 await platform.SaveChangesAsync(cancellationToken);
             }
             return orders.Count;
+        }
+
+        /// <summary>The payments made once, which belong to no subscription, in the mode this deployment runs in</summary>
+        public IQueryable<SitePayment> OncePayments()
+        {
+            var live = IsLive;
+            return platform.SitePayments.Where(p => p.ProviderSubscriptionId == null && p.IsLive == live);
+        }
+
+        /// <summary>Asks Stripe about one payment made once, and writes down what was given back or disputed</summary>
+        /// <exception cref="PaymentGatewayException">Stripe couldn't be asked. The payment is left marked to be asked about again.</exception>
+        public async Task SyncOnceAsync(SitePayment payment, CancellationToken cancellationToken)
+        {
+            // Cleared before Stripe is asked, so word that arrives while it is being asked marks it again
+            var requested = payment.SyncRequestedAt;
+            payment.SyncRequestedAt = null;
+            await platform.SaveChangesAsync(cancellationToken);
+
+            try
+            {
+                if (await gateway!.GetOncePaymentAsync(payment.ProviderInvoiceId, cancellationToken) is { } state)
+                {
+                    payment.AmountPaidCents = state.AmountPaidCents;
+                    payment.RefundedCents = state.RefundedCents;
+                    payment.IsDisputed = state.Disputed;
+                }
+            }
+            catch (PaymentGatewayException)
+            {
+                payment.SyncRequestedAt = requested ?? timeProvider.GetUtcNow();
+                await platform.SaveChangesAsync(cancellationToken);
+                throw;
+            }
+            payment.ModifiedAt = timeProvider.GetUtcNow();
+            payment.ModifiedByUserId = Actor;
+            await platform.SaveChangesAsync(cancellationToken);
         }
 
         /// <summary>
@@ -558,10 +597,31 @@ namespace Elysian.Application.Features.Billing
                 }
             }
 
+            var once = await billing.OncePayments().Where(p => p.SyncRequestedAt != null).Select(p => p.SitePaymentId).ToListAsync(cancellationToken);
+            foreach (var id in once)
+            {
+                platform.ChangeTracker.Clear();
+                var payment = await platform.SitePayments.FirstOrDefaultAsync(p => p.SitePaymentId == id, cancellationToken);
+                if (payment == null)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    await billing.SyncOnceAsync(payment, cancellationToken);
+                }
+                catch (PaymentGatewayException ex)
+                {
+                    failed++;
+                    logger.LogWarning(ex, "Stripe couldn't be asked about a payment of {Tenant}'s", payment.TenantIdentifier);
+                }
+            }
+
             if (failed > 0)
             {
                 // Thrown so the queue runs the job again: the ones that failed are still marked
-                throw new InvalidOperationException($"{failed} of {ids.Count} subscriptions couldn't be brought level because Stripe couldn't be asked.");
+                throw new InvalidOperationException($"{failed} of {ids.Count + once.Count} subscriptions and payments couldn't be brought level because Stripe couldn't be asked.");
             }
 
             return new SyncedSiteBilling(ids.Count, added);
@@ -598,12 +658,21 @@ namespace Elysian.Application.Features.Billing
             {
                 row.SyncRequestedAt = now;
             }
-            if (rows.Count > 0)
+            // A payment made once can be refunded or disputed for a while too
+            var payments = await platform.SitePayments
+                .Where(p => p.ProviderSubscriptionId == null && p.IsLive == live && p.SyncRequestedAt == null && p.PaidAt > watched)
+                .ToListAsync(cancellationToken);
+            foreach (var payment in payments)
+            {
+                payment.SyncRequestedAt = now;
+            }
+            if (rows.Count + payments.Count > 0)
             {
                 await platform.SaveChangesAsync(cancellationToken);
             }
 
-            var waiting = rows.Count > 0
+            var waiting = rows.Count + payments.Count > 0
+                || await platform.SitePayments.AnyAsync(p => p.ProviderSubscriptionId == null && p.IsLive == live && p.SyncRequestedAt != null, cancellationToken)
                 || await platform.SiteSubscriptions.AnyAsync(s => s.Kind == SiteBillingKinds.Subscription && s.IsLive == live && s.SyncRequestedAt != null, cancellationToken)
                 || await platform.SiteOrders.AnyAsync(o => o.IsLive == live && o.Status == SiteOrderStatuses.Provisioned && o.ProviderSubscriptionId != null
                     && !platform.SiteSubscriptions.Any(s => s.ProviderSubscriptionId == o.ProviderSubscriptionId), cancellationToken);
@@ -713,7 +782,7 @@ namespace Elysian.Application.Features.Billing
     /// <param name="Published">The site has been published at least once</param>
     public record SiteOrderModelRow(Guid Id, DateTimeOffset CreatedAt, string SiteName, string Identifier, string OwnerName, string OwnerEmail,
         string PlanKey, string Interval, int SetupCents, int RecurringCents, string Status, string? Problem, int Attempts, string? DomainNote,
-        bool Claimed, bool Published, string Kind = SiteOrderKinds.Signup, bool DomainConnected = false)
+        bool Claimed, bool Published, string Kind = SiteOrderKinds.Signup, bool DomainConnected = false, string? Description = null)
     {
         // A buyer's name and address
         public override string ToString() => $"{nameof(SiteOrderModelRow)} {{ Id = {Id}, Status = {Status} }}";
@@ -782,7 +851,9 @@ namespace Elysian.Application.Features.Billing
                 .Select(r =>
                 {
                     var tenant = tenants.FirstOrDefault(t => string.Equals(t.Identifier, r.TenantIdentifier, StringComparison.OrdinalIgnoreCase));
-                    var last = payments.Where(p => p.ProviderSubscriptionId == r.ProviderSubscriptionId && p.PaidAt != null)
+                    // Of the same site as well: one marked as free has no subscription, and neither has a payment made once
+                    var last = payments.Where(p => p.ProviderSubscriptionId == r.ProviderSubscriptionId && p.PaidAt != null
+                            && string.Equals(p.TenantIdentifier, r.TenantIdentifier, StringComparison.OrdinalIgnoreCase))
                         .OrderByDescending(p => p.PaidAt).FirstOrDefault();
                     return new SiteSubscriptionModel(r.TenantIdentifier, tenant?.Name, tenant?.Status, r.Kind, r.PlanKey, r.Interval, r.AmountCents,
                         r.Status, r.CurrentPeriodEnd, r.CancelAtPeriodEnd, r.StartedAt, last?.PaidAt, last?.AmountPaidCents ?? 0, r.LastSyncedAt,
@@ -804,7 +875,7 @@ namespace Elysian.Application.Features.Billing
                 return new SiteOrderModelRow(o.SiteOrderId, o.CreatedAt, o.SiteName, o.Identifier, o.OwnerName, o.OwnerEmail, o.PlanKey, o.Interval,
                     o.SetupCents, o.RecurringCents, o.Status, o.Problem, o.Attempts, o.DomainNote,
                     tenant != null && claimed.Contains(tenant.Id!), tenant?.ContentVersion != null, o.Kind,
-                    tenant != null && ownDomain.Contains(tenant.Id!));
+                    tenant != null && ownDomain.Contains(tenant.Id!), o.Description);
             }).ToList();
 
             return new BillingOverviewModel(billing.ProviderReady, billing.ProviderReady && !live,
@@ -818,8 +889,9 @@ namespace Elysian.Application.Features.Billing
 
     /// <param name="InvoiceUrl">Stripe's own page for the invoice</param>
     /// <param name="Id">What to name the payment by when giving it back</param>
+    /// <param name="Description">What a payment made once was for; null for a subscription's bill</param>
     public record SitePaymentModel(string? Number, string Status, int AmountDueCents, int AmountPaidCents, int RefundedCents, bool IsDisputed,
-        string? Reason, DateTimeOffset InvoicedAt, DateTimeOffset? PaidAt, string? InvoiceUrl, int Id = 0);
+        string? Reason, DateTimeOffset InvoicedAt, DateTimeOffset? PaidAt, string? InvoiceUrl, int Id = 0, string? Description = null);
 
     /// <summary>Every bill for one site, newest first</summary>
     [RequiresPlatformAdmin]
@@ -835,7 +907,7 @@ namespace Elysian.Application.Features.Billing
                 .Where(p => p.TenantIdentifier == identifier && p.IsLive == live)
                 .OrderByDescending(p => p.InvoicedAt)
                 .Select(p => new SitePaymentModel(p.Number, p.Status, p.AmountDueCents, p.AmountPaidCents, p.RefundedCents, p.IsDisputed,
-                    p.Reason, p.InvoicedAt, p.PaidAt, p.InvoiceUrl, p.SitePaymentId))
+                    p.Reason, p.InvoicedAt, p.PaidAt, p.InvoiceUrl, p.SitePaymentId, p.Description))
                 .ToListAsync(cancellationToken);
         }
     }
