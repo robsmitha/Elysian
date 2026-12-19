@@ -341,6 +341,44 @@ namespace Elysian.Tests.Billing
             Assert.Equal("Pro site", StripeBillingGateway.ProductOptions(new NewBillingPrice("pro", "Pro", BillingPriceKinds.Yearly, 1)).Name);
         }
 
+        [Fact]
+        public void The_billing_page_keeps_the_dashboards_settings_and_switches_one_plans_two_prices_only()
+        {
+            var dashboard = new Stripe.BillingPortal.ConfigurationFeatures
+            {
+                CustomerUpdate = new() { Enabled = true, AllowedUpdates = ["email", "address"] },
+                InvoiceHistory = new() { Enabled = true },
+                PaymentMethodUpdate = new() { Enabled = true },
+                SubscriptionCancel = new()
+                {
+                    Enabled = true, Mode = "at_period_end", ProrationBehavior = "none",
+                    CancellationReason = new() { Enabled = true, Options = ["too_expensive", "other"] },
+                },
+                SubscriptionUpdate = new() { Enabled = false },
+            };
+
+            var features = StripeBillingGateway.PortalFeatures(dashboard, new PortalSwitching("basic", "Basic", "price_m", "price_y"));
+
+            Assert.Equal((true, true, true), (features.CustomerUpdate.Enabled, features.InvoiceHistory.Enabled, features.PaymentMethodUpdate.Enabled));
+            Assert.Equal((true, "at_period_end", "none"), (features.SubscriptionCancel.Enabled, features.SubscriptionCancel.Mode, features.SubscriptionCancel.ProrationBehavior));
+            Assert.Equal(true, features.SubscriptionCancel.CancellationReason.Enabled);
+
+            var update = features.SubscriptionUpdate;
+            Assert.Equal((true, "always_invoice", "continue_trial"), (update.Enabled, update.ProrationBehavior, update.TrialUpdateBehavior));
+            // On a schedule, a subscription couldn't be cancelled or changed from the back office
+            Assert.Null(update.ScheduleAtPeriodEnd);
+            var product = Assert.Single(update.Products);
+            Assert.Equal("site-basic", product.Product);
+            Assert.Equal(2, product.Prices.Count);
+
+            var profile = StripeBillingGateway.PortalProfile(new() { Headline = "", PrivacyPolicyUrl = "", TermsOfServiceUrl = "https://example.com/terms/" });
+            Assert.Equal((null, null, "https://example.com/terms/"), (profile.Headline, profile.PrivacyPolicyUrl, profile.TermsOfServiceUrl));
+
+            // What is switched off in the dashboard stays off
+            var off = StripeBillingGateway.PortalFeatures(new(), new PortalSwitching("basic", "Basic", "price_m", "price_y"));
+            Assert.Equal((false, false, false), (off.InvoiceHistory.Enabled, off.PaymentMethodUpdate.Enabled, off.SubscriptionCancel.Enabled));
+        }
+
         private sealed class Clock : TimeProvider
         {
             public override DateTimeOffset GetUtcNow() => Now;
@@ -394,7 +432,7 @@ namespace Elysian.Tests.Billing
             public Task ResumeSubscriptionAsync(string subscriptionId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
             public Task ChangeSubscriptionAsync(SubscriptionChange change, CancellationToken cancellationToken = default) => throw new NotSupportedException();
             public Task ExtendSubscriptionAsync(string subscriptionId, DateTimeOffset until, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-            public Task<string> CreatePortalLinkAsync(string customerId, string returnUrl, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+            public Task<string> CreatePortalLinkAsync(string customerId, string returnUrl, PortalSwitching? switching = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
             public Task<SubscriptionState?> GetSubscriptionAsync(string subscriptionId, CancellationToken cancellationToken = default) => Task.FromResult<SubscriptionState?>(null);
             public Task<IReadOnlyList<InvoiceState>> ListInvoicesAsync(string subscriptionId, DateTimeOffset chargesSince, CancellationToken cancellationToken = default) =>
                 Task.FromResult<IReadOnlyList<InvoiceState>>([]);

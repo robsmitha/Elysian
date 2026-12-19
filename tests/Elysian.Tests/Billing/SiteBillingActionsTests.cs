@@ -426,6 +426,79 @@ namespace Elysian.Tests.Billing
             Assert.DoesNotContain("stripe.example", link.ToString());
         }
 
+        private Task<BillingPortalLink> OpenPortalAsync() =>
+            new OpenBillingPortalCommandHandler(Reader(), Actions(), Options.Create(stripe)).Handle(new OpenBillingPortalCommand(), default);
+
+        [Theory]
+        [InlineData("basic", "monthly", 20_00)]
+        [InlineData("basic", "yearly", 200_00)]
+        public async Task Stripes_page_switches_between_the_sites_own_plans_two_prices_and_offers_no_other_plan(string plan, string interval, int cents)
+        {
+            await SubscribedAsync(plan, interval, cents);
+
+            await OpenPortalAsync();
+
+            Assert.Equal(new PortalSwitching("basic", "Basic", "price_basic_monthly", "price_basic_yearly"), Assert.Single(gateway.Switching));
+        }
+
+        [Fact]
+        public async Task Someone_still_paying_an_older_price_may_switch_to_the_plans_prices_as_they_are_now()
+        {
+            platform.BillingPrices.Add(PlatformContext.Stamp(new BillingPrice
+            {
+                PlanKey = "basic", Kind = BillingPriceKinds.Monthly, AmountCents = 15_00, IsLive = true, ProviderPriceId = "price_old", RetiredAt = Now.AddDays(-5),
+            }, "seed", Now));
+            await SubscribedAsync(cents: 15_00);
+
+            await OpenPortalAsync();
+
+            Assert.Equal(new PortalSwitching("basic", "Basic", "price_basic_monthly", "price_basic_yearly"), Assert.Single(gateway.Switching));
+        }
+
+        [Theory]
+        [InlineData("basic", 35_00)]
+        [InlineData("custom", 20_00)]
+        public async Task An_amount_agreed_by_hand_cannot_be_swapped_for_a_plans_price(string plan, int cents)
+        {
+            await SubscribedAsync(plan, cents: cents);
+
+            await OpenPortalAsync();
+
+            Assert.Null(Assert.Single(gateway.Switching));
+        }
+
+        [Fact]
+        public async Task Nothing_is_offered_to_switch_to_while_a_payment_is_owed_the_site_is_ending_or_a_price_is_missing()
+        {
+            var row = await SubscribedAsync();
+            row.Status = SubscriptionStatuses.PastDue;
+            await platform.SaveChangesAsync();
+            await OpenPortalAsync();
+
+            row.Status = SubscriptionStatuses.Active;
+            row.CancelAtPeriodEnd = true;
+            await platform.SaveChangesAsync();
+            await OpenPortalAsync();
+
+            row.CancelAtPeriodEnd = false;
+            (await platform.BillingPrices.SingleAsync(p => p.ProviderPriceId == "price_basic_yearly")).RetiredAt = Now;
+            await platform.SaveChangesAsync();
+            await OpenPortalAsync();
+
+            Assert.Equal([null, null, null], gateway.Switching);
+        }
+
+        [Fact]
+        public async Task Stripes_page_still_opens_when_switching_cannot_be_offered()
+        {
+            await SubscribedAsync();
+            gateway.FailSwitching = true;
+
+            Assert.Equal("https://billing.stripe.example/session", (await OpenPortalAsync()).Url);
+
+            Assert.Null(Assert.Single(gateway.Switching));
+        }
+
         [Fact]
         public async Task An_owner_can_move_their_own_site_up_and_only_to_the_plan_they_were_offered()
         {
@@ -508,6 +581,8 @@ namespace Elysian.Tests.Billing
             public List<SubscriptionChange> Changes { get; } = [];
             public List<(string Subscription, DateTimeOffset Until)> Extended { get; } = [];
             public List<(string Customer, string ReturnUrl)> Portals { get; } = [];
+            public List<PortalSwitching?> Switching { get; } = [];
+            public bool FailSwitching { get; set; }
 
             private void Check()
             {
@@ -549,10 +624,12 @@ namespace Elysian.Tests.Billing
                 return Task.CompletedTask;
             }
 
-            public override Task<string> CreatePortalLinkAsync(string customerId, string returnUrl, CancellationToken cancellationToken = default)
+            public override Task<string> CreatePortalLinkAsync(string customerId, string returnUrl, PortalSwitching? switching = null, CancellationToken cancellationToken = default)
             {
                 Check();
+                if (FailSwitching && switching != null) throw new PaymentGatewayException("Stripe couldn't do it (a secret detail).");
                 Portals.Add((customerId, returnUrl));
+                Switching.Add(switching);
                 return Task.FromResult("https://billing.stripe.example/session");
             }
         }

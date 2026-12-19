@@ -183,6 +183,60 @@ namespace Elysian.Application.Features.Billing
         }
 
         /// <summary>
+        /// Stripe's own page for a subscription. When it is on one of a plan's own prices, the page also moves it
+        /// between that plan's monthly and yearly price, and to no other plan: moving up a plan is done from here,
+        /// because it can cost a setup difference and switches features on.
+        /// </summary>
+        /// <param name="maySwitch">False while a payment is owed or the subscription is ending</param>
+        public async Task<string> PortalLinkAsync(SiteSubscription row, string returnUrl, bool maySwitch, CancellationToken cancellationToken)
+        {
+            if (maySwitch && await SwitchingAsync(row, cancellationToken) is { } switching)
+            {
+                try
+                {
+                    return await Gateway.CreatePortalLinkAsync(row.ProviderCustomerId!, returnUrl, switching, cancellationToken);
+                }
+                catch (PaymentGatewayException ex)
+                {
+                    // Changing a card or cancelling must not wait on this
+                    logger.LogError(ex, "{Tenant}: its billing page could not offer monthly and yearly, so it is opened without", row.TenantIdentifier);
+                }
+            }
+
+            return await AskAsync(stripe => stripe.CreatePortalLinkAsync(row.ProviderCustomerId!, returnUrl, null, cancellationToken), "open the billing page");
+        }
+
+        /// <summary>
+        /// The two prices a subscription may move between: its plan's, as they are now. Null when Stripe doesn't
+        /// hold both, and for an amount agreed by hand, whose payer could otherwise swap it for the plan's.
+        /// </summary>
+        private async Task<PortalSwitching?> SwitchingAsync(SiteSubscription row, CancellationToken cancellationToken)
+        {
+            var plan = (await BillingPlanReader.ReadAsync(platform, gateway, cancellationToken))
+                .FirstOrDefault(p => string.Equals(p.Key, row.PlanKey, StringComparison.OrdinalIgnoreCase));
+            if (plan == null)
+            {
+                return null;
+            }
+
+            var live = IsLive;
+            var prices = await platform.BillingPrices.AsNoTracking()
+                .Where(p => p.PlanKey == plan.Key && p.IsLive == live && p.Kind != BillingPriceKinds.Setup)
+                .ToListAsync(cancellationToken);
+
+            // A retired price counts: whoever signed up at it goes on paying it, and may still switch
+            if (!prices.Any(p => p.Kind == row.Interval && p.AmountCents == row.AmountCents))
+            {
+                return null;
+            }
+
+            string? Now(string kind, int cents) => prices.FirstOrDefault(p => p.Kind == kind && p.AmountCents == cents && p.RetiredAt == null)?.ProviderPriceId;
+            return Now(BillingPriceKinds.Monthly, plan.MonthlyCents) is { } monthly && Now(BillingPriceKinds.Yearly, plan.YearlyCents) is { } yearly
+                ? new PortalSwitching(plan.Key, plan.Name, monthly, yearly)
+                : null;
+        }
+
+        /// <summary>
         /// Moves a site's subscription to a plan and gives the site what that plan includes.
         /// </summary>
         /// <param name="chargeSetupDifference">Bill, once, what the new plan's setup fee is above the old one's</param>
@@ -666,7 +720,7 @@ namespace Elysian.Application.Features.Billing
             }
 
             var back = $"{stripeOptions.Value.AdminAppUrl.TrimEnd('/')}/s/{row.TenantIdentifier}/plan";
-            var url = await actions.AskAsync(stripe => stripe.CreatePortalLinkAsync(row.ProviderCustomerId, back, cancellationToken), "open the billing page");
+            var url = await actions.PortalLinkAsync(row, back, maySwitch: model.State == SiteBillingStates.Ok, cancellationToken);
             // Whatever is done there, the record is brought level afterwards
             await actions.FinishAsync(row, cancellationToken);
             return new BillingPortalLink(url);

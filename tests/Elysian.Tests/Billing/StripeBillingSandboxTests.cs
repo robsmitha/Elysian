@@ -133,6 +133,65 @@ namespace Elysian.Tests.Billing
         }
 
         /// <summary>
+        /// Needs what the test above needs. Leaves one set of portal settings for the "elysian-test" plan, which
+        /// each run finds and reuses, and three retired prices.
+        /// </summary>
+        [Fact]
+        public async Task A_customers_billing_page_can_switch_between_one_plans_two_prices()
+        {
+            if (StripeSandboxTests.Key == null) return;
+
+            var settings = new StripeSettings { SecretKey = StripeSandboxTests.Key, AdminAppUrl = "https://manage.example.com" };
+            Assert.True(settings.IsTestMode, "Only a sandbox or test key may be used here.");
+            var gateway = new StripeBillingGateway(Options.Create(settings));
+            var stripe = new Stripe.StripeClient(StripeSandboxTests.Key).V1;
+
+            var bought = (await stripe.Subscriptions.ListAsync(new Stripe.SubscriptionListOptions { Status = "all", Limit = 20 }))
+                .Data.FirstOrDefault(s => s.Metadata != null && s.Metadata.ContainsKey("site"));
+            if (bought == null) return;
+
+            var monthly = await gateway.CreatePriceAsync(new NewBillingPrice("elysian-test", "Elysian automated test", BillingPriceKinds.Monthly, 20_00));
+            var yearly = await gateway.CreatePriceAsync(new NewBillingPrice("elysian-test", "Elysian automated test", BillingPriceKinds.Yearly, 200_00));
+            var dearer = await gateway.CreatePriceAsync(new NewBillingPrice("elysian-test", "Elysian automated test", BillingPriceKinds.Monthly, 25_00));
+            try
+            {
+                async Task<Stripe.BillingPortal.Configuration> OpenAsync(string month)
+                {
+                    var url = await gateway.CreatePortalLinkAsync(bought.CustomerId, "https://manage.example.com/s/elysian-test/plan",
+                        new PortalSwitching("elysian-test", "Elysian automated test", month, yearly));
+                    Assert.EndsWith("stripe.com", new Uri(url).Host);
+
+                    return Assert.Single((await stripe.BillingPortal.Configurations.ListAsync(new Stripe.BillingPortal.ConfigurationListOptions
+                    {
+                        Active = true, Limit = 100, Expand = ["data.features.subscription_update.products"],
+                    })).Data, c => c.Metadata != null && c.Metadata.GetValueOrDefault(StripeBillingGateway.PortalPlan) == "elysian-test");
+                }
+
+                var first = await OpenAsync(monthly);
+                Assert.False(first.IsDefault);
+                Assert.Equal(["price"], first.Features.SubscriptionUpdate.DefaultAllowedUpdates);
+                Assert.Equal(new[] { monthly, yearly }.Order(), Assert.Single(first.Features.SubscriptionUpdate.Products).Prices.Order());
+
+                // The plan's price changed: the same settings now offer the new one, and not the old one as well
+                var second = await OpenAsync(dearer);
+                Assert.Equal(first.Id, second.Id);
+                Assert.Equal(new[] { dearer, yearly }.Order(), Assert.Single(second.Features.SubscriptionUpdate.Products).Prices.Order());
+
+                // The dashboard's own settings are read, never written
+                var dashboard = Assert.Single((await stripe.BillingPortal.Configurations.ListAsync(new Stripe.BillingPortal.ConfigurationListOptions { IsDefault = true })).Data);
+                Assert.Equal(dashboard.Features.SubscriptionCancel.Enabled, second.Features.SubscriptionCancel.Enabled);
+                Assert.Equal(dashboard.Features.InvoiceHistory.Enabled, second.Features.InvoiceHistory.Enabled);
+            }
+            finally
+            {
+                foreach (var id in new[] { monthly, yearly, dearer })
+                {
+                    await gateway.SetPriceActiveAsync(id, false);
+                }
+            }
+        }
+
+        /// <summary>
         /// Needs one subscription in the sandbox that somebody bought through the sign-up page; passes
         /// without doing anything when there is none. Reads only, and changes nothing.
         /// </summary>

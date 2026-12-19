@@ -97,10 +97,11 @@ namespace Elysian.Application.Interfaces
 
         /// <summary>
         /// A single-use address on the provider's own pages where a customer changes their card, sees their
-        /// invoices, switches between monthly and yearly, or cancels
+        /// invoices or cancels
         /// </summary>
+        /// <param name="switching">Lets them also move between one plan's monthly and yearly price, and to nothing else; null for no switching</param>
         /// <exception cref="PaymentGatewayException">The provider refused, or couldn't be reached</exception>
-        Task<string> CreatePortalLinkAsync(string customerId, string returnUrl, CancellationToken cancellationToken = default);
+        Task<string> CreatePortalLinkAsync(string customerId, string returnUrl, PortalSwitching? switching = null, CancellationToken cancellationToken = default);
     }
 
     /// <param name="Kind">One of BillingPriceKinds: charged once, each month or each year</param>
@@ -158,6 +159,9 @@ namespace Elysian.Application.Interfaces
     /// <param name="OnceLabel">What that charge is called on the invoice</param>
     /// <param name="Plan">Recorded on the subscription, so it can be read from the provider's side</param>
     public record SubscriptionChange(string SubscriptionId, string PriceId, int OnceCents = 0, string? OnceLabel = null, string? Plan = null);
+
+    /// <summary>The two prices of one plan that a customer may move between by themselves</summary>
+    public record PortalSwitching(string PlanKey, string PlanName, string MonthlyPriceId, string YearlyPriceId);
 
     /// <param name="Status">The provider's own word: "paid", "open", "void", "uncollectible" or "draft"</param>
     /// <param name="RefundedCents">What of it was given back; null when that wasn't looked up</param>
