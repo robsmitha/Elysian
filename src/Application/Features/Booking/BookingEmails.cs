@@ -288,6 +288,46 @@ namespace Elysian.Application.Features.Booking
         }
 
         /// <summary>
+        /// To the client, when the photographer cancels their confirmed session
+        /// </summary>
+        /// <param name="refundedCents">
+        /// What was just given back of their deposit; null when nothing was. The email then says nothing about
+        /// the deposit: why it is kept, or how it was settled, is for the photographer to say in their note.
+        /// </param>
+        /// <param name="note">The photographer's own words to the client, if they wrote any</param>
+        public static OutgoingEmail ToClientCancelled(Details details, int? refundedCents, string? note, TimeZoneInfo clientTimeZone, BookingSettings booking)
+        {
+            var when = FormatWhen(details.Start, clientTimeZone);
+            var contact = NullIfEmpty(booking.ContactEmailAddress);
+            var contactLine = contact == null ? "just reply to this email" : $"email me at {contact}";
+            var words = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
+            var refund = refundedCents is int cents
+                ? $"I've refunded {FormatCents(cents)} to the card you paid your deposit with. It can take 5 to 10 business days to show on your statement."
+                : null;
+
+            var text = $"""
+                Hi {details.Name},
+
+                I'm sorry, but your {details.Title} session on {when} has been cancelled.
+                {(words == null ? "" : $"\n{words}\n")}{(refund == null ? "" : $"\n{refund}\n")}
+                If you have any questions or would like to find another time, {contactLine}.{ReferenceText(details)}
+                """;
+
+            var html = $"""
+                <h2 style="font-family: Georgia, serif; font-weight: normal;">Your session is cancelled</h2>
+                <p style="font-family: Arial, sans-serif; font-size: 14px;">Hi {Encode(details.Name)}, I'm sorry, but your <strong>{Encode(details.Title)}</strong> session
+                on <strong>{Encode(when)}</strong> has been cancelled.</p>
+                {(words == null ? "" : $"<p style=\"font-family: Arial, sans-serif; font-size: 14px; white-space: pre-wrap;\">{Encode(words)}</p>")}
+                {(refund == null ? "" : $"<p style=\"font-family: Arial, sans-serif; font-size: 14px;\">{Encode(refund)}</p>")}
+                <p style="font-family: Arial, sans-serif; font-size: 14px;">If you have any questions or would like to find another time, {Encode(contactLine)}.</p>
+                {(details.Reference == null ? "" : $"<p style=\"font-family: Arial, sans-serif; font-size: 12px; color: #666;\">Reference: {Encode(details.Reference)}</p>")}
+                """;
+
+            return new OutgoingEmail(details.Email, $"Your {details.Title} session on {FormatDate(details.Start, clientTimeZone)} is cancelled",
+                html, text, ReplyTo: contact, From: FromAddress(booking));
+        }
+
+        /// <summary>
         /// To the client, when the photographer says the deposit reached them some other way: the session is confirmed
         /// </summary>
         public static OutgoingEmail ToClientConfirmed(Details details, TimeZoneInfo clientTimeZone, BookingSettings booking)

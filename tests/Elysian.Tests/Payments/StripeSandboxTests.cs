@@ -71,20 +71,7 @@ namespace Elysian.Tests.Payments
         [Fact]
         public async Task A_deposit_checkout_can_be_made_read_and_closed_on_a_ready_account()
         {
-            if (Key == null) return;
-
-            var client = new Stripe.StripeClient(Key);
-            string? ready = null;
-            foreach (var account in (await client.V2.Core.Accounts.ListAsync(new Stripe.V2.Core.AccountListOptions { Limit = 20 })).Data)
-            {
-                var full = await client.V2.Core.Accounts.GetAsync(account.Id, new Stripe.V2.Core.AccountGetOptions { Include = ["configuration.merchant"] });
-                if (full.Configuration?.Merchant?.Capabilities?.CardPayments?.Status == StripePaymentGateway.ActiveCapability)
-                {
-                    ready = account.Id;
-                    break;
-                }
-            }
-            if (ready == null) return;
+            if (Key == null || await ReadyAccountAsync(new Stripe.StripeClient(Key)) is not { } ready) return;
 
             var gateway = new StripePaymentGateway(Options.Create(new StripeSettings { SecretKey = Key, AdminAppUrl = "https://manage.example.com" }));
             var booking = Guid.NewGuid();
@@ -107,6 +94,58 @@ namespace Elysian.Tests.Payments
             // Closing it again is refused by Stripe, and read back as what it is
             Assert.Equal(CheckoutStatus.Expired, (await gateway.ExpireCheckoutAsync(ready, page.Id)).Status);
             Assert.Equal(CheckoutStatus.Expired, (await gateway.GetCheckoutAsync(ready, page.Id)).Status);
+        }
+
+        /// <summary>
+        /// Needs the same finished account. Pays $1 there with Stripe's test card and gives it back: the platform's
+        /// key refunding a payment that is on a site's own account.
+        /// </summary>
+        [Fact]
+        public async Task A_payment_on_a_sites_account_can_be_given_back_and_asking_again_changes_nothing()
+        {
+            if (Key == null) return;
+            var client = new Stripe.StripeClient(Key);
+            if (await ReadyAccountAsync(client) is not { } ready) return;
+
+            var gateway = new StripePaymentGateway(Options.Create(new StripeSettings { SecretKey = Key, AdminAppUrl = "https://manage.example.com" }));
+            Assert.False(gateway.IsLive);
+            var payment = await client.V1.PaymentIntents.CreateAsync(new Stripe.PaymentIntentCreateOptions
+            {
+                Amount = 100,
+                Currency = StripePaymentGateway.Currency,
+                PaymentMethod = "pm_card_visa",
+                AllowedPaymentMethodTypes = ["card"],
+                Confirm = true,
+                Description = "Elysian automated test",
+            }, new Stripe.RequestOptions { StripeAccount = ready });
+            Assert.Equal("succeeded", payment.Status);
+
+            // Part of it given back in the owner's own dashboard first: what is left is what goes back
+            await client.V1.Refunds.CreateAsync(new Stripe.RefundCreateOptions { PaymentIntent = payment.Id, Amount = 40 },
+                new Stripe.RequestOptions { StripeAccount = ready });
+            Assert.Equal(40, await gateway.GetRefundedCentsAsync(ready, payment.Id));
+
+            await gateway.RefundAsync(ready, payment.Id);
+            Assert.Equal(100, await gateway.GetRefundedCentsAsync(ready, payment.Id));
+
+            await gateway.RefundAsync(ready, payment.Id);
+            Assert.Equal(100, await gateway.GetRefundedCentsAsync(ready, payment.Id));
+
+            await Assert.ThrowsAsync<PaymentGatewayException>(() => gateway.RefundAsync(ready, "pi_0000000000000000"));
+        }
+
+        /// <summary>An account in the sandbox that can take card payments, or null when there is none</summary>
+        private static async Task<string?> ReadyAccountAsync(Stripe.StripeClient client)
+        {
+            foreach (var account in (await client.V2.Core.Accounts.ListAsync(new Stripe.V2.Core.AccountListOptions { Limit = 20 })).Data)
+            {
+                var full = await client.V2.Core.Accounts.GetAsync(account.Id, new Stripe.V2.Core.AccountGetOptions { Include = ["configuration.merchant"] });
+                if (full.Configuration?.Merchant?.Capabilities?.CardPayments?.Status == StripePaymentGateway.ActiveCapability)
+                {
+                    return account.Id;
+                }
+            }
+            return null;
         }
 
         [Fact]

@@ -21,8 +21,12 @@ namespace Elysian.Application.Features.Booking.Models
     /// </param>
     /// <param name="CanDecline">The photographer can turn it down, which lets the time go and tells the client</param>
     /// <param name="CanMarkPaid">The photographer can say the deposit reached them some other way, which confirms it</param>
+    /// <param name="CanCancel">
+    /// It is confirmed and hasn't happened yet: the photographer can cancel it, which takes it off the calendar,
+    /// tells the client and, when they choose to, gives the deposit back
+    /// </param>
     public record BookingListItemModel(string Id, string Title, DateTimeOffset Start, DateTimeOffset End, string State,
-        BookingDetailsModel? Details, bool CanApprove = false, bool CanDecline = false, bool CanMarkPaid = false);
+        BookingDetailsModel? Details, bool CanApprove = false, bool CanDecline = false, bool CanMarkPaid = false, bool CanCancel = false);
 
     /// <summary>
     /// What the client sent when they booked. Contact details: for the admin app only.

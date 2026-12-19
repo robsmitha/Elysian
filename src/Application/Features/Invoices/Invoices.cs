@@ -226,10 +226,10 @@ namespace Elysian.Application.Features.Invoices
         /// <param name="zone">The site's own time zone, for the day of the session the invoice is for</param>
         public static async Task<InvoiceModel> ToInvoiceModelAsync(this ElysianContext context, Invoice invoice, CancellationToken cancellationToken, TimeZoneInfo? zone = null)
         {
-            // The session it is for, so a payment can be asked for so many days before it. One that was declined or ran out has no day to count from.
+            // The session it is for, so a payment can be asked for so many days before it. One that was declined, cancelled or ran out has no day to count from.
             var session = invoice.BookingId is { } bookingId
                 ? await context.SessionBookings.AsNoTracking()
-                    .Where(b => b.SessionBookingId == bookingId && b.Status != SessionBookingStatuses.Declined && b.Status != SessionBookingStatuses.Expired)
+                    .Where(b => b.SessionBookingId == bookingId && !SessionBookingStatuses.Ended.Contains(b.Status))
                     .Select(b => new { b.Start, b.SessionName }).FirstOrDefaultAsync(cancellationToken)
                 : null;
             var contact = await context.StudioContacts.AsNoTracking().FirstOrDefaultAsync(c => c.ContactId == invoice.ContactId, cancellationToken);

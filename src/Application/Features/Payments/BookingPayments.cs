@@ -367,7 +367,7 @@ namespace Elysian.Application.Features.Payments
 
         /// <summary>
         /// Makes the calendar event match where the booking stands: confirmed with the deposit in it (paid),
-        /// still tentative and saying the client has the link (approved), or removed (let go, or declined).
+        /// still tentative and saying the client has the link (approved), or removed (let go, declined or cancelled).
         /// False when the calendar couldn't be changed; the booking is left marked as needing it, and the
         /// sweep tries again.
         /// </summary>
@@ -399,6 +399,7 @@ namespace Elysian.Application.Features.Payments
 
                     case SessionBookingStatuses.Expired:
                     case SessionBookingStatuses.Declined:
+                    case SessionBookingStatuses.Cancelled:
                         await calendarService.DeleteEventAsync(booking.CalendarEventId, cancellationToken);
                         booking.CalendarSyncedAt = now;
                         await context.SaveChangesAsync(cancellationToken);
@@ -430,6 +431,55 @@ namespace Elysian.Application.Features.Payments
                 logger.LogError(ex, "The calendar couldn't be updated for {Slug} at {Start:O} ({Status}); it will be tried again",
                     booking.SessionSlug, booking.Start, booking.Status);
                 return false;
+            }
+        }
+
+        /// <summary>
+        /// The deposit a client paid online for a booking; null when none was. Only a payment made in the mode
+        /// the platform is running in: one made with the other kind of key isn't this deployment's to touch.
+        /// </summary>
+        public async Task<BookingPayment?> PaidOnlineAsync(SessionBooking booking, CancellationToken cancellationToken) =>
+            await context.BookingPayments
+                .Where(p => p.SessionBookingId == booking.SessionBookingId && p.Status == BookingPaymentStatuses.Paid && p.IsLive == gateway.IsLive)
+                .OrderByDescending(p => p.PaidAt)
+                .FirstOrDefaultAsync(cancellationToken);
+
+        /// <summary>
+        /// Gives back what is left of a deposit, to the card it was paid with, and notes it on the payment. The
+        /// note isn't saved here: it goes in with whatever the caller changes about the booking. Stripe's own
+        /// event brings the same amount, so nothing is lost if that save fails.
+        /// </summary>
+        /// <exception cref="PaymentGatewayException">Stripe couldn't do it, or the site's account is gone; nothing was given back</exception>
+        public async Task RefundAsync(BookingPayment payment, CancellationToken cancellationToken)
+        {
+            var account = await connections.FindAccountAsync(cancellationToken);
+            if (account is not { DisconnectedAt: null } || payment.PaymentId == null)
+            {
+                throw new PaymentGatewayException("The account a deposit was paid into isn't connected any more.");
+            }
+
+            await gateway.RefundAsync(account.StripeAccountId, payment.PaymentId, cancellationToken);
+            payment.RefundedCents = payment.AmountCents;
+            payment.RefundedAt ??= timeProvider.GetUtcNow();
+        }
+
+        /// <summary>
+        /// When a booking's session is now: the photographer may have moved its event since it was booked. As
+        /// booked when the calendar can't be read, or the event isn't there.
+        /// </summary>
+        public async Task<DateTimeOffset> StartNowAsync(SessionBooking booking, CancellationToken cancellationToken)
+        {
+            try
+            {
+                var now = timeProvider.GetUtcNow();
+                var events = await calendarService.GetTaggedEventsAsync(now, now.AddDays(Booking.Queries.GetBookingsQueryHandler.UpcomingDays),
+                    Booking.Commands.CreateBookingCommandHandler.SourceProperty, "true", cancellationToken);
+                return events.FirstOrDefault(e => e.Id == booking.CalendarEventId)?.Start ?? booking.Start;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogWarning(ex, "The calendar couldn't be read for when {Slug} is now", booking.SessionSlug);
+                return booking.Start;
             }
         }
 
@@ -476,7 +526,8 @@ namespace Elysian.Application.Features.Payments
                 SessionBookingStatuses.PendingPayment => PublicBookingStates.AwaitingPayment,
                 SessionBookingStatuses.Expired => PublicBookingStates.Released,
                 SessionBookingStatuses.AwaitingDeposit => PublicBookingStates.AwaitingDeposit,
-                SessionBookingStatuses.Declined => PublicBookingStates.Declined,
+                // Cancelled only in the moment it happens: its link is forgotten with it, and the client is emailed
+                SessionBookingStatuses.Declined or SessionBookingStatuses.Cancelled => PublicBookingStates.Declined,
                 _ => PublicBookingStates.Requested,
             };
             var held = publicState == PublicBookingStates.AwaitingPayment;
@@ -683,7 +734,7 @@ namespace Elysian.Application.Features.Payments
     }
 
     /// <summary>
-    /// Runs when Stripe says a payment on the site's account was refunded. A refund is made by the
+    /// Runs when Stripe says a payment on the site's account was refunded. A refund can be made by the
     /// photographer in their own Stripe dashboard; this only keeps what the Bookings page shows in step. It
     /// asks Stripe about each recent paid deposit, so it doesn't matter which refund the event was about.
     /// Nothing is cancelled: what a refund means for the session is the photographer's to decide.
@@ -770,6 +821,7 @@ namespace Elysian.Application.Features.Payments
         public static readonly string[] CalendarFollows =
         [
             SessionBookingStatuses.Confirmed, SessionBookingStatuses.Expired, SessionBookingStatuses.Declined, SessionBookingStatuses.AwaitingDeposit,
+            SessionBookingStatuses.Cancelled,
         ];
 
         public async Task<string> Handle(SettleBookingPaymentsCommand request, CancellationToken cancellationToken)

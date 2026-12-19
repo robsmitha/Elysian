@@ -254,7 +254,7 @@ namespace Elysian.Application.Features.Sites.Queries
         {
             var until = now.AddDays(UpcomingDays);
             var coming = context.SessionBookings.AsNoTracking()
-                .Where(b => b.Start >= now && b.Status != SessionBookingStatuses.Declined && b.Status != SessionBookingStatuses.Expired);
+                .Where(b => b.Start >= now && !SessionBookingStatuses.Ended.Contains(b.Status));
 
             var upcoming = await coming.CountAsync(b => b.Start < until, cancellationToken);
             var awaiting = await coming.CountAsync(b => b.Status == SessionBookingStatuses.AwaitingDeposit, cancellationToken);

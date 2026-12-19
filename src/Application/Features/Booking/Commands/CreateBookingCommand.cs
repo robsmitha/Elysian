@@ -255,7 +255,7 @@ namespace Elysian.Application.Features.Booking.Commands
                     return new CreateBookingResult(BookingStatus.Conflict);
                 }
 
-                var eventId = EventId(row.Product.ProductId, start, asked.Email);
+                var eventId = await RequestEventIdAsync(asked, cancellationToken);
                 if (plan != null)
                 {
                     var started = await StartDepositAsync(asked, plan, returnTo!,
@@ -728,6 +728,29 @@ namespace Elysian.Application.Features.Booking.Commands
         /// Hex digits are valid in Google's base32hex event ids.
         /// </summary>
         private string EventId(int productId, DateTimeOffset start, string email) => Hashed(BookingKey(productId, start, email));
+
+        /// <summary>
+        /// The id for this request's event. The same client can ask for the same time again after their first
+        /// booking of it was declined or cancelled, and a calendar never gives back the id of an event that
+        /// was removed: with the old one nothing would be put on the calendar, and they would be told they
+        /// were booked. The same request sent twice still gets the same id.
+        /// </summary>
+        private async Task<string> RequestEventIdAsync(Asked asked, CancellationToken cancellationToken)
+        {
+            var productId = asked.Row.Product.ProductId;
+            var ended = await context.SessionBookings.AsNoTracking()
+                .Where(b => b.ProductId == productId && b.Start == asked.Start && b.ClientEmail == asked.Email
+                    && SessionBookingStatuses.Ended.Contains(b.Status))
+                .Select(b => b.CalendarEventId)
+                .ToListAsync(cancellationToken);
+
+            var id = EventId(productId, asked.Start, asked.Email);
+            for (var again = 1; ended.Contains(id); again++)
+            {
+                id = Hashed($"{BookingKey(productId, asked.Start, asked.Email)}|again|{again}");
+            }
+            return id;
+        }
 
         /// <summary>
         /// A hold's event: never the id a request for the same time would have, and a new one each time the
