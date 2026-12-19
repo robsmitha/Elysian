@@ -798,7 +798,14 @@ namespace Elysian.Tests.Billing
         [InlineData("""{"data":{}}""", null, null)]
         [InlineData("not json", null, null)]
         public void An_events_subject_is_read_from_its_body_whichever_version_wrote_it(string payload, string? customer, string? subscription) =>
-            Assert.Equal((customer, subscription), StripeBillingGateway.Subject(payload));
+            Assert.Equal((customer, subscription), (StripeBillingGateway.Subject(payload).CustomerId, StripeBillingGateway.Subject(payload).SubscriptionId));
+
+        [Theory]
+        [InlineData("""{"data":{"object":{"object":"charge","id":"ch_1","customer":null,"payment_intent":"pi_1"}}}""", "pi_1")]
+        [InlineData("""{"data":{"object":{"object":"dispute","id":"dp_1","charge":"ch_1","payment_intent":"pi_1"}}}""", "pi_1")]
+        [InlineData("""{"data":{"object":{"object":"charge","id":"ch_1","customer":"cus_1"}}}""", null)]
+        public void A_charge_or_a_dispute_names_its_payment(string payload, string? payment) =>
+            Assert.Equal(payment, StripeBillingGateway.Subject(payload).PaymentId);
 
         [Theory]
         [InlineData("month", "monthly")]
@@ -897,6 +904,7 @@ namespace Elysian.Tests.Billing
         public virtual Task<SiteCheckoutState> ExpireSiteCheckoutAsync(string checkoutId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public virtual BillingEvent? ReadEvent(string payload, string? signature) => null;
         public virtual Task<CheckoutPage> CreateBillCheckoutAsync(NewBillCheckout checkout, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public virtual Task<OncePaymentState?> GetOncePaymentAsync(string paymentId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public virtual Task<int> RefundInvoiceAsync(string invoiceId, int? amountCents, string reference, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public virtual Task CancelSubscriptionAsync(string subscriptionId, bool atPeriodEnd, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public virtual Task ResumeSubscriptionAsync(string subscriptionId, CancellationToken cancellationToken = default) => throw new NotSupportedException();

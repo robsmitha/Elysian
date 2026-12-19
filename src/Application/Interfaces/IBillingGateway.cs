@@ -65,12 +65,17 @@ namespace Elysian.Application.Interfaces
 
         /// <summary>
         /// Makes the provider's page for paying a bill for a site that already exists: an amount each month
-        /// or year, and optionally an amount once, neither of which has to be a plan's.
+        /// or year, and optionally an amount once, neither of which has to be a plan's. With the interval
+        /// "once" there is only the amount once, and paying it starts no subscription.
         /// </summary>
         /// <exception cref="PaymentGatewayException">The provider refused, or couldn't be reached</exception>
         Task<CheckoutPage> CreateBillCheckoutAsync(NewBillCheckout checkout, CancellationToken cancellationToken = default);
 
-        /// <summary>Gives back some or all of what was paid on an invoice</summary>
+        /// <summary>A payment made once, as the provider has it now; null when the provider has none by that reference</summary>
+        /// <exception cref="PaymentGatewayException">The provider refused, or couldn't be reached</exception>
+        Task<OncePaymentState?> GetOncePaymentAsync(string paymentId, CancellationToken cancellationToken = default);
+
+        /// <summary>Gives back some or all of what was paid on an invoice, or of a payment made once</summary>
         /// <param name="amountCents">How much; null for all that is left of it</param>
         /// <returns>How much was given back</returns>
         /// <exception cref="PaymentGatewayException">The provider refused (nothing left to give back, for one), or couldn't be reached</exception>
@@ -130,12 +135,18 @@ namespace Elysian.Application.Interfaces
 
     /// <param name="CustomerId">The provider's reference for the buyer, once they have paid</param>
     /// <param name="SubscriptionId">The subscription the payment started</param>
-    public record SiteCheckoutState(SiteCheckoutStatus Status, string? CustomerId = null, string? SubscriptionId = null);
+    /// <param name="PaymentId">The payment itself, when it was made once and started no subscription</param>
+    public record SiteCheckoutState(SiteCheckoutStatus Status, string? CustomerId = null, string? SubscriptionId = null, string? PaymentId = null);
+
+    /// <param name="RefundedCents">What of it was given back</param>
+    /// <param name="Disputed">Whether its payer disputed it with their bank</param>
+    public record OncePaymentState(int AmountPaidCents, int RefundedCents, bool Disputed);
 
     /// <param name="OwnAccount">About the platform's own account. One about a connected account is a tenant's business, not billing's.</param>
     /// <param name="CustomerId">The customer the event is about, when it names one</param>
     /// <param name="SubscriptionId">The subscription it is about, when it names one</param>
-    public record BillingEvent(string Id, string Type, bool IsLive, bool OwnAccount, string? CustomerId = null, string? SubscriptionId = null);
+    /// <param name="PaymentId">The payment it is about, for one about a charge</param>
+    public record BillingEvent(string Id, string Type, bool IsLive, bool OwnAccount, string? CustomerId = null, string? SubscriptionId = null, string? PaymentId = null);
 
     /// <param name="Status">The provider's own word: "active", "past_due", "unpaid", "canceled" and so on</param>
     /// <param name="CurrentPeriodEnd">The end of what has been paid for</param>
@@ -148,8 +159,9 @@ namespace Elysian.Application.Interfaces
     /// <param name="Product">What the amounts are for, as the payer reads it: a plan's key, or "custom"</param>
     /// <param name="ProductName">The same in words: "Pro", "Custom"</param>
     /// <param name="Attempt">Which payment page of the bill this is: each has a reference of its own</param>
+    /// <param name="Description">What a bill paid once is for, as the payer reads it</param>
     public record NewBillCheckout(Guid OrderId, int Attempt, string Product, string ProductName, string Identifier, string Interval,
-        int RecurringCents, int SetupCents, string Email, string SuccessUrl, string CancelUrl, DateTimeOffset ExpiresAt)
+        int RecurringCents, int SetupCents, string Email, string SuccessUrl, string CancelUrl, DateTimeOffset ExpiresAt, string? Description = null)
     {
         public override string ToString() => $"{nameof(NewBillCheckout)} {{ OrderId = {OrderId}, Attempt = {Attempt} }}";
     }

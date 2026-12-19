@@ -8023,6 +8023,10 @@ namespace Elysian.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("Description")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
                     b.Property<string>("DomainNote")
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
@@ -8100,6 +8104,10 @@ namespace Elysian.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("nvarchar(255)");
 
+                    b.Property<string>("ProviderPaymentId")
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
                     b.Property<string>("ProviderSubscriptionId")
                         .HasMaxLength(255)
                         .HasColumnType("nvarchar(255)");
@@ -8172,6 +8180,10 @@ namespace Elysian.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("Description")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
                     b.Property<string>("InvoiceUrl")
                         .HasMaxLength(2000)
                         .HasColumnType("nvarchar(2000)");
@@ -8208,7 +8220,6 @@ namespace Elysian.Migrations
                         .HasColumnType("nvarchar(255)");
 
                     b.Property<string>("ProviderSubscriptionId")
-                        .IsRequired()
                         .HasMaxLength(255)
                         .HasColumnType("nvarchar(255)");
 
@@ -8223,6 +8234,9 @@ namespace Elysian.Migrations
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("nvarchar(32)");
+
+                    b.Property<DateTimeOffset?>("SyncRequestedAt")
+                        .HasColumnType("datetimeoffset");
 
                     b.Property<string>("TenantIdentifier")
                         .IsRequired()

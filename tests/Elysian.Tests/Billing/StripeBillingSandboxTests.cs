@@ -108,6 +108,33 @@ namespace Elysian.Tests.Billing
             Assert.Equal(SiteCheckoutStatus.Closed, (await gateway.ExpireSiteCheckoutAsync(page.Id)).Status);
         }
 
+        /// <summary>A bill paid once, as Stripe takes it: a page made and closed, then a payment made, read and partly given back</summary>
+        [Fact]
+        public async Task A_bill_paid_once_has_a_page_and_its_payment_can_be_read_and_given_back()
+        {
+            if (StripeSandboxTests.Key == null) return;
+
+            var settings = new StripeSettings { SecretKey = StripeSandboxTests.Key, AdminAppUrl = "https://manage.example.com" };
+            Assert.True(settings.IsTestMode, "Only a sandbox or test key may be used here.");
+            var gateway = new StripeBillingGateway(Options.Create(settings));
+
+            var page = await gateway.CreateBillCheckoutAsync(new NewBillCheckout(Guid.NewGuid(), 1, "elysian-test", "Elysian automated test", "elysian-test-site",
+                BillingIntervals.Once, 0, 50_00, "payer@example.com", "https://example.com/start/done/?order=test", "https://example.com/start/pay/?bill=test",
+                DateTimeOffset.UtcNow.AddMinutes(45), "Domain setup"));
+            Assert.StartsWith("cs_test_", page.Id);
+            Assert.Equal(SiteCheckoutStatus.Open, (await gateway.GetSiteCheckoutAsync(page.Id)).Status);
+            Assert.Equal(SiteCheckoutStatus.Closed, (await gateway.ExpireSiteCheckoutAsync(page.Id)).Status);
+
+            var intent = await new Stripe.StripeClient(StripeSandboxTests.Key).V1.PaymentIntents.CreateAsync(new Stripe.PaymentIntentCreateOptions
+            {
+                Amount = 50_00, Currency = "usd", PaymentMethod = "pm_card_visa", Confirm = true, Description = "Elysian automated test",
+                AutomaticPaymentMethods = new Stripe.PaymentIntentAutomaticPaymentMethodsOptions { Enabled = true, AllowRedirects = "never" },
+            });
+            Assert.Equal(new OncePaymentState(50_00, 0, false), await gateway.GetOncePaymentAsync(intent.Id));
+            Assert.Equal(20_00, await gateway.RefundInvoiceAsync(intent.Id, 20_00, $"elysian-test-{Guid.NewGuid():N}"));
+            Assert.Equal(new OncePaymentState(50_00, 20_00, false), await gateway.GetOncePaymentAsync(intent.Id));
+        }
+
         /// <summary>
         /// Needs one subscription in the sandbox that somebody bought, and the customer portal switched on
         /// there; passes without doing anything when there is no such subscription. Makes a link and nothing else.

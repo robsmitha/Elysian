@@ -565,6 +565,82 @@ namespace Elysian.Tests.Billing
             Assert.Equal("month", Assert.Single(monthly.LineItems).PriceData.Recurring.Interval);
         }
 
+        // ---- A bill paid once
+
+        private static SendSiteBillCommand OnceBill(int cents = 50_00, string? description = "Domain setup", string plan = "custom", int recurring = 0) =>
+            new(Site, plan, "once", recurring, cents, "payer@example.com", Description: description);
+
+        [Fact]
+        public async Task A_site_that_already_pays_can_be_sent_a_bill_paid_once()
+        {
+            await SubscribedAsync();
+
+            await new SendSiteBillCommandHandler(Actions(), platform, Options.Create(settings), new Clock(), NullLogger<SendSiteBillCommandHandler>.Instance, mailer)
+                .Handle(OnceBill(description: "  Domain setup "), default);
+
+            var order = await platform.SiteOrders.SingleAsync();
+            Assert.Equal((SiteOrderKinds.Bill, "custom", "once", 0, 50_00, "Domain setup"),
+                (order.Kind, order.PlanKey, order.Interval, order.RecurringCents, order.SetupCents, order.Description));
+            Assert.Equal("Sent payer@example.com a one-time bill: $50 for Domain setup", Assert.Single(await HistoryAsync()).Detail);
+            var email = Assert.Single(mailer.Sent);
+            Assert.Contains("$50 for Domain setup", email.TextBody);
+            Assert.Contains("charged once and doesn't renew", email.TextBody);
+        }
+
+        [Fact]
+        public void A_bill_paid_once_says_what_it_is_for_and_has_one_amount_and_no_plan()
+        {
+            var validator = new SendSiteBillCommandValidator();
+            string[] Errors(SendSiteBillCommand command) => validator.Validate(command).Errors.Select(e => e.PropertyName).ToArray();
+
+            Assert.Empty(Errors(OnceBill()));
+            Assert.Equal(["Description"], Errors(OnceBill(description: " ")));
+            Assert.Equal(["Description"], Errors(OnceBill(description: new string('x', 201))));
+            Assert.Equal(["SetupCents"], Errors(OnceBill(cents: 0)));
+            Assert.Equal(["RecurringCents"], Errors(OnceBill(recurring: 20_00)));
+            Assert.Equal(["Plan"], Errors(OnceBill(plan: "pro")));
+
+            // Only a bill can be paid once: nobody can buy a site that way
+            Assert.Null(BillingIntervals.Find("once"));
+        }
+
+        [Fact]
+        public async Task A_payment_made_once_can_be_given_back_and_leaves_the_subscription_alone()
+        {
+            await SubscribedAsync();
+            var payment = PlatformContext.Stamp(new SitePayment
+            {
+                TenantIdentifier = Site, ProviderInvoiceId = "pi_1", Status = "paid", AmountDueCents = 50_00, AmountPaidCents = 50_00,
+                Reason = SiteBilling.OnceReason, Description = "Domain setup", InvoicedAt = Now, PaidAt = Now, IsLive = true,
+            }, "seed", Now);
+            platform.SitePayments.Add(payment);
+            await platform.SaveChangesAsync();
+
+            await new RefundSitePaymentCommandHandler(Actions(), platform).Handle(new RefundSitePaymentCommand(Site, payment.SitePaymentId, null, "Not needed"), default);
+
+            Assert.Equal(("pi_1", (int?)50_00), Assert.Single(gateway.Refunds));
+            Assert.Equal(50_00, payment.RefundedCents);
+            Assert.Equal("Refunded $50 of the payment for Domain setup", Assert.Single(await HistoryAsync()).Detail);
+            Assert.Empty(gateway.Cancelled);
+        }
+
+        [Fact]
+        public void A_bill_paid_once_asks_Stripe_for_one_payment_and_no_subscription()
+        {
+            var order = Guid.NewGuid();
+            var options = StripeBillingGateway.BillOptions(new NewBillCheckout(order, 1, "custom", "Custom", Site, "once", 0, 50_00, "payer@example.com",
+                "https://s/done", "https://s/pay", Now.AddHours(1), "Domain setup"));
+
+            Assert.Equal("payment", options.Mode);
+            Assert.Equal(["card"], options.AllowedPaymentMethodTypes);
+            Assert.Null(options.SubscriptionData);
+            var line = Assert.Single(options.LineItems);
+            Assert.Equal((50_00L, "Domain setup"), (line.PriceData.UnitAmount!.Value, line.PriceData.ProductData.Name));
+            Assert.Null(line.PriceData.Recurring);
+            Assert.False(options.ManagedPayments.Enabled);
+            Assert.Equal(("payer@example.com", order.ToString()), (options.PaymentIntentData.ReceiptEmail, options.PaymentIntentData.Metadata["order"]));
+        }
+
         // ---- Stand-ins
 
         private sealed class Clock : TimeProvider

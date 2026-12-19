@@ -86,7 +86,8 @@ namespace Elysian.Application.Features.Billing
     /// <param name="State">One of <see cref="SiteOrderStates"/></param>
     /// <param name="ClaimUrl">Where the buyer signs in and takes ownership of the site; null until it exists</param>
     /// <param name="Kind">One of SiteOrderKinds: a new site bought, or a bill paid for one that exists</param>
-    public record SiteOrderModel(string State, string SiteName, string? Address, string? ClaimUrl, string Email, string Kind = SiteOrderKinds.Signup)
+    /// <param name="Once">A bill paid once, which nothing renews</param>
+    public record SiteOrderModel(string State, string SiteName, string? Address, string? ClaimUrl, string Email, string Kind = SiteOrderKinds.Signup, bool Once = false)
     {
         // The link is a way in to the site
         public override string ToString() => $"{nameof(SiteOrderModel)} {{ State = {State} }}";
@@ -307,7 +308,8 @@ namespace Elysian.Application.Features.Billing
                 ? SiteOrderLinks.Claim(stripeOptions.Value.AdminAppUrl, SiteOrderTokens.InviteCode(token))
                 : null,
             order.OwnerEmail,
-            order.Kind);
+            order.Kind,
+            order.Interval == BillingIntervals.Once);
 
         // ---- Settling
 
@@ -471,13 +473,39 @@ namespace Elysian.Application.Features.Billing
                 order.Identifier, order.Interval, order.RecurringCents, order.SetupCents, order.OwnerEmail,
                 $"{Settings.Page(SiteOrderLinks.DonePath)}?{SiteOrderLinks.OrderParameter}={token}",
                 $"{Settings.Page(SiteOrderLinks.PayPath)}?{SiteOrderLinks.BillParameter}={token}",
-                order.HoldEndsAt), cancellationToken);
+                order.HoldEndsAt, order.Description), cancellationToken);
 
             order.Status = SiteOrderStatuses.Pending;
             order.CheckoutId = page.Id;
             order.ModifiedAt = now;
             await platform.SaveChangesAsync(cancellationToken);
             return page.Url;
+        }
+
+        /// <summary>
+        /// What paying a bill once does: the payment is written down beside the site's others, where it can be
+        /// seen and given back. The site, its plan and how it is paid for are left exactly as they are.
+        /// </summary>
+        private async Task ApplyOnceAsync(SiteOrder order, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var paymentId = order.ProviderPaymentId ?? throw new InvalidOperationException("Stripe named no payment for it.");
+            if (!await platform.SitePayments.AnyAsync(p => p.ProviderInvoiceId == paymentId, cancellationToken))
+            {
+                platform.SitePayments.Add(PlatformContext.Stamp(new SitePayment
+                {
+                    TenantIdentifier = order.Identifier,
+                    ProviderInvoiceId = paymentId,
+                    Status = "paid",
+                    AmountDueCents = order.SetupCents,
+                    AmountPaidCents = order.SetupCents,
+                    Reason = SiteBilling.OnceReason,
+                    Description = order.Description,
+                    InvoicedAt = order.CreatedAt,
+                    PaidAt = order.PaidAt ?? now,
+                    IsLive = order.IsLive,
+                }, Actor, now));
+            }
+            order.TenantIdentifier = order.Identifier;
         }
 
         /// <summary>
@@ -547,6 +575,7 @@ namespace Elysian.Application.Features.Billing
             order.PaidAt ??= now;
             order.ProviderCustomerId ??= paid?.CustomerId;
             order.ProviderSubscriptionId ??= paid?.SubscriptionId;
+            order.ProviderPaymentId ??= paid?.PaymentId;
             order.Attempts++;
             order.ModifiedAt = now;
             order.ModifiedByUserId = Actor;
@@ -560,7 +589,11 @@ namespace Elysian.Application.Features.Billing
             {
                 if (order.Kind == SiteOrderKinds.Bill)
                 {
-                    if (order.TenantIdentifier == null)
+                    if (order.TenantIdentifier == null && order.Interval == BillingIntervals.Once)
+                    {
+                        await ApplyOnceAsync(order, now, cancellationToken);
+                    }
+                    else if (order.TenantIdentifier == null)
                     {
                         await ApplyBillAsync(order, now, cancellationToken);
                     }
@@ -626,7 +659,11 @@ namespace Elysian.Application.Features.Billing
 
             // The site exists whether or not these arrive: the buyer's own page shows the way in, and an
             // email that wasn't sent is tried again by the sweep
-            if (order.Kind == SiteOrderKinds.Bill)
+            if (order.Interval == BillingIntervals.Once)
+            {
+                // Nothing about the site changed, and Stripe sends its payer the receipt
+            }
+            else if (order.Kind == SiteOrderKinds.Bill)
             {
                 // Its modules or its status may have changed, and the Worker that serves it reads both at the edge
                 if (hostMap != null)
@@ -890,6 +927,19 @@ namespace Elysian.Application.Features.Billing
 
         public static OutgoingEmail Bill(SiteOrder order, string url, int days)
         {
+            if (order.Interval == BillingIntervals.Once)
+            {
+                var once = new List<string>
+                {
+                    $"Hi {order.OwnerName},",
+                    $"Here is a bill for your site, {order.SiteName}: {Dollars(order.SetupCents)} for {order.Description}.",
+                    $"Pay here: {url}",
+                    $"You pay by card on a page run by Stripe. It is charged once and doesn't renew. The link works for the next {days} days.",
+                    "Questions? Reply to this email.",
+                };
+                return new OutgoingEmail(order.OwnerEmail, $"A bill for your site {order.SiteName}", Paragraphs(once), string.Join("\n\n", once));
+            }
+
             var period = order.Interval == BillingIntervals.Yearly ? "year" : "month";
             var lines = new List<string>
             {
@@ -909,7 +959,9 @@ namespace Elysian.Application.Features.Billing
                 var billed = new List<string>
                 {
                     $"The bill for {order.SiteName} ({order.Identifier}) was paid by {order.OwnerEmail}.",
-                    $"Paid: {Dollars(order.RecurringCents)} each {(order.Interval == BillingIntervals.Yearly ? "year" : "month")}{(order.SetupCents > 0 ? $" plus {Dollars(order.SetupCents)} once" : "")}{(order.IsLive ? "" : " (test mode, not real money)")}.",
+                    order.Interval == BillingIntervals.Once
+                        ? $"Paid: {Dollars(order.SetupCents)} once, for {order.Description}{(order.IsLive ? "" : " (test mode, not real money)")}."
+                        : $"Paid: {Dollars(order.RecurringCents)} each {(order.Interval == BillingIntervals.Yearly ? "year" : "month")}{(order.SetupCents > 0 ? $" plus {Dollars(order.SetupCents)} once" : "")}{(order.IsLive ? "" : " (test mode, not real money)")}.",
                 };
                 return new OutgoingEmail(to, $"Bill paid: {order.SiteName}", Paragraphs(billed), string.Join("\n\n", billed), ReplyTo: order.OwnerEmail);
             }
