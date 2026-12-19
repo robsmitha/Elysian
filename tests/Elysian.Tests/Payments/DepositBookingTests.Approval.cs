@@ -782,6 +782,7 @@ namespace Elysian.Tests.Payments
         [Theory]
         [InlineData("charge.refunded", TenantJobCatalog.PaymentRefundCheck)]
         [InlineData("account.application.deauthorized", TenantJobCatalog.PaymentAccountCheck)]
+        [InlineData("account.updated", TenantJobCatalog.PaymentAccountCheck)]
         [InlineData("checkout.session.expired", TenantJobCatalog.PaymentSettle)]
         public async Task Each_kind_of_event_queues_the_job_that_asks_Stripe_about_it(string type, string job)
         {

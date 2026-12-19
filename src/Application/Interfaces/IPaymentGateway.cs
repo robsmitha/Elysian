@@ -119,7 +119,10 @@ namespace Elysian.Application.Interfaces
     public record NewPaymentAccount(string TenantIdentifier, string DisplayName, string? ContactEmail);
 
     /// <param name="CanTakePayments">Card payments are active</param>
-    /// <param name="NeedsInformation">Something is due from the owner now, or overdue</param>
+    /// <param name="NeedsInformation">
+    /// The owner has something to do at the provider. False on an account that can't take payments means the
+    /// provider is checking what it was given, and there is nothing to do but wait.
+    /// </param>
     public record PaymentAccountStatus(bool CanTakePayments, bool NeedsInformation);
 
     /// <summary>
