@@ -39,5 +39,17 @@ namespace Elysian.Domain.Constants
         /// The deposit was never paid and the time was let go. The calendar event is removed.
         /// </summary>
         public const string Expired = "Expired";
+
+        /// <summary>
+        /// The photographer cancelled a booking that had been confirmed. The calendar event is removed and the
+        /// client has been told. Whether a deposit was given back is on its payment
+        /// (<see cref="Data.BookingPayment.RefundedCents"/>).
+        /// </summary>
+        public const string Cancelled = "Cancelled";
+
+        /// <summary>
+        /// No longer a booking: its time is free, its calendar event is removed, and it isn't listed or counted
+        /// </summary>
+        public static readonly string[] Ended = [Declined, Expired, Cancelled];
     }
 }

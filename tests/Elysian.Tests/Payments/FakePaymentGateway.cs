@@ -114,6 +114,18 @@ namespace Elysian.Tests.Payments
                 ? throw new PaymentGatewayException("secret detail from Stripe")
                 : Task.FromResult(Refunds.GetValueOrDefault(paymentId));
 
+        public bool FailRefunds { get; set; }
+
+        /// <summary>The payments asked to be given back, in order, with the account each is on</summary>
+        public List<(string Account, string PaymentId)> Refunded { get; } = [];
+
+        public Task RefundAsync(string accountId, string paymentId, CancellationToken cancellationToken = default)
+        {
+            if (FailRefunds) throw new PaymentGatewayException("secret detail from Stripe");
+            Refunded.Add((accountId, paymentId));
+            return Task.CompletedTask;
+        }
+
         public PaymentEvent? ReadEvent(string payload, string? signature) => signature == "good" ? Event : null;
 
         public static string Url(string checkoutId) => $"https://checkout.stripe.com/c/pay/{checkoutId}";

@@ -26,10 +26,16 @@ namespace Elysian.Application.Features.Payments
     /// The client paid online in the moment the photographer was declining it or marking it as paid: the
     /// payment stands, and the booking is confirmed as paid online
     /// </param>
-    public record BookingActionResult(string Status, bool ClientTold = true, bool PaidInTheMeantime = false);
+    /// <param name="CalendarUpdated">
+    /// False when the calendar couldn't be changed just now. It is tried again by itself for two days. Only
+    /// said of a cancelled booking, where the photographer may look at their calendar straight away.
+    /// </param>
+    /// <param name="Refunded">The deposit was given back as part of this</param>
+    public record BookingActionResult(string Status, bool ClientTold = true, bool PaidInTheMeantime = false,
+        bool CalendarUpdated = true, bool Refunded = false);
 
     /// <summary>
-    /// What approving, declining and marking as paid share: finding the booking, saving a change of status that
+    /// What approving, declining, marking as paid and cancelling share: finding the booking, saving a change of status that
     /// nothing else has made first, and the words for refusing
     /// </summary>
     public class BookingApprovals(ElysianContext context, BookingPayments payments, BookingMailer mailer, TimeProvider timeProvider,
@@ -56,6 +62,44 @@ namespace Elysian.Application.Features.Payments
             }
 
             return booking;
+        }
+
+        /// <summary>
+        /// A booking the photographer can cancel: one that is confirmed here, or a request they confirmed by
+        /// hand in their calendar, which is how a site that takes no deposits online works
+        /// </summary>
+        public async Task<SessionBooking> FindConfirmedAsync(Guid id, CancellationToken cancellationToken)
+        {
+            var booking = await context.SessionBookings.FirstOrDefaultAsync(b => b.SessionBookingId == id, cancellationToken)
+                ?? throw new NotFoundException();
+
+            if (booking.Status is not (SessionBookingStatuses.Confirmed or SessionBookingStatuses.Requested))
+            {
+                throw Invalid(booking.Status switch
+                {
+                    SessionBookingStatuses.AwaitingDeposit => "This booking is still waiting for its deposit. Decline it instead.",
+                    SessionBookingStatuses.PendingPayment => "The client is paying the deposit right now, so it can't be cancelled. It settles by itself within the half hour.",
+                    SessionBookingStatuses.Cancelled => "This booking is already cancelled.",
+                    _ => "This booking is no longer open, so it can't be cancelled.",
+                });
+            }
+
+            return booking;
+        }
+
+        /// <summary>Gives a deposit back, or says in plain words that it couldn't be and nothing was changed</summary>
+        public async Task RefundAsync(BookingPayment payment, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await payments.RefundAsync(payment, cancellationToken);
+            }
+            catch (PaymentGatewayException ex)
+            {
+                logger.LogError(ex, "A deposit couldn't be given back");
+                throw Invalid("Stripe couldn't refund the deposit, so the booking wasn't cancelled. Try again in a few minutes. "
+                    + "If it keeps happening, refund it in your Stripe dashboard, then cancel the booking here.");
+            }
         }
 
         /// <summary>
@@ -278,6 +322,67 @@ namespace Elysian.Application.Features.Payments
                 cancellationToken);
 
             return new BookingActionResult(booking.Status, told);
+        }
+    }
+
+    /// <summary>
+    /// The photographer cancels a booking that was confirmed: its calendar event is removed, which opens the
+    /// time again, and the client is told, in the photographer's words if they wrote any.
+    ///
+    /// A deposit paid online can be given back with it. That comes first: if Stripe can't do it nothing else
+    /// is changed, so a client is never told of a refund that wasn't made. Asking again after a failure is
+    /// safe, because only what is left of a payment is ever given back.
+    /// </summary>
+    /// <param name="RefundDeposit">Give back what is left of a deposit paid online. Nothing to give back is not a failure.</param>
+    /// <param name="Note">Sent to the client as written. Optional.</param>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record CancelBookingCommand(Guid Id, bool RefundDeposit = false, string? Note = null) : IRequest<BookingActionResult>
+    {
+        // The note is the photographer's words to a client
+        public override string ToString() => $"{nameof(CancelBookingCommand)} {{ Id = {Id}, RefundDeposit = {RefundDeposit} }}";
+    }
+
+    public class CancelBookingCommandValidator : AbstractValidator<CancelBookingCommand>
+    {
+        public CancelBookingCommandValidator()
+        {
+            RuleFor(v => v.Note).MaximumLength(DeclineBookingCommandValidator.MaxNote).WithMessage("Keep the note to 1,000 characters or fewer.");
+        }
+    }
+
+    public class CancelBookingCommandHandler(BookingApprovals approvals, ILogger<CancelBookingCommandHandler> logger)
+        : IRequestHandler<CancelBookingCommand, BookingActionResult>
+    {
+        public async Task<BookingActionResult> Handle(CancelBookingCommand request, CancellationToken cancellationToken)
+        {
+            var booking = await approvals.FindConfirmedAsync(request.Id, cancellationToken);
+
+            var payment = await approvals.Payments.PaidOnlineAsync(booking, cancellationToken);
+            var left = payment == null ? 0 : payment.AmountCents - (payment.RefundedCents ?? 0);
+            var refunding = request.RefundDeposit && left > 0;
+            if (refunding)
+            {
+                await approvals.RefundAsync(payment!, cancellationToken);
+            }
+
+            // Read before its event is removed: the client is told of the time they were expecting
+            var start = await approvals.Payments.StartNowAsync(booking, cancellationToken);
+
+            booking.Status = SessionBookingStatuses.Cancelled;
+            booking.LinkTokenHash = null;
+            booking.HoldEndsAt = null;
+            booking.CalendarSyncedAt = null;
+            await approvals.SaveAsync(booking, cancellationToken);
+
+            logger.LogInformation("Cancelled {Slug} at {Start:O}; deposit refunded: {Refunded}", booking.SessionSlug, start, refunding);
+            var offCalendar = await approvals.Payments.SyncCalendarAsync(booking, cancellationToken);
+
+            var details = await approvals.Payments.DetailsAsync(booking, cancellationToken) with { Start = start };
+            var told = await approvals.Mailer.TellClientAsync(booking.SessionSlug, start,
+                () => BookingEmails.ToClientCancelled(details, refunding ? left : null, request.Note, approvals.Payments.EmailZone(booking), approvals.Mailer.Settings),
+                cancellationToken);
+
+            return new BookingActionResult(booking.Status, told, CalendarUpdated: offCalendar, Refunded: refunding);
         }
     }
 }

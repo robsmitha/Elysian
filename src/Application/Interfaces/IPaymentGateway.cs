@@ -56,10 +56,17 @@ namespace Elysian.Application.Interfaces
 
         /// <summary>
         /// How much of a payment has been given back, in cents; 0 when none of it has. Asked of the provider
-        /// each time: a refund is made in the tenant's own dashboard, and nothing here is told its amount.
+        /// each time: a refund can be made in the tenant's own dashboard, and nothing here is told its amount.
         /// </summary>
         /// <param name="paymentId">The payment's id, as <see cref="CheckoutState.PaymentId"/> gave it</param>
         Task<int> GetRefundedCentsAsync(string accountId, string paymentId, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Gives back everything that is left of a payment, to the card it was paid with. Safe to ask twice:
+        /// a payment with nothing left to give back is left as it is, and that isn't a failure.
+        /// </summary>
+        /// <param name="paymentId">The payment's id, as <see cref="CheckoutState.PaymentId"/> gave it</param>
+        Task RefundAsync(string accountId, string paymentId, CancellationToken cancellationToken = default);
 
         /// <summary>
         /// Reads an event the provider posted, after checking it was signed by the provider. Null when the

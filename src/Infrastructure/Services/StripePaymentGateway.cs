@@ -21,6 +21,7 @@ namespace Elysian.Infrastructure.Services
         public const string ActiveCapability = "active";
         private const string PendingCapability = "pending";
         private const string AwaitingStripe = "stripe";
+        private const string AlreadyRefunded = "charge_already_refunded";
 
         private readonly StripeSettings settings;
         private readonly Stripe.StripeClient? client;
@@ -288,6 +289,33 @@ namespace Elysian.Infrastructure.Services
             catch (Stripe.StripeException ex)
             {
                 throw Failed("read a payment", ex);
+            }
+        }
+
+        public async Task RefundAsync(string accountId, string paymentId, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                // No amount: whatever is left of it. Asked twice, the second finds nothing left, so it can't be
+                // given back twice and needs no key of its own (one would replay an earlier failure for a day).
+                var refund = await Client.V1.Refunds.CreateAsync(new Stripe.RefundCreateOptions
+                {
+                    PaymentIntent = paymentId,
+                    Reason = "requested_by_customer",
+                }, new Stripe.RequestOptions { StripeAccount = accountId }, cancellationToken);
+
+                if (refund.Status is "failed" or "canceled")
+                {
+                    throw new PaymentGatewayException($"Stripe couldn't give a payment back ({refund.Status}, {refund.FailureReason ?? "no reason"}).");
+                }
+            }
+            catch (Stripe.StripeException ex) when (ex.StripeError?.Code == AlreadyRefunded)
+            {
+                // Given back earlier, here or in the owner's dashboard
+            }
+            catch (Stripe.StripeException ex)
+            {
+                throw Failed("give a payment back", ex);
             }
         }
 

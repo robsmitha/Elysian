@@ -71,7 +71,7 @@ namespace Elysian.Application.Features.Booking.Queries
                 .ToListAsync(cancellationToken);
 
             var recordsByEvent = records.ToDictionary(b => b.CalendarEventId, StringComparer.Ordinal);
-            // A hold that was never paid for is not a booking, and neither is a request that was declined.
+            // A hold that was never paid for is not a booking, and neither is one that was declined or cancelled.
             // Its event is removed; until it is, neither is listed.
             var letGo = records.Where(b => Gone(b.Status)).Select(b => b.CalendarEventId).ToHashSet(StringComparer.Ordinal);
             var bookings = new List<BookingListItemModel>();
@@ -99,7 +99,7 @@ namespace Elysian.Application.Features.Booking.Queries
                 var state = calendarEvent.Tentative ? BookingListStates.Pending : BookingListStates.Confirmed;
                 if (recordsByEvent.Remove(calendarEvent.Id, out var record))
                 {
-                    bookings.Add(Item(record, calendarEvent.Start, calendarEvent.End, state, record.IsPreview ? offeredPreview : offered, refunds));
+                    bookings.Add(Item(record, calendarEvent.Start, calendarEvent.End, state, record.IsPreview ? offeredPreview : offered, refunds, past));
                 }
                 else
                 {
@@ -113,7 +113,7 @@ namespace Elysian.Application.Features.Booking.Queries
             foreach (var record in recordsByEvent.Values.Where(r => !Gone(r.Status)))
             {
                 bookings.Add(Item(record, record.Start, record.End,
-                    events == null ? BookingListStates.Unknown : BookingListStates.NotOnCalendar, record.IsPreview ? offeredPreview : offered, refunds));
+                    events == null ? BookingListStates.Unknown : BookingListStates.NotOnCalendar, record.IsPreview ? offeredPreview : offered, refunds, past));
             }
 
             // An event is found by overlap, so one under way, or one that ended a moment ago, can come back
@@ -142,17 +142,21 @@ namespace Elysian.Application.Features.Booking.Queries
             }
         }
 
-        private static bool Gone(string status) => status is SessionBookingStatuses.Expired or SessionBookingStatuses.Declined;
+        private static bool Gone(string status) => SessionBookingStatuses.Ended.Contains(status);
 
         /// <param name="fromCalendar">The state the calendar gives it, before what the record knows is applied</param>
         private static BookingListItemModel Item(SessionBooking record, DateTimeOffset start, DateTimeOffset end, string fromCalendar,
-            Offered offered, Dictionary<Guid, int> refunds)
+            Offered offered, Dictionary<Guid, int> refunds, bool past)
         {
             var paidOnline = record.Status == SessionBookingStatuses.Confirmed && record.DepositCents != null && record.PaidOutsideAt == null;
             var approved = record.Status == SessionBookingStatuses.AwaitingDeposit;
             // A request the photographer already confirmed by hand in their calendar is done with
             var open = record.Status == SessionBookingStatuses.Requested
                 && fromCalendar is BookingListStates.Pending or BookingListStates.Unknown;
+            // Confirmed here, wherever its event is now (removing the event by hand tells nobody and gives
+            // nothing back), or a request confirmed by hand in the calendar
+            var confirmed = record.Status == SessionBookingStatuses.Confirmed
+                || (record.Status == SessionBookingStatuses.Requested && fromCalendar == BookingListStates.Confirmed);
 
             return new(record.SessionBookingId.ToString(), $"{record.SessionName} – {record.ClientName}", start, end, StateOf(record, fromCalendar),
                 new BookingDetailsModel(record.SessionName, record.PriceCents, record.IsPriceFrom, record.ClientName, record.ClientEmail,
@@ -170,7 +174,8 @@ namespace Elysian.Application.Features.Booking.Queries
                     record.SocialHandle),
                 CanApprove: offered.Approve && (open || approved),
                 CanDecline: approved || (offered.End && open),
-                CanMarkPaid: approved || (offered.End && open));
+                CanMarkPaid: approved || (offered.End && open),
+                CanCancel: !past && confirmed);
         }
 
         /// <summary>

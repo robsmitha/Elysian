@@ -75,7 +75,7 @@ namespace Elysian.Application.Features.Studio.Queries
 
         /// <summary>
         /// A person's bookings and galleries are found by their address, which is how each of those keeps
-        /// who it is for. Bookings that were let go or declined never happened and aren't listed.
+        /// who it is for. Bookings that were let go, declined or cancelled never happened and aren't listed.
         /// </summary>
         public static async Task<StudioContactModel> ToContactModelAsync(this ElysianContext context, StudioContact contact, CancellationToken cancellationToken)
         {
@@ -90,8 +90,7 @@ namespace Elysian.Application.Features.Studio.Queries
             history.AddRange(inquiries.Select(i => new StudioContactHistoryItemModel("inquiry", i.InquiryId.ToString(), i.Subject, i.Status, i.ReceivedAt)));
 
             var bookings = await context.SessionBookings.AsNoTracking()
-                .Where(b => b.ClientEmail.ToLower() == email
-                    && b.Status != SessionBookingStatuses.Expired && b.Status != SessionBookingStatuses.Declined)
+                .Where(b => b.ClientEmail.ToLower() == email && !SessionBookingStatuses.Ended.Contains(b.Status))
                 .OrderByDescending(b => b.Start).Take(MaxHistory)
                 .Select(b => new { b.SessionBookingId, b.SessionName, b.Status, b.Start })
                 .ToListAsync(cancellationToken);
