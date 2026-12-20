@@ -63,11 +63,7 @@ namespace Elysian.Application.Features.SiteContent
         public IReadOnlyList<SiteTemplateOption> Options()
         {
             var tenant = Tenant;
-            return [.. catalog.All
-                .GroupBy(t => t.Key)
-                .Select(g => g.MaxBy(t => t.Version)!)
-                .Where(t => t.ManifestJson != null)
-                .OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
+            return [.. catalog.Choices()
                 .Select(t => new SiteTemplateOption(t.Key, t.Version, t.Name, t.Description,
                     t.Key == tenant.TemplateKey && t.Version == tenant.TemplateVersion, Shapes(t)))];
         }
@@ -298,11 +294,7 @@ namespace Elysian.Application.Features.SiteContent
     public class GetSiteTemplatesQueryHandler(SiteTemplateCatalog catalog) : IRequestHandler<GetSiteTemplatesQuery, List<SiteTemplateOption>>
     {
         public Task<List<SiteTemplateOption>> Handle(GetSiteTemplatesQuery request, CancellationToken cancellationToken) =>
-            Task.FromResult(catalog.All
-                .GroupBy(t => t.Key)
-                .Select(g => g.MaxBy(t => t.Version)!)
-                .Where(t => t.ManifestJson != null)
-                .OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
+            Task.FromResult(catalog.Choices()
                 .Select(t => new SiteTemplateOption(t.Key, t.Version, t.Name, t.Description, Current: false))
                 .ToList());
     }

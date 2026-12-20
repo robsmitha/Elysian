@@ -23,9 +23,9 @@ namespace Elysian.Tests.Sites
     /// </summary>
     public sealed class SiteTemplateChangeTests : IDisposable
     {
-        private static string Schema(string key, string name, string palette, string font) => $$"""
+        private static string Schema(string key, string name, string palette, string font, int? order = null, int version = 1) => $$"""
             {
-              "key": "{{key}}", "version": 1, "name": "{{name}}", "description": "How {{name}} looks.",
+              "key": "{{key}}", "version": {{version}},{{(order is { } o ? $" \"order\": {o}," : "")}} "name": "{{name}}", "description": "How {{name}} looks.",
               "allowCustomAccent": true,
               "palettes": [
                 { "key": "{{palette}}", "name": "First", "background": "#ffffff", "surface": "#f3f5f7", "text": "#16181d", "muted": "#4a5160", "accent": "#1f5f4f", "onAccent": "#ffffff" },
@@ -96,7 +96,7 @@ namespace Elysian.Tests.Sites
             return queue.Object;
         }
 
-        private SiteTemplateChanger Changer(bool withQueue = true)
+        private SiteTemplateChanger Changer(bool withQueue = true, SiteTemplateCatalog? catalog = null)
         {
             var hostMap = new Mock<IEdgeHostMap>();
             hostMap.Setup(m => m.SyncAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
@@ -110,7 +110,7 @@ namespace Elysian.Tests.Sites
                     var row = await platform.Tenants.AsNoTracking().SingleAsync();
                     steps.Add($"edge {identifier} {row.TemplateKey}@{row.TemplateVersion}");
                 });
-            return new SiteTemplateChanger(host.Context, platform, Catalog, Accessor(), hostMap: hostMap.Object, queue: withQueue ? Queue() : null);
+            return new SiteTemplateChanger(host.Context, platform, catalog ?? Catalog, Accessor(), hostMap: hostMap.Object, queue: withQueue ? Queue() : null);
         }
 
         private SiteContentReader Reader() => new(host.Context, Catalog, Accessor());
@@ -127,6 +127,26 @@ namespace Elysian.Tests.Sites
         // ---- Asking
 
         [Fact]
+        public async Task Templates_are_listed_in_the_order_they_ask_for_and_the_rest_by_name_after_them()
+        {
+            var catalog = SiteTemplateCatalog.FromFiles([
+                (Schema("alpha", "Alpha", "paper", "sans"), Manifest("al-", 1)),
+                (Schema("beta", "beta", "paper", "sans"), Manifest("be-", 1)),
+                (Schema("second", "Second", "paper", "sans", order: 2), Manifest("se-", 1)),
+                // The newest version's place is the one that counts
+                (Schema("first", "Zebra", "paper", "sans", order: 9), Manifest("z1-", 1)),
+                (Schema("first", "Zebra", "paper", "sans", order: 1, version: 2), Manifest("z2-", 1)),
+                (Schema("bare", "Bare", "paper", "sans", order: 0), null),
+            ]);
+
+            Assert.Equal([("first", 2), ("second", 1), ("alpha", 1), ("beta", 1)], catalog.Choices().Select(t => (t.Key, t.Version)));
+
+            // A new site's list and an owner's are the same one
+            var forNewSites = await new GetSiteTemplatesQueryHandler(catalog).Handle(new GetSiteTemplatesQuery(), default);
+            Assert.Equal(catalog.Choices().Select(t => t.Key), forNewSites.Select(t => t.Key));
+        }
+
+        [Fact]
         public async Task The_templates_on_offer_are_the_ones_with_their_own_image_slots()
         {
             var options = Changer().Options();
@@ -137,6 +157,34 @@ namespace Elysian.Tests.Sites
             Assert.Equal([("home-hero", 2.2)], options[0].Shapes!.Select(s => (s.Key, s.Ratio)));
             Assert.Equal([("home-hero", 0.8)], options[1].Shapes!.Select(s => (s.Key, s.Ratio)));
             Assert.All(options, o => Assert.All(o.Shapes!, s => Assert.False(string.IsNullOrWhiteSpace(s.Label))));
+        }
+
+        [Fact]
+        public async Task A_site_on_an_older_version_can_move_up_to_the_newest_and_keeps_its_colours_and_font()
+        {
+            var catalog = SiteTemplateCatalog.FromFiles([
+                (Schema("classic", "Classic", "linen", "serif"), Manifest("", 2.2)),
+                (Schema("classic", "Classic", "linen", "serif", version: 2), Manifest("cl2-", 2.2)),
+                (Schema("gallery", "Gallery", "paper", "sans"), Manifest("g-", 0.8)),
+            ]);
+            var reader = new SiteContentReader(host.Context, catalog, Accessor());
+            var changer = Changer(catalog: catalog);
+            await SaveDraftAsync(new SiteContentDocument { Theme = new SiteContentTheme("linen", "#1f5f4f", "serif") });
+
+            // The newest Classic is on offer, and isn't said to be the one the site has
+            Assert.Equal([("classic", 2, false), ("gallery", 1, false)], changer.Options().Select(o => (o.Key, o.Version, o.Current)));
+
+            var change = await new ChangeSiteTemplateCommandHandler(reader, catalog, changer).Handle(new ChangeSiteTemplateCommand("classic"), default);
+            Assert.Equal(("classic", 2), (change.TemplateKey, change.TemplateVersion));
+            // Nothing has moved until its images are ready
+            Assert.Equal(1, (await platform.Tenants.AsNoTracking().SingleAsync()).TemplateVersion);
+
+            Assert.True(await changer.CompleteAsync("classic", 2, default));
+            var row = await platform.Tenants.AsNoTracking().SingleAsync();
+            Assert.Equal(("classic", 2), (row.TemplateKey, row.TemplateVersion));
+            var draft = await host.Context.SiteContentDrafts.AsNoTracking().SingleAsync();
+            Assert.Equal(2, draft.TemplateVersion);
+            Assert.Equal(new SiteContentTheme("linen", "#1f5f4f", "serif"), SiteContentDocument.FromJson(draft.Json).Theme);
         }
 
         [Fact]
