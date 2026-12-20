@@ -22,7 +22,11 @@ namespace Elysian.Application.Features.Placements.Commands
     /// → confirm through the CDN. Idempotent: it always recomputes from the database, so retries and bursts of
     /// messages converge on the same result.
     /// </summary>
-    public record PublishPlacementsCommand(PlacementPublishMessage Message) : IRequest<PlacementPublishResult>;
+    /// <param name="DequeueCount">
+    /// How many times the queue has handed this message out, this time included. With it, a change of template
+    /// whose last try fails is marked failed, so that the owner isn't left watching one that will never finish.
+    /// </param>
+    public record PublishPlacementsCommand(PlacementPublishMessage Message, int? DequeueCount = null) : IRequest<PlacementPublishResult>;
 
     public class PublishPlacementsCommandHandler(
         IPlacementCatalogSource catalogSource,
@@ -48,10 +52,35 @@ namespace Elysian.Application.Features.Placements.Commands
         /// </summary>
         private static readonly TimeSpan SafetyNetDelay = TimeSpan.FromMinutes(5);
 
+        /// <summary>The queue trigger's last delivery of a message before it goes to the poison queue (the Functions default)</summary>
+        public const int LastTry = 5;
+
         public async Task<PlacementPublishResult> Handle(PublishPlacementsCommand request, CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await PublishAsync(request, cancellationToken);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested && request.DequeueCount >= LastTry
+                && templateChanger != null && request.Message is { TemplateKey: not null, TemplateVersion: not null })
+            {
+                // The message still goes to the poison queue, where it will be seen
+                logger.LogError(ex, "Changing {Tenant} to {Template}@{Version} failed on its last try",
+                    request.Message.Tenant, request.Message.TemplateKey, request.Message.TemplateVersion);
+                await templateChanger.FailAsync(request.Message.TemplateKey, request.Message.TemplateVersion.Value, CancellationToken.None);
+                throw;
+            }
+        }
+
+        private async Task<PlacementPublishResult> PublishAsync(PublishPlacementsCommand request, CancellationToken cancellationToken)
         {
             if (!settings.Value.Enabled)
             {
+                // A host that publishes no images can't finish a change of template either
+                if (templateChanger != null && request.Message is { TemplateKey: { } unwanted, TemplateVersion: { } unwantedVersion })
+                {
+                    await templateChanger.FailAsync(unwanted, unwantedVersion, cancellationToken);
+                }
                 return new PlacementPublishResult(PlacementPublishOutcome.Disabled);
             }
 
