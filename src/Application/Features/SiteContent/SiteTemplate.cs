@@ -103,6 +103,12 @@ namespace Elysian.Application.Features.SiteContent
         /// </summary>
         public string? Description { get; init; }
 
+        /// <summary>
+        /// Where it comes when templates are listed for someone to choose from: the lowest first. A template
+        /// that doesn't say comes after every one that does, by name.
+        /// </summary>
+        public int Order { get; init; } = int.MaxValue;
+
         public IReadOnlyList<SiteTemplatePalette> Palettes { get; init; } = [];
 
         /// <summary>
@@ -357,6 +363,18 @@ namespace Elysian.Application.Features.SiteContent
         /// </summary>
         public SiteTemplate? Latest(string? key) =>
             templates.Values.Where(t => t.Key == key).MaxBy(t => t.Version);
+
+        /// <summary>
+        /// The templates someone can choose from, in the order to show them: the newest version of each that
+        /// ships its own image slots
+        /// </summary>
+        public IReadOnlyList<SiteTemplate> Choices() =>
+            [.. templates.Values
+                .GroupBy(t => t.Key)
+                .Select(g => g.MaxBy(t => t.Version)!)
+                .Where(t => t.ManifestJson != null)
+                .OrderBy(t => t.Order)
+                .ThenBy(t => t.Name, StringComparer.OrdinalIgnoreCase)];
 
         /// <summary>
         /// Reads each schema; a host passes the template files it was built with
