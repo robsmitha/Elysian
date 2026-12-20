@@ -5,6 +5,7 @@ using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Payments;
 using Elysian.Application.Features.Platform;
 using Elysian.Application.Features.Platform.Commands;
+using Elysian.Application.Features.Samples;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
 using Elysian.Domain.Platforms;
@@ -208,6 +209,9 @@ namespace Elysian.Application.Features.Billing
                 : new SiteAddressModel(true, identifier, AddressFor(identifier), null);
         }
 
+        /// <summary>"Jane" of "Jane Doe", for "Hi, I'm Jane"</summary>
+        private static string? FirstNameOf(string name) => name.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+
         // ---- Starting
 
         /// <summary>Records the order, holds its name and makes its payment page</summary>
@@ -245,6 +249,9 @@ namespace Elysian.Application.Features.Billing
                 OwnerName = request.Name!.Trim(),
                 OwnerEmail = request.Email!.Trim(),
                 DomainNote = string.IsNullOrWhiteSpace(request.DomainNote) ? null : request.DomainNote.Trim(),
+                // Asked for without saying which is still asked for: the host has usual ones
+                SampleSpecialty = request.Samples ? (request.Specialty?.Trim().ToLowerInvariant() ?? string.Empty) : null,
+                City = !request.Samples || string.IsNullOrWhiteSpace(request.City) ? null : request.City.Trim(),
                 Status = SiteOrderStatuses.Pending,
                 TokenHash = SiteOrderTokens.Hash(token),
                 InviteCodeHash = InviteCodes.Hash(SiteOrderTokens.InviteCode(token)),
@@ -608,7 +615,8 @@ namespace Elysian.Application.Features.Billing
                     string? address;
                     try
                     {
-                        var created = await createTenant.Handle(new CreateTenantCommand(order.Identifier, order.SiteName, plan.Platform, RuntimeNames.Cloud)
+                        var created = await createTenant.Handle(new CreateTenantCommand(order.Identifier, order.SiteName, plan.Platform, RuntimeNames.Cloud,
+                            Samples: order.SampleSpecialty is { } specialty ? new SampleAsk(specialty, FirstNameOf(order.OwnerName), order.City) : null)
                         {
                             Paid = new PaidSite(order.InviteCodeHash, plan.Modules, order.ProviderSubscriptionId, storage,
                                 Math.Max(1, Settings.InviteLifetimeDays), Actor),

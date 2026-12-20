@@ -1,4 +1,5 @@
 using Elysian.Application.Exceptions;
+using Elysian.Application.Features.Samples;
 using Elysian.Application.Features.Sites;
 using Elysian.Application.Features.Testimonials;
 using Elysian.Application.Interfaces;
@@ -30,9 +31,15 @@ namespace Elysian.Application.Features.SiteContent
 
     /// <param name="TemplateKey">The template the content belongs to, so whoever draws the preview uses the right one</param>
     /// <param name="Testimonials">The testimonials the site shows, which are no part of the draft: they ride with it so a preview has them too</param>
+    /// <param name="Blog">The published posts, for the same reason</param>
+    /// <param name="Samples">Which places show samples. An owner's preview always has them, whether or not visitors do yet.</param>
     public sealed record SiteContentPreviewModel(string TemplateKey, int TemplateVersion, SiteContentDocument Content,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        IReadOnlyList<Testimonials.PublishedTestimonial>? Testimonials = null);
+        IReadOnlyList<Testimonials.PublishedTestimonial>? Testimonials = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        Blog.PublishedBlog? Blog = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        EdgeSamples? Samples = null);
 
     /// <summary>
     /// The current tenant's site content for editing: its template's schema, the draft, and what is live
@@ -110,14 +117,24 @@ namespace Elysian.Application.Features.SiteContent
     /// Makes the draft what visitors see. Write first, switch second: the draft becomes a new numbered version,
     /// that version is written to the edge, and only then is the site pointed at it. If any step fails the
     /// previous version keeps serving, and publishing again makes a fresh version.
+    ///
+    /// Samples never go on a site by accident: while any are left, whoever publishes says what is to become
+    /// of them, until they have once said to publish with them.
     /// </summary>
+    /// <param name="Samples">"remove" takes what is left of them away first; "keep" publishes with them</param>
     [Authorize(Policy = PolicyNames.SitePublish)]
-    public record PublishSiteContentCommand : IRequest<SiteContentPublishedModel>;
+    public record PublishSiteContentCommand(string? Samples = null) : IRequest<SiteContentPublishedModel>
+    {
+        public const string RemoveSamples = "remove";
+        public const string KeepSamples = "keep";
+    }
 
     public class PublishSiteContentCommandHandler(ElysianContext context, PlatformContext platform, SiteContentReader reader,
-        ISiteContentEdge edge, ILogger<PublishSiteContentCommandHandler> logger)
+        ISiteContentEdge edge, ILogger<PublishSiteContentCommandHandler> logger, SampleContentService? samples = null)
         : IRequestHandler<PublishSiteContentCommand, SiteContentPublishedModel>
     {
+        public const string SamplesLeft = "Your site still has sample content. Choose whether to remove it or to publish with it.";
+
         public async Task<SiteContentPublishedModel> Handle(PublishSiteContentCommand request, CancellationToken cancellationToken)
         {
             var template = reader.Template();
@@ -125,6 +142,21 @@ namespace Elysian.Application.Features.SiteContent
 
             // Checked again: the template may have moved on since the draft was saved
             var content = SiteContentReader.Checked(await reader.DraftAsync(template, cancellationToken), template);
+            if (samples != null && await samples.SummaryAsync(cancellationToken) is { AskToPublish: true })
+            {
+                switch (request.Samples)
+                {
+                    case PublishSiteContentCommand.RemoveSamples:
+                        await samples.RemoveAsync(null, republish: false, cancellationToken);
+                        content = SiteContentReader.Checked(await reader.DraftAsync(template, cancellationToken), template);
+                        break;
+                    case PublishSiteContentCommand.KeepSamples:
+                        await samples.KeepAsync(cancellationToken);
+                        break;
+                    default:
+                        throw new ConflictException(SamplesLeft);
+                }
+            }
             // The testimonials that are shown go out with the wording: they are part of what the edge draws
             var json = await context.WithExtrasAsync(content.ToJson(), cancellationToken);
             if (json.Length > SiteContentDocument.MaxLength)
@@ -170,6 +202,10 @@ namespace Elysian.Application.Features.SiteContent
                 logger.LogError(ex, "Published site content version {Version} for {Tenant}, but could not record it on the tenant", version.Version, tenant.Identifier);
             }
 
+            if (samples != null)
+            {
+                await samples.RefreshQuietlyAsync(cancellationToken);
+            }
             return new SiteContentPublishedModel(version.Version, version.CreatedAt);
         }
     }
@@ -200,7 +236,7 @@ namespace Elysian.Application.Features.SiteContent
     /// </summary>
     public record GetSiteContentPreviewQuery(string? Token) : IRequest<SiteContentPreviewModel>;
 
-    public class GetSiteContentPreviewQueryHandler(SiteContentReader reader, ISitePreviewTokens tokens)
+    public class GetSiteContentPreviewQueryHandler(SiteContentReader reader, ISitePreviewTokens tokens, SampleEdge? samples = null)
         : IRequestHandler<GetSiteContentPreviewQuery, SiteContentPreviewModel>
     {
         private const string NotFound = "This preview link is not valid or has expired.";
@@ -223,7 +259,10 @@ namespace Elysian.Application.Features.SiteContent
             }
 
             var shown = await reader.ShownTestimonialsAsync(cancellationToken);
-            return new SiteContentPreviewModel(template.Key, template.Version, await reader.DraftAsync(template, cancellationToken), shown.Count > 0 ? shown : null);
+            var blog = await reader.PublishedPostsAsync(cancellationToken);
+            return new SiteContentPreviewModel(template.Key, template.Version, await reader.DraftAsync(template, cancellationToken), shown.Count > 0 ? shown : null,
+                blog.Posts.Count > 0 ? blog : null,
+                samples != null && await reader.SampleStateAsync(cancellationToken) is { On: true } state ? await samples.StateAsync(state, template, cancellationToken) : null);
         }
     }
 
@@ -248,9 +287,15 @@ namespace Elysian.Application.Features.SiteContent
                 ?? throw new ConflictException($"This site uses the {tenant.TemplateKey} template, version {tenant.TemplateVersion}, which this host doesn't have.");
         }
 
-        /// <summary>The testimonials the site shows, as its published content carries them</summary>
+        /// <summary>The testimonials the site shows, as its published content carries them, and its samples</summary>
         public async Task<List<Testimonials.PublishedTestimonial>> ShownTestimonialsAsync(CancellationToken cancellationToken) =>
-            await Testimonials.SiteTestimonials.ShownAsync(context, cancellationToken);
+            await Testimonials.SiteTestimonials.ShownAsync(context, cancellationToken, samples: true);
+
+        /// <summary>The site's published posts, and its samples</summary>
+        public async Task<Blog.PublishedBlog> PublishedPostsAsync(CancellationToken cancellationToken) =>
+            await Blog.Posts.PublishedAsync(context, cancellationToken, samples: true);
+
+        public Task<SampleState?> SampleStateAsync(CancellationToken cancellationToken) => context.SampleStateAsync(cancellationToken);
 
         /// <summary>
         /// The stored draft, or the template's defaults when nothing has been saved. A draft saved under

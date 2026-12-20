@@ -54,7 +54,7 @@ namespace Elysian.Application.Features.Studio.Commands
                 [.. steps.OrderBy(s => order.GetValueOrDefault(s.Trigger, 99)).ThenByDescending(s => s.Trigger == EmailTriggers.SessionBefore ? s.Days : -s.Days).ThenBy(s => s.CreatedAt).Select(s => s.ToModel())],
                 StudioEmails.Triggers, [.. waiting.Select(e => e.ToModel())], [.. recent.Select(e => e.ToModel())], zone.Id,
                 await context.OwnerAddressAsync(resend, cancellationToken),
-                [.. (await context.ProductSessions.AsNoTracking().OrderBy(s => s.SortOrder).Select(s => new { s.ProductId, s.Product.Name }).ToListAsync(cancellationToken))
+                [.. (await context.ProductSessions.AsNoTracking().Where(s => !s.IsSample).OrderBy(s => s.SortOrder).Select(s => new { s.ProductId, s.Product.Name }).ToListAsync(cancellationToken))
                     .Select(s => new EmailStepSessionModel(s.ProductId, s.Name))]);
         }
     }

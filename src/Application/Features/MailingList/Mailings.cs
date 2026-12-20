@@ -394,6 +394,10 @@ namespace Elysian.Application.Features.MailingList
             {
                 throw new ConflictException(Mailings.PostNotOut);
             }
+            if (post.IsSample)
+            {
+                throw new ConflictException("This is a sample post. Make it your own first: edit it and save.");
+            }
             var site = await context.PrimaryUrlAsync(cancellationToken) ?? throw new ConflictException(Mailings.NoSite);
             if (await context.Mailings.CountAsync(cancellationToken) >= Mailing.MaxPerSite)
             {

@@ -15,6 +15,7 @@ namespace Elysian.Application.Features.Booking.Models
     /// </param>
     /// <param name="Description">What the session is, as plain text. Always there, for a page that draws plain text.</param>
     /// <param name="DescriptionDoc">The same as formatted words (a document of the "site" kind), or null when the description is only plain text</param>
+    /// <param name="IsSample">Put there to show what a session looks like. Never bookable. Left out of every other session.</param>
     public record BookingSessionModel(
         int ProductId,
         string Slug,
@@ -32,7 +33,9 @@ namespace Elysian.Application.Features.Booking.Models
         PortfolioPhotoModel? CoverPhoto,
         int? DepositCents = null,
         string? DepositMode = null,
-        System.Text.Json.JsonElement? DescriptionDoc = null);
+        System.Text.Json.JsonElement? DescriptionDoc = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        bool IsSample = false);
 
     /// <summary>
     /// Bookable start times for one month. <see cref="Days"/> are the photographer's dates (with a day either side,

@@ -7,6 +7,7 @@ using Elysian.Domain.Data;
 using Elysian.Domain.Platforms;
 using Elysian.Domain.Security;
 using Elysian.Infrastructure.Context;
+using Elysian.Application.Features.Samples;
 using Elysian.Infrastructure.Settings;
 using Finbuckle.MultiTenant.Abstractions;
 using MediatR;
@@ -240,7 +241,13 @@ namespace Elysian.Application.Features.Sites.Queries
 
             try
             {
-                var text = SiteContentDocument.FromJson(json).Text.GetValueOrDefault(field.Key);
+                var content = SiteContentDocument.FromJson(json);
+                // Sample wording, published as it was, is not theirs either
+                if (await context.SampleStateAsync(cancellationToken) is { } samples && samples.Unchanged(content).Contains(field.Key))
+                {
+                    return false;
+                }
+                var text = content.Text.GetValueOrDefault(field.Key);
                 var written = SiteContentRules.NormalizeText(text ?? string.Empty);
                 return written.Length > 0 && written != SiteContentRules.NormalizeText(field.Default ?? string.Empty);
             }

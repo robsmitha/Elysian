@@ -449,9 +449,14 @@ namespace Elysian.Infrastructure
         /// store (the EdgeStore section).
         /// </summary>
         public static IServiceCollection AddSiteContentFeatures(this IServiceCollection services, IConfiguration configuration,
-            SiteTemplateCatalog? templates = null)
+            SiteTemplateCatalog? templates = null, Elysian.Application.Features.Samples.SampleContentCatalog? samples = null)
         {
             services.AddSingleton(templates ?? new SiteTemplateCatalog());
+            // What a new site can be filled with. A host given none offers none.
+            services.AddSingleton(samples ?? Elysian.Application.Features.Samples.SampleContentCatalog.Empty);
+            services.TryAddScoped<Elysian.Application.Features.Samples.SampleEdge>();
+            services.TryAddScoped<Elysian.Application.Features.Samples.SampleContentService>();
+            services.TryAddScoped<ISampleContentEdge>(serviceProvider => serviceProvider.GetRequiredService<EdgeSites>());
             services.AddScoped<SiteContentReader>();
             services.AddScoped<SiteTemplateChanger>();
             services.TryAddSingleton<ISiteLogoRenderer, ImageSharpSiteLogoRenderer>();

@@ -56,6 +56,12 @@ namespace Elysian.Domain.Data
         /// <summary>When the client sent it. Null for one the photographer typed in.</summary>
         public DateTimeOffset? SubmittedAt { get; set; }
 
+        /// <summary>
+        /// Put there to show what one looks like: nobody said it. Editing it makes it the photographer's own.
+        /// Not counted towards <see cref="MaxShown"/>.
+        /// </summary>
+        public bool IsSample { get; set; }
+
         public class Configuration : AuditableEntityConfiguration<Testimonial>
         {
             public override void Configure(EntityTypeBuilder<Testimonial> builder)

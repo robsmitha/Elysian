@@ -7106,6 +7106,9 @@ namespace Elysian.Migrations
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("IsSample")
+                        .HasColumnType("bit");
+
                     b.Property<DateTimeOffset>("ModifiedAt")
                         .HasColumnType("datetimeoffset");
 
@@ -7118,6 +7121,10 @@ namespace Elysian.Migrations
 
                     b.Property<DateTimeOffset?>("PublishedAt")
                         .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("SampleCover")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
 
                     b.Property<string>("SeoDescription")
                         .HasMaxLength(200)
@@ -7403,11 +7410,18 @@ namespace Elysian.Migrations
                     b.Property<bool>("IsBookable")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("IsSample")
+                        .HasColumnType("bit");
+
                     b.Property<string>("Location")
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
                     b.Property<string>("PortfolioCategory")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("SampleCover")
                         .HasMaxLength(64)
                         .HasColumnType("nvarchar(64)");
 
@@ -8013,6 +8027,10 @@ namespace Elysian.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("nvarchar(255)");
 
+                    b.Property<string>("City")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
                     b.Property<DateTimeOffset?>("ClosedAt")
                         .HasColumnType("datetimeoffset");
 
@@ -8117,6 +8135,10 @@ namespace Elysian.Migrations
 
                     b.Property<int>("RecurringCents")
                         .HasColumnType("int");
+
+                    b.Property<string>("SampleSpecialty")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
 
                     b.Property<int>("SetupCents")
                         .HasColumnType("int");
@@ -9377,6 +9399,9 @@ namespace Elysian.Migrations
                         .HasColumnType("nvarchar(80)");
 
                     b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsSample")
                         .HasColumnType("bit");
 
                     b.Property<DateTimeOffset>("ModifiedAt")

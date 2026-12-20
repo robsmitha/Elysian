@@ -186,7 +186,7 @@ namespace Elysian.Application.Features.Booking.Commands
             }
 
             var row = await context.FindSessionAsync(request.Slug, cancellationToken);
-            if (row == null || !row.Session.IsBookable)
+            if (row == null || !row.Session.CanBeBooked())
             {
                 throw new NotFoundException();
             }

@@ -206,6 +206,28 @@ namespace Elysian.Tests.Platforms
                     domains: Options.Create(domains), hostMap: hostMap)
                 .Handle(command, CancellationToken.None);
 
+        // ---- Samples
+
+        [Theory]
+        [InlineData("cloud", true)]
+        [InlineData("custom", false)]
+        public async Task Samples_that_were_asked_for_are_noted_and_queued_for_a_site_that_can_have_them(string runtime, bool expected)
+        {
+            var jobs = new Moq.Mock<ITenantJobQueue>();
+            jobs.Setup(j => j.EnqueueAsync(Moq.It.IsAny<Elysian.Application.Features.Platform.TenantJobMessage>(), Moq.It.IsAny<CancellationToken>())).Returns(Task.FromException(new InvalidOperationException("The queue could not be reached.")));
+            var handler = new CreateTenantCommandHandler(platform, admin, TimeProvider.System, Options.Create(settings), Templates, jobs: jobs.Object);
+
+            // The site is made whether or not the job could be queued
+            await handler.Handle(new CreateTenantCommand("friend", "Friend", "photography", runtime, Samples: new("families", "Jane", "Tampa")), default);
+            await handler.Handle(new CreateTenantCommand("empty", "Empty", "photography", runtime), default);
+
+            var friend = await platform.Tenants.SingleAsync(t => t.Identifier == "friend");
+            Assert.Equal(expected ? new Elysian.Application.Features.Samples.SampleAsk("families", "Jane", "Tampa") : null, Elysian.Application.Features.Samples.TenantSamples.Read(friend.Samples).Ask);
+            Assert.Null((await platform.Tenants.SingleAsync(t => t.Identifier == "empty")).Samples);
+            jobs.Verify(j => j.EnqueueAsync(new Elysian.Application.Features.Platform.TenantJobMessage("friend", Elysian.Application.Features.Platform.TenantJobCatalog.SampleContent), Moq.It.IsAny<CancellationToken>()), expected ? Moq.Times.Once : Moq.Times.Never);
+            jobs.VerifyNoOtherCalls();
+        }
+
         // ---- A new site's address
 
         private readonly PlatformDomainSettings domains = new();

@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Elysian.Application.Features.RichText;
+using Elysian.Application.Features.Samples;
 using Elysian.Application.Features.SiteContent;
 using Elysian.Application.Features.Stories;
 using Elysian.Application.Features.Testimonials;
@@ -23,7 +24,7 @@ namespace Elysian.Application.Features.Blog
         string? Label = null, string? Href = null);
 
     public sealed record PostSummaryModel(Guid PostId, string Slug, string Title, string Status, Guid? CoverPhotoId, DateTimeOffset? PublishedAt, DateTimeOffset ModifiedAt,
-        DateTimeOffset? PublishAt = null);
+        DateTimeOffset? PublishAt = null, bool IsSample = false);
 
     /// <param name="OnSite">False when a change is saved and the live site doesn't show it yet</param>
     /// <param name="Address">The site's address, for a link to the post, or null for a site with none</param>
@@ -32,7 +33,7 @@ namespace Elysian.Application.Features.Blog
     /// <param name="Body">The post's words and photos as one document (Features/RichText, the "blog" kind), or null when it has none</param>
     public sealed record PostModel(Guid PostId, string Slug, string Title, string? Excerpt, Guid? CoverPhotoId, JsonElement? Body,
         string? SeoTitle, string? SeoDescription, string Status, DateTimeOffset? PublishedAt, DateTimeOffset ModifiedAt, bool OnSite, string? Address,
-        DateTimeOffset? PublishAt = null);
+        DateTimeOffset? PublishAt = null, bool IsSample = false);
 
     /// <summary>A photo as a page needs it to draw an image with no layout shift</summary>
     public sealed record PublishedPhoto(Guid Id, int Version, IReadOnlyList<int> Widths, int Width, int Height, string? Alt);
@@ -41,8 +42,11 @@ namespace Elysian.Application.Features.Blog
     /// The post's document with each photo's <c>attrs</c> replaced by what a page needs to draw it:
     /// <c>{ id, version, widths, width, height, alt, caption }</c>. Null when nothing in it can be shown.
     /// </param>
+    /// <param name="Sample">A sample post, which its page says to search engines. Left out of everyone else's.</param>
+    /// <param name="SampleCover">The sample photo to show it with, when it has no cover of its own</param>
     public sealed record PublishedPost(string Slug, string Title, string? Excerpt, DateTimeOffset PublishedAt, PublishedPhoto? Cover,
-        string? SeoTitle, string? SeoDescription, JsonElement? Body);
+        string? SeoTitle, string? SeoDescription, JsonElement? Body,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Sample = false, string? SampleCover = null);
 
     /// <summary>Every published post of a site, newest first: what the edge draws the blog from</summary>
     public sealed record PublishedBlog(IReadOnlyList<PublishedPost> Posts);
@@ -145,19 +149,23 @@ namespace Elysian.Application.Features.Blog
             return RichText.RichText.Read(new JsonObject { ["type"] = "doc", ["content"] = content }.ToJsonString(RichText.RichText.Canonical), RichTextPreset.Blog);
         }
 
-        public static PostSummaryModel ToSummary(this Post post) => new(post.PostId, post.Slug, post.Title, post.Status, post.CoverPhotoId, post.PublishedAt, post.ModifiedAt, post.PublishAt);
+        public static PostSummaryModel ToSummary(this Post post) => new(post.PostId, post.Slug, post.Title, post.Status, post.CoverPhotoId, post.PublishedAt, post.ModifiedAt, post.PublishAt, post.IsSample);
 
         /// <summary>
         /// Every published post as the edge draws it, newest first. A photo that has since been deleted or
         /// isn't ready is left out of the body, so a page never shows a broken image.
         /// </summary>
-        public static async Task<PublishedBlog> PublishedAsync(this ElysianContext context, CancellationToken cancellationToken)
+        /// <param name="samples">Whether samples are among them; left out, when visitors may see the site's</param>
+        public static async Task<PublishedBlog> PublishedAsync(this ElysianContext context, CancellationToken cancellationToken, bool? samples = null)
         {
-            var posts = await context.Posts.AsNoTracking()
-                .Where(p => p.Status == PostStatuses.Published && p.PublishedAt != null)
-                .OrderByDescending(p => p.PublishedAt).ThenBy(p => p.Slug)
+            var withSamples = samples ?? await context.SamplesShownAsync(cancellationToken);
+            // Where there isn't room for all of them it is the samples that go
+            var posts = (await context.Posts.AsNoTracking()
+                .Where(p => p.Status == PostStatuses.Published && p.PublishedAt != null && (withSamples || !p.IsSample))
+                .OrderBy(p => p.IsSample).ThenByDescending(p => p.PublishedAt).ThenBy(p => p.Slug)
                 .Take(Post.MaxPublished)
-                .ToListAsync(cancellationToken);
+                .ToListAsync(cancellationToken))
+                .OrderByDescending(p => p.PublishedAt).ThenBy(p => p.Slug, StringComparer.Ordinal).ToList();
             if (posts.Count == 0)
             {
                 return new PublishedBlog([]);
@@ -172,7 +180,7 @@ namespace Elysian.Application.Features.Blog
             PublishedPhoto? Photo(Guid? id) => id is { } known && photos.TryGetValue(known, out var photo) ? photo : null;
 
             return new PublishedBlog([.. posts.Select(post => new PublishedPost(post.Slug, post.Title, post.Excerpt, post.PublishedAt!.Value, Photo(post.CoverPhotoId),
-                post.SeoTitle, post.SeoDescription, PublishedBody(bodies[post.PostId], photos)))]);
+                post.SeoTitle, post.SeoDescription, PublishedBody(bodies[post.PostId], photos), post.IsSample, post.SampleCover))]);
         }
 
         /// <summary>

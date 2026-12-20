@@ -109,7 +109,7 @@ namespace Elysian.Application.Features.Sites
             var draft = await context.SiteContentDrafts.AsNoTracking().FirstOrDefaultAsync(cancellationToken);
             var versions = await context.SiteContentVersions.AsNoTracking().OrderBy(v => v.Version).ToListAsync(cancellationToken);
             var stories = await context.Stories.AsNoTracking().OrderBy(s => s.Category).ThenBy(s => s.Slug).ToListAsync(cancellationToken);
-            var sessions = await context.ProductSessions.AsNoTracking().Include(s => s.Product).OrderBy(s => s.SortOrder).ToListAsync(cancellationToken);
+            var sessions = await context.ProductSessions.AsNoTracking().Where(s => !s.IsSample).Include(s => s.Product).OrderBy(s => s.SortOrder).ToListAsync(cancellationToken);
             var placements = await context.Placements.AsNoTracking().ToListAsync(cancellationToken);
             var photos = await context.Photos.AsNoTracking().OrderBy(p => p.Category).ThenBy(p => p.SortOrder).ToListAsync(cancellationToken);
             var addresses = await context.TenantDomains.AsNoTracking().OrderByDescending(d => d.IsPrimary).ThenBy(d => d.Host).Select(d => d.Host).ToListAsync(cancellationToken);

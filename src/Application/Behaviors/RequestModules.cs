@@ -41,6 +41,8 @@ namespace Elysian.Application.Behaviors
             ["Merchants"] = null,
             ["Photos"] = ModuleNames.Photos,
             ["Placements"] = ModuleNames.Photos,
+            // Part of every site drawn with a template: what it is filled with before its owner's own work is
+            ["Samples"] = null,
             ["SiteContent"] = null,
             ["Sites"] = null,
             ["Platform"] = null,

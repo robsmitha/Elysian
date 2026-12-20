@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Elysian.Application.Features.Blog;
 using Elysian.Application.Features.MailingList;
+using Elysian.Application.Features.Samples;
 using Elysian.Application.Interfaces;
 using Elysian.Application.Features.Testimonials;
 using Elysian.Infrastructure.Context;
@@ -36,11 +37,13 @@ namespace Elysian.Application.Features.SiteContent
     public static class SiteExtras
     {
         /// <summary><paramref name="contentJson"/> with today's extras in it, and no others</summary>
-        public static async Task<string> WithExtrasAsync(this ElysianContext context, string contentJson, CancellationToken cancellationToken)
+        /// <param name="samples">Whether samples are among them; left out, when visitors may see the site's</param>
+        public static async Task<string> WithExtrasAsync(this ElysianContext context, string contentJson, CancellationToken cancellationToken, bool? samples = null)
         {
-            var json = SiteTestimonials.WithTestimonials(contentJson, await context.ShownAsync(cancellationToken));
+            var json = SiteTestimonials.WithTestimonials(contentJson, await context.ShownAsync(cancellationToken, samples));
             json = MailingLists.WithSignup(json, await context.SignupAsync(cancellationToken));
-            return Posts.WithBlog(json, await context.PublishedAsync(cancellationToken));
+            json = Posts.WithBlog(json, await context.PublishedAsync(cancellationToken, samples));
+            return await context.WithSampleFieldsAsync(json, cancellationToken);
         }
 
         /// <summary>

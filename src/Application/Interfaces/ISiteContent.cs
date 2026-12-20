@@ -38,6 +38,19 @@ namespace Elysian.Application.Interfaces
     }
 
     /// <summary>
+    /// Where what a site with samples shows before its first publish goes. Kept apart from the published
+    /// versions: it has no number, and nothing is published by writing it.
+    /// </summary>
+    public interface ISampleContentEdge
+    {
+        /// <summary>Writes one, under a name made from what it says. An edge that isn't set up does nothing.</summary>
+        Task WriteStarterAsync(string tenantIdentifier, string name, string templateKey, int templateVersion, string json, string? blogJson,
+            CancellationToken cancellationToken);
+
+        Task RemoveStarterAsync(string tenantIdentifier, string name, CancellationToken cancellationToken);
+    }
+
+    /// <summary>
     /// Short-lived tokens that let a site's unpublished content be read without signing in, so an owner can see
     /// their draft on the public site. A token is good for one tenant until it expires and grants nothing else.
     /// </summary>

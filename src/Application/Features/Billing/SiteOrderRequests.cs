@@ -64,6 +64,9 @@ namespace Elysian.Application.Features.Billing
     /// <param name="Identifier">The name the site will have, and the first part of its address</param>
     /// <param name="Name">The buyer's own name</param>
     /// <param name="DomainNote">A domain they own or want, in their own words. Optional.</param>
+    /// <param name="Samples">Start the site with sample content, so it looks finished from the first visit</param>
+    /// <param name="Specialty">What they mostly photograph, which decides the samples. One this host doesn't know gets its usual ones.</param>
+    /// <param name="City">Where they work, for the sample wording. Optional.</param>
     public record StartSiteOrderCommand(
         string? Plan,
         string? Interval,
@@ -75,7 +78,10 @@ namespace Elysian.Application.Features.Billing
         bool AcceptTerms,
         string? TurnstileToken,
         string? Website = null,
-        string? PreviewKey = null) : IRequest<StartedSiteOrder>
+        string? PreviewKey = null,
+        bool Samples = false,
+        string? Specialty = null,
+        string? City = null) : IRequest<StartedSiteOrder>
     {
         /// <summary>Caller's IP, passed to the verification provider. Set by the host, never read from the request body.</summary>
         [JsonIgnore]
@@ -116,6 +122,10 @@ namespace Elysian.Application.Features.Billing
                     .MaximumLength(320).WithMessage("Email must be 320 characters or fewer.");
                 RuleFor(v => v.DomainNote)
                     .MaximumLength(500).WithMessage("The note about your domain must be 500 characters or fewer.");
+                RuleFor(v => v.Specialty)
+                    .MaximumLength(32).WithMessage("Please choose what you mostly photograph from the list.");
+                RuleFor(v => v.City)
+                    .MaximumLength(40).WithMessage("The city must be 40 characters or fewer.");
                 RuleFor(v => v.AcceptTerms)
                     .Equal(true).WithMessage("Please agree to the terms to continue.");
                 RuleFor(v => v.TurnstileToken)

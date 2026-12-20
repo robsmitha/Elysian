@@ -1,7 +1,9 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using Elysian.Application.Features.Samples;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
 using Elysian.Domain.Platforms;
@@ -23,7 +25,8 @@ namespace Elysian.Infrastructure.Services
         /// "host:{host}": which tenant an address belongs to and what to serve for it. JSON:
         /// <c>{ tenant, status, template, templateVersion, contentVersion, primaryHost, modules }</c>.
         /// contentVersion is null until the site has published; primaryHost is where every other address
-        /// redirects to.
+        /// redirects to. A site that shows samples also has <c>samples</c>: <c>{ specialty, slots, categories,
+        /// sessions, starter }</c> (EdgeSamples). It is left out for every other site.
         /// </summary>
         public static string Host(string host) => $"host:{host}";
 
@@ -45,7 +48,17 @@ namespace Elysian.Infrastructure.Services
         /// excerpt, publishedAt, cover, seoTitle, seoDescription, blocks } ] }</c> (PublishedBlog). Written
         /// only for a version whose content says there is a blog.
         /// </summary>
-        public static string Blog(string tenantIdentifier, int version) => $"blog:{tenantIdentifier}:{version}";
+        public static string Blog(string tenantIdentifier, int version) => Blog(tenantIdentifier, version.ToString(CultureInfo.InvariantCulture));
+
+        private static string Blog(string tenantIdentifier, string name) => $"blog:{tenantIdentifier}:{name}";
+
+        /// <summary>
+        /// What a site with samples shows before its first publish: the same two documents as a published
+        /// version's, named by what they say instead of by a number. <c>samples.starter</c> in its host
+        /// entries says which.
+        /// </summary>
+        public static (string Content, string Blog) Starter(string tenantIdentifier, string name) =>
+            ($"content:{tenantIdentifier}:starter-{name}", Blog(tenantIdentifier, $"starter-{name}"));
 
         public static string Gallery(string tenantIdentifier, string slug) => $"gallery:{tenantIdentifier}:{slug}";
 
@@ -79,15 +92,18 @@ namespace Elysian.Infrastructure.Services
     /// version is written before anything points at it, and an address is removed from the edge before its
     /// record is.
     /// </summary>
-    public class EdgeSites(IEdgeConfigStore store, PlatformContext platform, ILogger<EdgeSites> logger) : ISiteContentEdge, IEdgeHostMap
+    public class EdgeSites(IEdgeConfigStore store, PlatformContext platform, ILogger<EdgeSites> logger) : ISiteContentEdge, IEdgeHostMap, ISampleContentEdge
     {
         private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
         public async Task WriteVersionAsync(string tenantIdentifier, int version, string templateKey, int templateVersion, string json,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken) =>
+            await store.PutAsync(EdgeKeys.Content(tenantIdentifier, version), Document(tenantIdentifier, version, templateKey, templateVersion, json), cancellationToken);
+
+        private static string Document(string tenantIdentifier, int version, string templateKey, int templateVersion, string json)
         {
             using var content = JsonDocument.Parse(json);
-            var document = JsonSerializer.Serialize(new
+            return JsonSerializer.Serialize(new
             {
                 tenant = tenantIdentifier,
                 version,
@@ -95,8 +111,32 @@ namespace Elysian.Infrastructure.Services
                 templateVersion,
                 content = content.RootElement,
             }, JsonOptions);
+        }
 
-            await store.PutAsync(EdgeKeys.Content(tenantIdentifier, version), document, cancellationToken);
+        public async Task WriteStarterAsync(string tenantIdentifier, string name, string templateKey, int templateVersion, string json, string? blogJson,
+            CancellationToken cancellationToken)
+        {
+            if (!store.IsConfigured)
+            {
+                return;
+            }
+            var keys = EdgeKeys.Starter(tenantIdentifier, name);
+            if (blogJson != null)
+            {
+                await store.PutAsync(keys.Blog, blogJson, cancellationToken);
+            }
+            await store.PutAsync(keys.Content, Document(tenantIdentifier, 0, templateKey, templateVersion, json), cancellationToken);
+        }
+
+        public async Task RemoveStarterAsync(string tenantIdentifier, string name, CancellationToken cancellationToken)
+        {
+            if (!store.IsConfigured)
+            {
+                return;
+            }
+            var keys = EdgeKeys.Starter(tenantIdentifier, name);
+            await store.DeleteAsync(keys.Content, cancellationToken);
+            await store.DeleteAsync(keys.Blog, cancellationToken);
         }
 
         public Task WriteBlogAsync(string tenantIdentifier, int version, string json, CancellationToken cancellationToken) =>
@@ -158,7 +198,7 @@ namespace Elysian.Infrastructure.Services
                     .ToListAsync(cancellationToken))
                 .Order(StringComparer.Ordinal)
                 .ToList();
-            var entry = JsonSerializer.Serialize(new
+            var fields = JsonSerializer.SerializeToNode(new
             {
                 tenant = tenant.Identifier,
                 status = tenant.Status ?? TenantStatusNames.Active,
@@ -167,7 +207,12 @@ namespace Elysian.Infrastructure.Services
                 contentVersion = contentVersion ?? tenant.ContentVersion,
                 primaryHost,
                 modules,
-            }, JsonOptions);
+            }, JsonOptions)!.AsObject();
+            if (TenantSamples.Read(tenant.Samples).Edge is { } samples)
+            {
+                fields["samples"] = JsonSerializer.SerializeToNode(samples, JsonOptions);
+            }
+            var entry = fields.ToJsonString(JsonOptions);
 
             // The primary address last: if a write fails partway, the address visitors are sent to still
             // shows the previous version, never a mix

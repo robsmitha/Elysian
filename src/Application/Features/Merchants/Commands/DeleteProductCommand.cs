@@ -33,7 +33,7 @@ namespace Elysian.Application.Features.Merchants.Commands
         }
     }
 
-    public class DeleteProductCommandHandler(ElysianContext context) : IRequestHandler<DeleteProductCommand, bool>
+    public class DeleteProductCommandHandler(ElysianContext context, Samples.SampleEdge? samples = null) : IRequestHandler<DeleteProductCommand, bool>
     {
         public async Task<bool> Handle(DeleteProductCommand request, CancellationToken cancellationToken)
         {
@@ -41,6 +41,10 @@ namespace Elysian.Application.Features.Merchants.Commands
             product.IsDeleted = true;
             images.ForEach(i => i.IsDeleted = true);
             await context.SaveChangesAsync(cancellationToken);
+            if (samples != null)
+            {
+                await samples.RefreshQuietlyAsync(cancellationToken);
+            }
             return true;
         }
 

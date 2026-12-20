@@ -58,6 +58,15 @@ namespace Elysian.Domain.Data
         /// </summary>
         public int? DepositCents { get; set; }
 
+        /// <summary>
+        /// Put there to show what a session looks like, and not yet made the owner's own by editing it. Never
+        /// bookable, whatever <see cref="IsBookable"/> says.
+        /// </summary>
+        public bool IsSample { get; set; }
+
+        /// <summary>The sample photo a sample session is shown with: a key of the host's samples/photos.json</summary>
+        public string? SampleCover { get; set; }
+
         public class Configuration : IEntityTypeConfiguration<ProductSession>
         {
             public void Configure(EntityTypeBuilder<ProductSession> builder)
@@ -68,6 +77,7 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.Collection).IsRequired().HasMaxLength(100);
                 builder.Property(e => e.Location).HasMaxLength(200);
                 builder.Property(e => e.PortfolioCategory).HasMaxLength(64);
+                builder.Property(e => e.SampleCover).HasMaxLength(64);
 
                 builder.HasOne(e => e.Product)
                     .WithOne()
