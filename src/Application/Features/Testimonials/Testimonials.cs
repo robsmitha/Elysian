@@ -143,11 +143,12 @@ namespace Elysian.Application.Features.Testimonials
     /// means the same thing on both kinds of site.
     /// </summary>
     public class SiteExtrasPublisher(ElysianContext context, PlatformContext platform, ISiteContentEdge edge,
-        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, ILogger<SiteExtrasPublisher> logger)
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, ILogger<SiteExtrasPublisher> logger,
+        SiteTemplateCatalog? templates = null)
     {
         /// <returns>
-        /// True when the site now shows them (or already did). False when it has never been published, is
-        /// between templates, or the edge could not be written: they then go out with the next publish.
+        /// True when the site now shows them (or already did). False when it has never been published, is on a
+        /// template this host doesn't have, or the edge could not be written: they then go out with the next publish.
         /// Never throws for those: the testimonial itself is saved.
         /// </returns>
         public async Task<bool> PublishAsync(CancellationToken cancellationToken)
@@ -161,12 +162,24 @@ namespace Elysian.Application.Features.Testimonials
                 }
 
                 var live = await context.SiteContentVersions.AsNoTracking().OrderByDescending(v => v.Version).FirstOrDefaultAsync(cancellationToken);
-                if (live == null || live.TemplateKey != tenant.TemplateKey || live.TemplateVersion != tenant.TemplateVersion)
+                if (live == null)
                 {
                     return false;
                 }
 
-                var json = await context.WithExtrasAsync(live.Json, cancellationToken);
+                var (contentJson, templateKey, templateVersion) = (live.Json, live.TemplateKey, live.TemplateVersion);
+                if (templateKey != tenant.TemplateKey || templateVersion != tenant.TemplateVersion)
+                {
+                    // Published before the site changed template: it goes out again as one of the template it is on now
+                    if (templates?.Find(tenant.TemplateKey, tenant.TemplateVersion) is not { } template)
+                    {
+                        return false;
+                    }
+                    contentJson = SiteTemplateChanger.Fitted(SiteContentDocument.FromJson(live.Json).Normalize(), template).ToJson();
+                    (templateKey, templateVersion) = (template.Key, template.Version);
+                }
+
+                var json = await context.WithExtrasAsync(contentJson, cancellationToken);
                 if (SiteExtras.Same(json, live.Json))
                 {
                     return true;
@@ -176,7 +189,7 @@ namespace Elysian.Application.Features.Testimonials
                     return false;
                 }
 
-                var version = new SiteContentVersion { Version = live.Version + 1, Json = json, TemplateKey = live.TemplateKey, TemplateVersion = live.TemplateVersion };
+                var version = new SiteContentVersion { Version = live.Version + 1, Json = json, TemplateKey = templateKey, TemplateVersion = templateVersion };
                 context.SiteContentVersions.Add(version);
                 await context.SaveChangesAsync(cancellationToken);
 

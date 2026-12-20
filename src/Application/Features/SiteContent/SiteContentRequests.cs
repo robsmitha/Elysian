@@ -57,8 +57,9 @@ namespace Elysian.Application.Features.SiteContent
                 // the draft is given today's before the two are compared: without them a site that has any of the
                 // three would look changed for ever
                 HasUnpublishedChanges: published == null
-                    || !SiteExtras.Same(published.Json, await context.WithExtrasAsync(draft.ToJson(), cancellationToken))
-                    || published.TemplateKey != template.Key || published.TemplateVersion != template.Version,
+                    || !(published.TemplateKey == template.Key && published.TemplateVersion == template.Version
+                        ? SiteExtras.Same(published.Json, await context.WithExtrasAsync(draft.ToJson(), cancellationToken))
+                        : await SiteTemplateChanger.ShowsAsync(published.Json, draft, template, json => context.WithExtrasAsync(json, cancellationToken))),
                 Templates: changer?.Options() ?? [],
                 TemplateChange: changer == null ? null : await changer.PendingAsync(cancellationToken),
                 LogoUrl: draft.Logo == null || store == null

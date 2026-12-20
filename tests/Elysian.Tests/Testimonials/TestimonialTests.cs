@@ -145,6 +145,29 @@ namespace Elysian.Tests.Testimonials
         }
 
         [Fact]
+        public async Task A_site_published_before_it_changed_template_gets_them_as_a_version_of_the_template_it_is_on()
+        {
+            // One that changed when a change didn't yet publish the wording again
+            await PublishedAsync();
+            var templates = Sites.SiteTemplateChangeTests.Catalog;
+            var gallery = templates.Find("gallery", 1)!;
+            tenant = Site with { TemplateKey = "gallery" };
+            await CreateAsync("Lovely.", "Ana");
+            Assert.Empty(edge.Calls);
+
+            Assert.True(await Publisher(templates).PublishAsync(CancellationToken.None));
+            Assert.Equal(["write test 2 gallery@1", "point test 2"], edge.Calls);
+            var content = SiteContentDocument.FromJson(edge.Written[2]);
+            Assert.Equal("Hello", content.Text["home.heading"]);
+            Assert.NotNull(gallery.FindPalette(content.Theme.Palette));
+            Assert.Equal(["Ana"], Names(edge.Written[2]));
+
+            // And from then on it is like any other
+            Assert.True(await Publisher(templates).PublishAsync(CancellationToken.None));
+            Assert.Equal(2, edge.Calls.Count);
+        }
+
+        [Fact]
         public async Task The_edge_failing_keeps_the_testimonial_and_says_it_is_not_on_the_site()
         {
             await PublishedAsync();
@@ -340,11 +363,11 @@ namespace Elysian.Tests.Testimonials
             return clock.Object;
         }
 
-        private SiteExtrasPublisher Publisher()
+        private SiteExtrasPublisher Publisher(SiteTemplateCatalog? templates = null)
         {
             var accessor = new Mock<IMultiTenantContextAccessor<ElysianTenantInfo>>();
             accessor.Setup(a => a.MultiTenantContext).Returns(() => new MultiTenantContext<ElysianTenantInfo>(tenant));
-            return new SiteExtrasPublisher(host.Context, platform, edge, accessor.Object, NullLogger<SiteExtrasPublisher>.Instance);
+            return new SiteExtrasPublisher(host.Context, platform, edge, accessor.Object, NullLogger<SiteExtrasPublisher>.Instance, templates);
         }
 
         private async Task PublishedAsync()

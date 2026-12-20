@@ -39,7 +39,8 @@ namespace Elysian.Application.Features.SiteContent
     ///
     /// What the owner wrote carries over, because templates share their field keys, and so do the photos picked
     /// for each spot. Colours and fonts belong to a template, so those fall back to the new template's own
-    /// where it has no palette or font by the same name.
+    /// where it has no palette or font by the same name. What visitors see is carried over in the same way, as
+    /// a new published version, so nothing is left to publish; what the owner hasn't published stays unpublished.
     ///
     /// The request is kept in the tenant's settings (section "TemplateChange") and carried by the queue message
     /// that renders the images, so nothing new is stored on the tenant until the change is complete.
@@ -47,7 +48,7 @@ namespace Elysian.Application.Features.SiteContent
     public class SiteTemplateChanger(ElysianContext context, PlatformContext platform, SiteTemplateCatalog catalog,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, TimeProvider? timeProvider = null,
         SiteManifestReader? manifests = null, IEdgeHostMap? hostMap = null, IPlacementPublishQueue? queue = null,
-        ILogger<SiteTemplateChanger>? logger = null)
+        ILogger<SiteTemplateChanger>? logger = null, ISiteContentEdge? contentEdge = null)
     {
         public const string Section = "TemplateChange";
         public const string PublishReason = "template-change";
@@ -183,8 +184,12 @@ namespace Elysian.Application.Features.SiteContent
                 draft.Json = Fitted(SiteContentDocument.FromJson(draft.Json).Normalize(), target).ToJson();
                 draft.TemplateKey = target.Key;
                 draft.TemplateVersion = target.Version;
-                await context.SaveChangesAsync(cancellationToken);
             }
+
+            //    With it, what visitors see: the live wording as a version of the new template. Left under the old
+            //    one it would look as if there were changes to publish, and testimonials and posts could not join it.
+            var live = await PublishedForAsync(target, cancellationToken);
+            await context.SaveChangesAsync(cancellationToken);
 
             // 2. The record of which template the site is on: what the admin app and the next publish read
             var row = await platform.Tenants.FirstOrDefaultAsync(t => t.Id == tenant.Id, cancellationToken)
@@ -195,6 +200,14 @@ namespace Elysian.Application.Features.SiteContent
             manifests?.Invalidate();
 
             // 3. The edge, which is what visitors see. If this fails the message is retried and gets here again.
+            //    The version is written before the record names it, and then one write moves visitors to both the
+            //    new template and the version made for it.
+            if (live != null)
+            {
+                await contentEdge!.WriteVersionWithExtrasAsync(context, tenant.Identifier!, live.Version, live.TemplateKey, live.TemplateVersion, live.Json, cancellationToken);
+                row.ContentVersion = live.Version;
+                await platform.SaveChangesAsync(cancellationToken);
+            }
             if (hostMap != null)
             {
                 await hostMap.SyncAsync(tenant.Identifier!, cancellationToken);
@@ -217,6 +230,51 @@ namespace Elysian.Application.Features.SiteContent
 
             logger?.LogInformation("{Tenant} is now drawn with {Template}@{Version}", tenant.Identifier, target.Key, target.Version);
             return true;
+        }
+
+        /// <summary>
+        /// The live version as one of the new template's, added to the context and not yet saved. On a second run
+        /// it is the one the first made. Null when the site has never been published: it stays unpublished.
+        /// </summary>
+        private async Task<SiteContentVersion?> PublishedForAsync(SiteTemplate target, CancellationToken cancellationToken)
+        {
+            var live = await context.SiteContentVersions.AsNoTracking().OrderByDescending(v => v.Version).FirstOrDefaultAsync(cancellationToken);
+            if (live == null || contentEdge == null)
+            {
+                return null;
+            }
+            if (live.TemplateKey == target.Key && live.TemplateVersion == target.Version)
+            {
+                return live;
+            }
+
+            var json = await context.WithExtrasAsync(Fitted(SiteContentDocument.FromJson(live.Json).Normalize(), target).ToJson(), cancellationToken);
+            if (json.Length > SiteContentDocument.MaxLength)
+            {
+                // Too long with today's testimonials: visitors go on seeing the version they have, drawn with the new template
+                logger?.LogWarning("{Tenant} changed template, but its live content is too long to publish again", Tenant.Identifier);
+                return null;
+            }
+
+            var version = new SiteContentVersion { Version = live.Version + 1, Json = json, TemplateKey = target.Key, TemplateVersion = target.Version };
+            context.SiteContentVersions.Add(version);
+            return version;
+        }
+
+        /// <summary>
+        /// Whether visitors see exactly this draft, when what is published was made with another template than the
+        /// site is on now: a site that changed before a change published its content again. The new template draws
+        /// the old version, and a palette or font it doesn't have shows as its first, as it does in the draft. An
+        /// accent chosen against the old palette is still drawn, though, so that one is a difference.
+        /// </summary>
+        /// <param name="withExtras">Adds today's testimonials and the like, which a published version carries and a draft doesn't</param>
+        public static async Task<bool> ShowsAsync(string publishedJson, SiteContentDocument draft, SiteTemplate template, Func<string, Task<string>> withExtras)
+        {
+            var published = SiteContentDocument.FromJson(publishedJson).Normalize();
+            var fitted = Fitted(published, template);
+            return published.Theme.Accent == fitted.Theme.Accent
+                && SiteExtras.Same(fitted.ToJson(), draft.ToJson())
+                && SiteExtras.Same(publishedJson, await withExtras(published.ToJson()));
         }
 
         /// <summary>
