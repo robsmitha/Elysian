@@ -28,7 +28,9 @@ namespace Elysian.Application.Features.SiteContent
     public sealed record SiteTemplateShape(string Key, string Label, double Ratio);
 
     /// <summary>A change of template that has been asked for and is not finished yet</summary>
-    public sealed record SiteTemplateChangeModel(string TemplateKey, int TemplateVersion, string TemplateName, DateTimeOffset RequestedAt);
+    /// <param name="Failed">The last try at it failed, so it will not finish unless it is asked for again</param>
+    public sealed record SiteTemplateChangeModel(string TemplateKey, int TemplateVersion, string TemplateName, DateTimeOffset RequestedAt,
+        bool Failed = false);
 
     /// <summary>
     /// Moves a site from one shared template to another. Write first, switch second: the new template's reserved
@@ -51,7 +53,7 @@ namespace Elysian.Application.Features.SiteContent
         public const string PublishReason = "template-change";
         public const string SettledReason = "template-changed";
 
-        private sealed record Pending(string? TemplateKey, int? TemplateVersion, DateTimeOffset? RequestedAt);
+        private sealed record Pending(string? TemplateKey, int? TemplateVersion, DateTimeOffset? RequestedAt, bool Failed = false);
 
         private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -87,7 +89,7 @@ namespace Elysian.Application.Features.SiteContent
             var row = await context.TenantSettings.AsNoTracking().FirstOrDefaultAsync(s => s.Section == Section, cancellationToken);
             var pending = Read(row?.Json);
             var template = catalog.Find(pending?.TemplateKey, pending?.TemplateVersion);
-            return template == null ? null : new SiteTemplateChangeModel(template.Key, template.Version, template.Name, pending!.RequestedAt ?? default);
+            return template == null ? null : new SiteTemplateChangeModel(template.Key, template.Version, template.Name, pending!.RequestedAt ?? default, pending.Failed);
         }
 
         /// <summary>
@@ -103,12 +105,51 @@ namespace Elysian.Application.Features.SiteContent
 
             var now = (timeProvider ?? TimeProvider.System).GetUtcNow();
             await StoreAsync(new Pending(target.Key, target.Version, now), cancellationToken);
-            await queue.SendAsync(new PlacementPublishMessage(Tenant.Identifier!, PublishReason, TemplateKey: target.Key, TemplateVersion: target.Version),
-                cancellationToken: cancellationToken);
+            try
+            {
+                await queue.SendAsync(new PlacementPublishMessage(Tenant.Identifier!, PublishReason, TemplateKey: target.Key, TemplateVersion: target.Version),
+                    cancellationToken: cancellationToken);
+            }
+            catch
+            {
+                // Nothing is coming to finish it, so it must not look as if something were
+                await FailAsync(target.Key, target.Version, CancellationToken.None);
+                throw;
+            }
             return new SiteTemplateChangeModel(target.Key, target.Version, target.Name, now);
         }
 
         public Task ClearAsync(CancellationToken cancellationToken) => StoreAsync(null, cancellationToken);
+
+        /// <summary>
+        /// Says that the change will not finish by itself, so the owner is told and can ask again or choose
+        /// another. Does nothing when that change is no longer the one asked for. Never throws: it is called while
+        /// another failure is being dealt with, and that one is the one to report.
+        /// </summary>
+        public async Task FailAsync(string templateKey, int templateVersion, CancellationToken cancellationToken)
+        {
+            try
+            {
+                // Whatever the failed step left half done must not be saved along with this
+                context.ChangeTracker.Clear();
+                var row = await context.TenantSettings.AsNoTracking().FirstOrDefaultAsync(s => s.Section == Section, cancellationToken);
+                if (Read(row?.Json) is { } pending && pending.TemplateKey == templateKey && pending.TemplateVersion == templateVersion)
+                {
+                    await StoreAsync(pending with { Failed = true }, cancellationToken);
+                }
+            }
+            catch (Exception ex)
+            {
+                logger?.LogError(ex, "{Tenant} could not be told that its change to {Template}@{Version} failed", Tenant.Identifier, templateKey, templateVersion);
+            }
+        }
+
+        /// <summary>
+        /// Whether the site's record already names the template it is changing to, with the edge still to be told.
+        /// Such a change can only be finished: visitors would otherwise be left with a look the site is no longer on.
+        /// </summary>
+        public async Task<bool> IsHalfDoneAsync(CancellationToken cancellationToken) =>
+            await PendingAsync(cancellationToken) is { } pending && pending.TemplateKey == Tenant.TemplateKey && pending.TemplateVersion == Tenant.TemplateVersion;
 
         /// <summary>
         /// The reserved image slots of a template the site is moving to, or null when this host doesn't have it
@@ -250,7 +291,7 @@ namespace Elysian.Application.Features.SiteContent
     public class ChangeSiteTemplateCommandHandler(SiteContentReader reader, SiteTemplateCatalog catalog, SiteTemplateChanger changer)
         : IRequestHandler<ChangeSiteTemplateCommand, SiteTemplateChangeModel>
     {
-        public Task<SiteTemplateChangeModel> Handle(ChangeSiteTemplateCommand request, CancellationToken cancellationToken)
+        public async Task<SiteTemplateChangeModel> Handle(ChangeSiteTemplateCommand request, CancellationToken cancellationToken)
         {
             // Only a site that is on a template can move to another
             var current = reader.Template();
@@ -260,28 +301,33 @@ namespace Elysian.Application.Features.SiteContent
             {
                 throw new CustomValidationException([new ValidationFailure(nameof(request.Template), "Choose one of the templates.")]);
             }
-            if (target.Key == current.Key && target.Version == current.Version)
+            if (target.Key == current.Key && target.Version == current.Version && !await changer.IsHalfDoneAsync(cancellationToken))
             {
                 throw new ConflictException($"This site already uses the {target.Name} template.");
             }
 
-            return changer.RequestAsync(target, cancellationToken);
+            return await changer.RequestAsync(target, cancellationToken);
         }
     }
 
     /// <summary>
     /// Gives up a change of template that hasn't finished. The site stays as it is. If the change completes
-    /// in the same moment, it stands.
+    /// in the same moment, it stands; and one that has already moved the site's record is finished instead.
     /// </summary>
     [Authorize(Policy = PolicyNames.SitePublish)]
     public record CancelSiteTemplateChangeCommand : IRequest;
 
     public class CancelSiteTemplateChangeCommandHandler(SiteContentReader reader, SiteTemplateChanger changer) : IRequestHandler<CancelSiteTemplateChangeCommand>
     {
-        public Task Handle(CancelSiteTemplateChangeCommand request, CancellationToken cancellationToken)
+        public async Task Handle(CancelSiteTemplateChangeCommand request, CancellationToken cancellationToken)
         {
-            reader.Template();
-            return changer.ClearAsync(cancellationToken);
+            var current = reader.Template();
+            if (await changer.IsHalfDoneAsync(cancellationToken))
+            {
+                await changer.CompleteAsync(current.Key, current.Version, cancellationToken);
+                return;
+            }
+            await changer.ClearAsync(cancellationToken);
         }
     }
     /// <summary>

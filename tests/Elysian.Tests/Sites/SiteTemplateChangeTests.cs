@@ -66,6 +66,7 @@ namespace Elysian.Tests.Sites
         private readonly List<PlacementPublishMessage> queued = [];
         private readonly List<string> steps = [];
         private bool edgeFails;
+        private bool queueFails;
 
         public SiteTemplateChangeTests()
         {
@@ -91,8 +92,16 @@ namespace Elysian.Tests.Sites
         {
             var queue = new Mock<IPlacementPublishQueue>();
             queue.Setup(q => q.SendAsync(It.IsAny<PlacementPublishMessage>(), It.IsAny<TimeSpan?>(), It.IsAny<CancellationToken>()))
-                .Callback((PlacementPublishMessage m, TimeSpan? _, CancellationToken _) => { queued.Add(m); steps.Add($"queue {m.Reason}"); })
-                .Returns(Task.CompletedTask);
+                .Returns((PlacementPublishMessage m, TimeSpan? _, CancellationToken _) =>
+                {
+                    if (queueFails)
+                    {
+                        throw new InvalidOperationException("The queue could not be reached.");
+                    }
+                    queued.Add(m);
+                    steps.Add($"queue {m.Reason}");
+                    return Task.CompletedTask;
+                });
             return queue.Object;
         }
 
@@ -376,7 +385,105 @@ namespace Elysian.Tests.Sites
 
         private readonly Dictionary<string, PlacementMetadata> files = [];
 
-        private PublishPlacementsCommandHandler PublishHandler()
+        // ---- When it can't be finished: the owner is told, and is never left unable to choose
+
+        [Fact]
+        public async Task A_change_whose_last_try_fails_is_marked_failed_and_not_before()
+        {
+            await ChangeAsync("gallery");
+            uploadFails = true;
+
+            for (var attempt = 1; attempt < PublishPlacementsCommandHandler.LastTry; attempt++)
+            {
+                await Assert.ThrowsAsync<IOException>(() => PublishHandler().Handle(new PublishPlacementsCommand(queued[0], attempt), default));
+                Assert.False((await Changer().PendingAsync(default))!.Failed);
+            }
+
+            // It still throws, so the message goes to the poison queue
+            await Assert.ThrowsAsync<IOException>(() => PublishHandler().Handle(new PublishPlacementsCommand(queued[0], PublishPlacementsCommandHandler.LastTry), default));
+            Assert.True((await Changer().PendingAsync(default))!.Failed);
+            Assert.Equal("classic", (await platform.Tenants.AsNoTracking().SingleAsync()).TemplateKey);
+
+            // Asking again starts afresh, and it can finish
+            uploadFails = false;
+            Assert.False((await ChangeAsync("gallery")).Failed);
+            Assert.False((await Changer().PendingAsync(default))!.Failed);
+            await PublishHandler().Handle(new PublishPlacementsCommand(queued[^1], 1), default);
+            Assert.Null(await Changer().PendingAsync(default));
+            Assert.Equal("gallery", (await platform.Tenants.AsNoTracking().SingleAsync()).TemplateKey);
+        }
+
+        [Fact]
+        public async Task The_failure_of_a_change_given_up_or_replaced_says_nothing_about_the_one_asked_for_now()
+        {
+            await ChangeAsync("gallery");
+            await Changer().FailAsync("gallery", 7, default);
+            await Changer().FailAsync("classic", 1, default);
+            Assert.False((await Changer().PendingAsync(default))!.Failed);
+
+            await Changer().ClearAsync(default);
+            await Changer().FailAsync("gallery", 1, default);
+            Assert.Null(await Changer().PendingAsync(default));
+        }
+
+        [Fact]
+        public async Task A_failed_change_can_be_given_up()
+        {
+            await ChangeAsync("gallery");
+            await Changer().FailAsync("gallery", 1, default);
+            await new CancelSiteTemplateChangeCommandHandler(Reader(), Changer()).Handle(new CancelSiteTemplateChangeCommand(), default);
+            Assert.Null(await Changer().PendingAsync(default));
+        }
+
+        [Fact]
+        public async Task A_change_that_could_not_be_queued_is_not_left_looking_as_if_it_were_under_way()
+        {
+            queueFails = true;
+            await Assert.ThrowsAsync<InvalidOperationException>(() => ChangeAsync("gallery"));
+            Assert.True((await Changer().PendingAsync(default))!.Failed);
+        }
+
+        [Fact]
+        public async Task A_host_that_publishes_no_images_fails_the_change_at_once()
+        {
+            await ChangeAsync("gallery");
+            Assert.Equal(PlacementPublishOutcome.Disabled, (await PublishHandler(enabled: false).Handle(new PublishPlacementsCommand(queued[0], 1), default)).Outcome);
+            Assert.True((await Changer().PendingAsync(default))!.Failed);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task A_change_that_moved_the_record_but_not_the_edge_can_still_be_finished(bool byAskingAgain)
+        {
+            await ChangeAsync("gallery");
+            edgeFails = true;
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                PublishHandler().Handle(new PublishPlacementsCommand(queued[0], PublishPlacementsCommandHandler.LastTry), default));
+            Assert.True((await Changer().PendingAsync(default))!.Failed);
+
+            // The next request reads the record as it now is
+            (tenant.TemplateKey, tenant.TemplateVersion) = ("gallery", 1);
+            edgeFails = false;
+            steps.Clear();
+            if (byAskingAgain)
+            {
+                await ChangeAsync("gallery");
+                await PublishHandler().Handle(new PublishPlacementsCommand(queued[^1], 1), default);
+            }
+            else
+            {
+                // Giving up can't put the old look back, so it finishes the new one
+                await new CancelSiteTemplateChangeCommandHandler(Reader(), Changer()).Handle(new CancelSiteTemplateChangeCommand(), default);
+            }
+
+            Assert.Contains("edge test gallery@1", steps);
+            Assert.Null(await Changer().PendingAsync(default));
+        }
+
+        private bool uploadFails;
+
+        private PublishPlacementsCommandHandler PublishHandler(bool enabled = true)
         {
             var photoSettings = Options.Create(new PhotoStorageSettings());
 
@@ -388,6 +495,10 @@ namespace Elysian.Tests.Sites
             store.Setup(s => s.UploadAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<PlacementMetadata>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync((string path, byte[] _, PlacementMetadata metadata, CancellationToken _) =>
                 {
+                    if (uploadFails)
+                    {
+                        throw new IOException("The storage could not be reached.");
+                    }
                     files[path] = metadata;
                     steps.Add($"upload {path}");
                     return "\"etag\"";
@@ -410,7 +521,7 @@ namespace Elysian.Tests.Sites
                 purger.Object,
                 Queue(),
                 new Mock<IPhotoStorage>().Object,
-                Options.Create(new PlacementPublishingSettings { Enabled = true }),
+                Options.Create(new PlacementPublishingSettings { Enabled = enabled }),
                 Accessor(),
                 NullLogger<PublishPlacementsCommandHandler>.Instance,
                 Changer());
