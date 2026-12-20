@@ -68,6 +68,15 @@ namespace Elysian.Domain.Data
         /// <summary>When a scheduled post is to go on the site. Null on a draft and once it is published.</summary>
         public DateTimeOffset? PublishAt { get; set; }
 
+        /// <summary>
+        /// Put there to show what a post looks like, and not yet made the owner's own by editing it. Not
+        /// counted towards <see cref="MaxPublished"/>.
+        /// </summary>
+        public bool IsSample { get; set; }
+
+        /// <summary>The sample photo a sample post is shown with: a key of the host's samples/photos.json</summary>
+        public string? SampleCover { get; set; }
+
         public class Configuration : AuditableEntityConfiguration<Post>
         {
             public override void Configure(EntityTypeBuilder<Post> builder)
@@ -84,6 +93,7 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.SeoTitle).HasMaxLength(MaxSeoTitleLength);
                 builder.Property(e => e.SeoDescription).HasMaxLength(MaxSeoDescriptionLength);
                 builder.Property(e => e.Status).IsRequired().HasMaxLength(16);
+                builder.Property(e => e.SampleCover).HasMaxLength(64);
 
                 builder.HasIndex(["TenantId", nameof(Slug)]).IsUnique().HasDatabaseName("AK_Post_Slug");
                 builder.HasIndex(["TenantId", nameof(Status), nameof(PublishedAt)]).HasDatabaseName("IX_Post_Status");

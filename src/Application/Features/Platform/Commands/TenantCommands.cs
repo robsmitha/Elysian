@@ -1,5 +1,6 @@
 using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Placements.Models;
+using Elysian.Application.Features.Samples;
 using Elysian.Application.Features.SiteContent;
 using Elysian.Application.Features.UserManagement;
 using Elysian.Application.Interfaces;
@@ -39,9 +40,10 @@ namespace Elysian.Application.Features.Platform.Commands
     /// answering and primary, so it can be visited as soon as it exists.
     /// </summary>
     /// <param name="Template">Key of the template for a cloud site. Left out, the platform's default.</param>
+    /// <param name="Samples">What to fill a cloud site with so its owner sees it finished, or null to leave it empty</param>
     [RequiresPlatformAdmin]
     public record CreateTenantCommand(string? Identifier, string? Name, string? Platform, string? Runtime, string? OwnerEmail = null,
-        string? Template = null) : IRequest<CreatedTenant>
+        string? Template = null, SampleAsk? Samples = null) : IRequest<CreatedTenant>
     {
         /// <summary>
         /// Set only by the code that makes a site somebody paid for, and never read from a request's body:
@@ -96,7 +98,7 @@ namespace Elysian.Application.Features.Platform.Commands
     public class CreateTenantCommandHandler(PlatformContext platform, IClaimsPrincipalAccessor claimsPrincipalAccessor,
         TimeProvider timeProvider, IOptions<AuthSettings> options, SiteTemplateCatalog? templates = null,
         IPlacementPublishQueue? publishQueue = null, ILogger<CreateTenantCommandHandler>? logger = null,
-        IOptions<PlatformDomainSettings>? domains = null, IEdgeHostMap? hostMap = null)
+        IOptions<PlatformDomainSettings>? domains = null, IEdgeHostMap? hostMap = null, ITenantJobQueue? jobs = null)
         : IRequestHandler<CreateTenantCommand, CreatedTenant>
     {
         public const string PublishReason = "site-created";
@@ -149,6 +151,8 @@ namespace Elysian.Application.Features.Platform.Commands
                 TemplateKey = template?.Key,
                 TemplateVersion = template?.Version,
                 StorageQuotaGb = request.Paid?.StorageQuotaGb,
+                // Noted with the site itself, so what was asked for isn't lost if the job below is
+                Samples = template == null || request.Samples == null ? null : new TenantSamples(Ask: request.Samples).ToJson(),
             };
             platform.Tenants.Add(tenant);
 
@@ -254,6 +258,20 @@ namespace Elysian.Application.Features.Platform.Commands
                 }
             }
 
+            // The samples are put in by a job of their own, inside the site. The site exists whether or not this
+            // is queued: its owner can add them from the admin app.
+            if (tenant.Samples != null && jobs != null)
+            {
+                try
+                {
+                    await jobs.EnqueueAsync(new TenantJobMessage(identifier, TenantJobCatalog.SampleContent), cancellationToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger?.LogError(ex, "Created {Tenant}, but could not queue its sample content", identifier);
+                }
+            }
+
             return new CreatedTenant(identifier, definition.Key, runtime, modules, code, invite.ExpiresAt,
                 template?.Key, template?.Version, address);
         }
@@ -262,10 +280,11 @@ namespace Elysian.Application.Features.Platform.Commands
     /// <param name="PrimaryHost">The address the site is known by, or null when it has none recorded</param>
     /// <param name="ContentVersion">The published version of a cloud site's content, or null when it has never published</param>
     /// <param name="StorageQuotaGb">The site's own storage limit in gigabytes, or null when it has the platform's</param>
+    /// <param name="ShowsSamples">Visitors see sample content on it: worth knowing before its owner's domain is pointed at it</param>
     /// <param name="DeleteAfter">For a site being deleted, when its photos and data are removed; it can be brought back until then</param>
     public record TenantSummary(string Identifier, string? Name, string? Platform, string? Runtime, string? Status,
         string? TemplateKey, int? TemplateVersion, int? ContentVersion, string? PrimaryHost, IReadOnlyList<string> Modules,
-        DateTimeOffset? DeleteAfter = null, int? StorageQuotaGb = null);
+        DateTimeOffset? DeleteAfter = null, int? StorageQuotaGb = null, bool ShowsSamples = false);
 
     /// <summary>
     /// Every site on the platform, by identifier
@@ -292,7 +311,7 @@ namespace Elysian.Application.Features.Platform.Commands
                     primaryHosts.GetValueOrDefault(t.Id!),
                     [.. modules[t.Id!].Order(StringComparer.Ordinal)],
                     t.Status == TenantStatusNames.Deleting ? t.DeleteAfter : null,
-                    t.StorageQuotaGb))];
+                    t.StorageQuotaGb, TenantSamples.Read(t.Samples).Edge != null))];
         }
     }
 

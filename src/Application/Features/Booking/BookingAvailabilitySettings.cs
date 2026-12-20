@@ -75,7 +75,7 @@ namespace Elysian.Application.Features.Booking
                 settings.TimeZone,
                 BookingTimeZones.All,
                 [.. sessions.Select(row => new BookingSessionAvailabilityModel(row.Product.ProductId, row.Product.SerialNumber, row.Product.Name,
-                    row.Session.DurationMinutes, row.Session.IsBookable,
+                    row.Session.DurationMinutes, row.Session.CanBeBooked(),
                     settings.HasOwnHours(row.Product.ProductId) ? HoursOf(BookingRules.FromSettings(settings, row.Product.ProductId), row.Product.ProductId) : null))]);
         }
 

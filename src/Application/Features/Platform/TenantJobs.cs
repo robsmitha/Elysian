@@ -171,6 +171,9 @@ namespace Elysian.Application.Features.Platform
         /// <summary>Asks Stripe which of a site's invoice payments were refunded: queued when Stripe says one was</summary>
         public const string InvoiceRefundCheck = "invoice-refund-check";
 
+        /// <summary>Fills a new site with the samples that were asked for: queued when the site is made</summary>
+        public const string SampleContent = "sample-content";
+
         public static readonly IReadOnlyList<TenantJobDefinition> All =
         [
             new(InstagramSync, ModuleNames.Instagram, () => new SyncInstagramPostsCommand()),
@@ -202,6 +205,7 @@ namespace Elysian.Application.Features.Platform
             new(InvoicePaymentSettle, ModuleNames.Studio, () => new Invoices.SettleInvoicePaymentsCommand(), OnRequest: true),
             new(MailingSend, null, () => new MailingList.SendDueMailingsCommand(), OnRequest: true),
             new(InvoiceRefundCheck, ModuleNames.Studio, () => new Invoices.CheckInvoiceRefundsCommand(), OnRequest: true),
+            new(SampleContent, null, () => new Samples.SeedSampleContentCommand(), OnRequest: true),
         ];
 
         public static TenantJobDefinition? Find(string? key) =>

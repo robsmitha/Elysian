@@ -18,7 +18,7 @@ namespace Elysian.Application.Features.Blog
         public static async Task<PostModel> ToPostModelAsync(this ElysianContext context, Post post, SiteExtrasPublisher? publisher, bool? onSite, CancellationToken cancellationToken) =>
             new(post.PostId, post.Slug, post.Title, post.Excerpt, post.CoverPhotoId, RichText.RichText.ElementOf(Posts.BodyOf(post)), post.SeoTitle, post.SeoDescription, post.Status,
                 post.PublishedAt, post.ModifiedAt, onSite ?? (publisher == null || await publisher.IsCurrentAsync(cancellationToken)),
-                await context.PrimaryUrlAsync(cancellationToken), post.PublishAt);
+                await context.PrimaryUrlAsync(cancellationToken), post.PublishAt, post.IsSample);
 
         public static async Task<Post> PostAsync(this ElysianContext context, Guid postId, CancellationToken cancellationToken) =>
             await context.Posts.FirstOrDefaultAsync(p => p.PostId == postId, cancellationToken) ?? throw new NotFoundException(Posts.NotFound);
@@ -144,6 +144,8 @@ namespace Elysian.Application.Features.Blog
             post.BlocksJson = "[]";
             post.SeoTitle = SiteTestimonials.CleanLine(request.SeoTitle);
             post.SeoDescription = SiteTestimonials.CleanLine(request.SeoDescription);
+            // Whoever edits a sample has made it their own, and their own post has nobody else's photo on it
+            (post.IsSample, post.SampleCover) = (false, null);
             await context.SaveChangesAsync(cancellationToken);
 
             bool? onSite = post.Status == PostStatuses.Published && publisher != null ? await publisher.PublishAsync(cancellationToken) : null;
@@ -200,7 +202,7 @@ namespace Elysian.Application.Features.Blog
                     {
                         throw new ConflictException(Empty);
                     }
-                    if (await context.Posts.CountAsync(p => p.Status == PostStatuses.Published, cancellationToken) >= Post.MaxPublished)
+                    if (!post.IsSample && await context.Posts.CountAsync(p => p.Status == PostStatuses.Published && !p.IsSample, cancellationToken) >= Post.MaxPublished)
                     {
                         throw new ConflictException(Posts.TooMany);
                     }
@@ -235,7 +237,7 @@ namespace Elysian.Application.Features.Blog
                 // minutes, so it is where a site with its own code is put back in step with the edge.
                 return publisher == null || await publisher.CatchUpAsync(cancellationToken) ? "Published 0 posts" : "Published 0 posts, and the site could not be brought up to date";
             }
-            var room = Post.MaxPublished - await context.Posts.CountAsync(p => p.Status == PostStatuses.Published, cancellationToken);
+            var room = Post.MaxPublished - await context.Posts.CountAsync(p => p.Status == PostStatuses.Published && !p.IsSample, cancellationToken);
             var going = due.Take(Math.Max(0, room)).ToList();
             foreach (var post in going)
             {

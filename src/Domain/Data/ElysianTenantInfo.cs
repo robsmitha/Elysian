@@ -61,6 +61,12 @@ namespace Elysian.Domain.Data
         public string? ExtrasMark { get; set; }
 
         /// <summary>
+        /// A note about the site's sample content, as JSON (Features/Samples, TenantSamples): what it is to be
+        /// filled with once it exists, and which places the edge shows samples in. Null for a site with none.
+        /// </summary>
+        public string? Samples { get; set; }
+
+        /// <summary>
         /// For a site marked as being deleted: when its photos and data are removed. Until then nothing has
         /// been removed and the site can be brought back. Null for every other site.
         /// </summary>

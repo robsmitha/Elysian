@@ -39,7 +39,8 @@ namespace Elysian.Application.Features.Placements.Commands
         IOptions<PlacementPublishingSettings> settings,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor,
         ILogger<PublishPlacementsCommandHandler> logger,
-        SiteTemplateChanger? templateChanger = null)
+        SiteTemplateChanger? templateChanger = null,
+        Samples.SampleEdge? samples = null)
         : IRequestHandler<PublishPlacementsCommand, PlacementPublishResult>
     {
         /// <summary>
@@ -201,10 +202,30 @@ namespace Elysian.Application.Features.Placements.Commands
             return new PlacementPublishResult(PlacementPublishOutcome.Published, changed.Count, purger.IsConfigured ? urls.Count : 0);
         }
 
-        private Task SettleAsync((string Key, int Version)? movingTo, CancellationToken cancellationToken) =>
-            movingTo is { } target && templateChanger != null
-                ? templateChanger.CompleteAsync(target.Key, target.Version, cancellationToken)
-                : Task.CompletedTask;
+        private async Task SettleAsync((string Key, int Version)? movingTo, CancellationToken cancellationToken)
+        {
+            if (movingTo is { } target && templateChanger != null)
+            {
+                await templateChanger.CompleteAsync(target.Key, target.Version, cancellationToken);
+            }
+
+            // Every change of a photo ends here, so this is where a place that now has one of the owner's
+            // stops showing a sample, and one that lost it shows one again
+            if (samples == null)
+            {
+                return;
+            }
+            if (movingTo == null)
+            {
+                // Thrown, so the queue tries again: the images are there, and the next try comes straight here
+                await samples.RefreshAsync(cancellationToken);
+            }
+            else
+            {
+                // The change of template itself is done, and must not be called a failure
+                await samples.RefreshQuietlyAsync(cancellationToken);
+            }
+        }
 
         /// <summary>
         /// Smallest first (the order the renderer returns), so the largest, which carries the fingerprint the next

@@ -40,9 +40,11 @@ namespace Elysian.Application.Features.Booking
         public static bool IsPriceFrom(this Product product) => product.PriceTypeId == (int)PriceTypes.Variable;
 
         /// <param name="deposit">What the site asks for online right now; null when nothing is</param>
-        public static BookingSessionModel ToModel(this SessionRow row, IPhotoStorage photoStorage, string tenantIdentifier, Payments.ActiveDeposit? deposit = null)
+        /// <param name="samples">The sample photos, for a sample session's cover</param>
+        public static BookingSessionModel ToModel(this SessionRow row, IPhotoStorage photoStorage, string tenantIdentifier, Payments.ActiveDeposit? deposit = null,
+            Samples.SampleContentCatalog? samples = null)
         {
-            var depositCents = deposit != null && row.Session.IsBookable
+            var depositCents = deposit != null && row.Session.CanBeBooked()
                 ? Payments.Deposits.Amount(deposit.SiteCents, row.Product.Price, row.Product.IsPriceFrom(), row.Session.DepositCents)
                 : null;
 
@@ -57,13 +59,17 @@ namespace Elysian.Application.Features.Booking
                 row.Session.Collection,
                 row.Session.Features,
                 row.Session.PortfolioCategory,
-                row.Session.IsBookable,
+                row.Session.CanBeBooked(),
                 row.Session.SortOrder,
-                row.CoverPhoto?.ToPortfolioModel(photoStorage, tenantIdentifier, NoPlacements),
+                row.CoverPhoto?.ToPortfolioModel(photoStorage, tenantIdentifier, NoPlacements) ?? (row.Session.IsSample ? samples?.Cover(row.Session, photoStorage) : null),
                 depositCents,
                 depositCents == null ? null : deposit!.Mode,
-                Merchants.Commands.ProductDescriptions.DocOf(row.Product));
+                Merchants.Commands.ProductDescriptions.DocOf(row.Product),
+                row.Session.IsSample);
         }
+
+        /// <summary>Whether a client can book it online. A sample never can, whatever it says.</summary>
+        public static bool CanBeBooked(this ProductSession session) => session is { IsBookable: true, IsSample: false };
 
         private static readonly ILookup<Guid, string> NoPlacements = Array.Empty<(Guid, string)>().ToLookup(p => p.Item1, p => p.Item2);
     }

@@ -137,7 +137,7 @@ namespace Elysian.Application.Features.Merchants.Commands
     }
 
     public class SaveProductCommandHandler(ElysianContext context, IClaimsPrincipalAccessor claimsPrincipalAccessor,
-        IMultiTenantContextAccessor<ElysianTenantInfo> muliTenantContextAccessor) : IRequestHandler<SaveProductCommand, Product>
+        IMultiTenantContextAccessor<ElysianTenantInfo> muliTenantContextAccessor, Samples.SampleEdge? samples = null) : IRequestHandler<SaveProductCommand, Product>
     {
         public async Task<Product> Handle(SaveProductCommand request, CancellationToken cancellationToken)
         {
@@ -207,6 +207,10 @@ namespace Elysian.Application.Features.Merchants.Commands
             await SaveSessionAsync(product, request.SaveProductRequest.Session, cancellationToken);
 
             await context.SaveChangesAsync(cancellationToken);
+            if (samples != null)
+            {
+                await samples.RefreshQuietlyAsync(cancellationToken);
+            }
 
             // TODO: mapper
             return product.WithDescriptionDoc();
@@ -243,6 +247,8 @@ namespace Elysian.Application.Features.Merchants.Commands
             session.SortOrder = details.SortOrder;
             session.IsBookable = details.IsBookable;
             session.DepositCents = details.DepositCents;
+            // Whoever edits a sample has made it their own, and their own session has nobody else's photo on it
+            (session.IsSample, session.SampleCover) = (false, null);
         }
     }
 }

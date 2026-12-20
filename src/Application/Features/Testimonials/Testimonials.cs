@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Payments;
+using Elysian.Application.Features.Samples;
 using Elysian.Application.Features.SiteContent;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Constants;
@@ -18,11 +19,13 @@ namespace Elysian.Application.Features.Testimonials
     /// <summary>One testimonial as the site's pages get it: the three pieces of text and nothing else</summary>
     /// <param name="Photo">Left out when there is none, so a site with no photos beside its testimonials publishes what it did before</param>
     public sealed record PublishedTestimonial(string Quote, string Name, string? Detail,
-        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Blog.PublishedPhoto? Photo = null);
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Blog.PublishedPhoto? Photo = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool Sample = false);
 
     /// <summary>What the photographer sees of one</summary>
+    /// <param name="IsSample">Put there to show what one looks like; nobody said it</param>
     public sealed record TestimonialModel(Guid TestimonialId, string Quote, string Name, string? Detail, string Status, string Source,
-        DateTimeOffset? SubmittedAt, DateTimeOffset CreatedAt, Guid? PhotoId = null);
+        DateTimeOffset? SubmittedAt, DateTimeOffset CreatedAt, Guid? PhotoId = null, bool IsSample = false);
 
     /// <param name="OnSite">
     /// False when the change is saved and the site could not be updated just now, or has never been published:
@@ -60,21 +63,25 @@ namespace Elysian.Application.Features.Testimonials
         public static string? CleanLine(string? value) => string.IsNullOrWhiteSpace(value) ? null : string.Join(' ', value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
         /// <summary>The ones on the site, in the order the site shows them</summary>
-        public static async Task<List<PublishedTestimonial>> ShownAsync(this ElysianContext context, CancellationToken cancellationToken)
+        /// <param name="samples">Whether samples are among them; left out, when visitors may see the site's</param>
+        public static async Task<List<PublishedTestimonial>> ShownAsync(this ElysianContext context, CancellationToken cancellationToken, bool? samples = null)
         {
-            var shown = await context.Testimonials.AsNoTracking()
-                .Where(t => t.Status == TestimonialStatuses.Shown)
-                .OrderBy(t => t.SortOrder).ThenBy(t => t.CreatedAt)
+            var withSamples = samples ?? await context.SamplesShownAsync(cancellationToken);
+            // Where there isn't room for all of them it is the samples that go
+            var shown = (await context.Testimonials.AsNoTracking()
+                .Where(t => t.Status == TestimonialStatuses.Shown && (withSamples || !t.IsSample))
+                .OrderBy(t => t.IsSample).ThenBy(t => t.SortOrder).ThenBy(t => t.CreatedAt)
                 .Take(Testimonial.MaxShown)
-                .Select(t => new { t.Quote, t.Name, t.Detail, t.PhotoId })
-                .ToListAsync(cancellationToken);
+                .Select(t => new { t.Quote, t.Name, t.Detail, t.PhotoId, t.IsSample, t.SortOrder, t.CreatedAt })
+                .ToListAsync(cancellationToken))
+                .OrderBy(t => t.SortOrder).ThenBy(t => t.CreatedAt).ToList();
             var ids = shown.Select(t => t.PhotoId).OfType<Guid>().Distinct().ToList();
             // A photo that has since been deleted, or isn't ready, is simply not drawn
             var photos = ids.Count == 0 ? []
                 : (await context.Photos.AsNoTracking().Where(p => ids.Contains(p.PhotoId) && p.Status == PhotoStatus.Ready).ToListAsync(cancellationToken))
                     .Where(p => p.Version > 0 && p.Width > 0 && p.Height > 0 && p.VariantWidths.Count > 0)
                     .ToDictionary(p => p.PhotoId, p => new Blog.PublishedPhoto(p.PhotoId, p.Version, [.. p.VariantWidths.Order()], p.Width!.Value, p.Height!.Value, p.AltText));
-            return [.. shown.Select(t => new PublishedTestimonial(t.Quote, t.Name, t.Detail, t.PhotoId is { } id && photos.TryGetValue(id, out var photo) ? photo : null))];
+            return [.. shown.Select(t => new PublishedTestimonial(t.Quote, t.Name, t.Detail, t.PhotoId is { } id && photos.TryGetValue(id, out var photo) ? photo : null, t.IsSample))];
         }
 
         /// <summary>
@@ -98,7 +105,7 @@ namespace Elysian.Application.Features.Testimonials
         }
 
         public static TestimonialModel ToModel(this Testimonial t) =>
-            new(t.TestimonialId, t.Quote, t.Name, t.Detail, t.Status, t.Source, t.SubmittedAt, t.CreatedAt, t.PhotoId);
+            new(t.TestimonialId, t.Quote, t.Name, t.Detail, t.Status, t.Source, t.SubmittedAt, t.CreatedAt, t.PhotoId, t.IsSample);
 
         /// <summary>The email asking a client for a few words. The photographer's note is text they typed: encoded.</summary>
         public static OutgoingEmail AskEmail(string siteName, string to, string name, string link, string? note, string? replyTo)
@@ -144,14 +151,15 @@ namespace Elysian.Application.Features.Testimonials
     /// </summary>
     public class SiteExtrasPublisher(ElysianContext context, PlatformContext platform, ISiteContentEdge edge,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, ILogger<SiteExtrasPublisher> logger,
-        SiteTemplateCatalog? templates = null)
+        SiteTemplateCatalog? templates = null, SampleEdge? samples = null)
     {
         /// <returns>
         /// True when the site now shows them (or already did). False when it has never been published, is on a
         /// template this host doesn't have, or the edge could not be written: they then go out with the next publish.
         /// Never throws for those: the testimonial itself is saved.
         /// </returns>
-        public async Task<bool> PublishAsync(CancellationToken cancellationToken)
+        /// <param name="change">A change to make to the wording visitors see as well</param>
+        public async Task<bool> PublishAsync(CancellationToken cancellationToken, Func<SiteContentDocument, SiteContentDocument>? change = null)
         {
             var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!;
             try
@@ -164,6 +172,11 @@ namespace Elysian.Application.Features.Testimonials
                 var live = await context.SiteContentVersions.AsNoTracking().OrderByDescending(v => v.Version).FirstOrDefaultAsync(cancellationToken);
                 if (live == null)
                 {
+                    // Before its first publish a site with samples shows those, and they may just have changed
+                    if (samples != null)
+                    {
+                        await samples.RefreshQuietlyAsync(cancellationToken);
+                    }
                     return false;
                 }
 
@@ -177,6 +190,11 @@ namespace Elysian.Application.Features.Testimonials
                     }
                     contentJson = SiteTemplateChanger.Fitted(SiteContentDocument.FromJson(live.Json).Normalize(), template).ToJson();
                     (templateKey, templateVersion) = (template.Key, template.Version);
+                }
+
+                if (change != null)
+                {
+                    contentJson = change(SiteContentDocument.FromJson(contentJson).Normalize()).ToJson();
                 }
 
                 var json = await context.WithExtrasAsync(contentJson, cancellationToken);

@@ -252,6 +252,14 @@ namespace Elysian.Application.Features.Platform.Commands
                 {
                     await edge.DeleteAsync(EdgeKeys.Content(identifier, version), cancellationToken);
                 }
+                // What it showed before it was ever published, when it was given samples
+                var samples = Samples.TenantSamples.Read(tenant.Samples);
+                foreach (var name in new[] { samples.Edge?.Starter, samples.Replaced }.OfType<string>())
+                {
+                    var starter = EdgeKeys.Starter(identifier, name);
+                    await edge.DeleteAsync(starter.Content, cancellationToken);
+                    await edge.DeleteAsync(starter.Blog, cancellationToken);
+                }
                 // The heads of its client galleries, so none is still drawn at the edge
                 foreach (var slug in await context.ClientGalleries.AsNoTracking().Select(g => g.Slug).ToListAsync(cancellationToken))
                 {

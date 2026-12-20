@@ -60,7 +60,7 @@ namespace Elysian.Application.Features.Testimonials.Commands
         /// <exception cref="ConflictException">The site already shows as many as it can</exception>
         public static async Task RequireRoomAsync(ElysianContext context, Guid except, CancellationToken cancellationToken)
         {
-            if (await context.Testimonials.CountAsync(t => t.Status == TestimonialStatuses.Shown && t.TestimonialId != except, cancellationToken) >= Testimonial.MaxShown)
+            if (await context.Testimonials.CountAsync(t => t.Status == TestimonialStatuses.Shown && !t.IsSample && t.TestimonialId != except, cancellationToken) >= Testimonial.MaxShown)
             {
                 throw new ConflictException(SiteTestimonials.TooMany);
             }
@@ -133,7 +133,13 @@ namespace Elysian.Application.Features.Testimonials.Commands
         public async Task<TestimonialsModel> Handle(UpdateTestimonialCommand request, CancellationToken cancellationToken)
         {
             var testimonial = await RequireAsync(request.TestimonialId, cancellationToken);
+            if (testimonial is { IsSample: true, Status: TestimonialStatuses.Shown })
+            {
+                await TestimonialRules.RequireRoomAsync(Context, testimonial.TestimonialId, cancellationToken);
+            }
             TestimonialRules.Set(testimonial, request);
+            // Whoever edits a sample has made it their own
+            testimonial.IsSample = false;
             testimonial.PhotoId = await TestimonialRules.PhotoAsync(Context, request.PhotoId, cancellationToken);
             return await SavedAsync(cancellationToken);
         }
@@ -162,7 +168,10 @@ namespace Elysian.Application.Features.Testimonials.Commands
             var status = TestimonialStatuses.Find(request.Status)!;
             if (status == TestimonialStatuses.Shown && testimonial.Status != TestimonialStatuses.Shown)
             {
-                await TestimonialRules.RequireRoomAsync(Context, testimonial.TestimonialId, cancellationToken);
+                if (!testimonial.IsSample)
+                {
+                    await TestimonialRules.RequireRoomAsync(Context, testimonial.TestimonialId, cancellationToken);
+                }
                 // Newly shown goes last
                 testimonial.SortOrder = await TestimonialRules.NextOrderAsync(Context, cancellationToken);
             }

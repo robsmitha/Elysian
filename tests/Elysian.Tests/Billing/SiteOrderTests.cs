@@ -122,6 +122,24 @@ namespace Elysian.Tests.Billing
             return await platform.SiteOrders.SingleAsync();
         }
 
+        // ---- What the site starts with
+
+        [Theory]
+        [InlineData(true, "families", " Tampa ", "families", "Tampa")]
+        [InlineData(true, null, null, "", null)]
+        [InlineData(false, "families", "Tampa", null, null)]
+        public async Task The_site_is_filled_with_the_samples_the_buyer_asked_for(bool samples, string? specialty, string? city, string? expected, string? expectedCity)
+        {
+            var token = await StartedAsync(Form() with { Samples = samples, Specialty = specialty, City = city });
+            Assert.Equal((expected, expectedCity), ((await OrderAsync()).SampleSpecialty, (await OrderAsync()).City));
+
+            gateway.Pay();
+            await CheckAsync(token);
+
+            var ask = Elysian.Application.Features.Samples.TenantSamples.Read((await platform.Tenants.SingleAsync(t => t.Identifier == "harbor-pine")).Samples).Ask;
+            Assert.Equal(expected == null ? null : new Elysian.Application.Features.Samples.SampleAsk(expected, "Sam", expectedCity), ask);
+        }
+
         // ---- Who may buy
 
         [Fact]

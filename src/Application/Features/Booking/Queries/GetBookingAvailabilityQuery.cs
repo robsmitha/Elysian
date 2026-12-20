@@ -29,7 +29,7 @@ namespace Elysian.Application.Features.Booking.Queries
         public async Task<BookingAvailabilityResult> Handle(GetBookingAvailabilityQuery request, CancellationToken cancellationToken)
         {
             var row = await context.FindSessionAsync(request.Slug, cancellationToken);
-            if (row == null || !row.Session.IsBookable)
+            if (row == null || !row.Session.CanBeBooked())
             {
                 throw new NotFoundException();
             }

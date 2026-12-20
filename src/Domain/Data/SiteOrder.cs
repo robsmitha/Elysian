@@ -90,6 +90,12 @@ namespace Elysian.Domain.Data
         /// <summary>A domain the buyer owns or wants, in their own words, for the platform's owner to follow up</summary>
         public string? DomainNote { get; set; }
 
+        /// <summary>The kind of work to fill the new site with samples of, or null when they asked for an empty one</summary>
+        public string? SampleSpecialty { get; set; }
+
+        /// <summary>Where they work, for the sample wording. Optional.</summary>
+        public string? City { get; set; }
+
         /// <summary>One of <see cref="SiteOrderStatuses"/>. Checked on every save, so two requests can't both make the site.</summary>
         public string Status { get; set; }
 
@@ -175,6 +181,8 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.OwnerName).IsRequired().HasMaxLength(200);
                 builder.Property(e => e.OwnerEmail).IsRequired().HasMaxLength(320);
                 builder.Property(e => e.DomainNote).HasMaxLength(500);
+                builder.Property(e => e.SampleSpecialty).HasMaxLength(32);
+                builder.Property(e => e.City).HasMaxLength(40);
                 builder.Property(e => e.Status).IsRequired().HasMaxLength(32).IsConcurrencyToken();
                 builder.Property(e => e.TokenHash).IsRequired().HasMaxLength(64);
                 builder.Property(e => e.InviteCodeHash).IsRequired().HasMaxLength(64);
