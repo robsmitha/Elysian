@@ -53,7 +53,7 @@ namespace Elysian.Tests.Sites
             }
             """;
 
-        private static readonly SiteTemplateCatalog Catalog = SiteTemplateCatalog.FromFiles([
+        internal static readonly SiteTemplateCatalog Catalog = SiteTemplateCatalog.FromFiles([
             (Schema("classic", "Classic", "linen", "serif"), Manifest("", 2.2)),
             (Schema("gallery", "Gallery", "paper", "sans"), Manifest("g-", 0.8)),
             // A template with no image slots of its own can't be moved to
@@ -117,10 +117,50 @@ namespace Elysian.Tests.Sites
                     }
                     // What the edge is told is whatever the tenant's record says at that moment
                     var row = await platform.Tenants.AsNoTracking().SingleAsync();
-                    steps.Add($"edge {identifier} {row.TemplateKey}@{row.TemplateVersion}");
+                    steps.Add($"edge {identifier} {row.TemplateKey}@{row.TemplateVersion}{(row.ContentVersion is { } v ? $" showing {v}" : "")}");
                 });
-            return new SiteTemplateChanger(host.Context, platform, catalog ?? Catalog, Accessor(), hostMap: hostMap.Object, queue: withQueue ? Queue() : null);
+            return new SiteTemplateChanger(host.Context, platform, catalog ?? Catalog, Accessor(), hostMap: hostMap.Object, queue: withQueue ? Queue() : null, contentEdge: ContentEdge());
         }
+
+        private readonly Dictionary<int, string> written = [];
+        private bool contentEdgeFails;
+
+        private ISiteContentEdge ContentEdge()
+        {
+            var edge = new Mock<ISiteContentEdge>();
+            edge.Setup(e => e.WriteVersionAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .Returns((string identifier, int version, string key, int templateVersion, string json, CancellationToken _) =>
+                {
+                    if (contentEdgeFails)
+                    {
+                        throw new InvalidOperationException("The edge could not be reached.");
+                    }
+                    written[version] = json;
+                    steps.Add($"write {identifier} {version} {key}@{templateVersion}");
+                    return Task.CompletedTask;
+                });
+            return edge.Object;
+        }
+
+        /// <summary>The site as it is after its owner published this, with nothing changed since</summary>
+        private async Task PublishedAsync(SiteContentDocument content)
+        {
+            await SaveDraftAsync(content.Normalize());
+            host.Context.SiteContentVersions.Add(new SiteContentVersion { Version = 3, Json = content.Normalize().ToJson(), TemplateKey = "classic", TemplateVersion = 1 });
+            await host.Context.SaveChangesAsync();
+            var row = await platform.Tenants.SingleAsync();
+            row.ContentVersion = 3;
+            await platform.SaveChangesAsync();
+        }
+
+        private Task<SiteContentModel> GetAsync() => new GetSiteContentQueryHandler(host.Context, Reader(), Changer()).Handle(new GetSiteContentQuery(), default);
+
+        private static SiteContentDocument Wording(string heading, string palette = "linen", string? accent = "#1f5f4f") => new()
+        {
+            Theme = new SiteContentTheme(palette, accent, "shared"),
+            Text = new Dictionary<string, string> { ["home.heading"] = heading },
+            Categories = [new SiteContentCategory("weddings", "Elopements")],
+        };
 
         private SiteContentReader Reader() => new(host.Context, Catalog, Accessor());
 
@@ -278,6 +318,106 @@ namespace Elysian.Tests.Sites
             Assert.Equal("Elopements", content.Categories[0].Name);
             Assert.Equal(new SiteContentTheme("paper", null, "shared"), content.Theme);
             Assert.Empty(content.Validate(Catalog.Find("gallery", 1)!));
+        }
+
+        [Fact]
+        public async Task A_published_site_shows_its_wording_in_the_new_template_and_has_nothing_left_to_publish()
+        {
+            await PublishedAsync(Wording("What I wrote"));
+            host.Context.Testimonials.Add(new Testimonial { Quote = "Lovely.", Name = "Ana", Status = Elysian.Domain.Constants.TestimonialStatuses.Shown, Source = Elysian.Domain.Constants.TestimonialSources.Owner });
+            await host.Context.SaveChangesAsync();
+            await ChangeAsync("gallery");
+            steps.Clear();
+
+            Assert.True(await Changer().CompleteAsync("gallery", 1, default));
+            (tenant.TemplateKey, tenant.TemplateVersion) = ("gallery", 1);
+
+            // The version is there before anything names it, and one write moves visitors to the template and its version together
+            Assert.Equal(["write test 4 gallery@1", "edge test gallery@1 showing 4", $"queue {SiteTemplateChanger.SettledReason}"], steps);
+            Assert.Equal(4, (await platform.Tenants.AsNoTracking().SingleAsync()).ContentVersion);
+            var live = SiteContentDocument.FromJson(written[4]);
+            Assert.Equal("What I wrote", live.Text["home.heading"]);
+            // The accent chosen against the old template's colours goes, for visitors as in the draft
+            Assert.Equal(new SiteContentTheme("paper", null, "shared"), live.Theme);
+            Assert.Contains("Lovely.", written[4]);
+
+            var model = await GetAsync();
+            Assert.Equal(4, model.PublishedVersion);
+            Assert.False(model.HasUnpublishedChanges);
+        }
+
+        [Fact]
+        public async Task What_was_not_published_is_not_published_by_a_change_of_template()
+        {
+            await PublishedAsync(Wording("Live"));
+            var draft = await host.Context.SiteContentDrafts.SingleAsync();
+            draft.Json = Wording("Still thinking").Normalize().ToJson();
+            await host.Context.SaveChangesAsync();
+            await ChangeAsync("gallery");
+
+            Assert.True(await Changer().CompleteAsync("gallery", 1, default));
+            (tenant.TemplateKey, tenant.TemplateVersion) = ("gallery", 1);
+
+            Assert.Contains("Live", written[4]);
+            Assert.DoesNotContain("Still thinking", written[4]);
+            var model = await GetAsync();
+            Assert.Equal("Still thinking", model.Draft.Text["home.heading"]);
+            Assert.True(model.HasUnpublishedChanges);
+        }
+
+        [Fact]
+        public async Task A_site_never_published_is_not_published_by_a_change_of_template()
+        {
+            await SaveDraftAsync(Wording("Not yet").Normalize());
+            await ChangeAsync("gallery");
+            Assert.True(await Changer().CompleteAsync("gallery", 1, default));
+
+            Assert.Empty(written);
+            Assert.Null((await platform.Tenants.AsNoTracking().SingleAsync()).ContentVersion);
+            Assert.Empty(await host.Context.SiteContentVersions.ToListAsync());
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task Finishing_again_after_the_edge_failed_makes_no_second_version(bool atTheVersion)
+        {
+            await PublishedAsync(Wording("What I wrote"));
+            await ChangeAsync("gallery");
+            steps.Clear();
+            (contentEdgeFails, edgeFails) = (atTheVersion, !atTheVersion);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Changer().CompleteAsync("gallery", 1, default));
+            // Nothing names a version that the edge doesn't have
+            Assert.Equal(atTheVersion ? 3 : 4, (await platform.Tenants.AsNoTracking().SingleAsync()).ContentVersion);
+
+            (contentEdgeFails, edgeFails) = (false, false);
+            Assert.True(await Changer().CompleteAsync("gallery", 1, default));
+            Assert.Equal([3, 4], await host.Context.SiteContentVersions.Select(v => v.Version).Order().ToListAsync());
+            Assert.Contains("edge test gallery@1 showing 4", steps);
+        }
+
+        [Fact]
+        public async Task A_site_that_changed_before_its_wording_was_published_again_is_compared_with_what_visitors_see()
+        {
+            // As a change used to leave it: the live version is still the old template's, and the draft fits the new one
+            var gallery = Catalog.Find("gallery", 1)!;
+            await PublishedAsync(Wording("What I wrote", accent: null));
+            var draft = await host.Context.SiteContentDrafts.SingleAsync();
+            draft.Json = SiteTemplateChanger.Fitted(Wording("What I wrote", accent: null).Normalize(), gallery).ToJson();
+            await host.Context.SaveChangesAsync();
+            (tenant.TemplateKey, tenant.TemplateVersion) = ("gallery", 1);
+            Assert.False((await GetAsync()).HasUnpublishedChanges);
+
+            // Edited since
+            draft.Json = SiteTemplateChanger.Fitted(Wording("Something new", accent: null).Normalize(), gallery).ToJson();
+            await host.Context.SaveChangesAsync();
+            Assert.True((await GetAsync()).HasUnpublishedChanges);
+
+            // Visitors still get the accent picked for the old colours, which the draft has dropped
+            draft.Json = SiteTemplateChanger.Fitted(Wording("What I wrote").Normalize(), gallery).ToJson();
+            (await host.Context.SiteContentVersions.SingleAsync()).Json = Wording("What I wrote").Normalize().ToJson();
+            await host.Context.SaveChangesAsync();
+            Assert.True((await GetAsync()).HasUnpublishedChanges);
         }
 
         [Fact]
