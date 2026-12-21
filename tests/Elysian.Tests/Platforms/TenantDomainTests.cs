@@ -198,6 +198,24 @@ namespace Elysian.Tests.Platforms
             Assert.True(TenantIdentifiers.IsReserved("preview"));
         }
 
+        // preview-journal.{platform domain} is the Journal template's preview, so no site may have such a name
+        [Theory]
+        [InlineData("preview-journal", true)]
+        [InlineData("preview-x", true)]
+        [InlineData("PREVIEW-Gallery", true)]
+        [InlineData("previewer", false)]
+        [InlineData("previews", false)]
+        [InlineData("my-preview-site", false)]
+        [InlineData("jane-preview", false)]
+        public void A_name_that_starts_with_preview_and_a_dash_is_the_platforms(string name, bool reserved)
+        {
+            Assert.Equal(reserved, TenantIdentifiers.IsReserved(name));
+            Assert.Equal(reserved, TenantIdentifiers.IsReserved(TenantIdentifiers.Normalize($" {name} ")));
+            // Admins making a site by hand are held to the same names as buyers
+            Assert.Equal(!reserved, new CreateTenantCommandValidator()
+                .Validate(new CreateTenantCommand(name, "Site", PlatformNames.Photography, RuntimeNames.Cloud)).IsValid);
+        }
+
         private Task<TenantDomainModel> AddAsync(AddTenantDomainCommand command)
         {
             new AddTenantDomainCommandValidator().ValidateAndThrow(command);

@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using Elysian.Application.Features.Platform;
+using Elysian.Application.Features.SiteContent;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
 using Elysian.Domain.Platforms;
@@ -67,6 +68,7 @@ namespace Elysian.Application.Features.Billing
     /// <param name="Samples">Start the site with sample content, so it looks finished from the first visit</param>
     /// <param name="Specialty">What they mostly photograph, which decides the samples. One this host doesn't know gets its usual ones.</param>
     /// <param name="City">Where they work, for the sample wording. Optional.</param>
+    /// <param name="Template">The shared template they chose to start with, from a template's preview. Left out, the platform's default.</param>
     public record StartSiteOrderCommand(
         string? Plan,
         string? Interval,
@@ -81,7 +83,8 @@ namespace Elysian.Application.Features.Billing
         string? PreviewKey = null,
         bool Samples = false,
         string? Specialty = null,
-        string? City = null) : IRequest<StartedSiteOrder>
+        string? City = null,
+        string? Template = null) : IRequest<StartedSiteOrder>
     {
         /// <summary>Caller's IP, passed to the verification provider. Set by the host, never read from the request body.</summary>
         [JsonIgnore]
@@ -94,9 +97,12 @@ namespace Elysian.Application.Features.Billing
         public override string ToString() => $"{nameof(StartSiteOrderCommand)} {{ Plan = {Plan}, Interval = {Interval}, IsBot = {IsBot} }}";
     }
 
+    /// <param name="templates">The templates this host draws sites with. A host given none offers no choice of template.</param>
     public class StartSiteOrderCommandValidator : AbstractValidator<StartSiteOrderCommand>
     {
-        public StartSiteOrderCommandValidator()
+        public const string TemplateUnavailable = "That template isn't available. Choose another.";
+
+        public StartSiteOrderCommandValidator(SiteTemplateCatalog? templates = null)
         {
             // Bots get a quiet answer from the handler rather than a list of what to fix
             When(v => !v.IsBot, () =>
@@ -126,6 +132,10 @@ namespace Elysian.Application.Features.Billing
                     .MaximumLength(32).WithMessage("Please choose what you mostly photograph from the list.");
                 RuleFor(v => v.City)
                     .MaximumLength(40).WithMessage("The city must be 40 characters or fewer.");
+                // Checked now, while the buyer can still choose another, rather than once they have paid
+                RuleFor(v => v.Template)
+                    .Must(t => templates?.Latest(SiteOrders.TemplateKeyOf(t)) != null).WithMessage(TemplateUnavailable)
+                    .When(v => SiteOrders.TemplateKeyOf(v.Template) != null);
                 RuleFor(v => v.AcceptTerms)
                     .Equal(true).WithMessage("Please agree to the terms to continue.");
                 RuleFor(v => v.TurnstileToken)

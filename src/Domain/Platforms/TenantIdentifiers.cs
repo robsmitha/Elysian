@@ -29,6 +29,14 @@ namespace Elysian.Domain.Platforms
         public static bool IsWellFormed(string? identifier) =>
             identifier != null && Pattern().IsMatch(identifier) && !identifier.Contains("--");
 
-        public static bool IsReserved(string? identifier) => identifier != null && Reserved.Contains(identifier);
+        /// <summary>
+        /// Every name that starts with this is the platform's: preview-journal under a platform's domain is the
+        /// Journal template's preview, which the sites Worker draws before it looks for a site of that name
+        /// </summary>
+        public const string ReservedPrefix = "preview-";
+
+        public static bool IsReserved(string? identifier) =>
+            identifier != null
+            && (Reserved.Contains(identifier) || identifier.StartsWith(ReservedPrefix, StringComparison.OrdinalIgnoreCase));
     }
 }

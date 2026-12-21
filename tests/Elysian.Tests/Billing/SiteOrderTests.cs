@@ -85,7 +85,7 @@ namespace Elysian.Tests.Billing
             var create = new CreateTenantCommandHandler(context, new ClaimsPrincipalAccessor(), clock, Options.Create(new AuthSettings()), templates,
                 domains: Options.Create(domains));
             return new SiteOrders(context, Options.Create(billing), Options.Create(stripe), clock, NullLogger<SiteOrders>.Instance, accessor.Object,
-                create, gateway, email ?? mailer, resend.Object, Options.Create(domains));
+                create, gateway, email ?? mailer, resend.Object, Options.Create(domains), templates: templates);
         }
 
         private static StartSiteOrderCommand Form(string plan = "pro", string interval = "monthly", string identifier = "harbor-pine", string? previewKey = null,
@@ -138,6 +138,83 @@ namespace Elysian.Tests.Billing
 
             var ask = Elysian.Application.Features.Samples.TenantSamples.Read((await platform.Tenants.SingleAsync(t => t.Identifier == "harbor-pine")).Samples).Ask;
             Assert.Equal(expected == null ? null : new Elysian.Application.Features.Samples.SampleAsk(expected, "Sam", expectedCity), ask);
+        }
+
+        // ---- The template it starts with
+
+        private async Task<ElysianTenantInfo> SiteAsync()
+        {
+            platform.ChangeTracker.Clear();
+            return await platform.Tenants.SingleAsync(t => t.Identifier == "harbor-pine");
+        }
+
+        [Fact]
+        public async Task The_site_is_made_with_the_template_the_buyer_chose_at_its_newest_version()
+        {
+            templates = SiteTemplateCatalog.FromJson(TemplateJson("classic", 1), TemplateJson("journal", 1), TemplateJson("gallery", 1), TemplateJson("gallery", 2));
+            var token = await StartedAsync(Form() with { Template = " Gallery " });
+            Assert.Equal("gallery", (await OrderAsync()).TemplateKey);
+
+            gateway.Pay();
+            Assert.Equal(SiteOrderStates.Ready, (await CheckAsync(token)).State);
+
+            var site = await SiteAsync();
+            Assert.Equal(("gallery", 2), (site.TemplateKey, site.TemplateVersion));
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        [InlineData("  ")]
+        public async Task Without_a_template_the_site_gets_the_platforms_default_as_before(string? template)
+        {
+            templates = SiteTemplateCatalog.FromJson(TemplateJson("classic", 1), TemplateJson("journal", 1), TemplateJson("gallery", 1));
+            var token = await StartedAsync(Form() with { Template = template });
+            Assert.Null((await OrderAsync()).TemplateKey);
+
+            gateway.Pay();
+            await CheckAsync(token);
+
+            Assert.Equal(PlatformCatalog.Find(PlatformNames.Photography)!.DefaultTemplate, (await SiteAsync()).TemplateKey);
+        }
+
+        [Fact]
+        public async Task A_template_taken_away_after_the_order_still_leaves_the_buyer_a_site_on_the_default()
+        {
+            templates = SiteTemplateCatalog.FromJson(TemplateJson("classic", 1), TemplateJson("journal", 1), TemplateJson("gallery", 1));
+            var token = await StartedAsync(Form() with { Template = "gallery" });
+
+            // A release between the order and its payment no longer has it
+            templates = SiteTemplateCatalog.FromJson(TemplateJson("classic", 1), TemplateJson("journal", 1));
+            gateway.Pay();
+
+            Assert.Equal(SiteOrderStates.Ready, (await CheckAsync(token)).State);
+            var order = await OrderAsync();
+            Assert.Equal((SiteOrderStatuses.Provisioned, null), (order.Status, order.Problem));
+            // What they asked for is kept on the order, so the platform's owner can see it and offer the change
+            Assert.Equal("gallery", order.TemplateKey);
+            Assert.Equal("journal", (await SiteAsync()).TemplateKey);
+            Assert.Single(mailer.Sent, m => m.To == "sam@example.com");
+        }
+
+        [Fact]
+        public void Only_a_template_this_host_draws_sites_with_can_be_chosen()
+        {
+            var validator = new StartSiteOrderCommandValidator(SiteTemplateCatalog.FromJson(TemplateJson("classic", 1), TemplateJson("gallery", 1)));
+            Assert.True(validator.Validate(Form() with { Template = "gallery" }).IsValid);
+            Assert.True(validator.Validate(Form() with { Template = " Gallery " }).IsValid);
+            Assert.True(validator.Validate(Form() with { Template = null }).IsValid);
+            Assert.True(validator.Validate(Form() with { Template = "" }).IsValid);
+
+            foreach (var unknown in new[] { "neon", "gallery-2", new string('x', 500) })
+            {
+                var error = Assert.Single(validator.Validate(Form() with { Template = unknown }).Errors);
+                Assert.Equal((nameof(StartSiteOrderCommand.Template), "That template isn't available. Choose another."), (error.PropertyName, error.ErrorMessage));
+            }
+
+            // A host given no templates offers no choice of one
+            Assert.False(new StartSiteOrderCommandValidator().Validate(Form() with { Template = "gallery" }).IsValid);
+            Assert.True(new StartSiteOrderCommandValidator().Validate(Form()).IsValid);
         }
 
         // ---- Who may buy
@@ -248,6 +325,21 @@ namespace Elysian.Tests.Billing
             // The hold runs out with the payment page
             clock.Now = clock.Now.AddMinutes(61);
             Assert.True((await orders.CheckAddressAsync("harbor-pine", default)).Available);
+        }
+
+        // preview-journal.{platform domain} is the Journal template's preview
+        [Theory]
+        [InlineData("preview", false)]
+        [InlineData("preview-x", false)]
+        [InlineData(" Preview-Journal ", false)]
+        [InlineData("previewer", true)]
+        public async Task A_templates_preview_address_can_never_be_bought(string name, bool available)
+        {
+            var check = await Orders().CheckAddressAsync(name, default);
+            Assert.Equal((available, available ? null : "That name is reserved. Please choose another."), (check.Available, check.Problem));
+
+            var errors = new StartSiteOrderCommandValidator().Validate(Form() with { Identifier = name }).Errors;
+            Assert.Equal(available ? [] : new[] { "That name is reserved. Please choose another." }, errors.Select(e => e.ErrorMessage));
         }
 
         // ---- Starting
