@@ -100,7 +100,11 @@ namespace Elysian.Application.Features.Investments.Queries
                 null, null, 0, null, h.IsoCurrencyCode, "", null, "", default)).ToList();
             var watched = await context.WatchListItems.AsNoTracking().Select(w => new { w.Symbol, w.Kind }).Distinct().ToListAsync(cancellationToken);
 
-            var all = InvestmentMath.SymbolsFor(lots).Concat(watched.Select(w => w.Symbol)).Distinct().ToList();
+            // A person's own scanner lists: bars are kept for them like any watched stock. Their filings and results dates
+            // are read only when a scanner asks, so they aren't among the stocks.
+            var listed = await context.ScanListSymbols.AsNoTracking().Select(s => s.Symbol).Distinct().ToListAsync(cancellationToken);
+
+            var all = InvestmentMath.SymbolsFor(lots).Concat(watched.Select(w => w.Symbol)).Concat(listed).Distinct().ToList();
             var stocks = StockSymbols(lots).Concat(watched.Where(w => w.Kind == HoldingKinds.Stock).Select(w => w.Symbol)).Distinct().ToList();
             return (all, stocks);
         }

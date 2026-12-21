@@ -39,14 +39,14 @@ namespace Elysian.Infrastructure.Context
         /// </summary>
         public static readonly IReadOnlyList<string> ProtectedTables =
         [
-            "AssistantAction", "AssistantConversation", "AssistantDraft", "AssistantMessage", "AssistantUsage", "AssistantUserSetting", "AssistantWatch", "BankTransaction", "BillTracking", "BookingPayment", "Briefing", "BriefingCorrection", "BriefingFeedback", "BriefingMute", "BriefingSent", "BriefingSettings", "BriefingStopToken", "BriefingTopic", "BriefingUsage", "Budget", "BudgetAccessItem",
+            "AssistantAction", "AssistantConversation", "AssistantDraft", "AssistantMessage", "AssistantUsage", "AssistantUserSetting", "AssistantWatch", "BacktestRun", "BankTransaction", "BillTracking", "BookingPayment", "Briefing", "BriefingCorrection", "BriefingFeedback", "BriefingMute", "BriefingSent", "BriefingSettings", "BriefingStopToken", "BriefingTopic", "BriefingUsage", "Budget", "BudgetAccessItem",
             "BudgetCategory", "BudgetExcludedTransaction", "BudgetMonth", "BudgetTarget", "CategoryRule",
             "ClientGallery", "ClientGalleryActivity", "ClientGalleryArchive", "ClientGalleryComment", "ClientGalleryContact", "ClientGalleryDailyStat", "ClientGalleryDownload",
             "ClientGalleryDownloadGrant", "ClientGalleryEmail", "ClientGalleryEmailTemplate", "ClientGalleryFavorite", "ClientGalleryFavoriteList", "ClientGalleryFolder", "ClientGalleryMedia", "ClientGalleryPreset", "ClientGallerySet", "ClientGalleryVisitor", "ClientGalleryWatermark", "ClientLink", "CongressMemberMatch", "CongressTrade", "CongressTradeLink", "CongressTradeSync", "LobbyingClientMatch", "Contract", "ContractSignature", "ContractTemplate", "Debt",
             "DebtPlan", "DebtPlanPayment", "EmailStep", "FinancialAccount", "FinancialCategory", "GoalContribution", "IncomePayment", "IncomeSource",
             "IncomeStream", "InstagramPost", "InstitutionAccessItem", "InstitutionAccessItemUser", "InvestmentHolding", "InvestmentSettings", "Invoice", "InvoiceCheckout", "InvoicePayment", "Mailing", "MailingListSettings", "MailingRecipient", "ManagedUser",
             "NotificationSettings", "OAuthState", "OAuthToken", "PaydaySettings", "PaydayStep", "PaymentAccount", "Photo", "Placement", "PlaidWebhookEvent", "Post", "Product",
-            "ProductImage", "ProductSession", "SavedReply", "SavedView", "SavingsGoal", "SessionBooking", "SiteContentDraft", "SiteContentVersion", "SiteManifest", "Story", "StudioContact", "StudioEmail", "StudioInquiry", "StudioInquiryMessage", "SyncLease", "SyncRun", "TenantContactEmail",
+            "ProductImage", "ProductSession", "SavedReply", "SavedView", "SavingsGoal", "ScanList", "ScanListSymbol", "ScanOverview", "ScanReading", "ScanRun", "ScanSettings", "Scanner", "ScannerVersion", "SessionBooking", "Signal", "SignalContext", "SignalMark", "SignalOutcome", "SiteContentDraft", "SiteContentVersion", "SiteManifest", "Story", "StudioContact", "StudioEmail", "StudioInquiry", "StudioInquiryMessage", "SyncLease", "SyncRun", "TenantContactEmail",
             "Subscriber", "TenantDomain", "TenantEmailCount", "TenantInvite", "TenantMembership", "TenantModule", "TenantSetting", "Testimonial", "TestimonialRequest", "TransactionCategory", "TransactionSplit", "User",
             "UserAuditLog", "WatchListItem",
         ];
@@ -60,7 +60,8 @@ namespace Elysian.Infrastructure.Context
             "SiteOrder", "SitePayment", "SiteSubscription", "UnitType",
             // Market data: public facts about stock symbols, the same for every tenant, holding nothing about a
             // person (MarketDataCatalogTests checks their columns)
-            "MarketApiCall", "MarketClose", "MarketDataCache", "MarketDividend", "MarketHistoryDay", "MarketHistorySymbol", "MarketSplit",
+            "MarketApiCall", "MarketBar", "MarketBreadthDay", "MarketClose", "MarketDataCache", "MarketDividend", "MarketHistoryDay", "MarketHistorySymbol",
+            "MarketSplit",
             // Congress: public facts about members, votes, committees and lobbying, the same for every tenant (the
             // licensed trades are tenant tables; CongressCatalogTests checks these hold nothing about a person or a trade)
             "CongressBill", "CongressCommittee", "CongressCommitteeSeat", "CongressMember", "CongressMemberTerm", "CongressSourceRun", "CongressVote",

@@ -12,9 +12,13 @@ namespace Elysian.Infrastructure.Services.Market
     /// 5). Closes are raw, as the market reported them each day, like the ones the evening close job saves from
     /// Finnhub, so both fit one column; splits are applied when a chart is drawn. Massive's bar wins over Finnhub's
     /// for the same day. Only <see cref="RunAsync"/> (the history job) calls Massive.
+    ///
+    /// Since market scanners (robsmitha.com docs/market-scanners-plan.md, Phase 1) the same calls also save each
+    /// day's whole bar (open, high, low, close, volume) in MarketBar beside the close, keep each night's
+    /// whole-market day (<see cref="IMarketDayStore"/>) and work out breadth from two nights of it.
     /// </summary>
     public class MarketHistoryService(PlatformContext context, IMassiveClient massive, MarketApiLimiter limiter, MarketJobPacing pacing,
-        TimeProvider clock) : IMarketHistory
+        TimeProvider clock, IMarketDayStore days) : IMarketHistory
     {
         /// <summary>A run stops starting calls after this, so runs every 10 minutes never overlap</summary>
         public static readonly TimeSpan RunFor = TimeSpan.FromMinutes(4);
@@ -75,6 +79,7 @@ namespace Elysian.Infrastructure.Services.Market
                 var newest = await GroupedDayAsync(newestOut, wanted, isNewest: true, cancellationToken);
                 if (newest.Saved is int bars) line.Add($"grouped {newestOut:MMM d} ({bars} bars)");
                 else if (newest.NotYet) line.Add($"{newestOut:MMM d} not out yet");
+                if (newest.Kept) line.Add("kept the whole day");
                 differed += newest.Differed;
 
                 var missed = await MissedDaysAsync(newestOut, cancellationToken);
@@ -97,13 +102,23 @@ namespace Elysian.Infrastructure.Services.Market
             }
 
             // 5: two years for symbols waiting
+            var rangeCalls = 0;
             if (!stopped)
             {
-                var (filled, notFound, failed, backfillDiffered) = await BackfillAsync(now, today, cancellationToken);
+                var (filled, notFound, failed, backfillDiffered, asked) = await BackfillAsync(now, today, cancellationToken);
+                rangeCalls = asked;
                 differed += backfillDiffered;
                 if (filled > 0) line.Add($"backfilled {filled}");
                 if (notFound > 0) line.Add($"{notFound} not on Massive");
                 if (failed > 0) line.Add($"{failed} failed");
+            }
+
+            // 6: full bars for symbols whose two years were saved as closes only, with what's left of the run's ranges
+            if (!stopped && rangeCalls < BackfillPerRun)
+            {
+                var (barsFilled, barsWaiting) = await FillBarsAsync(BackfillPerRun - rangeCalls, now, today, cancellationToken);
+                if (barsFilled > 0) line.Add($"filled bars for {barsFilled}");
+                if (barsWaiting > 0) line.Add($"{barsWaiting} waiting for bars");
             }
             var waiting = await context.MarketHistorySymbols.CountAsync(s => s.State == MarketHistorySymbol.Waiting, cancellationToken);
             if (waiting > 0) line.Add($"{waiting} waiting");
@@ -145,7 +160,7 @@ namespace Elysian.Infrastructure.Services.Market
             await context.SaveChangesAsync(cancellationToken);
         }
 
-        private record GroupedResult(int? Saved, bool NotYet, int Differed);
+        private record GroupedResult(int? Saved, bool NotYet, int Differed, bool Kept = false);
 
         /// <summary>One day's bars for every symbol whose history is done, unless that day is saved already</summary>
         private async Task<GroupedResult> GroupedDayAsync(DateOnly day, HashSet<string> wanted, bool isNewest, CancellationToken cancellationToken)
@@ -165,15 +180,94 @@ namespace Elysian.Infrastructure.Services.Market
                     await context.SaveChangesAsync(cancellationToken);
                     return new(0, false, 0);
                 case MassiveOutcome.Ok:
-                    var differed = await SaveClosesAsync(result.Value!.Closes.Select(c => (c.Key, new DailyBar(day, c.Value))), now, cancellationToken);
+                    var differed = await SaveClosesAsync(result.Value!.Wanted.Select(c => (c.Key, c.Value)), now, cancellationToken);
+                    // The whole market's day is kept before the day is marked saved, so a day marked "kept" always has its file
+                    var kept = result.Value.All.Count > 0 && await days.SaveAsync(day, result.Value.All, cancellationToken);
                     // A holiday answers with no bars, and is recorded so it isn't asked for again
-                    context.MarketHistoryDays.Add(new MarketHistoryDay { TradingDate = day, Bars = result.Value.Closes.Count, FetchedAt = now });
+                    context.MarketHistoryDays.Add(new MarketHistoryDay { TradingDate = day, Bars = result.Value.Wanted.Count, Kept = kept, FetchedAt = now });
                     await context.SaveChangesAsync(cancellationToken);
-                    return new(result.Value.Closes.Count, false, differed);
+                    if (kept) await BreadthAroundAsync(day, result.Value.All, now, cancellationToken);
+                    return new(result.Value.Wanted.Count, false, differed, kept);
                 default:
                     await NoteFailureAsync(result.Outcome, cancellationToken);
                     return new(null, false, 0);
             }
+        }
+
+        /// <summary>
+        /// Breadth for a day just kept, and for the trading day after it when that one was saved first (a missed day
+        /// mended later). A day gets breadth only against the trading day right before it: every weekday between
+        /// the two must be recorded as a day with no trading, so a gap in what's saved never passes for one day's move.
+        /// </summary>
+        private async Task BreadthAroundAsync(DateOnly day, IReadOnlyList<MarketDayBar> bars, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var near = await context.MarketHistoryDays.AsNoTracking()
+                .Where(d => d.TradingDate >= day.AddDays(-BreadthDaysApart) && d.TradingDate <= day.AddDays(BreadthDaysApart))
+                .OrderBy(d => d.TradingDate).ToListAsync(cancellationToken);
+            var have = await context.MarketBreadthDays.Where(b => b.TradingDate >= day && b.TradingDate <= day.AddDays(BreadthDaysApart))
+                .Select(b => b.TradingDate).ToListAsync(cancellationToken);
+
+            var before = TradingDayBeside(near, day, -1);
+            if (before is { Kept: true } && !have.Contains(day) && await days.GetAsync(before.TradingDate, cancellationToken) is { } earlier)
+            {
+                context.MarketBreadthDays.Add(Breadth(day, before.TradingDate, bars, earlier, now));
+            }
+            var after = TradingDayBeside(near, day, 1);
+            if (after is { Kept: true } && !have.Contains(after.TradingDate) && await days.GetAsync(after.TradingDate, cancellationToken) is { } later)
+            {
+                context.MarketBreadthDays.Add(Breadth(after.TradingDate, day, later, bars, now));
+            }
+            await context.SaveChangesAsync(cancellationToken);
+        }
+
+        /// <summary>A long weekend with a holiday on each side is 5 days; anything further apart isn't the next trading day</summary>
+        public const int BreadthDaysApart = 6;
+
+        /// <summary>
+        /// The saved trading day next to <paramref name="day"/> in one direction, or null when a weekday between them
+        /// was never asked for (so it can't be known that the two are neighbours)
+        /// </summary>
+        private static MarketHistoryDay? TradingDayBeside(List<MarketHistoryDay> near, DateOnly day, int step)
+        {
+            for (var d = day.AddDays(step); Math.Abs(d.DayNumber - day.DayNumber) <= BreadthDaysApart; d = d.AddDays(step))
+            {
+                if (!MarketTime.IsWeekday(d)) continue;
+                var saved = near.FirstOrDefault(x => x.TradingDate == d);
+                if (saved == null) return null;
+                if (saved.Bars > 0 || saved.Kept) return saved;
+            }
+            return null;
+        }
+
+        /// <summary>Every symbol with a close on both days: up, down or unchanged, and the shares it traded on the later day</summary>
+        public static MarketBreadthDay Breadth(DateOnly day, DateOnly comparedWith, IReadOnlyList<MarketDayBar> bars, IReadOnlyList<MarketDayBar> earlier,
+            DateTimeOffset now)
+        {
+            var previous = new Dictionary<string, decimal>(StringComparer.Ordinal);
+            foreach (var b in earlier) previous[b.Symbol] = b.Bar.Close;
+
+            var breadth = new MarketBreadthDay { TradingDate = day, ComparedWith = comparedWith, SavedAt = now };
+            foreach (var b in bars)
+            {
+                if (!previous.TryGetValue(b.Symbol, out var was) || was <= 0) continue;
+                var volume = b.Bar.Volume ?? 0;
+                if (b.Bar.Close > was)
+                {
+                    breadth.Advancers++;
+                    breadth.AdvancingVolume += volume;
+                }
+                else if (b.Bar.Close < was)
+                {
+                    breadth.Decliners++;
+                    breadth.DecliningVolume += volume;
+                }
+                else
+                {
+                    breadth.Unchanged++;
+                    breadth.UnchangedVolume += volume;
+                }
+            }
+            return breadth;
         }
 
         /// <summary>
@@ -195,35 +289,62 @@ namespace Elysian.Infrastructure.Services.Market
             return missed;
         }
 
+        /// <summary>Where the daily check had got to when a run ended before it was through: the last symbol checked, that day</summary>
+        private sealed record ActionsPlace(string? After, string? Day, int Splits, int Dividends);
+
         /// <summary>
         /// 4. Once a day: new splits and dividends for every symbol whose history is done, from 7 days back (90 on
-        /// Saturdays, for one Massive records late). 2 calls per 50 symbols.
+        /// Saturdays, for one Massive records late). 2 calls per 50 symbols. A run that ends before every batch is
+        /// checked leaves its place in the marker, and the next run goes on from there: with a few hundred symbols
+        /// the check doesn't fit one run, and starting over each time would never finish it.
         /// </summary>
         private async Task<string?> DailyActionsAsync(List<string> done, DateTimeOffset now, DateOnly today, CancellationToken cancellationToken)
         {
             var marker = await context.MarketData.FirstOrDefaultAsync(e => e.Endpoint == ActionsEndpoint && e.Key == "US", cancellationToken);
             if (marker != null && marker.FreshUntil > now) return null;
 
+            var place = Place(marker?.Json);
+            // A place left on another day is for another range of dates: that check starts again
+            if (place.Day != today.ToString("yyyy-MM-dd")) place = new ActionsPlace(null, today.ToString("yyyy-MM-dd"), 0, 0);
+
             var from = today.AddDays(today.DayOfWeek == DayOfWeek.Saturday ? -ActionDaysBackWeekly : -ActionDaysBack);
-            var splits = 0;
-            var dividends = 0;
-            foreach (var batch in done.Order().Chunk(SymbolsPerCall))
+            var left = done.Order(StringComparer.Ordinal).Where(s => place.After == null || string.CompareOrdinal(s, place.After) > 0).ToList();
+            var finished = true;
+            foreach (var batch in left.Chunk(SymbolsPerCall))
             {
                 var found = await ActionsAsync(batch, from, today, cancellationToken);
-                if (found == null) return null;
-                splits += found.Value.Splits;
-                dividends += found.Value.Dividends;
+                if (found == null)
+                {
+                    finished = false;
+                    break;
+                }
+                place = place with { After = batch[^1], Splits = place.Splits + found.Value.Splits, Dividends = place.Dividends + found.Value.Dividends };
             }
 
             if (marker == null)
             {
-                marker = new MarketDataEntry { Endpoint = ActionsEndpoint, Key = "US", Json = "{}" };
+                marker = new MarketDataEntry { Endpoint = ActionsEndpoint, Key = "US" };
                 context.MarketData.Add(marker);
             }
             marker.FetchedAt = now;
-            marker.FreshUntil = now.AddHours(20);
+            // Not through: left due, with its place, for the next run. Through: not looked at again for 20 hours.
+            marker.Json = finished ? "{}" : System.Text.Json.JsonSerializer.Serialize(place, AnnouncedJson);
+            marker.FreshUntil = finished ? now.AddHours(20) : now;
             await context.SaveChangesAsync(cancellationToken);
-            return $"checked splits and dividends ({splits} split(s), {dividends} dividend(s))";
+            return finished ? $"checked splits and dividends ({place.Splits} split(s), {place.Dividends} dividend(s))" : null;
+        }
+
+        private static ActionsPlace Place(string? json)
+        {
+            if (string.IsNullOrWhiteSpace(json)) return new ActionsPlace(null, null, 0, 0);
+            try
+            {
+                return System.Text.Json.JsonSerializer.Deserialize<ActionsPlace>(json, AnnouncedJson) ?? new ActionsPlace(null, null, 0, 0);
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                return new ActionsPlace(null, null, 0, 0);
+            }
         }
 
         /// <summary>Splits and dividends for one batch of symbols, saved; null when a call couldn't be made or failed</summary>
@@ -374,20 +495,23 @@ namespace Elysian.Infrastructure.Services.Market
         /// and dividends come first, so a symbol is only marked done with its splits saved and its chart is never
         /// drawn with a split's jump in it.
         /// </summary>
-        private async Task<(int Filled, int NotFound, int Failed, int Differed)> BackfillAsync(DateTimeOffset now, DateOnly today, CancellationToken cancellationToken)
+        private async Task<(int Filled, int NotFound, int Failed, int Differed, int Asked)> BackfillAsync(DateTimeOffset now, DateOnly today,
+            CancellationToken cancellationToken)
         {
             var queue = await QueueAsync(now, cancellationToken);
             var batch = queue.Take(BackfillPerRun).ToList();
-            if (batch.Count == 0) return (0, 0, 0, 0);
+            if (batch.Count == 0) return (0, 0, 0, 0, 0);
 
             var from = BackfillFrom(today);
-            if (await ActionsAsync([.. batch.Select(s => s.Symbol)], from, today, cancellationToken) == null) return (0, 0, 0, 0);
+            // A batch whose splits couldn't be read has used the run's room all the same
+            if (await ActionsAsync([.. batch.Select(s => s.Symbol)], from, today, cancellationToken) == null) return (0, 0, 0, 0, BackfillPerRun);
 
             var newestOut = NewestDayOut(clock.GetUtcNow());
-            int filled = 0, notFound = 0, failed = 0, differed = 0;
+            int filled = 0, notFound = 0, failed = 0, differed = 0, asked = 0;
             foreach (var row in batch)
             {
                 if (!await TakeAsync(cancellationToken)) break;
+                asked++;
                 var (outcome, different) = await FillAsync(row, from, today, newestOut, cancellationToken);
                 switch (outcome)
                 {
@@ -405,7 +529,58 @@ namespace Elysian.Infrastructure.Services.Market
                 await context.SaveChangesAsync(cancellationToken);
                 if (stopped) break;
             }
-            return (filled, notFound, failed, differed);
+            return (filled, notFound, failed, differed, asked);
+        }
+
+        /// <summary>
+        /// 6. Symbols whose two years were saved before bars were kept have closes only. Each gets its two years
+        /// asked for once more (one call; its splits and dividends are saved already), which fills MarketBar and
+        /// changes no close. SPY first, then in the order they were needed.
+        /// </summary>
+        /// <returns>How many were filled, and how many still wait</returns>
+        private async Task<(int Filled, int Waiting)> FillBarsAsync(int most, DateTimeOffset now, DateOnly today, CancellationToken cancellationToken)
+        {
+            var due = await context.MarketHistorySymbols
+                .Where(s => s.State == MarketHistorySymbol.Done && s.BarsFilledFrom == null && (s.NextTryAt == null || s.NextTryAt <= now))
+                .ToListAsync(cancellationToken);
+            if (due.Count == 0) return (0, 0);
+            var queue = due.OrderBy(s => s.Symbol == InvestmentMath.MarketSymbol ? 0 : 1).ThenBy(s => s.NeededAt).ThenBy(s => s.Symbol).ToList();
+
+            var from = BackfillFrom(today);
+            var newestOut = NewestDayOut(clock.GetUtcNow());
+            var filled = 0;
+            foreach (var row in queue.Take(most))
+            {
+                if (!await TakeAsync(cancellationToken)) break;
+                var result = await massive.GetDailyBarsAsync(row.Symbol, from, today, cancellationToken);
+                var at = clock.GetUtcNow();
+                switch (result.Outcome)
+                {
+                    case MassiveOutcome.Ok or MassiveOutcome.NotFound:
+                        // No bars now (a stock since delisted) is an answer too: there is nothing more to ask for
+                        if (result.Value?.Bars.Count > 0)
+                        {
+                            await SaveClosesAsync(result.Value.Bars.Where(b => b.Date <= newestOut).Select(b => (row.Symbol, b)), at, cancellationToken);
+                        }
+                        row.BarsFilledFrom = from;
+                        row.BarsFilledAt = at;
+                        row.Attempts = 0;
+                        row.NextTryAt = null;
+                        filled++;
+                        break;
+                    case MassiveOutcome.Failed or MassiveOutcome.NotYet:
+                        // Its closes are fine, so it stays done; only the bars wait, longer each time
+                        row.Attempts++;
+                        row.NextTryAt = at + (row.Attempts >= MaxAttempts ? NotFoundRetry : TimeSpan.FromHours(Math.Pow(2, row.Attempts - 1)));
+                        break;
+                    default:
+                        await NoteFailureAsync(result.Outcome, cancellationToken);
+                        break;
+                }
+                await context.SaveChangesAsync(cancellationToken);
+                if (stopped) break;
+            }
+            return (filled, queue.Count - filled);
         }
 
         /// <summary>
@@ -425,6 +600,8 @@ namespace Elysian.Infrastructure.Services.Market
                     row.State = MarketHistorySymbol.Done;
                     row.BackfilledFrom = from;
                     row.BackfilledAt = at;
+                    row.BarsFilledFrom = from;
+                    row.BarsFilledAt = at;
                     row.Attempts = 0;
                     row.NextTryAt = null;
                     return (MarketHistorySymbol.Done, differed);
@@ -529,7 +706,8 @@ namespace Elysian.Infrastructure.Services.Market
 
         /// <summary>
         /// Saves raw closes as Massive's, replacing Finnhub's for the same day. A Finnhub close more than 2% off
-        /// Massive's that isn't a split's ratio is counted for the log; Massive's is kept either way.
+        /// Massive's that isn't a split's ratio is counted for the log; Massive's is kept either way. Each bar that
+        /// is whole (<see cref="DailyBar.IsFull"/>) is saved in MarketBar too, in the same save as its close.
         /// </summary>
         /// <returns>How many differed</returns>
         private async Task<int> SaveClosesAsync(IEnumerable<(string Symbol, DailyBar Bar)> bars, DateTimeOffset now, CancellationToken cancellationToken)
@@ -562,6 +740,34 @@ namespace Elysian.Infrastructure.Services.Market
                     close = new MarketClose { Symbol = symbol, TradingDate = bar.Date, Close = bar.Close, Source = MarketClose.FromMassive, SavedAt = now };
                     context.MarketCloses.Add(close);
                     existing[(symbol, bar.Date)] = close;
+                }
+            }
+
+            var full = list.Where(b => b.Bar.IsFull).ToList();
+            if (full.Count > 0)
+            {
+                var saved = await context.MarketBars.Where(b => symbols.Contains(b.Symbol) && b.TradingDate >= first && b.TradingDate <= last)
+                    .ToDictionaryAsync(b => (b.Symbol, b.TradingDate), cancellationToken);
+                foreach (var (symbol, bar) in full)
+                {
+                    if (!saved.TryGetValue((symbol, bar.Date), out var row))
+                    {
+                        row = new MarketBar { Symbol = symbol, TradingDate = bar.Date };
+                        context.MarketBars.Add(row);
+                        saved[(symbol, bar.Date)] = row;
+                    }
+                    else if (row.Open == bar.Open && row.High == bar.High && row.Low == bar.Low && row.Close == bar.Close && row.Volume == bar.Volume)
+                    {
+                        continue;
+                    }
+                    row.Open = bar.Open!.Value;
+                    row.High = bar.High!.Value;
+                    row.Low = bar.Low!.Value;
+                    row.Close = bar.Close;
+                    row.Volume = bar.Volume!.Value;
+                    row.Vwap = bar.Vwap;
+                    row.Trades = bar.Trades;
+                    row.SavedAt = now;
                 }
             }
             await context.SaveChangesAsync(cancellationToken);

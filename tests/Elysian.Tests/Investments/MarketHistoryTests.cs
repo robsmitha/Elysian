@@ -35,7 +35,9 @@ namespace Elysian.Tests.Investments
 
         public void Dispose() => platform.Dispose();
 
-        private MarketHistoryService Service() => new(platform, massive, limiter, new NoWaitPacing(wait => clock.Now += wait), clock);
+        private readonly MemoryMarketDayStore days = new();
+
+        private MarketHistoryService Service() => new(platform, massive, limiter, new NoWaitPacing(wait => clock.Now += wait), clock, days);
 
         private Task<string> Run(params string[] symbols) => Service().RunAsync(symbols, default);
 
@@ -50,7 +52,7 @@ namespace Elysian.Tests.Investments
 
         private void Done(string symbol)
         {
-            platform.MarketHistorySymbols.Add(new MarketHistorySymbol { Symbol = symbol, State = MarketHistorySymbol.Done, NeededAt = clock.Now });
+            platform.MarketHistorySymbols.Add(new MarketHistorySymbol { Symbol = symbol, State = MarketHistorySymbol.Done, NeededAt = clock.Now, BarsFilledFrom = TwoYearsBack });
             platform.SaveChanges();
         }
 

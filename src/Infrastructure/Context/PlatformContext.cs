@@ -46,6 +46,8 @@ namespace Elysian.Infrastructure.Context
         // (see Domain/Data/MarketData.cs)
         public DbSet<MarketDataEntry> MarketData { get; set; }
         public DbSet<MarketClose> MarketCloses { get; set; }
+        public DbSet<MarketBar> MarketBars { get; set; }
+        public DbSet<MarketBreadthDay> MarketBreadthDays { get; set; }
         public DbSet<MarketSplit> MarketSplits { get; set; }
         public DbSet<MarketDividend> MarketDividends { get; set; }
         public DbSet<MarketHistorySymbol> MarketHistorySymbols { get; set; }
@@ -70,6 +72,8 @@ namespace Elysian.Infrastructure.Context
         {
             modelBuilder.ApplyConfiguration(new MarketDataEntry.Configuration());
             modelBuilder.ApplyConfiguration(new MarketClose.Configuration());
+            modelBuilder.ApplyConfiguration(new MarketBar.Configuration());
+            modelBuilder.ApplyConfiguration(new MarketBreadthDay.Configuration());
             modelBuilder.ApplyConfiguration(new MarketSplit.Configuration());
             modelBuilder.ApplyConfiguration(new MarketDividend.Configuration());
             modelBuilder.ApplyConfiguration(new MarketHistorySymbol.Configuration());

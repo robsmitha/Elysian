@@ -40,6 +40,8 @@ namespace Elysian.Application.Behaviors
             ["Payments"] = ModuleNames.Booking,
             ["Merchants"] = null,
             ["Photos"] = ModuleNames.Photos,
+            // Market scanners run over the investments pages' stocks, for the same people
+            ["Scanners"] = ModuleNames.Investments,
             ["Placements"] = ModuleNames.Photos,
             // Part of every site drawn with a template: what it is filled with before its owner's own work is
             ["Samples"] = null,

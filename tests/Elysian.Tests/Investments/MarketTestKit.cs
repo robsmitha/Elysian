@@ -298,7 +298,8 @@ namespace Elysian.Tests.Investments
             for (var day = from; day <= to; day = day.AddDays(1))
             {
                 if (day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) continue;
-                bars.Add(new DailyBar(day, close));
+                // A whole bar, made up: opens 5 cents under the close, a 20 cent range, volume rising 100 a day
+                bars.Add(new DailyBar(day, close, close - 0.05m, close + 0.10m, close - 0.10m, 1_000_000 + bars.Count * 100, close, 5_000));
                 close += 0.01m;
             }
             Bars[symbol] = bars;
@@ -319,8 +320,9 @@ namespace Elysian.Tests.Investments
             if (Outcome is MassiveOutcome outcome && OutcomeFor == null) return Task.FromResult(new MassiveResult<GroupedDay>(outcome));
             if (NotOutYet.Contains(date)) return Task.FromResult(new MassiveResult<GroupedDay>(MassiveOutcome.NotYet));
             var all = Bars.Select(b => (b.Key, Bar: b.Value.FirstOrDefault(x => x.Date == date))).Where(b => b.Bar != null).ToList();
-            var closes = all.Where(b => wanted.Contains(b.Key)).ToDictionary(b => b.Key.ToUpperInvariant(), b => b.Bar!.Close);
-            return Task.FromResult(MassiveResult<GroupedDay>.Ok(new GroupedDay(all.Count, closes)));
+            var picked = all.Where(b => wanted.Contains(b.Key)).ToDictionary(b => b.Key.ToUpperInvariant(), b => b.Bar!);
+            return Task.FromResult(MassiveResult<GroupedDay>.Ok(new GroupedDay(all.Count, picked,
+                [.. all.Select(b => new MarketDayBar(b.Key.ToUpperInvariant(), b.Bar!))])));
         }
 
         public Task<MassiveResult<Page<CorporateSplit>>> GetSplitsAsync(IReadOnlyCollection<string> symbols, DateOnly from, string? next,

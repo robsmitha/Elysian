@@ -4,8 +4,8 @@ namespace Elysian.Domain.Responses.Massive
 {
     // Massive's answers (formerly Polygon.io, https://massive.com/docs/rest), only the fields used. Read with
     // case-sensitive options: a grouped bar has both "T" (the ticker) and "t" (the time), and options that ignore
-    // case would make them collide. Prices are read as decimal, never double. Volume is left out: its numbers come
-    // in exponent form and the pages don't use it.
+    // case would make them collide. Prices are read as decimal, never double. Volume is read as a double, because
+    // its numbers can come in exponent form (1.2345e+07) and with a fraction of a share, and rounded to whole shares.
 
     /// <summary>/v2/aggs/ticker/{t}/range/... and /v2/aggs/grouped/...: daily bars</summary>
     public class MassiveAggregates
@@ -24,6 +24,19 @@ namespace Elysian.Domain.Responses.Massive
 
         /// <summary>The close</summary>
         [JsonPropertyName("c")] public decimal? Close { get; set; }
+
+        [JsonPropertyName("o")] public decimal? Open { get; set; }
+        [JsonPropertyName("h")] public decimal? High { get; set; }
+        [JsonPropertyName("l")] public decimal? Low { get; set; }
+
+        /// <summary>Shares traded. A double on purpose: see the note at the top.</summary>
+        [JsonPropertyName("v")] public double? Volume { get; set; }
+
+        /// <summary>The volume-weighted average price. Not on every bar.</summary>
+        [JsonPropertyName("vw")] public decimal? Vwap { get; set; }
+
+        /// <summary>How many trades. Not on every bar.</summary>
+        [JsonPropertyName("n")] public double? Trades { get; set; }
 
         /// <summary>
         /// The bar's time in Unix milliseconds. For a range bar its UTC date is the trading day (it comes at 05:00

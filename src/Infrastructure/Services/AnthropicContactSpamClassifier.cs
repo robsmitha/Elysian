@@ -95,7 +95,7 @@ namespace Elysian.Infrastructure.Services
                 var message = await send(Build(text, settings), limit.Token);
 
                 // A refusal, or an answer cut short, is no answer
-                var stop = (message.StopReason?.ToString() ?? "").Replace("_", "").ToLowerInvariant();
+                var stop = StopWords(message);
                 if (stop != "endturn")
                 {
                     logger.LogInformation("Contact spam check: Claude stopped with {Stop}; the rules decide", stop);
@@ -116,6 +116,12 @@ namespace Elysian.Infrastructure.Services
                 return null;
             }
         }
+
+        /// <summary>
+        /// Why it stopped, as sent but lower-case with no underscores ("end_turn" is "endturn"). Read with Raw():
+        /// ToString() gives the value as JSON, quotes and all, so it never equalled "endturn" and every answer was thrown away.
+        /// </summary>
+        public static string StopWords(BetaMessage message) => (message.StopReason?.Raw() ?? "").Replace("_", "").ToLowerInvariant();
 
         /// <summary>The request, kept separate so tests can check what's sent without calling the API</summary>
         public static MessageCreateParams Build(ContactMessageText text, ContactSpamSettings settings)

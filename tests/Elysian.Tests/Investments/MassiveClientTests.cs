@@ -61,11 +61,14 @@ namespace Elysian.Tests.Investments
             Assert.Equal(MassiveOutcome.Ok, result.Outcome);
             Assert.Equal(
             [
-                new DailyBar(new DateOnly(2024, 12, 16), 251.19m),
-                new DailyBar(new DateOnly(2026, 12, 10), 341.43m),
-                new DailyBar(new DateOnly(2026, 12, 11), 338.65m),
-                new DailyBar(new DateOnly(2026, 12, 14), 332.67m),   // 9 PM on Dec 13 in New York
-            ], result.Value!.Bars);
+                (new DateOnly(2024, 12, 16), 251.19m),
+                (new DateOnly(2026, 12, 10), 341.43m),
+                (new DateOnly(2026, 12, 11), 338.65m),
+                (new DateOnly(2026, 12, 14), 332.67m),   // 9 PM on Dec 13 in New York
+            ], result.Value!.Bars.Select(b => (b.Date, b.Close)));
+            // Each comes with its open, high, low, volume (rounded to whole shares), volume-weighted price and trades
+            Assert.Equal(new DailyBar(new DateOnly(2026, 12, 14), 332.67m, 339.725m, 340.46m, 331.28m, 46_800_344, 334.3631m, 851_140), result.Value.Bars[3]);
+            Assert.Equal(40_289_251, result.Value.Bars[1].Volume);
             var request = Assert.Single(stub.Requests);
             Assert.Equal("https://api.massive.com/v2/aggs/ticker/AAPL/range/1/day/2024-12-15/2026-12-15?adjusted=false&sort=asc&limit=50000", request.Uri);
             Assert.Equal($"Bearer {Key}", request.Authorization);
@@ -95,9 +98,46 @@ namespace Elysian.Tests.Investments
 
             var result = await Client().GetGroupedDayAsync(new DateOnly(2026, 12, 14), new HashSet<string>(["AAPL", "BRK.B", "SPY"]), default);
 
+            var day = new DateOnly(2026, 12, 14);
             Assert.Equal(4, result.Value!.Bars);
-            Assert.Equal(new Dictionary<string, decimal> { ["AAPL"] = 332.67m, ["BRK.B"] = 561.38m, ["SPY"] = 697.43m }, result.Value.Closes);
+            Assert.Equal(new Dictionary<string, decimal> { ["AAPL"] = 332.67m, ["BRK.B"] = 561.38m, ["SPY"] = 697.43m },
+                result.Value.Wanted.ToDictionary(b => b.Key, b => b.Value.Close));
+            // The whole bar: volume comes in exponent form with a fraction of a share, and is rounded to whole shares
+            Assert.Equal(new DailyBar(day, 332.67m, 339.725m, 340.46m, 331.28m, 46_800_344, 334.3631m, 851_140), result.Value.Wanted["AAPL"]);
+            Assert.True(result.Value.Wanted["AAPL"].IsFull);
+            // A bar with no open, high or low still gives its close, and isn't a whole bar
+            Assert.Equal(new DailyBar(day, 697.43m, Volume: 51_787_555), result.Value.Wanted["SPY"]);
+            Assert.False(result.Value.Wanted["SPY"].IsFull);
+            // Every symbol is in the copy of the whole day, wanted or not
+            Assert.Equal(["AAPL", "BRK.B", "ZZZZ", "SPY"], result.Value.All.Select(b => b.Symbol));
             Assert.Equal("https://api.massive.com/v2/aggs/grouped/locale/us/market/stocks/2026-12-14?adjusted=false", stub.Requests.Single().Uri);
+        }
+
+        [Theory]
+        [InlineData("""{"c":10,"o":9.5,"h":10.5,"l":9,"v":1.2345e+07}""", 12_345_000L, true)]      // exponent form
+        [InlineData("""{"c":10,"o":9.5,"h":10.5,"l":9,"v":12345678}""", 12_345_678L, true)]
+        [InlineData("""{"c":10,"o":9.5,"h":10.5,"l":9,"v":0}""", 0L, true)]                        // a day nobody traded it is still a bar
+        [InlineData("""{"c":10,"o":9.5,"h":10.5,"l":9,"v":-5}""", null, false)]                     // a volume that can't be: a close only
+        [InlineData("""{"c":10,"o":9.5,"h":10.5,"l":9}""", null, false)]
+        [InlineData("""{"c":10,"o":9.5,"h":9.8,"l":9,"v":100}""", 100L, false)]                    // the high is under the close: sent wrong
+        [InlineData("""{"c":10,"o":9.5,"h":10.5,"l":9.7,"v":100}""", 100L, false)]                 // the low is over the open
+        [InlineData("""{"c":10,"o":0,"h":10.5,"l":9,"v":100}""", 100L, false)]
+        public void A_bar_is_whole_only_when_its_prices_and_volume_are_all_there_and_agree(string json, long? volume, bool whole)
+        {
+            var read = MassiveClient.Bar(System.Text.Json.JsonSerializer.Deserialize<Elysian.Domain.Responses.Massive.MassiveBar>(json, MassiveClient.Json)!,
+                new DateOnly(2026, 12, 14))!;
+
+            Assert.Equal(10m, read.Close);
+            Assert.Equal(volume, read.Volume);
+            Assert.Equal(whole, read.IsFull);
+        }
+
+        [Fact]
+        public void A_bar_with_no_close_is_no_bar()
+        {
+            var bar = System.Text.Json.JsonSerializer.Deserialize<Elysian.Domain.Responses.Massive.MassiveBar>("""{"o":9.5,"h":10.5,"l":9,"v":100}""", MassiveClient.Json)!;
+
+            Assert.Null(MassiveClient.Bar(bar, new DateOnly(2026, 12, 14)));
         }
 
         [Fact]

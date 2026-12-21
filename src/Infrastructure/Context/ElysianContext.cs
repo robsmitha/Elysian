@@ -136,6 +136,21 @@ namespace Elysian.Infrastructure.Context
         public DbSet<BriefingUsage> BriefingUsage { get; set; }
         public DbSet<BriefingTopic> BriefingTopics { get; set; }
 
+        // Market scanners: one person's, within a tenant (robsmitha.com docs/market-scanners-plan.md)
+        public DbSet<Scanner> Scanners { get; set; }
+        public DbSet<ScannerVersion> ScannerVersions { get; set; }
+        public DbSet<ScanRun> ScanRuns { get; set; }
+        public DbSet<BacktestRun> BacktestRuns { get; set; }
+        public DbSet<SignalMark> SignalMarks { get; set; }
+        public DbSet<SignalContext> SignalContexts { get; set; }
+        public DbSet<ScanSettings> ScanSettings { get; set; }
+        public DbSet<ScanReading> ScanReadings { get; set; }
+        public DbSet<ScanOverview> ScanOverviews { get; set; }
+        public DbSet<ScanList> ScanLists { get; set; }
+        public DbSet<ScanListSymbol> ScanListSymbols { get; set; }
+        public DbSet<Signal> Signals { get; set; }
+        public DbSet<SignalOutcome> SignalOutcomes { get; set; }
+
         // Congress trades: licensed to one person, so tenant rows (robsmitha.com docs/congress-trades-plan.md)
         public DbSet<CongressTrade> CongressTrades { get; set; }
         public DbSet<CongressTradeSync> CongressTradeSyncs { get; set; }
@@ -147,6 +162,8 @@ namespace Elysian.Infrastructure.Context
         // write them through PlatformContext.
         public DbSet<MarketDataEntry> MarketData { get; set; }
         public DbSet<MarketClose> MarketCloses { get; set; }
+        public DbSet<MarketBar> MarketBars { get; set; }
+        public DbSet<MarketBreadthDay> MarketBreadthDays { get; set; }
         public DbSet<MarketSplit> MarketSplits { get; set; }
         public DbSet<MarketDividend> MarketDividends { get; set; }
         public DbSet<MarketHistorySymbol> MarketHistorySymbols { get; set; }

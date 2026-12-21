@@ -98,6 +98,16 @@ namespace Elysian.Application.Features.Platform
         /// <summary>The evening timer for <see cref="MarketWatch"/>, in UTC: 0:45 and 1:45 every day, one of which is 8:45 PM in New York</summary>
         public const string MarketWatchEveningCron = "0 45 0,1 * * *";
 
+        /// <summary>
+        /// Market scanners (robsmitha.com docs/market-scanners-plan.md): once a trading day's bars are saved, moves each
+        /// person's open signals forward by that day and looks for new ones. Only for the sites in Scanners:Tenants.
+        /// Every 10 minutes (<see cref="MarketScanCron"/>); a run with no new day saved reads two small tables and stops.
+        /// </summary>
+        public const string MarketScan = "market-scan";
+
+        /// <summary>The host's timer for <see cref="MarketScan"/>, in UTC: every 10 minutes from 7 past, three minutes after the history job starts</summary>
+        public const string MarketScanCron = "0 7-59/10 * * * *";
+
         /// <summary>The queued half of deleting a site (see DeleteTenantCommand)</summary>
         public const string DeleteSite = "delete-site";
 
@@ -188,6 +198,7 @@ namespace Elysian.Application.Features.Platform
             new(CongressRecord, ModuleNames.Investments, () => new Features.CongressTrades.Commands.SaveCongressRecordCommand()),
             new(BriefingsDue, ModuleNames.Investments, () => new Briefings.Commands.SendDueBriefingsCommand()),
             new(MarketWatch, ModuleNames.Investments, () => new Briefings.Commands.WatchMarketCommand()),
+            new(MarketScan, ModuleNames.Investments, () => new Scanners.RunMarketScanCommand()),
             new(DeleteSite, null, () => new Commands.PurgeSiteCommand(), OnRequest: true),
             new(PaymentSettle, ModuleNames.Booking, () => new SettleBookingPaymentsCommand(), OnRequest: true),
             new(PaymentAccountCheck, ModuleNames.Booking, () => new CheckPaymentAccountCommand()),

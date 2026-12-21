@@ -426,6 +426,103 @@ namespace Elysian.Migrations
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.BacktestRun", b =>
+                {
+                    b.Property<int>("BacktestRunId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("BacktestRunId"));
+
+                    b.Property<int>("Added")
+                        .HasColumnType("int");
+
+                    b.Property<int>("BaseDays")
+                        .HasColumnType("int");
+
+                    b.Property<int>("BaseExpired")
+                        .HasColumnType("int");
+
+                    b.Property<int>("BaseHits")
+                        .HasColumnType("int");
+
+                    b.Property<int>("BaseInvalidated")
+                        .HasColumnType("int");
+
+                    b.Property<int>("BaseNeverTriggered")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Engine")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Error")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<DateTimeOffset?>("FinishedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateOnly?>("FromDay")
+                        .HasColumnType("date");
+
+                    b.Property<int>("Milliseconds")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset>("QueuedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int>("ScannerId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("ScannerVersionId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Signals")
+                        .HasColumnType("int");
+
+                    b.Property<string>("SkippedJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTimeOffset?>("StartedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(12)
+                        .HasColumnType("nvarchar(12)");
+
+                    b.Property<int>("StockDays")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Stocks")
+                        .HasColumnType("int");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateOnly?>("ThroughDay")
+                        .HasColumnType("date");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("BacktestRunId");
+
+                    b.HasIndex("TenantId", "State")
+                        .HasDatabaseName("IX_BacktestRun_Tenant_State");
+
+                    b.HasIndex("TenantId", "UserId", "ScannerVersionId", "QueuedAt")
+                        .HasDatabaseName("IX_BacktestRun_Tenant_User_Version");
+
+                    b.ToTable("BacktestRun", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.BankTransaction", b =>
                 {
                     b.Property<long>("BankTransactionId")
@@ -6253,6 +6350,78 @@ namespace Elysian.Migrations
                     b.ToTable("MarketApiCall", (string)null);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.MarketBar", b =>
+                {
+                    b.Property<string>("Symbol")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<DateOnly>("TradingDate")
+                        .HasColumnType("date");
+
+                    b.Property<decimal>("Close")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<decimal>("High")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<decimal>("Low")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<decimal>("Open")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<DateTimeOffset>("SavedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int?>("Trades")
+                        .HasColumnType("int");
+
+                    b.Property<long>("Volume")
+                        .HasColumnType("bigint");
+
+                    b.Property<decimal?>("Vwap")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.HasKey("Symbol", "TradingDate");
+
+                    b.ToTable("MarketBar", (string)null);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.MarketBreadthDay", b =>
+                {
+                    b.Property<DateOnly>("TradingDate")
+                        .HasColumnType("date");
+
+                    b.Property<int>("Advancers")
+                        .HasColumnType("int");
+
+                    b.Property<long>("AdvancingVolume")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateOnly>("ComparedWith")
+                        .HasColumnType("date");
+
+                    b.Property<int>("Decliners")
+                        .HasColumnType("int");
+
+                    b.Property<long>("DecliningVolume")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset>("SavedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int>("Unchanged")
+                        .HasColumnType("int");
+
+                    b.Property<long>("UnchangedVolume")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("TradingDate");
+
+                    b.ToTable("MarketBreadthDay", (string)null);
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.MarketClose", b =>
                 {
                     b.Property<string>("Symbol")
@@ -6365,6 +6534,9 @@ namespace Elysian.Migrations
                     b.Property<DateTimeOffset>("FetchedAt")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<bool>("Kept")
+                        .HasColumnType("bit");
+
                     b.HasKey("TradingDate");
 
                     b.ToTable("MarketHistoryDay", (string)null);
@@ -6383,6 +6555,12 @@ namespace Elysian.Migrations
                         .HasColumnType("datetimeoffset");
 
                     b.Property<DateOnly?>("BackfilledFrom")
+                        .HasColumnType("date");
+
+                    b.Property<DateTimeOffset?>("BarsFilledAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateOnly?>("BarsFilledFrom")
                         .HasColumnType("date");
 
                     b.Property<DateTimeOffset>("NeededAt")
@@ -7668,6 +7846,478 @@ namespace Elysian.Migrations
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.ScanList", b =>
+                {
+                    b.Property<int>("ScanListId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ScanListId"));
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("ScanListId");
+
+                    b.HasIndex("TenantId", "UserId", "Name")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ScanList_Tenant_User_Name");
+
+                    b.ToTable("ScanList", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ScanListSymbol", b =>
+                {
+                    b.Property<int>("ScanListSymbolId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ScanListSymbolId"));
+
+                    b.Property<DateTimeOffset>("AddedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<int>("ScanListId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("ScanListSymbolId");
+
+                    b.HasIndex("ScanListId");
+
+                    b.HasIndex("TenantId", "UserId")
+                        .HasDatabaseName("IX_ScanListSymbol_Tenant_User");
+
+                    b.HasIndex("TenantId", "ScanListId", "Symbol")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ScanListSymbol_Tenant_List_Symbol");
+
+                    b.ToTable("ScanListSymbol", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ScanOverview", b =>
+                {
+                    b.Property<int>("ScanOverviewId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ScanOverviewId"));
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateOnly>("Day")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("LinesJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Model")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<string>("PromptVersion")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("WrittenBy")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("WrittenJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.HasKey("ScanOverviewId");
+
+                    b.HasIndex("TenantId", "UserId", "Kind", "Day")
+                        .IsUnique()
+                        .HasDatabaseName("IX_ScanOverview_Tenant_User_Kind_Day");
+
+                    b.ToTable("ScanOverview", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ScanReading", b =>
+                {
+                    b.Property<int>("ScanReadingId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ScanReadingId"));
+
+                    b.Property<string>("BatchId")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<DateTimeOffset?>("ClaimedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CountsJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateOnly>("Day")
+                        .HasColumnType("date");
+
+                    b.Property<DateTimeOffset?>("EndedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<int>("Requests")
+                        .HasColumnType("int");
+
+                    b.Property<decimal>("Reserve")
+                        .HasPrecision(9, 4)
+                        .HasColumnType("decimal(9,4)");
+
+                    b.Property<DateTimeOffset?>("SentAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("SentJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("ScanReadingId");
+
+                    b.HasIndex("TenantId", "State")
+                        .HasDatabaseName("IX_ScanReading_Tenant_State");
+
+                    b.HasIndex("TenantId", "UserId", "Kind", "Day")
+                        .IsUnique()
+                        .HasDatabaseName("IX_ScanReading_Tenant_User_Kind_Day");
+
+                    b.ToTable("ScanReading", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ScanRun", b =>
+                {
+                    b.Property<int>("ScanRunId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ScanRunId"));
+
+                    b.Property<int>("Checked")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Closed")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset?>("FinishedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<bool>("Late")
+                        .HasColumnType("bit");
+
+                    b.Property<int>("Milliseconds")
+                        .HasColumnType("int");
+
+                    b.Property<int>("NewSignals")
+                        .HasColumnType("int");
+
+                    b.Property<string>("RegimeJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("Scanners")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Skipped")
+                        .HasColumnType("int");
+
+                    b.Property<string>("SkippedJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTimeOffset>("StartedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int>("StillOpen")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Stocks")
+                        .HasColumnType("int");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Timeframe")
+                        .IsRequired()
+                        .HasMaxLength(8)
+                        .HasColumnType("nvarchar(8)");
+
+                    b.Property<DateOnly>("TradingDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("ScanRunId");
+
+                    b.HasIndex("TenantId", "UserId", "TradingDate", "Timeframe")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ScanRun_Tenant_User_Day_Timeframe");
+
+                    b.ToTable("ScanRun", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ScanSettings", b =>
+                {
+                    b.Property<int>("ScanSettingsId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ScanSettingsId"));
+
+                    b.Property<bool>("Reading")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("ScanSettingsId");
+
+                    b.HasIndex("TenantId", "UserId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_ScanSettings_Tenant_User");
+
+                    b.ToTable("ScanSettings", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.Scanner", b =>
+                {
+                    b.Property<int>("ScannerId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ScannerId"));
+
+                    b.Property<DateTimeOffset?>("ArchivedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<bool>("IsOn")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Key")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<string>("Lists")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("nvarchar(80)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTimeOffset?>("TurnedOnAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("ScannerId");
+
+                    b.HasIndex("TenantId", "UserId", "Key")
+                        .IsUnique()
+                        .HasDatabaseName("AK_Scanner_Tenant_User_Key")
+                        .HasFilter("[Key] IS NOT NULL");
+
+                    b.ToTable("Scanner", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ScannerVersion", b =>
+                {
+                    b.Property<int>("ScannerVersionId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ScannerVersionId"));
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Direction")
+                        .IsRequired()
+                        .HasMaxLength(8)
+                        .HasColumnType("nvarchar(8)");
+
+                    b.Property<int>("Engine")
+                        .HasColumnType("int");
+
+                    b.Property<string>("RuleHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("RuleJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("ScannerId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Timeframe")
+                        .IsRequired()
+                        .HasMaxLength(8)
+                        .HasColumnType("nvarchar(8)");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("int");
+
+                    b.HasKey("ScannerVersionId");
+
+                    b.HasIndex("ScannerId");
+
+                    b.HasIndex("TenantId", "ScannerId", "Version")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ScannerVersion_Tenant_Scanner_Version");
+
+                    b.ToTable("ScannerVersion", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.SessionBooking", b =>
                 {
                     b.Property<Guid>("SessionBookingId")
@@ -7804,6 +8454,353 @@ namespace Elysian.Migrations
                         .HasDatabaseName("IX_SessionBooking_Start");
 
                     b.ToTable("SessionBooking", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.Signal", b =>
+                {
+                    b.Property<int>("SignalId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("SignalId"));
+
+                    b.Property<decimal>("Atr")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<decimal>("CloseAtFire")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("DetailJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Direction")
+                        .IsRequired()
+                        .HasMaxLength(8)
+                        .HasColumnType("nvarchar(8)");
+
+                    b.Property<int>("Engine")
+                        .HasColumnType("int");
+
+                    b.Property<DateOnly>("FiredOn")
+                        .HasColumnType("date");
+
+                    b.Property<bool>("FoundLate")
+                        .HasColumnType("bit");
+
+                    b.Property<int>("HorizonBars")
+                        .HasColumnType("int");
+
+                    b.Property<decimal>("InvalidationLevel")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<string>("RecordHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<int>("ScannerId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("ScannerVersionId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("nvarchar(10)");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<decimal>("TargetLevel")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Timeframe")
+                        .IsRequired()
+                        .HasMaxLength(8)
+                        .HasColumnType("nvarchar(8)");
+
+                    b.Property<string>("TriggerKind")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<decimal?>("TriggerLevel")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<int>("ValidBars")
+                        .HasColumnType("int");
+
+                    b.HasKey("SignalId");
+
+                    b.HasIndex("ScannerId");
+
+                    b.HasIndex("ScannerVersionId");
+
+                    b.HasIndex("TenantId", "UserId", "FiredOn")
+                        .HasDatabaseName("IX_Signal_Tenant_User_FiredOn");
+
+                    b.HasIndex("TenantId", "ScannerVersionId", "Symbol", "FiredOn", "Timeframe", "Source")
+                        .IsUnique()
+                        .HasDatabaseName("AK_Signal_Tenant_Version_Symbol_Day");
+
+                    b.ToTable("Signal", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.SignalContext", b =>
+                {
+                    b.Property<int>("SignalContextId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("SignalContextId"));
+
+                    b.Property<string>("By")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateOnly>("FoundOn")
+                        .HasColumnType("date");
+
+                    b.Property<bool>("InWindow")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<string>("Line")
+                        .IsRequired()
+                        .HasMaxLength(600)
+                        .HasColumnType("nvarchar(600)");
+
+                    b.Property<string>("Quote")
+                        .HasMaxLength(400)
+                        .HasColumnType("nvarchar(400)");
+
+                    b.Property<int>("SignalId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
+                    b.Property<DateOnly?>("SourceDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Stance")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Url")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("SignalContextId");
+
+                    b.HasIndex("SignalId");
+
+                    b.HasIndex("TenantId", "UserId", "SignalId")
+                        .HasDatabaseName("IX_SignalContext_Tenant_User_Signal");
+
+                    b.ToTable("SignalContext", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.SignalMark", b =>
+                {
+                    b.Property<int>("SignalMarkId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("SignalMarkId"));
+
+                    b.Property<DateTimeOffset>("MarkedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<int>("SignalId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateOnly?>("TradedOn")
+                        .HasColumnType("date");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("SignalMarkId");
+
+                    b.HasIndex("SignalId");
+
+                    b.HasIndex("TenantId", "SignalId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_SignalMark_Tenant_Signal");
+
+                    b.HasIndex("TenantId", "UserId")
+                        .HasDatabaseName("IX_SignalMark_Tenant_User");
+
+                    b.ToTable("SignalMark", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.SignalOutcome", b =>
+                {
+                    b.Property<int>("SignalOutcomeId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("SignalOutcomeId"));
+
+                    b.Property<int>("BarsHeld")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset?>("ClosedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<bool>("Complete")
+                        .HasColumnType("bit");
+
+                    b.Property<decimal?>("DividendPerShare")
+                        .HasColumnType("decimal(18,6)");
+
+                    b.Property<bool>("EnteredAtOpen")
+                        .HasColumnType("bit");
+
+                    b.Property<DateOnly?>("EntryDate")
+                        .HasColumnType("date");
+
+                    b.Property<decimal?>("EntryPrice")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<DateOnly?>("ExitDate")
+                        .HasColumnType("date");
+
+                    b.Property<decimal?>("ExitPrice")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<decimal?>("HighSince")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<decimal?>("HorizonClose")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<decimal?>("LastClose")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<DateOnly>("LastDay")
+                        .HasColumnType("date");
+
+                    b.Property<decimal?>("LowSince")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<int>("MissingDays")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("Outcome")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<decimal?>("ResultPercent")
+                        .HasColumnType("decimal(9,2)");
+
+                    b.Property<decimal?>("ResultR")
+                        .HasColumnType("decimal(9,2)");
+
+                    b.Property<decimal?>("ResultWithDividendPercent")
+                        .HasColumnType("decimal(9,2)");
+
+                    b.Property<int>("SignalId")
+                        .HasColumnType("int");
+
+                    b.Property<decimal?>("SpyChangePercent")
+                        .HasColumnType("decimal(9,2)");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(12)
+                        .HasColumnType("nvarchar(12)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateOnly?>("UnsettledOn")
+                        .HasColumnType("date");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("SignalOutcomeId");
+
+                    b.HasIndex("SignalId")
+                        .IsUnique();
+
+                    b.HasIndex("TenantId", "UserId", "Complete")
+                        .HasDatabaseName("IX_SignalOutcome_Tenant_User_Complete");
+
+                    b.ToTable("SignalOutcome", (string)null);
 
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
@@ -10329,6 +11326,70 @@ namespace Elysian.Migrations
                     b.Navigation("LinkedAccount");
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.ScanListSymbol", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.ScanList", null)
+                        .WithMany("Symbols")
+                        .HasForeignKey("ScanListId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ScannerVersion", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.Scanner", null)
+                        .WithMany()
+                        .HasForeignKey("ScannerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.Signal", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.Scanner", null)
+                        .WithMany()
+                        .HasForeignKey("ScannerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Elysian.Domain.Data.ScannerVersion", null)
+                        .WithMany()
+                        .HasForeignKey("ScannerVersionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.SignalContext", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.Signal", "Signal")
+                        .WithMany()
+                        .HasForeignKey("SignalId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Signal");
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.SignalMark", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.Signal", null)
+                        .WithMany()
+                        .HasForeignKey("SignalId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.SignalOutcome", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.Signal", "Signal")
+                        .WithOne()
+                        .HasForeignKey("Elysian.Domain.Data.SignalOutcome", "SignalId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Signal");
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.Story", b =>
                 {
                     b.HasOne("Elysian.Domain.Data.Photo", "HeroPhoto")
@@ -10484,6 +11545,11 @@ namespace Elysian.Migrations
             modelBuilder.Entity("Elysian.Domain.Data.SavingsGoal", b =>
                 {
                     b.Navigation("Contributions");
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ScanList", b =>
+                {
+                    b.Navigation("Symbols");
                 });
 
             modelBuilder.Entity("Elysian.Domain.Data.Story", b =>

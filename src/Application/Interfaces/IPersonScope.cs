@@ -5,7 +5,8 @@ namespace Elysian.Application.Interfaces
     /// <summary>
     /// Runs work as one person, for a job that has nobody signed in: a market briefing reads a person's investments
     /// through the pages' own queries, so every check they make (membership, policy, module, licence) runs for that
-    /// person every time (robsmitha.com docs/market-briefings-review.md, Part 6 §3). Only the briefing runner uses it.
+    /// person every time (robsmitha.com docs/market-briefings-review.md, Part 6 §3). The briefing runner uses it, and the
+    /// nightly market scan, which reads each person's holdings and watch list the same way.
     /// </summary>
     public interface IPersonScope
     {
