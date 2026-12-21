@@ -59,6 +59,12 @@ namespace Elysian.Infrastructure.Assistant
                 throw new AssistantModelUnavailableException("Claude took too long.", ex);
             }
 
+            return Read(message, request.Model ?? settings.Model);
+        }
+
+        /// <summary>What a reply says, in our own terms. The model's name is read as plain text so the price list knows it.</summary>
+        public static ModelResponse Read(BetaMessage message, string asked)
+        {
             var text = string.Concat(message.Content.Select(b => b.TryPickText(out var t) ? t.Text : ""));
             var calls = new List<ModelToolCall>();
             foreach (var block in message.Content)
@@ -68,8 +74,7 @@ namespace Elysian.Infrastructure.Assistant
                     calls.Add(new ModelToolCall(use.ID, use.Name, JsonSerializer.SerializeToElement(use.Input)));
                 }
             }
-            // "end_turn" on the wire; compared loosely so the SDK's own spelling of the value doesn't matter
-            var stop = (message.StopReason?.ToString() ?? "").Replace("_", "").ToLowerInvariant() switch
+            var stop = StopWords(message) switch
             {
                 "endturn" => ModelStop.EndTurn,
                 "tooluse" => ModelStop.ToolUse,
@@ -82,8 +87,16 @@ namespace Elysian.Infrastructure.Assistant
                 (int)message.Usage.OutputTokens,
                 (int)(message.Usage.CacheReadInputTokens ?? 0),
                 (int)(message.Usage.CacheCreationInputTokens ?? 0));
-            return new ModelResponse(stop, text, calls, usage, message.Model.ToString() ?? request.Model ?? settings.Model, message);
+            return new ModelResponse(stop, text, calls, usage, Named(message.Model.Raw(), asked), message);
         }
+
+        /// <summary>
+        /// Why it stopped, as sent but lower-case with no underscores ("end_turn" is "endturn"). Read with Raw():
+        /// ToString() gives the value as JSON, quotes and all, which matches nothing.
+        /// </summary>
+        public static string StopWords(BetaMessage message) => (message.StopReason?.Raw() ?? "").Replace("_", "").ToLowerInvariant();
+
+        private static string Named(string? model, string asked) => string.IsNullOrWhiteSpace(model) ? asked : model.Trim();
 
         /// <summary>The request, kept separate so tests can check what's sent without calling the API</summary>
         public static MessageCreateParams Build(ModelRequest request, AssistantSettings settings) => new()
@@ -105,6 +118,34 @@ namespace Elysian.Infrastructure.Assistant
                 Format = new BetaJsonOutputFormat { Schema = ToDictionary(request.AnswerSchema) },
             },
         };
+
+        /// <summary>
+        /// The same request as one of a batch's. A batch can't hand a declined request to another model, so no
+        /// fallback is asked for; and it takes no tools.
+        /// </summary>
+        public static Anthropic.Models.Beta.Messages.Batches.Params BatchParams(ModelRequest request, AssistantSettings settings)
+        {
+            if (request.Tools.Count > 0) throw new ArgumentException("A batch request takes no tools.", nameof(request));
+            return new()
+            {
+                Model = request.Model ?? settings.Model,
+                MaxTokens = 16000,
+                System = new List<BetaTextBlockParam>
+                {
+                    new() { Text = request.System, CacheControl = new BetaCacheControlEphemeral() },
+                },
+                Messages = request.Messages.Select(ToParam).ToList(),
+                OutputConfig = new BetaOutputConfig
+                {
+                    Effort = EffortFrom(request.Effort ?? settings.Effort),
+                    Format = new BetaJsonOutputFormat { Schema = ToDictionary(request.AnswerSchema) },
+                },
+            };
+        }
+
+        /// <summary>Claude was busy, broken or slow: worth trying again later, and nothing the request did wrong</summary>
+        public static bool IsUnavailable(Exception ex, CancellationToken cancellationToken) =>
+            ex is AnthropicRateLimitException or Anthropic5xxException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested);
 
         private static BetaToolUnion ToTool(ToolDefinition tool)
         {

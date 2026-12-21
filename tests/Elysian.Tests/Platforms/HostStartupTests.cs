@@ -31,7 +31,7 @@ namespace Elysian.Tests.Platforms
             }
             """;
 
-        private static (ServiceCollection Services, ServiceProvider Provider) BuildHost()
+        private static (ServiceCollection Services, ServiceProvider Provider) BuildHost(bool investments = false)
         {
             // The database and the storage account are what every feature needs. Nothing connects to either here.
             var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
@@ -48,6 +48,7 @@ namespace Elysian.Tests.Platforms
             services.AddCongressFeatures(configuration);
             services.AddFinancialFeatures(configuration);
             services.AddAssistantFeatures(configuration);
+            if (investments) services.AddInvestmentFeatures(configuration);
             services.AddAzureStorageFeatures(configuration);
             services.AddPhotoFeatures(configuration);
             services.AddPlacementFeatures(configuration, PlacementCatalog.FromJson(CatalogJson));
@@ -87,6 +88,46 @@ namespace Elysian.Tests.Platforms
                 .ToList();
 
             Assert.NotEmpty(handlers);
+            var failures = new List<string>();
+            foreach (var handler in handlers)
+            {
+                try
+                {
+                    scope.ServiceProvider.GetRequiredService(handler.ServiceType);
+                }
+                catch (Exception ex)
+                {
+                    failures.Add($"{handler.ImplementationType!.Name}: {ex.GetBaseException().Message}");
+                }
+            }
+
+            Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+        }
+
+        /// <summary>
+        /// The scanners' handlers take more of the host's services than any other feature's (market bars, the night's
+        /// file, the assistant's model and its batches). Each is built here the way the host builds it, with scopes
+        /// checked, so a service left unregistered or one that outlives its scope fails a test and not a request.
+        /// </summary>
+        [Fact]
+        public void Scanner_and_investment_handlers_can_be_built_the_way_the_host_builds_them()
+        {
+            var (services, built) = BuildHost(investments: true);
+            built.Dispose();
+            using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+            using var scope = provider.CreateScope();
+            scope.ServiceProvider.GetRequiredService<IMultiTenantContextSetter>().MultiTenantContext =
+                new MultiTenantContext<ElysianTenantInfo>(TestHost.Tenant);
+
+            var handlers = services
+                .Where(d => d.ServiceType.IsGenericType
+                    && d.ServiceType.GetGenericTypeDefinition() is var definition
+                    && (definition == typeof(IRequestHandler<,>) || definition == typeof(IRequestHandler<>)))
+                .Where(d => d.ImplementationType != null
+                    && RequestModules.FeatureOf(d.ImplementationType) is "Scanners" or "Investments")
+                .ToList();
+
+            Assert.Contains(handlers, h => RequestModules.FeatureOf(h.ImplementationType!) == "Scanners");
             var failures = new List<string>();
             foreach (var handler in handlers)
             {

@@ -17,7 +17,7 @@ namespace Elysian.Infrastructure.Services.Market
     {
         public const string HttpClientName = "Massive";
 
-        /// <summary>A grouped day is every US stock (12,714 bars, 1.4 MB on Dec 14, 2026)</summary>
+        /// <summary>A grouped day is every US stock (12,714 bars, 1.4 MB on Dec 14, 2026), each with its open, high, low, close and volume</summary>
         public static readonly TimeSpan GroupedTimeout = TimeSpan.FromSeconds(60);
         public static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(15);
 
@@ -37,14 +37,14 @@ namespace Elysian.Infrastructure.Services.Market
             var weekend = 0;
             foreach (var bar in body!.Results ?? [])
             {
-                if (bar.Close is not > 0) continue;
                 var date = BarDate(bar.Time);
+                if (Bar(bar, date) is not DailyBar read) continue;
                 if (!MarketTime.IsWeekday(date))
                 {
                     weekend++;
                     continue;
                 }
-                bars.Add(new DailyBar(date, bar.Close.Value));
+                bars.Add(read);
             }
             return MassiveResult<DailyBars>.Ok(new DailyBars([.. bars.OrderBy(b => b.Date)], weekend));
         }
@@ -56,20 +56,39 @@ namespace Elysian.Infrastructure.Services.Market
         public static DateOnly BarDate(long unixMilliseconds) =>
             DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeMilliseconds(unixMilliseconds).UtcDateTime);
 
+        /// <summary>
+        /// A bar as we keep it, or null when it has no close. Volume and the trade count come as numbers that can be
+        /// in exponent form or carry a fraction, so they are rounded to whole numbers; one that is negative, not a
+        /// number or too big to be shares is dropped, which leaves the bar a close only.
+        /// </summary>
+        public static DailyBar? Bar(MassiveBar bar, DateOnly date)
+        {
+            if (bar.Close is not > 0) return null;
+            return new DailyBar(date, bar.Close.Value, bar.Open, bar.High, bar.Low, Whole(bar.Volume, long.MaxValue / 2) is double volume ? (long)volume : null,
+                bar.Vwap is > 0 ? bar.Vwap : null, Whole(bar.Trades, int.MaxValue) is double trades ? (int)trades : null);
+        }
+
+        private static double? Whole(double? value, double most) =>
+            value is double v && double.IsFinite(v) && v >= 0 && v <= most ? Math.Round(v, MidpointRounding.AwayFromZero) : null;
+
         public async Task<MassiveResult<GroupedDay>> GetGroupedDayAsync(DateOnly date, IReadOnlySet<string> wanted, CancellationToken cancellationToken)
         {
             var path = $"v2/aggs/grouped/locale/us/market/stocks/{date:yyyy-MM-dd}?adjusted=false";
             var (outcome, body) = await GetAsync<MassiveAggregates>("grouped", path, GroupedTimeout, cancellationToken, notYetOn403: true);
             if (outcome != MassiveOutcome.Ok) return new(outcome);
 
-            // Read from the stream into the three fields kept; only the wanted symbols' closes outlive this call
-            var closes = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+            var picked = new Dictionary<string, DailyBar>(StringComparer.OrdinalIgnoreCase);
             var results = body!.Results ?? [];
+            var all = new List<MarketDayBar>(results.Count);
             foreach (var bar in results)
             {
-                if (bar.Ticker is { } ticker && bar.Close is > 0 && wanted.Contains(ticker)) closes[ticker.ToUpperInvariant()] = bar.Close.Value;
+                // A ticker longer than a symbol column, or with no close, isn't something anyone can track
+                if (bar.Ticker is not { Length: > 0 and <= 16 } ticker || Bar(bar, date) is not DailyBar read) continue;
+                var symbol = ticker.ToUpperInvariant();
+                all.Add(new MarketDayBar(symbol, read));
+                if (wanted.Contains(ticker)) picked[symbol] = read;
             }
-            return MassiveResult<GroupedDay>.Ok(new GroupedDay(results.Count, closes));
+            return MassiveResult<GroupedDay>.Ok(new GroupedDay(results.Count, picked, all));
         }
 
         public async Task<MassiveResult<Page<CorporateSplit>>> GetSplitsAsync(IReadOnlyCollection<string> symbols, DateOnly from, string? next,

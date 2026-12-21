@@ -721,7 +721,7 @@ namespace Elysian.Tests.Assistant
             var market = new MarketDataService(platform, finnhub, new MarketApiLimiter(platform, clock), clock, NullLogger<MarketDataService>.Instance);
             // A wait for Massive's next call moves the test's clock, as the wait would
             var pacing = new NoWaitPacing(clock is FakeClock fake ? wait => fake.Now += wait : null);
-            var history = new MarketHistoryService(platform, massive, new MarketApiLimiter(platform, clock), pacing, clock);
+            var history = new MarketHistoryService(platform, massive, new MarketApiLimiter(platform, clock), pacing, clock, new MemoryMarketDayStore());
             edgar ??= new FakeEdgar();
             var secFilings = new EdgarFilingsService(platform, edgar, new MarketApiLimiter(platform, clock), pacing, clock);
             var figures = new CompanyFiguresService(platform, edgar, secFilings, new MarketApiLimiter(platform, clock), pacing, clock);

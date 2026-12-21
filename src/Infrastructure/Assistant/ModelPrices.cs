@@ -36,6 +36,9 @@ namespace Elysian.Infrastructure.Assistant
             return best ?? Unknown;
         }
 
+        /// <summary>What a request in a batch cost: half the list price, for every kind of token</summary>
+        public static decimal BatchCost(string? model, ModelUsage usage) => decimal.Round(Cost(model, usage) / 2, 6, MidpointRounding.AwayFromZero);
+
         /// <summary>What a call cost, in dollars, to the sixth decimal place</summary>
         /// <summary>Anthropic's web search: $10 a thousand searches, on top of the tokens</summary>
         public const decimal WebSearchEach = 0.01m;

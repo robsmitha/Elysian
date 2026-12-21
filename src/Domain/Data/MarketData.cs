@@ -81,6 +81,85 @@ namespace Elysian.Domain.Data
     }
 
     /// <summary>
+    /// A whole day of trading in a symbol from Massive's end-of-day file: open, high, low, close and volume, as the
+    /// market reported them that day (not adjusted for later splits, like <see cref="MarketClose"/>). Written beside
+    /// the day's MarketClose by the history job, and only from a bar whose four prices and volume are all there and
+    /// agree, so what reads this table never meets half a bar. Finnhub's evening close has no open, high, low or
+    /// volume and never makes a row here.
+    /// </summary>
+    public class MarketBar
+    {
+        public string Symbol { get; set; }
+
+        /// <summary>The New York trading day</summary>
+        public DateOnly TradingDate { get; set; }
+
+        public decimal Open { get; set; }
+        public decimal High { get; set; }
+        public decimal Low { get; set; }
+        public decimal Close { get; set; }
+
+        /// <summary>Shares traded, rounded to whole shares</summary>
+        public long Volume { get; set; }
+
+        /// <summary>The volume-weighted average price, when Massive sent one</summary>
+        public decimal? Vwap { get; set; }
+
+        /// <summary>How many trades, when Massive sent it</summary>
+        public int? Trades { get; set; }
+
+        public DateTimeOffset SavedAt { get; set; }
+
+        public class Configuration : IEntityTypeConfiguration<MarketBar>
+        {
+            public void Configure(EntityTypeBuilder<MarketBar> builder)
+            {
+                builder.HasKey(b => new { b.Symbol, b.TradingDate });
+                builder.Property(b => b.Symbol).HasMaxLength(16);
+                builder.Property(b => b.Open).HasColumnType("decimal(18,4)");
+                builder.Property(b => b.High).HasColumnType("decimal(18,4)");
+                builder.Property(b => b.Low).HasColumnType("decimal(18,4)");
+                builder.Property(b => b.Close).HasColumnType("decimal(18,4)");
+                builder.Property(b => b.Vwap).HasColumnType("decimal(18,4)");
+                builder.ToTable("MarketBar");
+            }
+        }
+    }
+
+    /// <summary>
+    /// How many symbols closed up, down and unchanged on a day against the trading day before, and the shares traded
+    /// in each group: worked out from two nights' whole-market files. It counts every symbol in Massive's file that
+    /// traded on both days (funds and other listed things as well as companies), and a symbol that split that day
+    /// counts as a fall or a rise it didn't have, so it is a rough measure, labelled as one.
+    /// </summary>
+    public class MarketBreadthDay
+    {
+        public DateOnly TradingDate { get; set; }
+
+        /// <summary>The trading day it was compared with</summary>
+        public DateOnly ComparedWith { get; set; }
+
+        public int Advancers { get; set; }
+        public int Decliners { get; set; }
+        public int Unchanged { get; set; }
+        public long AdvancingVolume { get; set; }
+        public long DecliningVolume { get; set; }
+        public long UnchangedVolume { get; set; }
+
+        public DateTimeOffset SavedAt { get; set; }
+
+        public class Configuration : IEntityTypeConfiguration<MarketBreadthDay>
+        {
+            public void Configure(EntityTypeBuilder<MarketBreadthDay> builder)
+            {
+                builder.HasKey(d => d.TradingDate);
+                builder.Property(d => d.TradingDate).ValueGeneratedNever();
+                builder.ToTable("MarketBreadthDay");
+            }
+        }
+    }
+
+    /// <summary>
     /// A split: closes before <see cref="EffectiveDate"/> are divided by <see cref="Factor"/> when a chart is drawn,
     /// so a 4-for-1 split doesn't look like a 75% fall. Massive's records are the facts; the close job's guess
     /// covers the evening of a split until Massive's record replaces it.
@@ -178,6 +257,13 @@ namespace Elysian.Domain.Data
         public DateOnly? BackfilledFrom { get; set; }
         public DateTimeOffset? BackfilledAt { get; set; }
 
+        /// <summary>
+        /// The first day asked for when its full bars (open, high, low, volume) were filled in. Empty for a symbol
+        /// whose two years were saved as closes only, before bars were kept: the job fills those in, a few a run.
+        /// </summary>
+        public DateOnly? BarsFilledFrom { get; set; }
+        public DateTimeOffset? BarsFilledAt { get; set; }
+
         /// <summary>Failed tries in a row, for the wait before the next</summary>
         public int Attempts { get; set; }
 
@@ -211,6 +297,9 @@ namespace Elysian.Domain.Data
 
         /// <summary>Closes saved from it, for tracked symbols</summary>
         public int Bars { get; set; }
+
+        /// <summary>The whole-market file for the day was kept (see IMarketDayStore)</summary>
+        public bool Kept { get; set; }
 
         public DateTimeOffset FetchedAt { get; set; }
 

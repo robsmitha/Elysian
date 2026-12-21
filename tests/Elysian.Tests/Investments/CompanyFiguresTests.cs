@@ -387,7 +387,7 @@ namespace Elysian.Tests.Investments
 
         public void Dispose() => platform.Dispose();
 
-        private MarketHistoryService Service() => new(platform, massive, limiter, new NoWaitPacing(wait => clock.Now += wait), clock);
+        private MarketHistoryService Service() => new(platform, massive, limiter, new NoWaitPacing(wait => clock.Now += wait), clock, new MemoryMarketDayStore());
 
         [Fact]
         public async Task Its_two_years_are_fetched_now_splits_first_and_kept_like_a_watched_symbols()

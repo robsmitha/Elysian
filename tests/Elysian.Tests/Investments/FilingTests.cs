@@ -125,7 +125,7 @@ namespace Elysian.Tests.Investments
                 EightK(new DateOnly(2026, 8, 1), "1.01"),
             ];
             var massive = new FakeMassive(() => clock.Now);
-            var history = new MarketHistoryService(platform, massive, new MarketApiLimiter(platform, clock), new NoWaitPacing(), clock);
+            var history = new MarketHistoryService(platform, massive, new MarketApiLimiter(platform, clock), new NoWaitPacing(), clock, new MemoryMarketDayStore());
             var handler = new GetInvestmentStockQueryHandler(host.Context, market, history, Filings(), host.ClaimsPrincipalAccessor);
 
             var stock = await handler.Handle(new GetInvestmentStockQuery("AAPL"), default);

@@ -17,6 +17,7 @@ namespace Elysian.Infrastructure.Assistant
         public async Task<ModelResponse> CreateAsync(ModelRequest request, CancellationToken cancellationToken)
         {
             await Task.Delay(400, cancellationToken);
+            if (IsScanner(request)) return Scanner(request);
             if (request.Messages.OfType<UserText>().FirstOrDefault()?.Text is { } sent && sent.Contains("<briefing>", StringComparison.Ordinal)) return Briefing(sent);
             var question = request.Messages.OfType<UserText>().Select(m => m.Text).FirstOrDefault(t => t.Contains("Question:")) ?? "";
             var q = question[(question.LastIndexOf("Question:", StringComparison.Ordinal) + 9)..].Trim();

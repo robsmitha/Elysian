@@ -241,7 +241,33 @@ namespace Elysian.Infrastructure
             // The default request log writes each URL, and a URL names the symbol: MassiveClient logs its own line
             .RemoveAllLoggers();
             services.AddTransient<IMassiveClient, MassiveClient>();
+            // Each night's whole-market day, kept in the host's storage account when it has one (a private container
+            // made on first use); without one, tracked symbols' bars are still saved and breadth isn't worked out
+            services.AddSingleton<IMarketDayStore>(provider =>
+            {
+                Azure.Storage.Blobs.BlobServiceClient? blobs;
+                try
+                {
+                    blobs = provider.GetService<Azure.Storage.Blobs.BlobServiceClient>();
+                }
+                catch (Exception ex) when (ex is ArgumentException or FormatException)
+                {
+                    blobs = null;
+                }
+                return blobs != null ? new BlobMarketDayStore(blobs, provider.GetRequiredService<ILogger<BlobMarketDayStore>>()) : new NoMarketDayStore();
+            });
             services.AddScoped<IMarketHistory, MarketHistoryService>();
+            // Market scanners (robsmitha.com docs/market-scanners-plan.md): only for the sites in Scanners:Tenants
+            services.Configure<ScannersSettings>(configuration.GetSection(ScannersSettings.SectionName));
+            services.AddScoped<IMarketBars, MarketBarsReader>();
+            services.TryAddScoped<Application.Features.Scanners.ScanStocks>();
+            services.TryAddScoped<Application.Features.Scanners.ISignalContextSource, Application.Features.Scanners.SignalContextSource>();
+            services.TryAddScoped<Application.Features.Scanners.ScanService>();
+            services.TryAddScoped<Application.Features.Scanners.BacktestService>();
+            services.TryAddScoped<Application.Features.Scanners.ScanReader>();
+            services.TryAddScoped<Application.Features.Scanners.ScanBuilder>();
+            services.TryAddScoped<Application.Features.Scanners.ScanSettingsPages>();
+            services.TryAddScoped<Application.Features.Scanners.ScannerPages>();
 
             // The economy panel from FRED (FredSettings). FRED's version 1 takes its key only in the URL: FredKeyHandler adds
             // it as the request leaves, redirects aren't followed, and no request is logged by the factory
@@ -404,6 +430,13 @@ namespace Elysian.Infrastructure
                 serviceProvider.GetRequiredService<IOptionsMonitor<AssistantSettings>>().CurrentValue.Provider == "anthropic"
                     ? serviceProvider.GetRequiredService<AnthropicAssistantModel>()
                     : serviceProvider.GetRequiredService<FakeAssistantModel>());
+            // Overnight requests at half price (the scanners' nightly reading), from the same provider
+            services.AddSingleton<AnthropicAssistantBatch>();
+            services.AddSingleton<FakeAssistantBatch>();
+            services.AddTransient<IAssistantBatch>(serviceProvider =>
+                serviceProvider.GetRequiredService<IOptionsMonitor<AssistantSettings>>().CurrentValue.Provider == "anthropic"
+                    ? serviceProvider.GetRequiredService<AnthropicAssistantBatch>()
+                    : serviceProvider.GetRequiredService<FakeAssistantBatch>());
             // The drawer's sealed web search (Assistant__WebSearch), from the same provider
             services.AddSingleton<AnthropicWebSearch>();
             services.AddSingleton<FakeWebSearch>();

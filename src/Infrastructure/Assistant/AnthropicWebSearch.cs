@@ -66,7 +66,7 @@ namespace Elysian.Infrastructure.Assistant
                         (int)(message.Usage.CacheReadInputTokens ?? 0), (int)(message.Usage.CacheCreationInputTokens ?? 0)));
                     searches += (int)(message.Usage.ServerToolUse?.WebSearchRequests ?? 0);
                     errors += Read(message, found);
-                    var stop = message.StopReason?.ToString() ?? "";
+                    var stop = AnthropicAssistantModel.StopWords(message);
                     if (Same(stop, "refusal") && found.Count == 0) state = WebSearchStates.Failed;
                     if (!Same(stop, "pauseturn")) break;
                     paused.Add(message);

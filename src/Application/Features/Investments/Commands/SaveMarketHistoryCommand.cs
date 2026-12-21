@@ -1,3 +1,4 @@
+using Elysian.Application.Features.Briefings;
 using Elysian.Application.Features.Investments.Queries;
 using Elysian.Application.Interfaces;
 using Elysian.Infrastructure.Context;
@@ -39,7 +40,9 @@ namespace Elysian.Application.Features.Investments.Commands
             if (filed.ProviderFailed) parts.Add("the SEC didn't answer");
             if (filed.Waiting.Count > 0) parts.Add($"{filed.Waiting.Count} filings waiting");
 
-            var line = await history.RunAsync(symbols, cancellationToken);
+            // The 11 sector funds are tracked for everyone, as SPY is: a stock's move is read beside its sector's, and
+            // the market's state is told from them (robsmitha.com docs/market-scanners-plan.md, Phase 1)
+            var line = await history.RunAsync([.. symbols.Concat(SectorFunds.Names.Keys).Distinct()], cancellationToken);
             if (line != NothingToDo) parts.Add(line);
             var all = parts.Count == 0 ? NothingToDo : string.Join("; ", parts);
             // Counts only: a symbol in a log would say what someone holds

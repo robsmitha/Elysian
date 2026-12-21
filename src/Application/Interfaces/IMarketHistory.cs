@@ -26,13 +26,46 @@ namespace Elysian.Application.Interfaces
         public static MassiveResult<T> Ok(T value) => new(MassiveOutcome.Ok, value);
     }
 
+    /// <summary>
+    /// A day of trading in one symbol, as the market reported it that day: nothing is adjusted for later splits.
+    /// Every bar has a close. The rest are there when Massive sent a whole bar that makes sense (<see cref="IsFull"/>);
+    /// a bar that isn't full still gives the day's close to a chart, and is never read by a scanner.
+    /// </summary>
     /// <param name="Date">The trading day</param>
-    /// <param name="Close">As the market reported it that day: not adjusted for later splits</param>
-    public record DailyBar(DateOnly Date, decimal Close);
+    /// <param name="Volume">Shares traded, rounded to whole shares</param>
+    /// <param name="Vwap">The volume-weighted average price, when Massive sent one</param>
+    /// <param name="Trades">How many trades, when Massive sent it</param>
+    public record DailyBar(DateOnly Date, decimal Close, decimal? Open = null, decimal? High = null, decimal? Low = null, long? Volume = null,
+        decimal? Vwap = null, int? Trades = null)
+    {
+        /// <summary>
+        /// Open, high, low and volume are all there and agree with each other: the high is the highest of the four
+        /// prices and the low the lowest. A bar that fails this was sent wrong, and is kept as a close only.
+        /// </summary>
+        public bool IsFull => Open is > 0 && High is > 0 && Low is > 0 && Volume is >= 0
+            && High >= Open && High >= Close && High >= Low && Low <= Open && Low <= Close;
+    }
+
+    /// <summary>One symbol's bar in a day of the whole market</summary>
+    public record MarketDayBar(string Symbol, DailyBar Bar);
 
     /// <param name="Bars">How many bars the day had, for every US stock: none on a holiday</param>
-    /// <param name="Closes">The wanted symbols' closes</param>
-    public record GroupedDay(int Bars, IReadOnlyDictionary<string, decimal> Closes);
+    /// <param name="Wanted">The wanted symbols' bars, by symbol in capitals</param>
+    /// <param name="All">Every symbol's bar that day, for the copy of the whole market that is kept and for breadth</param>
+    public record GroupedDay(int Bars, IReadOnlyDictionary<string, DailyBar> Wanted, IReadOnlyList<MarketDayBar> All);
+
+    /// <summary>
+    /// Each night's whole-market day, kept so a stock added later already has its bars and so breadth can be worked
+    /// out. Public prices only: nothing here says who holds or watches anything.
+    /// </summary>
+    public interface IMarketDayStore
+    {
+        /// <summary>The day as it was saved, or null when it wasn't kept (or couldn't be read)</summary>
+        Task<IReadOnlyList<MarketDayBar>?> GetAsync(DateOnly day, CancellationToken cancellationToken);
+
+        /// <returns>False when it couldn't be saved; the job goes on without it</returns>
+        Task<bool> SaveAsync(DateOnly day, IReadOnlyList<MarketDayBar> bars, CancellationToken cancellationToken);
+    }
 
     /// <param name="WeekendBars">Bars that landed on a Saturday or Sunday and were dropped</param>
     public record DailyBars(IReadOnlyList<DailyBar> Bars, int WeekendBars);
@@ -54,10 +87,10 @@ namespace Elysian.Application.Interfaces
     /// </summary>
     public interface IMassiveClient
     {
-        /// <summary>Raw daily bars (adjusted=false) from and to inclusive, oldest first. Massive cuts the range at 2 years back.</summary>
+        /// <summary>Raw daily bars (adjusted=false) from and to inclusive, oldest first, with open, high, low and volume. Massive cuts the range at 2 years back.</summary>
         Task<MassiveResult<DailyBars>> GetDailyBarsAsync(string symbol, DateOnly from, DateOnly to, CancellationToken cancellationToken);
 
-        /// <summary>Every US stock's raw bar for one day, keeping only <paramref name="wanted"/>. NotYet before it's out.</summary>
+        /// <summary>Every US stock's raw bar for one day, with <paramref name="wanted"/> picked out. NotYet before it's out.</summary>
         Task<MassiveResult<GroupedDay>> GetGroupedDayAsync(DateOnly date, IReadOnlySet<string> wanted, CancellationToken cancellationToken);
 
         /// <summary>Splits of any of <paramref name="symbols"/> executed from <paramref name="from"/>, including announced ones</summary>
