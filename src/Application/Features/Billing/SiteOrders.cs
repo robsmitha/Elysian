@@ -6,6 +6,7 @@ using Elysian.Application.Features.Payments;
 using Elysian.Application.Features.Platform;
 using Elysian.Application.Features.Platform.Commands;
 using Elysian.Application.Features.Samples;
+using Elysian.Application.Features.SiteContent;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
 using Elysian.Domain.Platforms;
@@ -106,7 +107,8 @@ namespace Elysian.Application.Features.Billing
     public class SiteOrders(PlatformContext platform, IOptions<BillingSettings> billingOptions, IOptions<StripeSettings> stripeOptions,
         TimeProvider timeProvider, ILogger<SiteOrders> logger, IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor,
         IRequestHandler<CreateTenantCommand, CreatedTenant> createTenant, IBillingGateway? gateway = null, IEmailService? emailService = null,
-        ITenantSettings<ResendSettings>? resendSettings = null, IOptions<PlatformDomainSettings>? domains = null, IEdgeHostMap? hostMap = null)
+        ITenantSettings<ResendSettings>? resendSettings = null, IOptions<PlatformDomainSettings>? domains = null, IEdgeHostMap? hostMap = null,
+        SiteTemplateCatalog? templates = null)
     {
         /// <summary>Recorded as who made a site that a payment made</summary>
         public const string Actor = "site-order";
@@ -209,6 +211,10 @@ namespace Elysian.Application.Features.Billing
                 : new SiteAddressModel(true, identifier, AddressFor(identifier), null);
         }
 
+        /// <summary>A template's key as it is kept: trimmed and lowercase; null when none was chosen</summary>
+        public static string? TemplateKeyOf(string? template) =>
+            string.IsNullOrWhiteSpace(template) ? null : template.Trim().ToLowerInvariant();
+
         /// <summary>"Jane" of "Jane Doe", for "Hi, I'm Jane"</summary>
         private static string? FirstNameOf(string name) => name.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
 
@@ -252,6 +258,7 @@ namespace Elysian.Application.Features.Billing
                 // Asked for without saying which is still asked for: the host has usual ones
                 SampleSpecialty = request.Samples ? (request.Specialty?.Trim().ToLowerInvariant() ?? string.Empty) : null,
                 City = !request.Samples || string.IsNullOrWhiteSpace(request.City) ? null : request.City.Trim(),
+                TemplateKey = TemplateKeyOf(request.Template),
                 Status = SiteOrderStatuses.Pending,
                 TokenHash = SiteOrderTokens.Hash(token),
                 InviteCodeHash = InviteCodes.Hash(SiteOrderTokens.InviteCode(token)),
@@ -612,10 +619,20 @@ namespace Elysian.Application.Features.Billing
                     var storage = await platform.BillingPlans.AsNoTracking()
                         .Where(p => p.PlanKey == plan.Key).Select(p => p.StorageQuotaGb).FirstOrDefaultAsync(cancellationToken);
 
+                    // The template was there when they ordered. Should a release have taken it away since, the
+                    // site they paid for is still made, on the platform's default, rather than left unmade.
+                    var template = order.TemplateKey;
+                    if (template != null && templates?.Latest(template) == null)
+                    {
+                        logger.LogWarning("Order {Order}: the template {Template} it asked for is gone, so the site gets the default", orderId, template);
+                        template = null;
+                    }
+
                     string? address;
                     try
                     {
                         var created = await createTenant.Handle(new CreateTenantCommand(order.Identifier, order.SiteName, plan.Platform, RuntimeNames.Cloud,
+                            Template: template,
                             Samples: order.SampleSpecialty is { } specialty ? new SampleAsk(specialty, FirstNameOf(order.OwnerName), order.City) : null)
                         {
                             Paid = new PaidSite(order.InviteCodeHash, plan.Modules, order.ProviderSubscriptionId, storage,

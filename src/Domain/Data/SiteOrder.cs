@@ -96,6 +96,9 @@ namespace Elysian.Domain.Data
         /// <summary>Where they work, for the sample wording. Optional.</summary>
         public string? City { get; set; }
 
+        /// <summary>The shared template the buyer chose to start with, or null for the platform's default</summary>
+        public string? TemplateKey { get; set; }
+
         /// <summary>One of <see cref="SiteOrderStatuses"/>. Checked on every save, so two requests can't both make the site.</summary>
         public string Status { get; set; }
 
@@ -183,6 +186,7 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.DomainNote).HasMaxLength(500);
                 builder.Property(e => e.SampleSpecialty).HasMaxLength(32);
                 builder.Property(e => e.City).HasMaxLength(40);
+                builder.Property(e => e.TemplateKey).HasMaxLength(64);
                 builder.Property(e => e.Status).IsRequired().HasMaxLength(32).IsConcurrencyToken();
                 builder.Property(e => e.TokenHash).IsRequired().HasMaxLength(64);
                 builder.Property(e => e.InviteCodeHash).IsRequired().HasMaxLength(64);
