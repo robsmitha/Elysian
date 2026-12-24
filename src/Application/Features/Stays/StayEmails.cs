@@ -20,16 +20,20 @@ namespace Elysian.Application.Features.Stays
         /// <param name="CheckInTime">Null when the property is gone</param>
         /// <param name="BalanceDueOn">The day the rest is due, on a stay paid in two parts</param>
         public sealed record Details(string SiteName, string PropertyName, DateOnly CheckIn, DateOnly CheckOut, TimeOnly? CheckInTime, TimeOnly? CheckOutTime, int Guests,
-            string Reference, long TotalCents, long PaidCents, string GuestName, string? GuestEmail, string? GuestPhone, string? GuestNote, DateOnly? BalanceDueOn = null)
+            string Reference, long TotalCents, long PaidCents, string GuestName, string? GuestEmail, string? GuestPhone, string? GuestNote, DateOnly? BalanceDueOn = null,
+            long DepositCents = 0, long DepositPaidCents = 0, DateOnly? DepositReturnOn = null)
         {
             public int Nights => CheckOut.DayNumber - CheckIn.DayNumber;
 
-            /// <summary>What is still to pay</summary>
-            public long OwedCents => Math.Max(0, TotalCents - PaidCents);
+            /// <summary>What is still to pay: the rest of the stay, and a security deposit not yet taken</summary>
+            public long OwedCents => Math.Max(0, TotalCents - PaidCents) + Math.Max(0, DepositCents - DepositPaidCents);
+
+            /// <summary>Everything the guest has paid: towards the stay, and the security deposit held for them</summary>
+            public long PaidInAllCents => PaidCents + DepositPaidCents;
 
             public static Details From(StayBooking booking, StayProperty? property, string siteName) => new(siteName, booking.PropertyName, booking.CheckIn, booking.CheckOut,
                 property?.CheckInTime, property?.CheckOutTime, booking.Guests, booking.Reference, booking.TotalCents, booking.PaidCents, booking.GuestName, booking.GuestEmail,
-                booking.GuestPhone, booking.GuestNote, booking.BalanceDueOn);
+                booking.GuestPhone, booking.GuestNote, booking.BalanceDueOn, booking.SecurityDepositCents, booking.DepositPaidCents, booking.DepositReturnOn);
 
             // A guest's details stay out of logs
             public override string ToString() => $"{nameof(Details)} {{ Reference = {Reference} }}";
@@ -68,8 +72,8 @@ namespace Elysian.Application.Features.Stays
         public static OutgoingEmail OwnerBooked(Details stay, string to, BookingSettings settings)
         {
             var paid = stay.OwedCents > 0 && stay.BalanceDueOn is { } dueOn
-                ? $"{Money(stay.PaidCents)} of {Money(stay.TotalCents)}. The guest is emailed a link to pay the other {Money(stay.OwedCents)} by {Date(dueOn)}"
-                : Money(stay.PaidCents);
+                ? $"{Money(stay.PaidInAllCents)} of {Money(stay.TotalCents)}. The guest is emailed a link to pay the other {Money(stay.OwedCents)} by {Date(dueOn)}"
+                : Money(stay.PaidInAllCents);
             var phone = string.IsNullOrWhiteSpace(stay.GuestPhone) ? "Not given" : stay.GuestPhone;
             var note = string.IsNullOrWhiteSpace(stay.GuestNote) ? "No note." : stay.GuestNote;
             var text = $"""
@@ -109,7 +113,7 @@ namespace Elysian.Application.Features.Stays
         {
             var money = refundedCents > 0
                 ? $"{Money(refundedCents)} is being returned to the card you paid with. It usually arrives within 5 to 10 business days."
-                : stay.PaidCents > 0 ? "If you have a question about what you paid, just reply to this email." : "";
+                : stay.PaidInAllCents > 0 ? "If you have a question about what you paid, just reply to this email." : "";
             var text = $"""
                 Hi {stay.GuestName},
 
@@ -131,6 +135,146 @@ namespace Elysian.Application.Features.Stays
 
             return new OutgoingEmail(stay.GuestEmail!, $"Your stay at {stay.PropertyName} has been cancelled", html, text,
                 ReplyTo: NullIfEmpty(settings.ContactEmailAddress), From: BookingEmails.FromAddress(settings));
+        }
+
+        /// <summary>A guest who called their own stay off: what comes back, by the terms they booked under</summary>
+        public static OutgoingEmail GuestCancelledThemselves(Details stay, long refundedCents, BookingSettings settings)
+        {
+            var money = refundedCents > 0
+                ? $"{Money(refundedCents)} is being returned to the card you paid with. It usually arrives within 5 to 10 business days."
+                : stay.PaidInAllCents > 0 ? "By the cancellation terms you booked under, nothing is returned. If you have a question about that, just reply to this email."
+                : "You had not been charged anything.";
+            var text = $"""
+                Hi {stay.GuestName},
+
+                You have cancelled your stay at {stay.PropertyName}.
+
+                {TextRows(stay)}
+
+                {money}
+
+                {stay.SiteName}
+                """;
+
+            var html = $"""
+                <h2 style="{H}">Your stay is cancelled</h2>
+                <p style="{P}">Hi {Encode(stay.GuestName)}, you have cancelled your stay at {Encode(stay.PropertyName)}.</p>
+                {Table(stay)}
+                <p style="{P}">{Encode(money)}</p>
+                <p style="{P}">{Encode(stay.SiteName)}</p>
+                """;
+
+            return new OutgoingEmail(stay.GuestEmail!, $"You have cancelled your stay at {stay.PropertyName}", html, text,
+                ReplyTo: NullIfEmpty(settings.ContactEmailAddress), From: BookingEmails.FromAddress(settings));
+        }
+
+        public static OutgoingEmail OwnerGuestCancelled(Details stay, long refundedCents, string to, BookingSettings settings)
+        {
+            var money = refundedCents > 0
+                ? $"By the cancellation terms they booked under, {Money(refundedCents)} was returned to their card from your Stripe account."
+                : "By the cancellation terms they booked under, nothing was returned.";
+            var text = $"""
+                A guest cancelled their stay
+
+                The dates are open again. {money}
+
+                {TextRows(stay)}
+
+                Guest: {stay.GuestName}
+                Email: {stay.GuestEmail}
+                """;
+
+            var html = $"""
+                <h2 style="{H}">A guest cancelled their stay</h2>
+                <p style="{P}">The dates are open again. {Encode(money)}</p>
+                {Table(stay)}
+                <table cellpadding="6" style="{P}">
+                    <tr><td><strong>Guest</strong></td><td>{Encode(stay.GuestName)}</td></tr>
+                    <tr><td><strong>Email</strong></td><td>{Encode(stay.GuestEmail)}</td></tr>
+                </table>
+                """;
+
+            return new OutgoingEmail(to, $"A guest cancelled: {stay.PropertyName}, {Range(stay)}", html, text,
+                ReplyTo: NullIfEmpty(stay.GuestEmail), From: BookingEmails.FromAddress(settings));
+        }
+
+        // ---- The security deposit after the stay
+
+        /// <param name="returnedCents">What is going back to the guest's card; 0 when all of it was kept</param>
+        /// <param name="note">The owner's own words about what was kept</param>
+        public static OutgoingEmail GuestDepositReturned(Details stay, string? link, long returnedCents, long keptCents, string? note, BookingSettings settings)
+        {
+            var lead = returnedCents > 0 && keptCents > 0
+                ? $"{Money(returnedCents)} of your {Money(stay.DepositPaidCents)} security deposit for {stay.PropertyName} is being returned to the card you paid with, and {Money(keptCents)} has been kept."
+                : returnedCents > 0 ? $"Your {Money(returnedCents)} security deposit for {stay.PropertyName} is being returned to the card you paid with."
+                : $"Your {Money(stay.DepositPaidCents)} security deposit for {stay.PropertyName} has been kept.";
+            var when = returnedCents > 0 ? " It usually arrives within 5 to 10 business days." : "";
+            var text = $"""
+                Hi {stay.GuestName},
+
+                {lead}{when}
+                {(keptCents > 0 && note != null ? $"\nFrom your host: {note}\n" : "")}
+                {TextRows(stay)}
+                {(link == null ? "" : $"\nSee your booking: {link}\n")}
+                If you have a question about this, just reply to this email.
+
+                {stay.SiteName}
+                """;
+
+            var html = $"""
+                <h2 style="{H}">About your security deposit</h2>
+                <p style="{P}">Hi {Encode(stay.GuestName)}, {Encode(char.ToLowerInvariant(lead[0]) + lead[1..])}{when}</p>
+                {(keptCents > 0 && note != null ? $"<p style=\"{P}\"><strong>From your host:</strong> {Encode(note)}</p>" : "")}
+                {Table(stay)}
+                {(link == null ? "" : $"<p style=\"{P}\"><a href=\"{Encode(link)}\">See your booking</a></p>")}
+                <p style="{P}">If you have a question about this, just reply to this email.</p>
+                <p style="{P}">{Encode(stay.SiteName)}</p>
+                """;
+
+            return new OutgoingEmail(stay.GuestEmail!, $"Your security deposit for {stay.PropertyName}", html, text,
+                ReplyTo: NullIfEmpty(settings.ContactEmailAddress), From: BookingEmails.FromAddress(settings));
+        }
+
+        /// <summary>The security deposit wasn't given back by itself, and the owner has to see to it</summary>
+        /// <param name="cents">What was to go back</param>
+        /// <param name="alreadyCents">
+        /// Money Stripe shows as already returned to this guest that wasn't sent from here, which is why nothing
+        /// was sent; 0 when Stripe simply wouldn't take the refund for a day
+        /// </param>
+        public static OutgoingEmail OwnerDepositNotReturned(Details stay, long cents, long alreadyCents, string to, BookingSettings settings)
+        {
+            var why = alreadyCents > 0
+                ? $"{Money(alreadyCents)} has already been returned to this guest in your Stripe account, and we can't tell whether that was their security deposit. So that nobody is paid twice, we have not returned the {Money(cents)} deposit."
+                : $"We tried for a day to return {Money(cents)} to this guest's card and Stripe wouldn't take it. The usual reason is that your Stripe balance didn't cover it. It has not been returned, and we have stopped trying.";
+            var todo = alreadyCents > 0
+                ? "Open this stay in the admin app, under Reservations, and choose Return deposit. What was already returned counts towards it, so the guest is only sent what is still missing."
+                : "Once your Stripe balance covers it, open this stay in the admin app, under Reservations, and choose Return deposit.";
+            var text = $"""
+                A security deposit needs you
+
+                {why}
+
+                {todo} The guest has not been told anything.
+
+                {TextRows(stay)}
+
+                Guest: {stay.GuestName}
+                Email: {stay.GuestEmail}
+                """;
+
+            var html = $"""
+                <h2 style="{H}">A security deposit needs you</h2>
+                <p style="{P}">{Encode(why)}</p>
+                <p style="{P}"><strong>{Encode(todo)}</strong> The guest has not been told anything.</p>
+                {Table(stay)}
+                <table cellpadding="6" style="{P}">
+                    <tr><td><strong>Guest</strong></td><td>{Encode(stay.GuestName)}</td></tr>
+                    <tr><td><strong>Email</strong></td><td>{Encode(stay.GuestEmail)}</td></tr>
+                </table>
+                """;
+
+            return new OutgoingEmail(to, $"Needs you: a security deposit to return for {stay.PropertyName}, {Range(stay)}", html, text,
+                ReplyTo: NullIfEmpty(stay.GuestEmail), From: BookingEmails.FromAddress(settings));
         }
 
         /// <summary>
@@ -238,9 +382,8 @@ namespace Elysian.Application.Features.Stays
         /// <param name="dueNowCents">What the guest pays to confirm</param>
         public static OutgoingEmail GuestApproved(Details stay, string link, long dueNowCents, BookingSettings settings)
         {
-            var rest = stay.TotalCents - dueNowCents > 0 && stay.BalanceDueOn is { } dueOn
-                ? $" The other {Money(stay.TotalCents - dueNowCents)} is due by {Date(dueOn)}, and we will email you a link for it."
-                : "";
+            var later = stay.TotalCents + stay.DepositCents - dueNowCents;
+            var rest = later > 0 && stay.BalanceDueOn is { } dueOn ? $" The other {Money(later)} is due by {Date(dueOn)}, and we will email you a link for it." : "";
             var text = $"""
                 Hi {stay.GuestName},
 
@@ -375,7 +518,7 @@ namespace Elysian.Application.Features.Stays
                 Pay now: {link}
 
                 {TextRows(stay)}
-                Paid so far: {Money(stay.PaidCents)}
+                Paid so far: {Money(stay.PaidInAllCents)}
                 Still to pay: {Money(stay.OwedCents)}
 
                 If you have a question, just reply to this email.
@@ -387,7 +530,7 @@ namespace Elysian.Application.Features.Stays
                 <h2 style="{H}">{(overdue ? "Your payment is overdue" : "The rest of your payment is due soon")}</h2>
                 <p style="{P}">Hi {Encode(stay.GuestName)}, {Encode(char.ToLowerInvariant(lead[0]) + lead[1..])}</p>
                 <p style="{P}"><a href="{Encode(link)}">Pay now</a></p>
-                {Table(stay, ("Paid so far", Money(stay.PaidCents)), ("Still to pay", Money(stay.OwedCents)))}
+                {Table(stay, ("Paid so far", Money(stay.PaidInAllCents)), ("Still to pay", Money(stay.OwedCents)))}
                 <p style="{P}">If you have a question, just reply to this email.</p>
                 <p style="{P}">{Encode(stay.SiteName)}</p>
                 """;
@@ -409,7 +552,7 @@ namespace Elysian.Application.Features.Stays
                 or cancel the stay.
 
                 {TextRows(stay)}
-                Paid so far: {Money(stay.PaidCents)}
+                Paid so far: {Money(stay.PaidInAllCents)}
 
                 Guest: {stay.GuestName}
                 Email: {stay.GuestEmail}
@@ -420,7 +563,7 @@ namespace Elysian.Application.Features.Stays
                 <p style="{P}"><strong>{Money(stay.OwedCents)}</strong> was due on {Encode(dueOn)} and hasn't been paid. The guest has been emailed the link again.</p>
                 <p style="{P}">The stay is still confirmed and the dates are still theirs: nothing is cancelled unless you cancel it. In the admin app,
                 under Reservations, you can send the link again, record a payment made another way, or cancel the stay.</p>
-                {Table(stay, ("Paid so far", Money(stay.PaidCents)))}
+                {Table(stay, ("Paid so far", Money(stay.PaidInAllCents)))}
                 <table cellpadding="6" style="{P}">
                     <tr><td><strong>Guest</strong></td><td>{Encode(stay.GuestName)}</td></tr>
                     <tr><td><strong>Email</strong></td><td>{Encode(stay.GuestEmail)}</td></tr>
@@ -441,7 +584,7 @@ namespace Elysian.Application.Features.Stays
                 Thank you: we have your payment of {Money(cents)} for your stay at {stay.PropertyName}. {left}
 
                 {TextRows(stay)}
-                Paid: {Money(stay.PaidCents)}
+                Paid: {Money(stay.PaidInAllCents)}
                 {(link == null ? "" : $"\nSee your booking: {link}\n")}
                 {stay.SiteName}
                 """;
@@ -449,7 +592,7 @@ namespace Elysian.Application.Features.Stays
             var html = $"""
                 <h2 style="{H}">Thank you, {Encode(stay.GuestName)}</h2>
                 <p style="{P}">We have your payment of <strong>{Money(cents)}</strong> for your stay at {Encode(stay.PropertyName)}. {Encode(left)}</p>
-                {Table(stay, ("Paid", Money(stay.PaidCents)))}
+                {Table(stay, ("Paid", Money(stay.PaidInAllCents)))}
                 {(link == null ? "" : $"<p style=\"{P}\"><a href=\"{Encode(link)}\">See your booking</a></p>")}
                 <p style="{P}">{Encode(stay.SiteName)}</p>
                 """;
@@ -467,7 +610,7 @@ namespace Elysian.Application.Features.Stays
                 {left} It is in your Stripe account.
 
                 {TextRows(stay)}
-                Paid: {Money(stay.PaidCents)}
+                Paid: {Money(stay.PaidInAllCents)}
 
                 Guest: {stay.GuestName}
                 """;
@@ -475,7 +618,7 @@ namespace Elysian.Application.Features.Stays
             var html = $"""
                 <h2 style="{H}">A guest paid {Money(cents)} towards their stay</h2>
                 <p style="{P}">{Encode(left)} It is in your Stripe account.</p>
-                {Table(stay, ("Paid", Money(stay.PaidCents)), ("Guest", stay.GuestName))}
+                {Table(stay, ("Paid", Money(stay.PaidInAllCents)), ("Guest", stay.GuestName))}
                 """;
 
             return new OutgoingEmail(to, $"Payment received: {stay.PropertyName}, {Range(stay)}", html, text,
@@ -484,9 +627,9 @@ namespace Elysian.Application.Features.Stays
 
         /// <summary>What the guest's confirmation says about money: what was paid, and when the rest is due; or that the host will arrange it</summary>
         private static (string Label, string Value) PaidRow(Details stay) =>
-            stay.PaidCents <= 0 ? ("Payment", "Your host will be in touch to arrange it")
-            : stay.OwedCents > 0 && stay.BalanceDueOn is { } dueOn ? ("Paid", $"{Money(stay.PaidCents)}. The other {Money(stay.OwedCents)} is due by {Date(dueOn)}, and we will email you a link for it")
-            : ("Paid", Money(stay.PaidCents));
+            stay.PaidInAllCents <= 0 ? ("Payment", "Your host will be in touch to arrange it")
+            : stay.OwedCents > 0 && stay.BalanceDueOn is { } dueOn ? ("Paid", $"{Money(stay.PaidInAllCents)}. The other {Money(stay.OwedCents)} is due by {Date(dueOn)}, and we will email you a link for it")
+            : ("Paid", Money(stay.PaidInAllCents));
 
         // ---- Formatting
 
@@ -512,6 +655,12 @@ namespace Elysian.Application.Features.Stays
             yield return ("Check-out", Time(stay.CheckOutTime) is { } by ? $"{Date(stay.CheckOut)}, by {by}" : Date(stay.CheckOut));
             yield return ("Length", $"{Count(stay.Nights, "night", "nights")}, {Count(stay.Guests, "guest", "guests")}");
             yield return ("Total", Money(stay.TotalCents));
+            if (stay.DepositCents > 0)
+            {
+                yield return ("Security deposit", stay.DepositPaidCents > 0
+                    ? $"{Money(stay.DepositCents)}, paid and held on top of the total.{(stay.DepositReturnOn is { } back ? $" It is returned by {Date(back)}." : "")}"
+                    : $"{Money(stay.DepositCents)}, on top of the total. It is taken with the last payment and returned after the stay.");
+            }
             yield return ("Booking", stay.Reference);
         }
 

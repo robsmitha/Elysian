@@ -16,7 +16,7 @@ namespace Elysian.Application.Features.Stays
     /// <param name="OnSite">False when a change is saved and the live site doesn't show it yet</param>
     public sealed record StayPricingModel(Guid PropertyId, string PropertyName, long? NightlyCents, long? WeekendCents, IReadOnlyList<int> WeekendNights,
         long CleaningCents, IReadOnlyList<StayTax> Taxes, int MinNights, int MaxNights, int MinNoticeDays, int MaxAdvanceDays, IReadOnlyList<int> CheckInDays,
-        IReadOnlyList<StaySeasonModel> Seasons, long? FromCents, string Currency, bool OnSite);
+        IReadOnlyList<StaySeasonModel> Seasons, long? FromCents, string Currency, bool OnSite, long SecurityDepositCents = 0);
 
     public static class StayPricingRules
     {
@@ -24,6 +24,10 @@ namespace Elysian.Application.Features.Stays
         public const long MinRateCents = 100;
         public const long MaxRateCents = 10_000_000;
         public const long MaxFeeCents = 1_000_000;
+
+        /// <summary>A security deposit is none at all, or an amount a card can be charged and given back: $1 to $10,000</summary>
+        public const long MinDepositCents = 100;
+        public const string DepositRange = "A security deposit must be between $1 and $10,000, or left empty for none.";
         public const int MaxTaxes = 5;
         public const decimal MaxTaxPercent = 50m;
         public const int MaxNoticeDays = 365;
@@ -49,7 +53,7 @@ namespace Elysian.Application.Features.Stays
                 pricing.CleaningCents, pricing.Taxes, pricing.MinNights, pricing.MaxNights, pricing.MinNoticeDays, pricing.MaxAdvanceDays, [.. pricing.CheckInDays.Order()],
                 [.. rates.Select(r => new StaySeasonModel(r.StayRateId, r.Name, r.FirstNight, r.LastNight, r.NightlyRateCents, r.WeekendRateCents, r.MinNights))],
                 StayQuoteCalculator.FromCents(pricing, [.. rates.Select(r => r.ToSeason())], property.Today(timeProvider)), StayQuoteCalculator.Currency,
-                onSite ?? await reader.IsCurrentAsync(cancellationToken));
+                onSite ?? await reader.IsCurrentAsync(cancellationToken), property.SecurityDepositCents);
         }
     }
 
@@ -71,9 +75,11 @@ namespace Elysian.Application.Features.Stays
     /// <param name="NightlyCents">In cents; null for no price yet</param>
     /// <param name="WeekendNights">Days of the week (0 is Sunday); left out, Friday and Saturday</param>
     /// <param name="CheckInDays">Days of the week a stay may start on; empty or left out for any</param>
+    /// <param name="SecurityDepositCents">Taken with a stay's last payment and given back after it; 0 for none; left out, kept as it is</param>
     [Authorize(Policy = PolicyNames.ProductWrite)]
     public record SaveStayPricingCommand(Guid PropertyId, long? NightlyCents, long? WeekendCents, IReadOnlyList<int>? WeekendNights, long CleaningCents,
-        IReadOnlyList<StayTax>? Taxes, int MinNights, int MaxNights, int MinNoticeDays, int MaxAdvanceDays, IReadOnlyList<int>? CheckInDays) : IRequest<StayPricingModel>;
+        IReadOnlyList<StayTax>? Taxes, int MinNights, int MaxNights, int MinNoticeDays, int MaxAdvanceDays, IReadOnlyList<int>? CheckInDays,
+        long? SecurityDepositCents = null) : IRequest<StayPricingModel>;
 
     public class SaveStayPricingCommandValidator : AbstractValidator<SaveStayPricingCommand>
     {
@@ -84,6 +90,8 @@ namespace Elysian.Application.Features.Stays
                 .Must((v, c) => c == null || v.NightlyCents != null).WithMessage("Set the nightly rate before a weekend rate.");
             RuleFor(v => v.WeekendNights).Must(StayPricingRules.AreDays).WithMessage("Choose the weekend nights from the days of the week.");
             RuleFor(v => v.CleaningCents).InclusiveBetween(0, StayPricingRules.MaxFeeCents).WithMessage("A cleaning fee must be between $0 and $10,000.");
+            RuleFor(v => v.SecurityDepositCents).Must(c => c is null or 0 or (>= StayPricingRules.MinDepositCents and <= StayPricingRules.MaxFeeCents))
+                .WithMessage(StayPricingRules.DepositRange);
             RuleFor(v => v.Taxes).Must(t => (t?.Count ?? 0) <= StayPricingRules.MaxTaxes).WithMessage($"A property can have up to {StayPricingRules.MaxTaxes} taxes.");
             RuleForEach(v => v.Taxes).ChildRules(tax =>
             {
@@ -114,6 +122,7 @@ namespace Elysian.Application.Features.Stays
             property.WeekendRateCents = request.WeekendCents;
             property.WeekendNights = [.. (request.WeekendNights ?? [5, 6]).Order()];
             property.CleaningFeeCents = request.CleaningCents;
+            property.SecurityDepositCents = request.SecurityDepositCents ?? property.SecurityDepositCents;
             property.TaxesJson = StayPricingRead.TaxesJson([.. (request.Taxes ?? []).Select(t => t with { Name = SiteTestimonials.CleanLine(t.Name)! })]);
             property.MinNights = request.MinNights;
             property.MaxNights = request.MaxNights;

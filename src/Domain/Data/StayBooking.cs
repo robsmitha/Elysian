@@ -115,6 +115,46 @@ namespace Elysian.Domain.Data
         /// <summary>How much of that the owner recorded as paid some other way. The rest was paid by card, and only that can be given back here.</summary>
         public long OtherPaidCents { get; set; }
 
+        /// <summary>
+        /// The security deposit this stay asks for, as the property had it when the stay was made. Not part of
+        /// <see cref="TotalCents"/>: it is taken with the last payment and given back after the guest leaves.
+        /// </summary>
+        public long SecurityDepositCents { get; set; }
+
+        /// <summary>How much of the security deposit has been paid, by card. Never counted in <see cref="PaidCents"/>.</summary>
+        public long DepositPaidCents { get; set; }
+
+        /// <summary>The day the security deposit goes back by itself, where the property is: some days after check-out</summary>
+        public DateOnly? DepositReturnOn { get; set; }
+
+        /// <summary>When the security deposit was given back, or what was left of it after <see cref="DepositKeptCents"/></summary>
+        public DateTimeOffset? DepositReturnedAt { get; set; }
+
+        /// <summary>What the owner keeps of the security deposit. 0 unless they said so before it went back.</summary>
+        public long DepositKeptCents { get; set; }
+
+        /// <summary>Why, in the owner's words. The guest is sent it.</summary>
+        public string? DepositKeptNote { get; set; }
+
+        /// <summary>
+        /// Set when the security deposit couldn't be given back without the owner: Stripe wouldn't take the
+        /// refund, or shows money already returned that wasn't sent from here. Nothing more is tried until the
+        /// owner returns it themselves.
+        /// </summary>
+        public DateTimeOffset? DepositNeedsOwnerAt { get; set; }
+
+        /// <summary>The name of the cancellation terms this stay was made under: one of the site's policies as it was that day</summary>
+        public string? CancelPolicy { get; set; }
+
+        /// <summary>
+        /// Those terms themselves, as JSON: a list of "this many days before check-in, this much back". Copied
+        /// here so that changing the site's policy later changes nothing a guest already agreed to. Read through the stays feature.
+        /// </summary>
+        public string? CancelTermsJson { get; set; }
+
+        /// <summary>Who called it off: "guest" or "owner". Null on a stay that wasn't cancelled.</summary>
+        public string? CancelledBy { get; set; }
+
         public DateTimeOffset? PaidAt { get; set; }
 
         /// <summary>One of <see cref="StayPaidMethods"/>; null while nothing has been paid</summary>
@@ -161,6 +201,10 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.ClientRequestId).HasMaxLength(64);
                 builder.Property(e => e.PaidMethod).HasMaxLength(16);
                 builder.Property(e => e.ConfirmMode).HasMaxLength(16);
+                builder.Property(e => e.DepositKeptNote).HasMaxLength(500);
+                builder.Property(e => e.CancelPolicy).HasMaxLength(16);
+                builder.Property(e => e.CancelTermsJson).HasMaxLength(400);
+                builder.Property(e => e.CancelledBy).HasMaxLength(16);
 
                 builder.HasIndex(["TenantId", nameof(Reference)]).IsUnique().HasDatabaseName("AK_StayBooking_Reference");
                 builder.HasIndex(["TenantId", nameof(StayPropertyId), nameof(CheckIn)]).HasDatabaseName("IX_StayBooking_Property");

@@ -21,6 +21,8 @@ namespace Elysian.Application.Features.Stays
     /// </summary>
     public class StayRequests(ElysianContext context, StayPayments payments, TimeProvider timeProvider, ILogger<StayRequests> logger)
     {
+        public StayPayments Payments => payments;
+
         public const string NotWaiting = "This request has already been answered.";
         public const string WithdrawnByGuest = "Withdrawn by the guest.";
         public const string NothingToPay = "There is nothing to pay on this booking right now.";
@@ -194,7 +196,7 @@ namespace Elysian.Application.Features.Stays
 
         /// <summary>Whether a stay is one a guest can pay towards from their own page: approved and waiting, or confirmed with something left</summary>
         public static bool CanPay(StayBooking booking) =>
-            booking.TotalCents - booking.PaidCents > 0 && booking.Status is (StayBookingStatuses.Approved or StayBookingStatuses.Confirmed);
+            booking.DueCents() > 0 && booking.Status is (StayBookingStatuses.Approved or StayBookingStatuses.Confirmed);
 
         /// <summary>
         /// Emails the guest a link to pay what is left, now. For the owner's button, and for the reminders.
@@ -396,7 +398,32 @@ namespace Elysian.Application.Features.Stays
                 }
                 if (late) overdue++; else reminded++;
             }
-            return $"{reminded} reminded, {overdue} found overdue";
+            // Security deposits whose day has come. Each goes back once, however often this runs.
+            var due = await context.StayBookings
+                .Where(b => b.Status == StayBookingStatuses.Confirmed && b.DepositPaidCents > 0 && b.DepositReturnedAt == null && b.DepositNeedsOwnerAt == null && b.DepositReturnOn != null
+                    && b.DepositReturnOn <= horizon)
+                .OrderBy(b => b.DepositReturnOn).Take(100).ToListAsync(cancellationToken);
+            var returned = 0;
+            foreach (var booking in due)
+            {
+                if (await requests.TodayAsync(booking, cancellationToken) < booking.DepositReturnOn!.Value)
+                {
+                    continue;
+                }
+                try
+                {
+                    if (await requests.Payments.ReturnDepositAsync(booking, byOwner: false, cancellationToken))
+                    {
+                        returned++;
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    // One stay's trouble doesn't hold up the others; it is tried again next hour
+                    logger.LogError(ex, "The security deposit for stay {Reference} couldn't be settled", booking.Reference);
+                }
+            }
+            return returned == 0 ? $"{reminded} reminded, {overdue} found overdue" : $"{reminded} reminded, {overdue} found overdue, {returned} deposits returned";
         }
     }
 }

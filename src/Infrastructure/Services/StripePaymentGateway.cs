@@ -320,6 +320,29 @@ namespace Elysian.Infrastructure.Services
             }
         }
 
+        public async Task RefundAmountAsync(string accountId, string paymentId, long amountCents, string idempotencyKey, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                var refund = await Client.V1.Refunds.CreateAsync(new Stripe.RefundCreateOptions
+                {
+                    PaymentIntent = paymentId,
+                    Amount = amountCents,
+                    Reason = "requested_by_customer",
+                }, new Stripe.RequestOptions { StripeAccount = accountId, IdempotencyKey = idempotencyKey }, cancellationToken);
+
+                // "pending" is Stripe waiting for the account's balance to cover it: taken, and not yet sent
+                if (refund.Status is "failed" or "canceled")
+                {
+                    throw new PaymentGatewayException($"Stripe couldn't give part of a payment back ({refund.Status}, {refund.FailureReason ?? "no reason"}).");
+                }
+            }
+            catch (Stripe.StripeException ex)
+            {
+                throw Failed("give part of a payment back", ex);
+            }
+        }
+
         /// <param name="amountRefunded">A charge's refunded amount, in cents; null when the payment has no charge</param>
         public static int Refunded(long? amountRefunded) => amountRefunded is > 0 and <= int.MaxValue ? (int)amountRefunded.Value : 0;
 

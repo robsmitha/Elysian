@@ -9462,12 +9462,24 @@ namespace Elysian.Migrations
                     b.Property<DateTimeOffset?>("BalanceRemindedAt")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<string>("CancelPolicy")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
                     b.Property<string>("CancelReason")
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
 
+                    b.Property<string>("CancelTermsJson")
+                        .HasMaxLength(400)
+                        .HasColumnType("nvarchar(400)");
+
                     b.Property<DateTimeOffset?>("CancelledAt")
                         .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CancelledBy")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
 
                     b.Property<DateOnly>("CheckIn")
                         .HasColumnType("date");
@@ -9497,6 +9509,25 @@ namespace Elysian.Migrations
                         .IsRequired()
                         .HasMaxLength(3)
                         .HasColumnType("nvarchar(3)");
+
+                    b.Property<long>("DepositKeptCents")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("DepositKeptNote")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<DateTimeOffset?>("DepositNeedsOwnerAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<long>("DepositPaidCents")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateOnly?>("DepositReturnOn")
+                        .HasColumnType("date");
+
+                    b.Property<DateTimeOffset?>("DepositReturnedAt")
+                        .HasColumnType("datetimeoffset");
 
                     b.Property<long>("DueNowCents")
                         .HasColumnType("bigint");
@@ -9573,6 +9604,9 @@ namespace Elysian.Migrations
                         .HasColumnType("datetimeoffset");
 
                     b.Property<long?>("RefundedCents")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("SecurityDepositCents")
                         .HasColumnType("bigint");
 
                     b.Property<string>("Source")
@@ -9752,6 +9786,9 @@ namespace Elysian.Migrations
                     b.Property<long?>("RefundedCents")
                         .HasColumnType("bigint");
 
+                    b.Property<long>("SecurityDepositCents")
+                        .HasColumnType("bigint");
+
                     b.Property<string>("Status")
                         .IsConcurrencyToken()
                         .IsRequired()
@@ -9905,6 +9942,9 @@ namespace Elysian.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
 
+                    b.Property<long>("SecurityDepositCents")
+                        .HasColumnType("bigint");
+
                     b.Property<string>("Slug")
                         .IsRequired()
                         .HasMaxLength(120)
@@ -10033,6 +10073,77 @@ namespace Elysian.Migrations
                         .HasDatabaseName("IX_StayRate_Property");
 
                     b.ToTable("StayRate", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.StayRefund", b =>
+                {
+                    b.Property<Guid>("StayRefundId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<long>("AmountCents")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("Attempt")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset>("ModifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ModifiedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<DateTimeOffset>("RequestedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Status")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<Guid>("StayBookingId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("StayPaymentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("StayRefundId");
+
+                    b.HasIndex("TenantId", "StayBookingId")
+                        .IsUnique()
+                        .HasDatabaseName("AK_StayRefund_Deposit")
+                        .HasFilter("[Reason] = N'deposit'");
+
+                    b.HasIndex("TenantId", "StayBookingId", "Reason")
+                        .HasDatabaseName("IX_StayRefund_Booking");
+
+                    b.ToTable("StayRefund", (string)null);
 
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });

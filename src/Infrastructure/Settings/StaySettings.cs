@@ -24,6 +24,26 @@ namespace Elysian.Infrastructure.Settings
             string.Equals(value?.Trim(), Split, StringComparison.OrdinalIgnoreCase) ? Split : Full;
     }
 
+    public static class StayCancelPolicies
+    {
+        /// <summary>Everything back until the day before check-in</summary>
+        public const string Flexible = "flexible";
+
+        /// <summary>Everything back until five days before check-in, then half</summary>
+        public const string Moderate = "moderate";
+
+        /// <summary>Everything back until thirty days before, half until seven, then nothing</summary>
+        public const string Strict = "strict";
+
+        /// <summary>Nothing back once booked</summary>
+        public const string None = "none";
+
+        public static readonly IReadOnlyList<string> All = [Flexible, Moderate, Strict, None];
+
+        public static string Normalize(string? value) =>
+            All.FirstOrDefault(p => string.Equals(p, value?.Trim(), StringComparison.OrdinalIgnoreCase)) ?? Moderate;
+    }
+
     /// <summary>
     /// How a stays site takes bookings. A site that has saved nothing gets these values: a guest pays in full
     /// and the stay is theirs at once. A stay keeps the terms it was made under; changing these changes only
@@ -37,6 +57,8 @@ namespace Elysian.Infrastructure.Settings
         public const int MaxDepositPercent = 90;
         public const int MinBalanceDays = 1;
         public const int MaxBalanceDays = 180;
+        public const int MinDepositReturnDays = 1;
+        public const int MaxDepositReturnDays = 30;
 
         /// <summary>How long an owner has to answer a request before it is declined for them and the nights open again</summary>
         public const int AnswerHours = 24;
@@ -58,5 +80,11 @@ namespace Elysian.Infrastructure.Settings
 
         /// <summary>With <see cref="StayPaySchedules.Split"/>: how many days before check-in the rest is due</summary>
         public int BalanceDaysBefore { get; set; } = 30;
+
+        /// <summary>One of <see cref="StayCancelPolicies"/>: what a guest gets back if they cancel</summary>
+        public string CancelPolicy { get; set; } = StayCancelPolicies.Moderate;
+
+        /// <summary>How many days after check-out a security deposit goes back by itself</summary>
+        public int DepositReturnDays { get; set; } = 7;
     }
 }

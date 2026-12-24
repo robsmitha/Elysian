@@ -26,9 +26,20 @@ namespace Elysian.Application.Features.Stays
     /// <param name="DueNowCents">What paying now would charge: the first part, the rest, or everything. 0 when there is nothing to pay from this page.</param>
     /// <param name="BalanceDueOn">The day the rest is due, on a stay paid in two parts</param>
     /// <param name="CanPay">The page may offer a button to pay: the stay is approved and waiting, or confirmed with something left</param>
+    /// <param name="SecurityDepositCents">A security deposit on top of the total: taken with the last payment, given back after the stay. 0 for none.</param>
+    /// <param name="DepositPaidCents">How much of it has been paid. Never part of <paramref name="PaidCents"/>.</param>
+    /// <param name="DepositReturnOn">The day it goes back by</param>
+    /// <param name="DepositReturnedAt">When it was settled: given back, less anything kept</param>
+    /// <param name="DepositKeptNote">The host's words about what was kept, once it is settled</param>
+    /// <param name="CancelTerms">The cancellation terms this stay was booked under, in sentences; null when it has none of its own</param>
+    /// <param name="CanCancel">The guest can call it off from this page right now</param>
+    /// <param name="CancelRefundCents">What would go back to their card if they did, security deposit included</param>
+    /// <param name="CancelledBy">"guest" or "owner" on a cancelled stay</param>
     public sealed record StayGuestBookingModel(string Status, string Reference, string PropertyName, string PropertySlug, DateOnly CheckIn, DateOnly CheckOut,
         int Nights, int Guests, long TotalCents, long PaidCents, long? RefundedCents, string Currency, string? PayUrl, DateTimeOffset? HoldEndsAt,
-        string? CheckInTime, string? CheckOutTime, string GuestName, long OwedCents = 0, long DueNowCents = 0, DateOnly? BalanceDueOn = null, bool CanPay = false)
+        string? CheckInTime, string? CheckOutTime, string GuestName, long OwedCents = 0, long DueNowCents = 0, DateOnly? BalanceDueOn = null, bool CanPay = false,
+        long SecurityDepositCents = 0, long DepositPaidCents = 0, DateOnly? DepositReturnOn = null, DateTimeOffset? DepositReturnedAt = null, long DepositKeptCents = 0,
+        string? DepositKeptNote = null, IReadOnlyList<string>? CancelTerms = null, bool CanCancel = false, long CancelRefundCents = 0, string? CancelledBy = null)
     {
         // A guest's name and where they pay stay out of logs
         public override string ToString() => $"{nameof(StayGuestBookingModel)} {{ Reference = {Reference}, Status = {Status} }}";
@@ -116,16 +127,22 @@ namespace Elysian.Application.Features.Stays
         {
             var property = await context.StayProperties.AsNoTracking().FirstOrDefaultAsync(p => p.StayPropertyId == booking.StayPropertyId, cancellationToken);
             var alive = StayBookingStatuses.HasNights.Contains(booking.Status);
-            var owed = alive ? Math.Max(0, booking.TotalCents - booking.PaidCents) : 0;
+            var owed = alive ? booking.DueCents() : 0;
             var today = property?.Today(timeProvider) ?? DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime);
             var canPay = online && StayRequests.CanPay(booking);
+            var terms = StayCancelTerms.Read(booking.CancelTermsJson);
+            // A request is withdrawn rather than cancelled; a stay with no terms of its own, or one that has begun, is the host's to cancel
+            var canCancel = booking.Status == StayBookingStatuses.Confirmed && terms != null && today < booking.CheckIn;
             // What the first press of the button charges, shown before it is pressed: a held stay's page is for exactly this
             var dueNow = booking.Status == StayBookingStatuses.Held || StayRequests.CanPay(booking) ? StayPayPlan.DueFrom(booking, today)?.Cents ?? 0 : 0;
             return new StayGuestBookingModel(booking.Status, booking.Reference, booking.PropertyName, booking.PropertySlug, booking.CheckIn, booking.CheckOut,
                 booking.CheckOut.DayNumber - booking.CheckIn.DayNumber, booking.Guests, booking.TotalCents, booking.PaidCents, booking.RefundedCents, booking.Currency,
                 alive && owed > 0 ? payUrl : null, StayBookingStatuses.Waiting.Contains(booking.Status) ? booking.HoldEndsAt : null,
                 property?.CheckInTime.ToString("HH:mm", CultureInfo.InvariantCulture), property?.CheckOutTime.ToString("HH:mm", CultureInfo.InvariantCulture),
-                booking.GuestName, owed, dueNow, owed > 0 ? booking.BalanceDueOn : null, canPay);
+                booking.GuestName, owed, dueNow, owed > 0 ? booking.BalanceDueOn : null, canPay, booking.SecurityDepositCents, booking.DepositPaidCents,
+                booking.DepositReturnOn, booking.DepositReturnedAt, booking.DepositReturnedAt != null ? booking.DepositKeptCents : 0,
+                booking.DepositReturnedAt != null ? booking.DepositKeptNote : null, terms == null ? null : StayCancelTerms.Describe(terms), canCancel,
+                canCancel ? StayCancelTerms.RefundCents(terms!, booking, today) : 0, booking.CancelledBy);
         }
     }
 
@@ -239,7 +256,7 @@ namespace Elysian.Application.Features.Stays
 
             // A guest pays at once when the site is set that way and can take the payment. Otherwise they ask
             // and the owner answers: a site whose Stripe account isn't ready still takes bookings, as requests.
-            var plan = StayPayPlan.For(settings.Value, quote.TotalCents, checkIn, today);
+            var plan = StayPayPlan.For(settings.Value, quote.TotalCents, checkIn, today, property.SecurityDepositCents);
             var account = StayConfirmModes.Normalize(settings.Value.ConfirmMode) == StayConfirmModes.Instant ? await AccountAsync(cancellationToken) : null;
             var instant = account != null && StayPayments.Payable(plan.DueNowCents);
             var now = timeProvider.GetUtcNow();
@@ -265,8 +282,13 @@ namespace Elysian.Application.Features.Stays
                 Currency = quote.Currency,
                 HoldEndsAt = instant ? now.AddMinutes(StayPayments.HoldMinutes) : now.AddHours(StaySettings.AnswerHours),
                 ConfirmMode = instant ? StayConfirmModes.Instant : StayConfirmModes.Request,
-                DueNowCents = plan.DueNowCents,
+                DueNowCents = plan.StayNowCents,
                 BalanceDueOn = plan.LaterDueOn,
+                SecurityDepositCents = plan.SecurityDepositCents,
+                DepositReturnOn = plan.SecurityDepositCents > 0
+                    ? checkOut.AddDays(Math.Clamp(settings.Value.DepositReturnDays, StaySettings.MinDepositReturnDays, StaySettings.MaxDepositReturnDays)) : null,
+                CancelPolicy = StayCancelPolicies.Normalize(settings.Value.CancelPolicy),
+                CancelTermsJson = StayCancelTerms.ToJson(StayCancelTerms.For(settings.Value.CancelPolicy)),
                 ClientRequestId = request.ClientRequestId,
             };
 

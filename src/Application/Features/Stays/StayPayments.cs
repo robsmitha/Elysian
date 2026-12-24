@@ -110,6 +110,7 @@ namespace Elysian.Application.Features.Stays
                 StayPaymentKinds.Balance => "The rest of the payment for ",
                 _ => "",
             };
+            var withDeposit = due.SecurityDepositCents > 0 ? $" Includes a refundable security deposit of {StayEmails.Money(due.SecurityDepositCents)}." : "";
 
             CheckoutPage page;
             try
@@ -117,7 +118,7 @@ namespace Elysian.Application.Features.Stays
                 // The guest's token is in neither address: their browser keeps it for the tab while they are away
                 page = await gateway.CreateCheckoutAsync(new NewCheckout(account.StripeAccountId, booking.StayBookingId, connections.Tenant.Identifier!,
                     (int)due.Cents, $"{booking.PropertyName}: {StayEmails.Range(booking.CheckIn, booking.CheckOut)}",
-                    $"{what}{StayEmails.Count(nights, "night", "nights")}, {StayEmails.Count(booking.Guests, "guest", "guests")}. Booking {booking.Reference} with {connections.Tenant.Name}.",
+                    $"{what}{StayEmails.Count(nights, "night", "nights")}, {StayEmails.Count(booking.Guests, "guest", "guests")}. Booking {booking.Reference} with {connections.Tenant.Name}.{withDeposit}",
                     booking.GuestEmail, $"{site}{StayLinks.BookingPath}?{StayLinks.PaidParameter}=1", $"{site}{StayLinks.BookingPath}?{StayLinks.CancelledParameter}=1",
                     expires, attempt, NewCheckout.StayPurpose), cancellationToken);
             }
@@ -133,6 +134,7 @@ namespace Elysian.Application.Features.Stays
                 StayBookingId = booking.StayBookingId,
                 Kind = due.Kind,
                 AmountCents = due.Cents,
+                SecurityDepositCents = due.SecurityDepositCents,
                 IsLive = gateway.IsLive,
                 StripeAccountId = account.StripeAccountId,
                 CheckoutSessionId = page.Id,
@@ -303,41 +305,54 @@ namespace Elysian.Application.Features.Stays
         }
 
         /// <summary>
-        /// Gives back everything that is left of what a stay was paid by card, and marks it on the stay and
-        /// its payments. Nothing is saved: the caller saves it with whatever the refund was for. Returns the
-        /// cents given back. Throws <see cref="ConflictException"/> when Stripe wouldn't.
+        /// Gives money back to the card a stay was paid with, newest payment first, and marks it on the stay
+        /// and its payments. Nothing is saved: the caller saves it with whatever the refund was for. Returns
+        /// the cents given back. Throws <see cref="ConflictException"/> when Stripe wouldn't.
         /// </summary>
-        public async Task<long> RefundAsync(StayBooking booking, CancellationToken cancellationToken)
+        /// <param name="cents">How much; left out, everything that is left. Never more than is left.</param>
+        /// <param name="reason">One of <see cref="StayRefundReasons"/></param>
+        public async Task<long> RefundAsync(StayBooking booking, long? cents, string reason, CancellationToken cancellationToken)
         {
             var live = gateway.IsLive;
             var payments = await context.StayPayments
                 .Where(p => p.StayBookingId == booking.StayBookingId && p.Status == StayPaymentStatuses.Paid && p.StripePaymentId != null && p.IsLive == live)
+                .OrderByDescending(p => p.Attempt)
                 .ToListAsync(cancellationToken);
 
+            var left = payments.Sum(p => Math.Max(0, p.AmountCents - (p.RefundedCents ?? 0)));
+            var want = Math.Clamp(cents ?? left, 0, left);
             var now = timeProvider.GetUtcNow();
             long refunded = 0;
             foreach (var payment in payments)
             {
-                var left = payment.AmountCents - (payment.RefundedCents ?? 0);
-                if (left <= 0)
+                var before = payment.RefundedCents ?? 0;
+                var piece = Math.Min(payment.AmountCents - before, want - refunded);
+                if (piece <= 0)
                 {
                     continue;
                 }
 
                 try
                 {
-                    // Safe to ask twice: a payment with nothing left to give back is left as it is
-                    await gateway.RefundAsync(payment.StripeAccountId, payment.StripePaymentId!, cancellationToken);
+                    // Named for the payment as it stands here: asked again before anything was written down (a
+                    // save that failed, a press repeated), it is the same refund and nothing more goes back
+                    await gateway.RefundAmountAsync(payment.StripeAccountId, payment.StripePaymentId!, piece,
+                        $"stay-refund-{payment.StayPaymentId:N}-{before}-{piece}", cancellationToken);
                 }
                 catch (PaymentGatewayException ex)
                 {
-                    logger.LogError(ex, "Stripe wouldn't refund the payment for stay {Reference}", booking.Reference);
+                    logger.LogError(ex, "Stripe wouldn't refund a payment for stay {Reference}", booking.Reference);
                     throw new ConflictException(RefundFailed);
                 }
 
-                payment.RefundedCents = payment.AmountCents;
+                payment.RefundedCents = before + piece;
                 payment.RefundedAt ??= now;
-                refunded += left;
+                refunded += piece;
+                context.StayRefunds.Add(new StayRefund
+                {
+                    StayRefundId = Guid.NewGuid(), StayBookingId = booking.StayBookingId, StayPaymentId = payment.StayPaymentId, AmountCents = piece, Reason = reason,
+                    Status = StayRefundStatuses.Done, RequestedAt = now, CompletedAt = now,
+                });
             }
 
             if (refunded > 0)
@@ -347,6 +362,206 @@ namespace Elysian.Application.Features.Stays
             }
             return refunded;
         }
+
+        /// <summary>
+        /// Gives a stay's security deposit back, less whatever the owner said they are keeping, and tells the
+        /// guest. It goes back once:
+        /// <list type="bullet">
+        /// <item>The refund is written down before Stripe is asked, under an index that lets a stay have only
+        /// one, and Stripe is asked under that row's own name: a job that runs twice, or two at once, sends
+        /// one refund.</item>
+        /// <item>One Stripe won't take is asked again each hour for a day under the same name. Then Stripe is
+        /// asked whether it went through after all, and only if it didn't is the owner told to see to it.</item>
+        /// <item>If Stripe shows money already returned to this guest that wasn't sent from here, nobody can
+        /// say whether that was the deposit. By itself this then sends nothing and asks the owner; when the
+        /// owner returns it, what Stripe already gave back counts towards it.</item>
+        /// </list>
+        /// </summary>
+        /// <param name="byOwner">The owner pressed the button, rather than the day having come</param>
+        /// <returns>True when this call was the one that settled it</returns>
+        public async Task<bool> ReturnDepositAsync(StayBooking booking, bool byOwner, CancellationToken cancellationToken)
+        {
+            if (booking.Status != StayBookingStatuses.Confirmed || booking.DepositReturnedAt != null || booking.DepositPaidCents <= 0)
+            {
+                return false;
+            }
+
+            var now = timeProvider.GetUtcNow();
+            var live = gateway.IsLive;
+            var payment = await context.StayPayments
+                .Where(p => p.StayBookingId == booking.StayBookingId && p.Status == StayPaymentStatuses.Paid && p.SecurityDepositCents > 0 && p.StripePaymentId != null && p.IsLive == live)
+                .OrderByDescending(p => p.Attempt)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (payment == null)
+            {
+                // Paid in Stripe's other mode: not this run's to give back
+                return false;
+            }
+
+            var rows = await context.StayRefunds.Where(r => r.StayBookingId == booking.StayBookingId).ToListAsync(cancellationToken);
+            var row = rows.FirstOrDefault(r => r.Reason == StayRefundReasons.Deposit);
+            if (row?.Status == StayRefundStatuses.Done || (row?.Status == StayRefundStatuses.Failed && !byOwner))
+            {
+                return false;
+            }
+
+            // What Stripe says went back to this guest that was not sent from here
+            var elsewhere = Math.Max(0, (booking.RefundedCents ?? 0) - rows.Where(r => r.Status == StayRefundStatuses.Done).Sum(r => r.AmountCents));
+            var back = Math.Max(0, booking.DepositPaidCents - booking.DepositKeptCents);
+            var left = Math.Max(0, payment.AmountCents - (payment.RefundedCents ?? 0));
+
+            if (row is { Status: StayRefundStatuses.Pending } && row.RequestedAt < now.AddHours(-DepositRetryHours))
+            {
+                // Too old to ask again under the same name. Did it go through after all?
+                long atStripe;
+                try
+                {
+                    atStripe = await gateway.GetRefundedCentsAsync(payment.StripeAccountId, payment.StripePaymentId!, cancellationToken);
+                }
+                catch (PaymentGatewayException ex)
+                {
+                    logger.LogWarning(ex, "Stripe couldn't be asked about the security deposit for stay {Reference}", booking.Reference);
+                    return false;
+                }
+
+                var unseen = atStripe - (payment.RefundedCents ?? 0);
+                if (unseen >= row.AmountCents)
+                {
+                    return await FinishDepositAsync(booking, payment, row, row.AmountCents, cancellationToken);
+                }
+                if (elsewhere >= row.AmountCents)
+                {
+                    // It did, and the refund check has already counted it
+                    return await FinishDepositAsync(booking, payment, row, 0, cancellationToken);
+                }
+
+                row.Status = StayRefundStatuses.Failed;
+                booking.DepositNeedsOwnerAt = now;
+                if (await SaveAsync(cancellationToken))
+                {
+                    logger.LogCritical("The security deposit for stay {Reference} couldn't be given back after a day of trying", booking.Reference);
+                    await TellAsync(booking, null, (stay, to) => StayEmails.OwnerDepositNotReturned(stay, row.AmountCents, 0, to, mailer.Settings), cancellationToken);
+                }
+                return false;
+            }
+
+            if (row == null && elsewhere > 0 && !byOwner)
+            {
+                context.StayRefunds.Add(new StayRefund
+                {
+                    StayRefundId = Guid.NewGuid(), StayBookingId = booking.StayBookingId, StayPaymentId = payment.StayPaymentId, AmountCents = back,
+                    Reason = StayRefundReasons.Deposit, Status = StayRefundStatuses.Failed, RequestedAt = now,
+                });
+                booking.DepositNeedsOwnerAt = now;
+                if (await SaveNewAsync(cancellationToken))
+                {
+                    await TellAsync(booking, null, (stay, to) => StayEmails.OwnerDepositNotReturned(stay, back, elsewhere, to, mailer.Settings), cancellationToken);
+                }
+                return false;
+            }
+
+            if (row == null || row.Status == StayRefundStatuses.Failed)
+            {
+                var amount = Math.Min(Math.Max(0, back - elsewhere), left);
+                if (row == null)
+                {
+                    row = new StayRefund
+                    {
+                        StayRefundId = Guid.NewGuid(), StayBookingId = booking.StayBookingId, StayPaymentId = payment.StayPaymentId, AmountCents = amount,
+                        Reason = StayRefundReasons.Deposit, Status = StayRefundStatuses.Pending, RequestedAt = now,
+                    };
+                    context.StayRefunds.Add(row);
+                }
+                else
+                {
+                    // Started over by the owner: a new request to Stripe, not the old one again
+                    (row.Status, row.AmountCents, row.RequestedAt, row.Attempt) = (StayRefundStatuses.Pending, amount, now, row.Attempt + 1);
+                }
+
+                if (amount <= 0)
+                {
+                    // Kept whole, or already back with the guest: nothing to send, and it is settled
+                    return await FinishDepositAsync(booking, payment, row, 0, cancellationToken);
+                }
+                // Written down before Stripe is asked
+                if (!await SaveNewAsync(cancellationToken))
+                {
+                    return false;
+                }
+            }
+
+            try
+            {
+                await gateway.RefundAmountAsync(payment.StripeAccountId, payment.StripePaymentId!, row.AmountCents, $"stay-deposit-{row.StayRefundId:N}-{row.Attempt}", cancellationToken);
+            }
+            catch (PaymentGatewayException ex)
+            {
+                // Left written down and waiting: the next run asks again under the same name
+                logger.LogWarning(ex, "Stripe wouldn't give back the security deposit for stay {Reference}", booking.Reference);
+                return false;
+            }
+            return await FinishDepositAsync(booking, payment, row, row.AmountCents, cancellationToken);
+        }
+
+        /// <param name="counted">How much of it is not yet on the payment and the stay</param>
+        private async Task<bool> FinishDepositAsync(StayBooking booking, StayPayment payment, StayRefund row, long counted, CancellationToken cancellationToken)
+        {
+            var now = timeProvider.GetUtcNow();
+            row.Status = StayRefundStatuses.Done;
+            row.CompletedAt = now;
+            if (counted > 0)
+            {
+                payment.RefundedCents = (payment.RefundedCents ?? 0) + counted;
+                payment.RefundedAt ??= now;
+                booking.RefundedCents = (booking.RefundedCents ?? 0) + counted;
+                booking.RefundedAt ??= now;
+            }
+            booking.DepositReturnedAt = now;
+            booking.DepositNeedsOwnerAt = null;
+            if (!await SaveNewAsync(cancellationToken))
+            {
+                // Another run finished it in the same moment and told the guest
+                return false;
+            }
+
+            // Nothing sent and nothing kept means the guest already has it from the owner's own hand: there is nothing to tell
+            if (row.AmountCents > 0 || booking.DepositKeptCents > 0)
+            {
+                await TellAsync(booking, (stay, link) => StayEmails.GuestDepositReturned(stay, link, row.AmountCents, booking.DepositKeptCents, booking.DepositKeptNote, mailer.Settings),
+                    null, cancellationToken);
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Saves, and says whether this call's changes were the ones kept. Beyond <see cref="SaveAsync"/>, a
+        /// stay's one row for its security deposit may have been written by another run in the same moment.
+        /// </summary>
+        private async Task<bool> SaveNewAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await SaveAsync(cancellationToken);
+            }
+            catch (DbUpdateException)
+            {
+                foreach (var entry in context.ChangeTracker.Entries().Where(e => e.State != EntityState.Unchanged).ToList())
+                {
+                    if (entry.State == EntityState.Added)
+                    {
+                        entry.State = EntityState.Detached;
+                    }
+                    else
+                    {
+                        await entry.ReloadAsync(cancellationToken);
+                    }
+                }
+                return false;
+            }
+        }
+
+        /// <summary>How long a security deposit Stripe won't take back is tried again before the owner is asked to do it themselves. Under the day Stripe remembers a request's name for.</summary>
+        public const int DepositRetryHours = 23;
 
         /// <summary>
         /// Asks Stripe how much of each recent card payment was given back and writes it down: an owner can
@@ -423,7 +638,9 @@ namespace Elysian.Application.Features.Stays
             payment.PaidAt = now;
             payment.StripePaymentId = state.PaymentId;
 
-            booking.PaidCents += payment.AmountCents;
+            // The security deposit is held for the guest, not paid towards the stay
+            booking.PaidCents += payment.AmountCents - payment.SecurityDepositCents;
+            booking.DepositPaidCents += payment.SecurityDepositCents;
             booking.PaidAt ??= now;
             booking.PaidMethod ??= StayPaidMethods.Card;
             if (booking.Status is StayBookingStatuses.Held or StayBookingStatuses.Approved)
@@ -550,6 +767,11 @@ namespace Elysian.Application.Features.Stays
         public async Task<bool> TellCancelledAsync(StayBooking booking, long refundedCents, CancellationToken cancellationToken) =>
             booking.GuestEmail != null
             && await TellAsync(booking, (stay, _) => StayEmails.GuestCancelled(stay, refundedCents, booking.CancelReason, mailer.Settings), null, cancellationToken);
+
+        /// <summary>A guest called their own stay off: they are told what comes back, and the owner is told it happened</summary>
+        public Task<bool> TellGuestCancelledAsync(StayBooking booking, long refundedCents, CancellationToken cancellationToken) =>
+            TellAsync(booking, (stay, _) => StayEmails.GuestCancelledThemselves(stay, refundedCents, mailer.Settings),
+                (stay, to) => StayEmails.OwnerGuestCancelled(stay, refundedCents, to, mailer.Settings), cancellationToken);
 
         public BookingSettings MailSettings => mailer.Settings;
     }

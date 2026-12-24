@@ -17,7 +17,9 @@ namespace Elysian.Application.Features.Stays
         StayQuote? Quote, DateTimeOffset CreatedAt, DateTimeOffset? CancelledAt, string? CancelReason, DateTimeOffset? HoldEndsAt = null, long PaidCents = 0,
         DateTimeOffset? PaidAt = null, string? PaidMethod = null, long? RefundedCents = null, DateTimeOffset? RefundedAt = null, long OwedCents = 0,
         long RefundableCents = 0, long DueNowCents = 0, DateOnly? BalanceDueOn = null, DateTimeOffset? BalanceOverdueAt = null, DateTimeOffset? BalanceRemindedAt = null,
-        DateTimeOffset? ApprovedAt = null, string? ConfirmMode = null)
+        DateTimeOffset? ApprovedAt = null, string? ConfirmMode = null, long SecurityDepositCents = 0, long DepositPaidCents = 0, DateOnly? DepositReturnOn = null,
+        DateTimeOffset? DepositReturnedAt = null, long DepositKeptCents = 0, string? DepositKeptNote = null, string? CancelPolicy = null,
+        IReadOnlyList<string>? CancelTerms = null, long? TermsRefundCents = null, string? CancelledBy = null, DateTimeOffset? DepositNeedsOwnerAt = null)
     {
         // A guest's details stay out of logs
         public override string ToString() => $"{nameof(StayBookingModel)} {{ Reference = {Reference}, Status = {Status} }}";
@@ -44,6 +46,11 @@ namespace Elysian.Application.Features.Stays
         public const string AlreadyPaid = "This stay is already paid for.";
         public const string Declined = "This request was declined, so its dates were already released. There is nothing to cancel.";
         public const string AnswerInstead = "This is a request waiting for your answer. Decline it instead, and the guest is told.";
+        public const string RefundTooMuch = "That is more than can be returned to the guest's card.";
+        public const string NoDeposit = "This stay has no security deposit being held.";
+        public const string DepositSettled = "This stay's security deposit has already been settled.";
+        public const string KeepTooMuch = "That is more than the security deposit.";
+        public const string CancelledByGuest = "Cancelled by the guest.";
         public const string NotConfirmed = "Only a confirmed stay can be marked as paid.";
         public const string Changed = "This stay was changed a moment ago. Reload the page and try again.";
 
@@ -55,20 +62,32 @@ namespace Elysian.Application.Features.Stays
 
         public static string NewReference() => "S" + RandomNumberGenerator.GetString(ReferenceLetters, 7);
 
-        public static StayBookingModel ToModel(this StayBooking booking) => new(booking.StayBookingId, booking.Reference, booking.StayPropertyId, booking.PropertyName,
+        /// <param name="today">Today where the property is. Given, the model says what the stay's own terms would give back if it were cancelled now.</param>
+        public static StayBookingModel ToModel(this StayBooking booking, DateOnly? today = null) => new(booking.StayBookingId, booking.Reference, booking.StayPropertyId, booking.PropertyName,
             booking.CheckIn, booking.CheckOut, booking.CheckOut.DayNumber - booking.CheckIn.DayNumber, booking.Guests, booking.GuestName, booking.GuestEmail,
             booking.GuestPhone, booking.GuestNote, booking.OwnerNote, booking.Status, booking.Source, booking.TotalCents, booking.Currency,
             StayPricingRead.Quote(booking.QuoteJson), booking.CreatedAt, booking.CancelledAt, booking.CancelReason, booking.HoldEndsAt, booking.PaidCents,
             booking.PaidAt, booking.PaidMethod, booking.RefundedCents, booking.RefundedAt, booking.OwedCents(), booking.RefundableCents(), booking.DueNowCents,
-            booking.BalanceDueOn, booking.BalanceOverdueAt, booking.BalanceRemindedAt, booking.ApprovedAt, booking.ConfirmMode);
+            booking.BalanceDueOn, booking.BalanceOverdueAt, booking.BalanceRemindedAt, booking.ApprovedAt, booking.ConfirmMode, booking.SecurityDepositCents,
+            booking.DepositPaidCents, booking.DepositReturnOn, booking.DepositReturnedAt, booking.DepositKeptCents, booking.DepositKeptNote, booking.CancelPolicy,
+            StayCancelTerms.Read(booking.CancelTermsJson) is { } tiers ? StayCancelTerms.Describe(tiers) : null,
+            today is { } day && booking.Status == StayBookingStatuses.Confirmed && StayCancelTerms.Read(booking.CancelTermsJson) is { } terms
+                ? StayCancelTerms.RefundCents(terms, booking, day) : null,
+            booking.CancelledBy, booking.DepositNeedsOwnerAt);
+
+        /// <summary>What is still to pay, whatever the stay's state: the rest of its price, and a security deposit not yet taken</summary>
+        public static long DueCents(this StayBooking booking) =>
+            Math.Max(0, booking.TotalCents - booking.PaidCents) + Math.Max(0, booking.SecurityDepositCents - booking.DepositPaidCents);
 
         /// <summary>What is still to pay on a stay that has its nights; 0 on one that is over or called off</summary>
-        public static long OwedCents(this StayBooking booking) =>
-            StayBookingStatuses.HasNights.Contains(booking.Status) ? Math.Max(0, booking.TotalCents - booking.PaidCents) : 0;
+        public static long OwedCents(this StayBooking booking) => StayBookingStatuses.HasNights.Contains(booking.Status) ? booking.DueCents() : 0;
 
-        /// <summary>What can still be given back to the guest's card: what was paid by card, less what has gone back already</summary>
+        /// <summary>
+        /// What can still be given back to the guest's card: what was paid by card towards the stay and as a
+        /// security deposit, less what has gone back already
+        /// </summary>
         public static long RefundableCents(this StayBooking booking) =>
-            Math.Max(0, booking.PaidCents - booking.OtherPaidCents - (booking.RefundedCents ?? 0));
+            Math.Max(0, booking.PaidCents - booking.OtherPaidCents + booking.DepositPaidCents - (booking.RefundedCents ?? 0));
 
         public static StayBlockModel ToModel(this StayBlock block) =>
             new(block.StayBlockId, block.StayPropertyId, block.Start, block.End, block.End.DayNumber - block.Start.DayNumber, block.Note, block.Source);
@@ -243,14 +262,18 @@ namespace Elysian.Application.Features.Stays
     /// email address is told.
     /// </summary>
     /// <param name="Reason">The owner's own words, which the guest is sent</param>
-    /// <param name="Refund">Give back what the guest paid by card. Nothing is cancelled unless the refund is made.</param>
+    /// <param name="Refund">Give money back to the guest's card. Nothing is cancelled unless the refund is made.</param>
+    /// <param name="RefundCents">How much; left out, everything that can go back. The owner can always give back more than the stay's terms say.</param>
     [Authorize(Policy = PolicyNames.ProductWrite)]
-    public record CancelStayBookingCommand(Guid Id, string? Reason = null, bool Refund = false) : IRequest<StayBookingModel>;
+    public record CancelStayBookingCommand(Guid Id, string? Reason = null, bool Refund = false, long? RefundCents = null) : IRequest<StayBookingModel>;
 
     public class CancelStayBookingCommandValidator : AbstractValidator<CancelStayBookingCommand>
     {
-        public CancelStayBookingCommandValidator() =>
+        public CancelStayBookingCommandValidator()
+        {
             RuleFor(v => v.Reason).Must(r => (SiteTestimonials.CleanLine(r)?.Length ?? 0) <= 500).WithMessage("A reason must be 500 characters or fewer.");
+            RuleFor(v => v.RefundCents).Must(c => c is null or > 0).WithMessage("Say how much to give back, or choose not to refund.");
+        }
     }
 
     /// <param name="payments">Left out on a host that takes no payments: there is then nothing to close or give back</param>
@@ -288,9 +311,13 @@ namespace Elysian.Application.Features.Stays
             // The money goes back before anything is called off: if Stripe won't, nothing has changed
             long refunded = 0;
             var owed = booking.RefundableCents();
+            if (request.Refund && request.RefundCents > owed)
+            {
+                throw new CustomValidationException([new FluentValidation.Results.ValidationFailure(nameof(request.RefundCents), StayBookings.RefundTooMuch)]);
+            }
             if (request.Refund && owed > 0)
             {
-                refunded = payments == null ? 0 : await payments.RefundAsync(booking, cancellationToken);
+                refunded = payments == null ? 0 : await payments.RefundAsync(booking, request.RefundCents, StayRefundReasons.Cancellation, cancellationToken);
                 if (refunded == 0)
                 {
                     throw new ConflictException(StayPayments.RefundFailed);
@@ -303,6 +330,7 @@ namespace Elysian.Application.Features.Stays
             booking.Status = StayBookingStatuses.Cancelled;
             booking.CancelledAt = timeProvider.GetUtcNow();
             booking.CancelReason = SiteTestimonials.CleanLine(request.Reason);
+            booking.CancelledBy = StayCancelledBy.Owner;
             await context.FreeBookingNightsAsync(booking.StayBookingId, cancellationToken);
             try
             {
@@ -341,7 +369,7 @@ namespace Elysian.Application.Features.Stays
             {
                 throw new ConflictException(StayBookings.NotConfirmed);
             }
-            if (booking.PaidCents >= booking.TotalCents)
+            if (booking.DueCents() <= 0)
             {
                 throw new ConflictException(StayBookings.AlreadyPaid);
             }
@@ -354,6 +382,8 @@ namespace Elysian.Application.Features.Stays
 
             booking.OtherPaidCents += booking.TotalCents - booking.PaidCents;
             booking.PaidCents = booking.TotalCents;
+            // A security deposit taken some other way is the owner's to hold and to give back: nothing more is asked for here
+            booking.SecurityDepositCents = booking.DepositPaidCents;
             booking.PaidAt ??= timeProvider.GetUtcNow();
             booking.PaidMethod ??= StayPaidMethods.Other;
             booking.BalanceOverdueAt = null;
@@ -422,10 +452,20 @@ namespace Elysian.Application.Features.Stays
     [Authorize(Policy = PolicyNames.ProductRead)]
     public record GetStayBookingQuery(Guid Id) : IRequest<StayBookingModel>;
 
-    public class GetStayBookingQueryHandler(ElysianContext context) : IRequestHandler<GetStayBookingQuery, StayBookingModel>
+    /// <param name="timeProvider">Given, the stay also says what its own cancellation terms would give back today</param>
+    public class GetStayBookingQueryHandler(ElysianContext context, TimeProvider? timeProvider = null) : IRequestHandler<GetStayBookingQuery, StayBookingModel>
     {
-        public async Task<StayBookingModel> Handle(GetStayBookingQuery request, CancellationToken cancellationToken) =>
-            (await context.StayBookings.AsNoTracking().FirstOrDefaultAsync(b => b.StayBookingId == request.Id, cancellationToken)
-                ?? throw new NotFoundException(StayBookings.NotFound)).ToModel();
+        public async Task<StayBookingModel> Handle(GetStayBookingQuery request, CancellationToken cancellationToken)
+        {
+            var booking = await context.StayBookings.AsNoTracking().FirstOrDefaultAsync(b => b.StayBookingId == request.Id, cancellationToken)
+                ?? throw new NotFoundException(StayBookings.NotFound);
+            if (timeProvider == null)
+            {
+                return booking.ToModel();
+            }
+
+            var property = await context.StayProperties.AsNoTracking().FirstOrDefaultAsync(p => p.StayPropertyId == booking.StayPropertyId, cancellationToken);
+            return booking.ToModel(property?.Today(timeProvider) ?? DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime));
+        }
     }
 }

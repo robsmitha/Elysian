@@ -126,6 +126,25 @@ namespace Elysian.Tests.Payments
             return Task.CompletedTask;
         }
 
+        /// <summary>Each part of a payment given back, once per key however often it was asked</summary>
+        public List<(string PaymentId, long Cents, string Key)> PartRefunds { get; } = [];
+
+        public Task RefundAmountAsync(string accountId, string paymentId, long amountCents, string idempotencyKey, CancellationToken cancellationToken = default)
+        {
+            if (FailRefunds) throw new PaymentGatewayException("secret detail from Stripe");
+            lock (PartRefunds)
+            {
+                if (PartRefunds.All(r => r.Key != idempotencyKey))
+                {
+                    PartRefunds.Add((paymentId, amountCents, idempotencyKey));
+                    Refunded.Add((accountId, paymentId));
+                    // As at Stripe: what was given back is what it says when asked
+                    Refunds[paymentId] = Refunds.GetValueOrDefault(paymentId) + (int)amountCents;
+                }
+            }
+            return Task.CompletedTask;
+        }
+
         public PaymentEvent? ReadEvent(string payload, string? signature) => signature == "good" ? Event : null;
 
         public static string Url(string checkoutId) => $"https://checkout.stripe.com/c/pay/{checkoutId}";

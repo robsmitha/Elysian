@@ -115,6 +115,12 @@ namespace Elysian.Domain.Data
         /// <summary>Charged once per stay</summary>
         public long CleaningFeeCents { get; set; }
 
+        /// <summary>
+        /// Taken with a stay's last payment and given back after the guest leaves, unless the owner keeps part
+        /// of it. 0 for none. Not part of what the stay costs.
+        /// </summary>
+        public long SecurityDepositCents { get; set; }
+
         /// <summary>The taxes added to a stay, as JSON: a name, a percentage, and whether it applies to the cleaning fee too. Read through the stays feature.</summary>
         public string? TaxesJson { get; set; }
 

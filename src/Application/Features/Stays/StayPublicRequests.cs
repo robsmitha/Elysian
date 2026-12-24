@@ -26,8 +26,14 @@ namespace Elysian.Application.Features.Stays
         string Mode = StayConfirmModes.Request);
 
     /// <param name="Problem">One of <see cref="StayQuoteProblems"/> when there is no quote</param>
-    /// <param name="Payment">When the stay would be paid for: everything at once, or a part now and the rest later. With a quote only.</param>
-    public sealed record StayQuoteModel(bool Ok, StayQuote? Quote, string? Problem, string? Message, StayPayPlan? Payment = null);
+    /// <param name="Payment">
+    /// When the stay would be paid for: everything at once, or a part now and the rest later. Its amounts are what the
+    /// card is charged, so they include the security deposit, which rides on the last payment. With a quote only.
+    /// </param>
+    /// <param name="SecurityDepositCents">On top of the quote's total, and given back <paramref name="DepositReturnDays"/> days after check-out. 0 for none.</param>
+    /// <param name="CancelTerms">What a guest gets back if they cancel, in sentences, as a stay booked now would have it</param>
+    public sealed record StayQuoteModel(bool Ok, StayQuote? Quote, string? Problem, string? Message, StayPayPlan? Payment = null, long SecurityDepositCents = 0,
+        int DepositReturnDays = 0, IReadOnlyList<string>? CancelTerms = null);
 
     public static class StayPublic
     {
@@ -106,8 +112,11 @@ namespace Elysian.Application.Features.Stays
             {
                 return new StayQuoteModel(false, null, StayQuoteProblems.Taken, NotAvailable);
             }
+            var site = settings?.Value ?? new StaySettings();
             return new StayQuoteModel(true, result.Quote, null, null,
-                StayPayPlan.For(settings?.Value ?? new StaySettings(), result.Quote!.TotalCents, request.CheckIn, today));
+                StayPayPlan.For(site, result.Quote!.TotalCents, request.CheckIn, today, property.SecurityDepositCents), property.SecurityDepositCents,
+                Math.Clamp(site.DepositReturnDays, StaySettings.MinDepositReturnDays, StaySettings.MaxDepositReturnDays),
+                StayCancelTerms.Describe(StayCancelTerms.For(site.CancelPolicy)));
         }
     }
 }

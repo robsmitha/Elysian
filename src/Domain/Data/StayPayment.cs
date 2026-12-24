@@ -27,6 +27,9 @@ namespace Elysian.Domain.Data
         /// <summary>In cents. What the page asks for.</summary>
         public long AmountCents { get; set; }
 
+        /// <summary>How much of <see cref="AmountCents"/> is the stay's security deposit. 0 on every payment but a stay's last.</summary>
+        public long SecurityDepositCents { get; set; }
+
         /// <summary>False for a page made with a sandbox key: no money moves on it</summary>
         public bool IsLive { get; set; }
 

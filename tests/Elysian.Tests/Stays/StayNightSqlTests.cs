@@ -293,6 +293,13 @@ namespace Elysian.Tests.Stays
                 Requests(context, tenant)).Handle(new SettleStayPaymentsCommand(), default);
         }
 
+        private Task<StayGuestBookingModel> CancelOwnAsync(ElysianTenantInfo tenant, string? token)
+        {
+            var context = Context(tenant);
+            return new CancelOwnStayBookingCommandHandler(context, Payments(context, tenant), Requests(context, tenant), TimeProvider.System,
+                NullLogger<CancelOwnStayBookingCommandHandler>.Instance).Handle(new CancelOwnStayBookingCommand(token), default);
+        }
+
         /// <summary>The hourly job</summary>
         private Task<string> RemindAsync(ElysianTenantInfo tenant)
         {
@@ -441,6 +448,94 @@ namespace Elysian.Tests.Stays
             await SettleAsync(TenantA);
             Assert.Equal(StayBookingStatuses.Declined, (await StatusAsync(TenantA, second.Token)).Status);
             Assert.Equal(4, await Context(TenantA).StayNights.CountAsync());
+        }
+
+        [Fact]
+        public async Task A_security_deposit_asked_back_from_many_places_at_once_goes_back_once_and_a_stay_its_guest_cancels_many_times_at_once_is_refunded_once()
+        {
+            if (Server == null) return;
+            var propertyId = await PayableAsync(TenantA);
+            var setup = Context(TenantA);
+            (await setup.StayProperties.SingleAsync(p => p.StayPropertyId == propertyId)).SecurityDepositCents = 50000;
+            await setup.SaveChangesAsync();
+
+            var booked = await GuestBooksAsync(TenantA, Day(4), Day(8), "one-press-of-the-button");
+            gateway.CheckoutStates["cs_test_1"] = CheckoutStatus.Paid;
+            await SettleAsync(TenantA);
+            var booking = await Context(TenantA).StayBookings.SingleAsync();
+            Assert.Equal((StayBookingStatuses.Confirmed, 50000L, booking.TotalCents, 50000L), (booking.Status, booking.DepositPaidCents, booking.PaidCents, booking.SecurityDepositCents));
+            Assert.Equal(booking.CheckOut.AddDays(7), booking.DepositReturnOn);
+            Assert.Equal(StayCancelTerms.For(StayCancelPolicies.Moderate), StayCancelTerms.Read(booking.CancelTermsJson));
+
+            // Time passes: the stay is over and the deposit's day was the day before yesterday
+            var later = Context(TenantA);
+            (await later.StayBookings.SingleAsync()).DepositReturnOn = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-2);
+            await later.SaveChangesAsync();
+            sent.Clear();
+            Assert.Equal("0 reminded, 0 found overdue", await RemindAsync(TenantB));
+            Assert.Empty(gateway.PartRefunds);
+
+            // The hourly job on several machines and the owner pressing the button, all in the same moment
+            var settled = await Task.WhenAll(Enumerable.Range(0, 8).Select(i => Task.Run(async () =>
+            {
+                var context = Context(TenantA);
+                return await Payments(context, TenantA).ReturnDepositAsync(await context.StayBookings.SingleAsync(), byOwner: i % 2 == 0, default);
+            })));
+
+            Assert.Single(settled, s => s);
+            Assert.Equal(("pi_cs_test_1", 50000L), (Assert.Single(gateway.PartRefunds).PaymentId, gateway.PartRefunds[0].Cents));
+            var refund = await Context(TenantA).StayRefunds.SingleAsync();
+            Assert.Equal((StayRefundReasons.Deposit, StayRefundStatuses.Done, 50000L, booking.StayBookingId), (refund.Reason, refund.Status, refund.AmountCents, refund.StayBookingId));
+            booking = await Context(TenantA).StayBookings.SingleAsync();
+            Assert.Equal(((long?)50000, true, StayBookingStatuses.Confirmed), (booking.RefundedCents, booking.DepositReturnedAt != null, booking.Status));
+            Assert.Equal((long?)50000, (await Context(TenantA).StayPayments.SingleAsync()).RefundedCents);
+            Assert.Equal("ana@example.com", Assert.Single(sent).To);
+            // Run again there is nothing left to do, and the database itself refuses a second return for the stay
+            Assert.Equal("0 reminded, 0 found overdue", await RemindAsync(TenantA));
+            var twice = Context(TenantA);
+            twice.StayRefunds.Add(new StayRefund
+            {
+                StayRefundId = Guid.NewGuid(), StayBookingId = booking.StayBookingId, StayPaymentId = refund.StayPaymentId, AmountCents = 1, Reason = StayRefundReasons.Deposit,
+                Status = StayRefundStatuses.Pending, RequestedAt = DateTimeOffset.UtcNow,
+            });
+            var refused = await Assert.ThrowsAsync<DbUpdateException>(() => twice.SaveChangesAsync());
+            Assert.Contains(StayRefund.Configuration.DepositIndex, refused.InnerException!.Message);
+
+            // Refunds are one site's own, even below the application's filter
+            Assert.Empty(await Context(TenantB).StayRefunds.IgnoreQueryFilters().ToListAsync());
+            Assert.Empty(await Context(new ElysianTenantInfo()).StayRefunds.IgnoreQueryFilters().ToListAsync());
+
+            // A second stay, which its guest cancels with a press repeated from several tabs at once
+            var second = await GuestBooksAsync(TenantA, Day(20), Day(23), "a-second-press-of-it");
+            gateway.CheckoutStates["cs_test_2"] = CheckoutStatus.Paid;
+            await SettleAsync(TenantA);
+            var stay = await Context(TenantA).StayBookings.SingleAsync(b => b.CheckIn == Day(20));
+            Assert.Equal((StayBookingStatuses.Confirmed, 50000L), (stay.Status, stay.DepositPaidCents));
+            Assert.Equal(7, await Context(TenantA).StayNights.CountAsync());
+            sent.Clear();
+
+            var answers = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => Task.Run(async () =>
+            {
+                try
+                {
+                    return (await CancelOwnAsync(TenantA, second.Token)).Status;
+                }
+                catch (ConflictException ex)
+                {
+                    return ex.Message;
+                }
+            })));
+
+            Assert.Single(answers, a => a == StayBookingStatuses.Cancelled);
+            Assert.All(answers.Where(a => a != StayBookingStatuses.Cancelled),
+                a => Assert.Contains(a, new[] { StayBookings.Changed, CancelOwnStayBookingCommandHandler.NothingToCancel }));
+            var back = Assert.Single(gateway.PartRefunds, r => r.PaymentId == "pi_cs_test_2");
+            Assert.Equal(stay.TotalCents + 50000, back.Cents);
+            stay = await Context(TenantA).StayBookings.SingleAsync(b => b.CheckIn == Day(20));
+            Assert.Equal((StayBookingStatuses.Cancelled, (long?)(stay.TotalCents + 50000), StayCancelledBy.Guest), (stay.Status, stay.RefundedCents, stay.CancelledBy));
+            Assert.Equal(stay.TotalCents + 50000, (await Context(TenantA).StayRefunds.SingleAsync(r => r.Reason == StayRefundReasons.Cancellation)).AmountCents);
+            Assert.Equal(4, await Context(TenantA).StayNights.CountAsync());
+            Assert.Equal(["ana@example.com", "owner@example.com"], sent.Select(m => m.To).Order());
         }
 
         [Fact]
