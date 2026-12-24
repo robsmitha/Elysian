@@ -73,7 +73,11 @@ namespace Elysian.Tests.Stays
 
             Assert.NotEmpty(requests);
             Assert.All(requests, r => Assert.Equal(ModuleNames.Stays, RequestModules.For(typeof(GetStayPropertiesQuery).Assembly.GetType("Elysian.Application.Features.Stays." + r.Key)!)));
-            Assert.All(requests.Where(r => r.Key.StartsWith("Get")), r => Assert.Equal(PolicyNames.ProductRead, r.Value));
+            // What a visitor's own page asks: which nights are free, and what a stay would cost. Nothing else is open.
+            string[] open = [nameof(GetStayAvailabilityQuery), nameof(GetStayQuoteQuery)];
+            Assert.All(open, name => Assert.Null(requests[name]));
+            Assert.Equal(open.Length, requests.Count(r => r.Value == null));
+            Assert.All(requests.Where(r => r.Key.StartsWith("Get") && !open.Contains(r.Key)), r => Assert.Equal(PolicyNames.ProductRead, r.Value));
             Assert.Equal(PolicyNames.ProductDelete, requests[nameof(DeleteStayPropertyCommand)]);
             Assert.All(requests.Where(r => !r.Key.StartsWith("Get") && r.Key != nameof(DeleteStayPropertyCommand)), r => Assert.Equal(PolicyNames.ProductWrite, r.Value));
         }

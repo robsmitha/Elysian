@@ -53,6 +53,7 @@ namespace Elysian.Application.Features.Stays
         public const string NeedsPhoto = "Add at least one photo before putting this property on your site.";
         public const string PhotoNotReady = "Its photos are still being prepared. Try again in a moment.";
         public const string NoSuchPhoto = "One of those photos isn't in your library any more. Choose another or remove it.";
+        public const string HasStays = "This property has stays that haven't ended. Cancel them first, or hide the property instead.";
         public const string LastPhoto = "A property on your site needs at least one photo. Hide it first, or add another photo.";
 
         /// <summary>The collection a property's photos are filed under in the site's library. Every stays template has it.</summary>

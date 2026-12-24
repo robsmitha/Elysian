@@ -1,0 +1,313 @@
+using System.Security.Cryptography;
+using Elysian.Application.Exceptions;
+using Elysian.Application.Features.Testimonials;
+using Elysian.Domain.Data;
+using Elysian.Domain.Security;
+using Elysian.Infrastructure.Context;
+using FluentValidation;
+using MediatR;
+using Microsoft.EntityFrameworkCore;
+
+namespace Elysian.Application.Features.Stays
+{
+    /// <param name="CheckOut">The day the guest leaves; another guest can arrive that day</param>
+    /// <param name="Quote">The price as it was worked out, or null for a stay entered at a price of the owner's own</param>
+    public sealed record StayBookingModel(Guid Id, string Reference, Guid PropertyId, string PropertyName, DateOnly CheckIn, DateOnly CheckOut, int Nights, int Guests,
+        string GuestName, string? GuestEmail, string? GuestPhone, string? GuestNote, string? OwnerNote, string Status, string Source, long TotalCents, string Currency,
+        StayQuote? Quote, DateTimeOffset CreatedAt, DateTimeOffset? CancelledAt, string? CancelReason);
+
+    /// <param name="End">The day it opens again</param>
+    public sealed record StayBlockModel(Guid Id, Guid PropertyId, DateOnly Start, DateOnly End, int Nights, string? Note, string Source);
+
+    /// <summary>What has a property's nights between two dates</summary>
+    /// <param name="Today">Today's date where the property is</param>
+    /// <param name="Bookings">Stays that have any night in the range. Cancelled ones have none, and are left out.</param>
+    public sealed record StayCalendarModel(Guid PropertyId, string PropertyName, DateOnly From, DateOnly To, DateOnly Today,
+        IReadOnlyList<StayBookingModel> Bookings, IReadOnlyList<StayBlockModel> Blocks);
+
+    /// <param name="Range">"upcoming" or "past"</param>
+    public sealed record StayBookingListModel(string Range, IReadOnlyList<StayBookingModel> Items);
+
+    public static class StayBookings
+    {
+        public const string NotFound = "That stay isn't here any more.";
+        public const string BlockNotFound = "Those closed dates aren't here any more.";
+        public const string AlreadyCancelled = "This stay has already been cancelled.";
+        public const string Changed = "This stay was changed a moment ago. Reload the page and try again.";
+
+        /// <summary>The most a list shows at once: a year of full weekends is far fewer</summary>
+        public const int MaxListed = 500;
+
+        // No 0, O, 1 or I: read over the phone, they are each other
+        private const string ReferenceLetters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+        public static string NewReference() => "S" + RandomNumberGenerator.GetString(ReferenceLetters, 7);
+
+        public static StayBookingModel ToModel(this StayBooking booking) => new(booking.StayBookingId, booking.Reference, booking.StayPropertyId, booking.PropertyName,
+            booking.CheckIn, booking.CheckOut, booking.CheckOut.DayNumber - booking.CheckIn.DayNumber, booking.Guests, booking.GuestName, booking.GuestEmail,
+            booking.GuestPhone, booking.GuestNote, booking.OwnerNote, booking.Status, booking.Source, booking.TotalCents, booking.Currency,
+            StayPricingRead.Quote(booking.QuoteJson), booking.CreatedAt, booking.CancelledAt, booking.CancelReason);
+
+        public static StayBlockModel ToModel(this StayBlock block) =>
+            new(block.StayBlockId, block.StayPropertyId, block.Start, block.End, block.End.DayNumber - block.Start.DayNumber, block.Note, block.Source);
+
+        public static async Task<StayBooking> StayBookingAsync(this ElysianContext context, Guid id, CancellationToken cancellationToken) =>
+            await context.StayBookings.FirstOrDefaultAsync(b => b.StayBookingId == id, cancellationToken) ?? throw new NotFoundException(NotFound);
+    }
+
+    /// <summary>
+    /// A property's calendar: the stays and closed dates with any night between two dates. Left out, the
+    /// range is this month and the eleven after it.
+    /// </summary>
+    /// <param name="To">The day after the last night wanted</param>
+    [Authorize(Policy = PolicyNames.ProductRead)]
+    public record GetStayCalendarQuery(Guid PropertyId, DateOnly? From = null, DateOnly? To = null) : IRequest<StayCalendarModel>;
+
+    public class GetStayCalendarQueryHandler(ElysianContext context, TimeProvider timeProvider) : IRequestHandler<GetStayCalendarQuery, StayCalendarModel>
+    {
+        public const int MaxDays = 800;
+
+        public async Task<StayCalendarModel> Handle(GetStayCalendarQuery request, CancellationToken cancellationToken)
+        {
+            var property = await context.StayProperties.AsNoTracking().FirstOrDefaultAsync(p => p.StayPropertyId == request.PropertyId, cancellationToken)
+                ?? throw new NotFoundException(StayProperties.NotFound);
+            var today = property.Today(timeProvider);
+            var from = request.From ?? new DateOnly(today.Year, today.Month, 1);
+            var to = request.To ?? from.AddMonths(12);
+            if (to <= from || to.DayNumber - from.DayNumber > MaxDays)
+            {
+                to = from.AddDays(MaxDays);
+            }
+
+            var bookings = await context.StayBookings.AsNoTracking()
+                .Where(b => b.StayPropertyId == property.StayPropertyId && b.Status == StayBookingStatuses.Confirmed && b.CheckIn < to && b.CheckOut > from)
+                .OrderBy(b => b.CheckIn)
+                .ToListAsync(cancellationToken);
+            var blocks = await context.StayBlocks.AsNoTracking()
+                .Where(b => b.StayPropertyId == property.StayPropertyId && b.Start < to && b.End > from)
+                .OrderBy(b => b.Start)
+                .ToListAsync(cancellationToken);
+
+            return new StayCalendarModel(property.StayPropertyId, property.Name, from, to, today, [.. bookings.Select(b => b.ToModel())], [.. blocks.Select(b => b.ToModel())]);
+        }
+    }
+
+    /// <summary>
+    /// Closes a property from one day up to another: nobody can book those nights. Refused when a stay or
+    /// another block already has any of them.
+    /// </summary>
+    /// <param name="End">The day it opens again; a guest can arrive that day</param>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record CreateStayBlockCommand(Guid PropertyId, DateOnly Start, DateOnly End, string? Note) : IRequest<StayBlockModel>;
+
+    public class CreateStayBlockCommandValidator : AbstractValidator<CreateStayBlockCommand>
+    {
+        public CreateStayBlockCommandValidator()
+        {
+            RuleFor(v => v.End)
+                .Must((v, end) => end > v.Start).WithMessage("Choose a day to open again that is after the first closed night.")
+                .Must((v, end) => end.DayNumber - v.Start.DayNumber <= StayBlock.MaxNights).WithMessage("Dates can be closed for up to two years at a time.");
+            RuleFor(v => v.Note)
+                .Must(n => (SiteTestimonials.CleanLine(n)?.Length ?? 0) <= StayBlock.MaxNoteLength).WithMessage($"A note must be {StayBlock.MaxNoteLength} characters or fewer.");
+        }
+    }
+
+    public class CreateStayBlockCommandHandler(ElysianContext context) : IRequestHandler<CreateStayBlockCommand, StayBlockModel>
+    {
+        public async Task<StayBlockModel> Handle(CreateStayBlockCommand request, CancellationToken cancellationToken)
+        {
+            var property = await context.StayPropertyAsync(request.PropertyId, cancellationToken);
+            var block = new StayBlock
+            {
+                StayBlockId = Guid.NewGuid(),
+                StayPropertyId = property.StayPropertyId,
+                Start = request.Start,
+                End = request.End,
+                Note = SiteTestimonials.CleanLine(request.Note),
+                Source = StayBlockSources.Owner,
+            };
+            context.StayBlocks.Add(block);
+            await context.TakeNightsAsync(property.StayPropertyId, block.Start, block.End, null, block.StayBlockId, cancellationToken, StayNights.NotFree);
+            await context.SaveNightsAsync(cancellationToken, StayNights.NotFree);
+            return block.ToModel();
+        }
+    }
+
+    /// <summary>Opens closed dates again</summary>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record DeleteStayBlockCommand(Guid Id) : IRequest;
+
+    public class DeleteStayBlockCommandHandler(ElysianContext context) : IRequestHandler<DeleteStayBlockCommand>
+    {
+        public async Task Handle(DeleteStayBlockCommand request, CancellationToken cancellationToken)
+        {
+            var block = await context.StayBlocks.FirstOrDefaultAsync(b => b.StayBlockId == request.Id, cancellationToken)
+                ?? throw new NotFoundException(StayBookings.BlockNotFound);
+            await context.FreeBlockNightsAsync(block.StayBlockId, cancellationToken);
+            block.IsDeleted = true;
+            await context.SaveChangesAsync(cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// A stay the owner enters themselves: taken by phone, or for family. It takes its nights exactly as a
+    /// guest's booking does. The rules made for guests (notice, shortest stay, which days) don't apply to the
+    /// owner; the price is worked out from the property's rates unless the owner gives one.
+    /// </summary>
+    /// <param name="TotalCents">What was agreed, in cents; left out, the property's own price for those nights, or nothing when it has no rates</param>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record CreateOwnerStayBookingCommand(Guid PropertyId, DateOnly CheckIn, DateOnly CheckOut, int Guests, string? GuestName, string? GuestEmail,
+        string? GuestPhone, string? Note, long? TotalCents = null) : IRequest<StayBookingModel>;
+
+    public class CreateOwnerStayBookingCommandValidator : AbstractValidator<CreateOwnerStayBookingCommand>
+    {
+        public CreateOwnerStayBookingCommandValidator()
+        {
+            RuleFor(v => v.CheckOut)
+                .Must((v, checkOut) => checkOut > v.CheckIn).WithMessage("Choose a check-out date after the check-in date.")
+                .Must((v, checkOut) => checkOut.DayNumber - v.CheckIn.DayNumber <= StayBooking.MaxNights).WithMessage($"A stay can be up to {StayBooking.MaxNights} nights.");
+            RuleFor(v => v.Guests).InclusiveBetween(1, StayProperty.MaxGuestsLimit).WithMessage($"Guests must be between 1 and {StayProperty.MaxGuestsLimit}.");
+            RuleFor(v => v.GuestName)
+                .Must(n => SiteTestimonials.CleanLine(n) != null).WithMessage("Say who is staying.")
+                .Must(n => (SiteTestimonials.CleanLine(n)?.Length ?? 0) <= 120).WithMessage("A name must be 120 characters or fewer.");
+            RuleFor(v => v.GuestEmail).EmailAddress().MaximumLength(254).When(v => !string.IsNullOrWhiteSpace(v.GuestEmail)).WithMessage("That email address doesn't look right.");
+            RuleFor(v => v.GuestPhone).Must(p => (SiteTestimonials.CleanLine(p)?.Length ?? 0) <= 40).WithMessage("A phone number must be 40 characters or fewer.");
+            RuleFor(v => v.Note).Must(n => (StayProperties.CleanText(n)?.Length ?? 0) <= StayBooking.MaxNoteLength).WithMessage($"A note must be {StayBooking.MaxNoteLength:N0} characters or fewer.");
+            RuleFor(v => v.TotalCents).Must(c => c == null || c is >= 0 and <= 100_000_000).WithMessage("The total must be between $0 and $1,000,000.");
+        }
+    }
+
+    public class CreateOwnerStayBookingCommandHandler(ElysianContext context, TimeProvider timeProvider) : IRequestHandler<CreateOwnerStayBookingCommand, StayBookingModel>
+    {
+        public async Task<StayBookingModel> Handle(CreateOwnerStayBookingCommand request, CancellationToken cancellationToken)
+        {
+            var property = await context.StayPropertyAsync(request.PropertyId, cancellationToken);
+            var seasons = (await context.StayRates.AsNoTracking().Where(r => r.StayPropertyId == property.StayPropertyId).ToListAsync(cancellationToken))
+                .Select(r => r.ToSeason()).ToList();
+            // The owner's own price stands alone; without one the property's rates say what the stay costs
+            var quote = request.TotalCents == null
+                ? StayQuoteCalculator.Quote(property.Pricing(), seasons, request.CheckIn, request.CheckOut, request.Guests, property.Today(timeProvider), forOwner: true).Quote
+                : null;
+
+            var booking = new StayBooking
+            {
+                StayBookingId = Guid.NewGuid(),
+                Reference = StayBookings.NewReference(),
+                StayPropertyId = property.StayPropertyId,
+                PropertyName = property.Name,
+                PropertySlug = property.Slug,
+                CheckIn = request.CheckIn,
+                CheckOut = request.CheckOut,
+                Guests = request.Guests,
+                GuestName = SiteTestimonials.CleanLine(request.GuestName)!,
+                GuestEmail = string.IsNullOrWhiteSpace(request.GuestEmail) ? null : request.GuestEmail.Trim().ToLowerInvariant(),
+                GuestPhone = SiteTestimonials.CleanLine(request.GuestPhone),
+                OwnerNote = StayProperties.CleanText(request.Note),
+                Status = StayBookingStatuses.Confirmed,
+                Source = StayBookingSources.Owner,
+                QuoteJson = quote == null ? null : StayPricingRead.QuoteJson(quote),
+                TotalCents = request.TotalCents ?? quote?.TotalCents ?? 0,
+                Currency = StayQuoteCalculator.Currency,
+            };
+            context.StayBookings.Add(booking);
+            await context.TakeNightsAsync(property.StayPropertyId, booking.CheckIn, booking.CheckOut, booking.StayBookingId, null, cancellationToken, StayNights.NotFree);
+            await context.SaveNightsAsync(cancellationToken, StayNights.NotFree);
+            return booking.ToModel();
+        }
+    }
+
+    /// <summary>Calls a stay off and gives its nights back. The stay is kept, marked cancelled.</summary>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record CancelStayBookingCommand(Guid Id, string? Reason = null) : IRequest<StayBookingModel>;
+
+    public class CancelStayBookingCommandValidator : AbstractValidator<CancelStayBookingCommand>
+    {
+        public CancelStayBookingCommandValidator() =>
+            RuleFor(v => v.Reason).Must(r => (SiteTestimonials.CleanLine(r)?.Length ?? 0) <= 500).WithMessage("A reason must be 500 characters or fewer.");
+    }
+
+    public class CancelStayBookingCommandHandler(ElysianContext context, TimeProvider timeProvider) : IRequestHandler<CancelStayBookingCommand, StayBookingModel>
+    {
+        public async Task<StayBookingModel> Handle(CancelStayBookingCommand request, CancellationToken cancellationToken)
+        {
+            var booking = await context.StayBookingAsync(request.Id, cancellationToken);
+            if (booking.Status == StayBookingStatuses.Cancelled)
+            {
+                throw new ConflictException(StayBookings.AlreadyCancelled);
+            }
+
+            booking.Status = StayBookingStatuses.Cancelled;
+            booking.CancelledAt = timeProvider.GetUtcNow();
+            booking.CancelReason = SiteTestimonials.CleanLine(request.Reason);
+            await context.FreeBookingNightsAsync(booking.StayBookingId, cancellationToken);
+            try
+            {
+                // The status is checked as it is saved, so the nights are given back once however many ask at once
+                await context.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                throw new ConflictException(StayBookings.Changed);
+            }
+            return booking.ToModel();
+        }
+    }
+
+    /// <summary>The owner's own note on a stay. The guest never sees it.</summary>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record SetStayBookingNoteCommand(Guid Id, string? Note) : IRequest<StayBookingModel>;
+
+    public class SetStayBookingNoteCommandValidator : AbstractValidator<SetStayBookingNoteCommand>
+    {
+        public SetStayBookingNoteCommandValidator() =>
+            RuleFor(v => v.Note).Must(n => (StayProperties.CleanText(n)?.Length ?? 0) <= StayBooking.MaxNoteLength).WithMessage($"A note must be {StayBooking.MaxNoteLength:N0} characters or fewer.");
+    }
+
+    public class SetStayBookingNoteCommandHandler(ElysianContext context) : IRequestHandler<SetStayBookingNoteCommand, StayBookingModel>
+    {
+        public async Task<StayBookingModel> Handle(SetStayBookingNoteCommand request, CancellationToken cancellationToken)
+        {
+            var booking = await context.StayBookingAsync(request.Id, cancellationToken);
+            booking.OwnerNote = StayProperties.CleanText(request.Note);
+            await context.SaveChangesAsync(cancellationToken);
+            return booking.ToModel();
+        }
+    }
+
+    /// <summary>
+    /// Every property's stays with who is staying, soonest first; or "past" for the ones that have ended,
+    /// latest first. Holds guests' contact details, so a host never caches it.
+    /// </summary>
+    [Authorize(Policy = PolicyNames.ProductRead)]
+    public record GetStayBookingsQuery(string? Range = null) : IRequest<StayBookingListModel>;
+
+    public class GetStayBookingsQueryHandler(ElysianContext context, TimeProvider timeProvider) : IRequestHandler<GetStayBookingsQuery, StayBookingListModel>
+    {
+        public const string Upcoming = "upcoming";
+        public const string Past = "past";
+
+        public async Task<StayBookingListModel> Handle(GetStayBookingsQuery request, CancellationToken cancellationToken)
+        {
+            // A stay is past once its last morning has gone everywhere: a day's grace covers every time zone
+            var today = DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime).AddDays(-1);
+            var past = string.Equals(request.Range, Past, StringComparison.OrdinalIgnoreCase);
+            var query = context.StayBookings.AsNoTracking();
+            var bookings = past
+                ? await query.Where(b => b.CheckOut < today || b.Status == StayBookingStatuses.Cancelled)
+                    .OrderByDescending(b => b.CheckIn).Take(StayBookings.MaxListed).ToListAsync(cancellationToken)
+                : await query.Where(b => b.CheckOut >= today && b.Status != StayBookingStatuses.Cancelled)
+                    .OrderBy(b => b.CheckIn).Take(StayBookings.MaxListed).ToListAsync(cancellationToken);
+            return new StayBookingListModel(past ? Past : Upcoming, [.. bookings.Select(b => b.ToModel())]);
+        }
+    }
+
+    [Authorize(Policy = PolicyNames.ProductRead)]
+    public record GetStayBookingQuery(Guid Id) : IRequest<StayBookingModel>;
+
+    public class GetStayBookingQueryHandler(ElysianContext context) : IRequestHandler<GetStayBookingQuery, StayBookingModel>
+    {
+        public async Task<StayBookingModel> Handle(GetStayBookingQuery request, CancellationToken cancellationToken) =>
+            (await context.StayBookings.AsNoTracking().FirstOrDefaultAsync(b => b.StayBookingId == request.Id, cancellationToken)
+                ?? throw new NotFoundException(StayBookings.NotFound)).ToModel();
+    }
+}

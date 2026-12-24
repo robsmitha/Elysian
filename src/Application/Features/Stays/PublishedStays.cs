@@ -21,9 +21,12 @@ namespace Elysian.Application.Features.Stays
     /// <param name="Amenities">Keys of <see cref="PublishedStays.Amenities"/>, in that list's order</param>
     /// <param name="CheckIn">On the property's own clock, as "15:00"</param>
     /// <param name="Photos">In the order its owner put them; the first is its cover. Each can be drawn with no layout shift.</param>
+    /// <param name="FromCents">The least a night costs, for "from $180 a night"; left out while the property can't be booked online</param>
+    /// <param name="MinNights">The shortest stay, with the price; left out with it</param>
     public sealed record PublishedStayProperty(string Slug, string Name, string? Summary, string? Description, string? Type,
         int Guests, int Bedrooms, int Beds, decimal Bathrooms, IReadOnlyList<string> Amenities, string? Rules,
-        string? City, string? Region, string? Country, string CheckIn, string CheckOut, string TimeZone, IReadOnlyList<PublishedPhoto> Photos);
+        string? City, string? Region, string? Country, string CheckIn, string CheckOut, string TimeZone, IReadOnlyList<PublishedPhoto> Photos,
+        long? FromCents = null, string? Currency = null, int? MinNights = null);
 
     /// <summary>Every listed property of a site, in its owner's order: what the edge draws their pages from</summary>
     /// <param name="Amenities">The name and heading of each amenity any of them has, once, in the order to list them</param>
@@ -45,7 +48,11 @@ namespace Elysian.Application.Features.Stays
         /// Every listed property as the edge draws it. A photo that has been deleted or isn't ready is left
         /// out, so a page never shows a broken image. A site with no properties costs one small read.
         /// </summary>
-        public static async Task<PublishedStays> PublishedStaysAsync(this ElysianContext context, CancellationToken cancellationToken)
+        public static Task<PublishedStays> PublishedStaysAsync(this ElysianContext context, CancellationToken cancellationToken) =>
+            context.PublishedStaysAsync(TimeProvider.System, cancellationToken);
+
+        /// <param name="timeProvider">Says what today is, which a seasonal rate that has ended depends on</param>
+        public static async Task<PublishedStays> PublishedStaysAsync(this ElysianContext context, TimeProvider timeProvider, CancellationToken cancellationToken)
         {
             var properties = await context.StayProperties.AsNoTracking()
                 .Where(p => p.Status == StayPropertyStatuses.Listed)
@@ -69,11 +76,16 @@ namespace Elysian.Application.Features.Stays
                 .Where(p => p.Version > 0 && p.Width > 0 && p.Height > 0 && p.VariantWidths.Count > 0)
                 .ToDictionary(p => p.PhotoId, p => new PublishedPhoto(p.PhotoId, p.Version, [.. p.VariantWidths.Order()], p.Width!.Value, p.Height!.Value, p.AltText));
             var byProperty = links.ToLookup(l => l.StayPropertyId, l => l.PhotoId);
+            var seasons = (await context.StayRates.AsNoTracking().Where(r => ids.Contains(r.StayPropertyId)).ToListAsync(cancellationToken))
+                .ToLookup(r => r.StayPropertyId, r => r.ToSeason());
 
             var published = properties.Select(p => new PublishedStayProperty(p.Slug, p.Name, p.Summary, p.Description, StayPropertyTypes.Find(p.PropertyType)?.Name,
                 p.MaxGuests, p.Bedrooms, p.Beds, p.Bathrooms, [.. StayAmenities.InOrder(p.Amenities).Select(a => a.Key)], p.HouseRules,
                 p.City, p.Region, p.Country, Clock(p.CheckInTime), Clock(p.CheckOutTime), p.TimeZone,
-                [.. byProperty[p.StayPropertyId].Where(photos.ContainsKey).Select(id => photos[id]).Take(StayProperty.MaxPhotos)])).ToList();
+                [.. byProperty[p.StayPropertyId].Where(photos.ContainsKey).Select(id => photos[id]).Take(StayProperty.MaxPhotos)],
+                StayQuoteCalculator.FromCents(p.Pricing(), [.. seasons[p.StayPropertyId]], p.Today(timeProvider)) is { } from ? from : null,
+                p.Pricing().Bookable ? StayQuoteCalculator.Currency : null,
+                p.Pricing().Bookable ? p.MinNights : null)).ToList();
 
             return new PublishedStays(published, StayAmenities.InOrder(published.SelectMany(p => p.Amenities)));
         }

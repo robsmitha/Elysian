@@ -57,8 +57,16 @@ namespace Elysian.Tests
         /// <summary>
         /// Another connection to the same database, as a second request would have
         /// </summary>
-        public ElysianContext OtherContext() => new(serviceProvider.GetRequiredService<IMultiTenantContextAccessor>(),
-            new DbContextOptionsBuilder<ElysianContext>().UseInMemoryDatabase(DatabaseName).Options);
+        /// <param name="audited">True when the second request adds rows that are stamped with who made them</param>
+        public ElysianContext OtherContext(bool audited = false)
+        {
+            var builder = new DbContextOptionsBuilder<ElysianContext>().UseInMemoryDatabase(DatabaseName);
+            if (audited)
+            {
+                builder.AddInterceptors(new AuditableEntityInterceptor(ClaimsPrincipalAccessor, clock));
+            }
+            return new(serviceProvider.GetRequiredService<IMultiTenantContextAccessor>(), builder.Options);
+        }
 
         /// <summary>
         /// The same database as another tenant sees it: a context and tenant accessor fixed to

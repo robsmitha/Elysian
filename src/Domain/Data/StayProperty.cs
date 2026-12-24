@@ -100,6 +100,37 @@ namespace Elysian.Domain.Data
         /// <summary>How to get in and what to know on arrival. Private: sent to a guest whose stay is confirmed, never drawn on a page.</summary>
         public string? CheckInInstructions { get; set; }
 
+        /// <summary>
+        /// What a night costs, in cents. Null until its owner has set one: the property can be looked at and
+        /// asked about, and not booked.
+        /// </summary>
+        public long? NightlyRateCents { get; set; }
+
+        /// <summary>What a weekend night costs, when that is different</summary>
+        public long? WeekendRateCents { get; set; }
+
+        /// <summary>Which nights are weekend nights, as days of the week (0 is Sunday): Friday and Saturday to begin with</summary>
+        public List<int> WeekendNights { get; set; } = [5, 6];
+
+        /// <summary>Charged once per stay</summary>
+        public long CleaningFeeCents { get; set; }
+
+        /// <summary>The taxes added to a stay, as JSON: a name, a percentage, and whether it applies to the cleaning fee too. Read through the stays feature.</summary>
+        public string? TaxesJson { get; set; }
+
+        public int MinNights { get; set; } = 1;
+
+        public int MaxNights { get; set; } = 30;
+
+        /// <summary>How many days ahead a stay has to be booked: 0 lets a guest arrive today, 1 tomorrow</summary>
+        public int MinNoticeDays { get; set; } = 1;
+
+        /// <summary>How far ahead the calendar is open: a stay ends within this many days of today</summary>
+        public int MaxAdvanceDays { get; set; } = 365;
+
+        /// <summary>The days of the week a stay may start on (0 is Sunday). Empty for any day.</summary>
+        public List<int> CheckInDays { get; set; } = [];
+
         /// <summary>One of <see cref="StayPropertyStatuses"/></summary>
         public string Status { get; set; }
 

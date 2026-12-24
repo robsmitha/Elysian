@@ -372,12 +372,24 @@ namespace Elysian.Application.Features.Stays
     [Authorize(Policy = PolicyNames.ProductDelete)]
     public record DeleteStayPropertyCommand(Guid Id) : IRequest<StayPropertiesModel>;
 
-    public class DeleteStayPropertyCommandHandler(ElysianContext context, StayPropertyReader reader) : IRequestHandler<DeleteStayPropertyCommand, StayPropertiesModel>
+    public class DeleteStayPropertyCommandHandler(ElysianContext context, StayPropertyReader reader, TimeProvider? timeProvider = null) : IRequestHandler<DeleteStayPropertyCommand, StayPropertiesModel>
     {
         public async Task<StayPropertiesModel> Handle(DeleteStayPropertyCommand request, CancellationToken cancellationToken)
         {
             var property = await context.StayPropertyAsync(request.Id, cancellationToken);
             var listed = property.Status == StayPropertyStatuses.Listed;
+
+            // Someone is expecting to stay: the owner cancels those first, each on its own terms, or hides the property instead
+            var today = property.Today(timeProvider ?? TimeProvider.System);
+            if (await context.StayBookings.AnyAsync(b => b.StayPropertyId == property.StayPropertyId && b.Status != StayBookingStatuses.Cancelled && b.CheckOut >= today, cancellationToken))
+            {
+                throw new ConflictException(StayProperties.HasStays);
+            }
+            // Its closed dates go with it. Stays that have ended are kept, with the name it had.
+            var blocks = await context.StayBlocks.Where(b => b.StayPropertyId == property.StayPropertyId).ToListAsync(cancellationToken);
+            blocks.ForEach(b => b.IsDeleted = true);
+            context.StayNights.RemoveRange(await context.StayNights.Where(n => n.StayPropertyId == property.StayPropertyId).ToListAsync(cancellationToken));
+            context.StayRates.RemoveRange(await context.StayRates.Where(r => r.StayPropertyId == property.StayPropertyId).ToListAsync(cancellationToken));
 
             context.StayPropertyPhotos.RemoveRange(await context.StayPropertyPhotos.Where(l => l.StayPropertyId == property.StayPropertyId).ToListAsync(cancellationToken));
             property.IsDeleted = true;
