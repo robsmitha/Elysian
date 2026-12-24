@@ -35,13 +35,21 @@ namespace Elysian.Application.Features.Photos.Commands
     }
 
     public class DeletePhotoCommandHandler(ElysianContext context, IPhotoStorage photoStorage,
-        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor) : IRequestHandler<DeletePhotoCommand, bool>
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor,
+        Elysian.Application.Features.Testimonials.SiteExtrasPublisher? publisher = null) : IRequestHandler<DeletePhotoCommand, bool>
     {
         public async Task<bool> Handle(DeletePhotoCommand request, CancellationToken cancellationToken)
         {
             var photo = await context.Photos.SingleAsync(p => p.PhotoId == request.PhotoId, cancellationToken);
+            var onListedStay = await context.OnListedStayAsync([photo.PhotoId], cancellationToken);
             await context.SoftDeletePhotosAsync([photo], cancellationToken);
             await context.SaveChangesAsync(cancellationToken);
+
+            // Before its files go: a property's page on the live site stops asking for them first
+            if (onListedStay && publisher != null)
+            {
+                await publisher.PublishAsync(cancellationToken);
+            }
 
             var tenantIdentifier = multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
             await photoStorage.DeletePhotoFilesAsync([photo], tenantIdentifier, cancellationToken);
@@ -68,7 +76,14 @@ namespace Elysian.Application.Features.Photos.Commands
             var heroOf = await context.Stories.Where(s => s.HeroPhotoId != null && ids.Contains(s.HeroPhotoId.Value))
                 .ToListAsync(cancellationToken);
             heroOf.ForEach(s => s.HeroPhotoId = null);
+
+            // A property that showed one of them shows one photo fewer
+            context.StayPropertyPhotos.RemoveRange(await context.StayPropertyPhotos.Where(l => ids.Contains(l.PhotoId)).ToListAsync(cancellationToken));
         }
+
+        /// <summary>Whether any of these photos is on a property that is on the site, whose page would otherwise go on asking for a file that is gone</summary>
+        public static Task<bool> OnListedStayAsync(this ElysianContext context, IReadOnlyCollection<Guid> photoIds, CancellationToken cancellationToken) =>
+            context.StayPropertyPhotos.AnyAsync(l => photoIds.Contains(l.PhotoId) && l.Property.Status == StayPropertyStatuses.Listed, cancellationToken);
 
         /// <summary>
         /// Removes each photo's original and variants from storage; call after the delete is saved

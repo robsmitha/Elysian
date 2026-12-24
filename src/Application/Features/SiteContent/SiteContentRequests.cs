@@ -39,7 +39,9 @@ namespace Elysian.Application.Features.SiteContent
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         Blog.PublishedBlog? Blog = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        EdgeSamples? Samples = null);
+        EdgeSamples? Samples = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        Stays.PublishedStays? Stays = null);
 
     /// <summary>
     /// The current tenant's site content for editing: its template's schema, the draft, and what is live
@@ -262,7 +264,8 @@ namespace Elysian.Application.Features.SiteContent
             var blog = await reader.PublishedPostsAsync(cancellationToken);
             return new SiteContentPreviewModel(template.Key, template.Version, await reader.DraftAsync(template, cancellationToken), shown.Count > 0 ? shown : null,
                 blog.Posts.Count > 0 ? blog : null,
-                samples != null && await reader.SampleStateAsync(cancellationToken) is { On: true } state ? await samples.StateAsync(state, template, cancellationToken) : null);
+                samples != null && await reader.SampleStateAsync(cancellationToken) is { On: true } state ? await samples.StateAsync(state, template, cancellationToken) : null,
+                await reader.ListedStaysAsync(cancellationToken) is { Properties.Count: > 0 } stays ? stays : null);
         }
     }
 
@@ -296,6 +299,10 @@ namespace Elysian.Application.Features.SiteContent
             await Blog.Posts.PublishedAsync(context, cancellationToken, samples: true);
 
         public Task<SampleState?> SampleStateAsync(CancellationToken cancellationToken) => context.SampleStateAsync(cancellationToken);
+
+        /// <summary>A stays site's listed properties, which ride beside the draft as the posts do</summary>
+        public Task<Stays.PublishedStays> ListedStaysAsync(CancellationToken cancellationToken) =>
+            Stays.PublishedStayProperties.PublishedStaysAsync(context, cancellationToken);
 
         /// <summary>
         /// The stored draft, or the template's defaults when nothing has been saved. A draft saved under

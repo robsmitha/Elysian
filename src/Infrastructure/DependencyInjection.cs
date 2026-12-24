@@ -510,6 +510,8 @@ namespace Elysian.Infrastructure
             services.TryAddScoped<ISiteContentEdge>(serviceProvider => serviceProvider.GetRequiredService<EdgeSites>());
             // Testimonials are part of what is published, so showing or hiding one writes a new version
             services.TryAddScoped<SiteExtrasPublisher>();
+            // A stays site's properties are published the same way, beside the content
+            services.TryAddScoped<Elysian.Application.Features.Stays.StayPropertyReader>();
             // The mailing list box on the contact and booking forms
             services.TryAddScoped<Elysian.Application.Features.MailingList.MailingListInvites>();
             services.TryAddScoped<IEdgeHostMap>(serviceProvider => serviceProvider.GetRequiredService<EdgeSites>());

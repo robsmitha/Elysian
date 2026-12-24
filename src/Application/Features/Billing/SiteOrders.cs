@@ -622,7 +622,7 @@ namespace Elysian.Application.Features.Billing
                     // The template was there when they ordered. Should a release have taken it away since, the
                     // site they paid for is still made, on the platform's default, rather than left unmade.
                     var template = order.TemplateKey;
-                    if (template != null && templates?.Latest(template) == null)
+                    if (template != null && templates?.Latest(template, PlatformNames.Photography) == null)
                     {
                         logger.LogWarning("Order {Order}: the template {Template} it asked for is gone, so the site gets the default", orderId, template);
                         template = null;

@@ -86,6 +86,25 @@ namespace Elysian.Domain.Platforms
         public static int LocalPort { get; set; } = 8789;
 
         /// <summary>
+        /// Domains on a developer's machine that another Worker serves, on a port of its own: "stays.localhost"
+        /// is 8791 when the stays Worker runs beside the photography one. A host sets the whole list once, when
+        /// it starts; a site under any other local domain is on <see cref="LocalPort"/>.
+        /// </summary>
+        public static IReadOnlyDictionary<string, int> LocalPorts { get; set; } = new Dictionary<string, int>();
+
+        private static int LocalPortFor(string host)
+        {
+            foreach (var (domain, port) in LocalPorts)
+            {
+                if (host.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase))
+                {
+                    return port;
+                }
+            }
+            return LocalPort;
+        }
+
+        /// <summary>
         /// True for a host that only a developer's machine has. ".localhost" is reserved and always means this
         /// machine, so no real site can ever have such an address.
         /// </summary>
@@ -98,7 +117,7 @@ namespace Elysian.Domain.Platforms
         /// and a payment page all lead to the same place.
         /// </summary>
         public static string Url(string host) =>
-            IsLocal(host) ? $"http://{host}:{LocalPort}" : $"https://{host}";
+            IsLocal(host) ? $"http://{host}:{LocalPortFor(host)}" : $"https://{host}";
 
         public static bool IsSubdomainOf(string host, string tenantIdentifier)
         {

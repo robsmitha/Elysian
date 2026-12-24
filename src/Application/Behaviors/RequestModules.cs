@@ -48,6 +48,7 @@ namespace Elysian.Application.Behaviors
             ["SiteContent"] = null,
             ["Sites"] = null,
             ["Platform"] = null,
+            ["Stays"] = ModuleNames.Stays,
             ["Stories"] = ModuleNames.Photos,
             ["Studio"] = ModuleNames.Studio,
             // Contracts are part of the studio, the client's signing page included: the site is read from the address

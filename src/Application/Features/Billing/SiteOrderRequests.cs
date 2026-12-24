@@ -134,7 +134,7 @@ namespace Elysian.Application.Features.Billing
                     .MaximumLength(40).WithMessage("The city must be 40 characters or fewer.");
                 // Checked now, while the buyer can still choose another, rather than once they have paid
                 RuleFor(v => v.Template)
-                    .Must(t => templates?.Latest(SiteOrders.TemplateKeyOf(t)) != null).WithMessage(TemplateUnavailable)
+                    .Must(t => templates?.Latest(SiteOrders.TemplateKeyOf(t), PlatformNames.Photography) != null).WithMessage(TemplateUnavailable)
                     .When(v => SiteOrders.TemplateKeyOf(v.Template) != null);
                 RuleFor(v => v.AcceptTerms)
                     .Equal(true).WithMessage("Please agree to the terms to continue.");

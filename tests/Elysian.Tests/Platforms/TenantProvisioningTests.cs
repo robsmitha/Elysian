@@ -228,6 +228,59 @@ namespace Elysian.Tests.Platforms
             jobs.VerifyNoOtherCalls();
         }
 
+        // ---- Stays
+
+        private static readonly SiteTemplateCatalog WithStays = SiteTemplateCatalog.FromJson(TemplateJson("classic", 2), TemplateJson("gallery", 1),
+            Elysian.Tests.Stays.StayTemplateTests.Schema("haven", "stays"), Elysian.Tests.Stays.StayTemplateTests.Schema("haven", "stays", 2));
+
+        [Fact]
+        public async Task A_stays_site_starts_with_photos_and_stays_on_a_stays_template_under_its_own_domain()
+        {
+            domains.Domains["photography"] = "framenice.example";
+            domains.Domains["stays"] = "stays.example";
+
+            var created = await CreateAsync(new CreateTenantCommand("lake-cabin", "The Lake Cabin", "stays", "cloud"), WithStays);
+
+            Assert.Equal([ModuleNames.Photos, ModuleNames.Stays], created.Modules);
+            Assert.Equal(("haven", 2), (created.TemplateKey, created.TemplateVersion));
+            Assert.Equal("lake-cabin.stays.example", created.Address);
+            var tenant = await platform.Tenants.SingleAsync();
+            Assert.Equal((PlatformNames.Stays, RuntimeNames.Cloud), (tenant.Platform, tenant.Runtime));
+            Assert.Equal([ModuleNames.Photos, ModuleNames.Stays], (await platform.TenantModules.Select(m => m.ModuleKey).ToListAsync()).Order());
+        }
+
+        [Fact]
+        public async Task A_site_is_never_made_on_another_platforms_template()
+        {
+            // Asked for by name
+            var stays = await Assert.ThrowsAsync<CustomValidationException>(() =>
+                CreateAsync(new CreateTenantCommand("lake-cabin", "The Lake Cabin", "stays", "cloud", Template: "classic"), WithStays));
+            Assert.Contains("classic", stays.Errors["Template"].Single());
+            var photography = await Assert.ThrowsAsync<CustomValidationException>(() =>
+                CreateAsync(new CreateTenantCommand("friend", "Friend", "photography", "cloud", Template: "haven"), WithStays));
+            Assert.Contains("haven", photography.Errors["Template"].Single());
+
+            // And never fallen back to: a host with no stays template makes no stays site
+            await Assert.ThrowsAsync<CustomValidationException>(() => CreateAsync(new CreateTenantCommand("lake-cabin", "The Lake Cabin", "stays", "cloud")));
+            Assert.Empty(await platform.Tenants.ToListAsync());
+
+            // A photographer's site on the same host is made as it always was
+            var friend = await CreateAsync(new CreateTenantCommand("friend", "Friend", "photography", "cloud"), WithStays);
+            Assert.Equal(("classic", 2), (friend.TemplateKey, friend.TemplateVersion));
+        }
+
+        [Fact]
+        public async Task A_stays_site_is_not_filled_with_a_photographers_samples()
+        {
+            var jobs = new Moq.Mock<ITenantJobQueue>();
+            var handler = new CreateTenantCommandHandler(platform, admin, TimeProvider.System, Options.Create(settings), WithStays, jobs: jobs.Object);
+
+            await handler.Handle(new CreateTenantCommand("lake-cabin", "The Lake Cabin", "stays", "cloud", Samples: new("families", "Jane", "Tampa")), default);
+
+            Assert.Null((await platform.Tenants.SingleAsync()).Samples);
+            jobs.VerifyNoOtherCalls();
+        }
+
         // ---- A new site's address
 
         private readonly PlatformDomainSettings domains = new();
