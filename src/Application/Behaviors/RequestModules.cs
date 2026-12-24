@@ -62,9 +62,30 @@ namespace Elysian.Application.Behaviors
             ["UserManagement"] = null,
         };
 
-        private static readonly ConcurrentDictionary<Type, string?> cache = new();
+        /// <summary>
+        /// Features a second module opens as well as their own: a site with either may use them. Taking
+        /// payments and keeping a calendar in step are the same work for a photographer's sessions and for a
+        /// property's stays.
+        /// </summary>
+        public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> AlsoOpenTo = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+        {
+            ["GoogleCalendar"] = [ModuleNames.Stays],
+            ["Payments"] = [ModuleNames.Stays],
+        };
 
-        public static string? For(Type requestType) => cache.GetOrAdd(requestType, Resolve);
+        private static readonly ConcurrentDictionary<Type, IReadOnlyList<string>> cache = new();
+
+        /// <summary>
+        /// The module a request belongs to, or null when it is open to every tenant. Where a second module
+        /// opens it too (<see cref="AnyOf"/>), this is still its own.
+        /// </summary>
+        public static string? For(Type requestType) => AnyOf(requestType).FirstOrDefault();
+
+        /// <summary>
+        /// The modules that open a request, its own first: a tenant with any one of them may send it. Empty
+        /// when it is open to every tenant.
+        /// </summary>
+        public static IReadOnlyList<string> AnyOf(Type requestType) => cache.GetOrAdd(requestType, Resolve);
 
         /// <summary>
         /// The feature folder a type lives in, or null when it's outside Features
@@ -82,16 +103,22 @@ namespace Elysian.Application.Behaviors
             return dot < 0 ? rest : rest[..dot];
         }
 
-        private static string? Resolve(Type requestType)
+        private static IReadOnlyList<string> Resolve(Type requestType)
         {
+            // The attribute names the one module, whatever the folder's would have been
             var attribute = requestType.GetCustomAttribute<RequiresModuleAttribute>();
             if (attribute != null)
             {
-                return attribute.Module;
+                return attribute.Module == null ? [] : [attribute.Module];
             }
 
             var feature = FeatureOf(requestType);
-            return feature != null && FeatureModules.TryGetValue(feature, out var module) ? module : null;
+            if (feature == null || !FeatureModules.TryGetValue(feature, out var module) || module == null)
+            {
+                return [];
+            }
+
+            return AlsoOpenTo.TryGetValue(feature, out var also) ? [module, .. also] : [module];
         }
     }
 }

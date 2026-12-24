@@ -4,6 +4,9 @@ namespace Elysian.Domain.Platforms
     {
         public const string Photography = "photography";
         public const string Personal = "personal";
+
+        /// <summary>Sites for owners who rent out short-term stays</summary>
+        public const string Stays = "stays";
     }
 
     /// <summary>
@@ -75,7 +78,21 @@ namespace Elysian.Domain.Platforms
             AddOnModules: ModuleNames.All,
             MerchantType: "Portfolio");
 
-        public static readonly IReadOnlyList<PlatformDefinition> All = [Photography, Personal];
+        /// <summary>
+        /// Sites for owners who rent out short-term stays: each property has its own page, calendar and prices.
+        /// Photos are included because a property's pictures are kept and resized as any site's are. Sessions
+        /// (the booking module) and client galleries belong to photographers and aren't offered.
+        /// </summary>
+        public static readonly PlatformDefinition Stays = new(
+            PlatformNames.Stays,
+            "Stays",
+            HasCloudRuntime: true,
+            IncludedModules: [ModuleNames.Photos, ModuleNames.Stays],
+            AddOnModules: [ModuleNames.Instagram, ModuleNames.Studio],
+            MerchantType: "Store",
+            DefaultTemplate: "haven");
+
+        public static readonly IReadOnlyList<PlatformDefinition> All = [Photography, Personal, Stays];
 
         public static PlatformDefinition? Find(string? key) =>
             All.FirstOrDefault(p => string.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase));

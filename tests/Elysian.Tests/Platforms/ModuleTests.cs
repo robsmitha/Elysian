@@ -73,6 +73,76 @@ namespace Elysian.Tests.Platforms
         }
 
         [Fact]
+        public void Stays_includes_photos_and_stays_and_no_part_of_a_photographers_booking()
+        {
+            var platform = PlatformCatalog.Find("stays")!;
+
+            Assert.Equal([ModuleNames.Photos, ModuleNames.Stays], platform.IncludedModules);
+            Assert.True(platform.HasCloudRuntime);
+            Assert.True(platform.Offers(ModuleNames.Studio));
+            Assert.False(platform.Offers(ModuleNames.Booking));
+            Assert.False(platform.Offers(ModuleNames.Delivery));
+            // And a photographer's site can't be given stays
+            Assert.False(PlatformCatalog.Photography.Offers(ModuleNames.Stays));
+        }
+
+        [Fact]
+        public void Payments_and_the_calendar_are_open_to_a_site_with_booking_or_with_stays()
+        {
+            var payments = typeof(Elysian.Application.Features.Payments.CheckPaymentAccountCommand);
+            var calendar = typeof(Elysian.Application.Features.GoogleCalendar.Commands.CheckGoogleCalendarHealthCommand);
+
+            // Its own module is still the first, which is what a refusal names
+            Assert.Equal(ModuleNames.Booking, RequestModules.For(payments));
+            Assert.Equal([ModuleNames.Booking, ModuleNames.Stays], RequestModules.AnyOf(payments));
+            Assert.Equal([ModuleNames.Booking, ModuleNames.Stays], RequestModules.AnyOf(calendar));
+
+            // Sessions themselves stay a photographer's
+            Assert.Equal([ModuleNames.Booking], RequestModules.AnyOf(typeof(GetBookingAvailabilityQuery)));
+            Assert.Empty(RequestModules.AnyOf(typeof(SendContactMessageCommand)));
+            Assert.Equal([ModuleNames.Finance], RequestModules.AnyOf(typeof(MarkedRequest)));
+            Assert.Empty(RequestModules.AnyOf(typeof(OpenRequest)));
+        }
+
+        [Theory]
+        [InlineData(ModuleNames.Booking, true)]
+        [InlineData(ModuleNames.Stays, true)]
+        [InlineData(ModuleNames.Photos, false)]
+        public async Task A_request_open_to_two_modules_passes_with_either_and_is_refused_with_neither(string has, bool passes)
+        {
+            using var host = new TestHost();
+            host.Context.TenantModules.Add(new TenantModule { ModuleKey = has, Status = TenantModuleStatus.Active });
+            await host.Context.SaveChangesAsync();
+            var behavior = new ModuleBehavior<Elysian.Application.Features.Payments.CheckPaymentAccountCommand, string>(Service(host, enforce: true));
+            var handled = false;
+
+            var send = () => behavior.Handle(new Elysian.Application.Features.Payments.CheckPaymentAccountCommand(),
+                _ => { handled = true; return Task.FromResult("ok"); }, CancellationToken.None);
+
+            if (passes)
+            {
+                await send();
+            }
+            else
+            {
+                Assert.Equal(ModuleNames.Booking, (await Assert.ThrowsAsync<ModuleNotEnabledException>(send)).Module);
+            }
+            Assert.Equal(passes, handled);
+        }
+
+        [Fact]
+        public async Task A_sessions_request_is_refused_for_a_site_with_stays_alone()
+        {
+            using var host = new TestHost();
+            host.Context.TenantModules.Add(new TenantModule { ModuleKey = ModuleNames.Stays, Status = TenantModuleStatus.Active });
+            await host.Context.SaveChangesAsync();
+
+            await Assert.ThrowsAsync<ModuleNotEnabledException>(() =>
+                new ModuleBehavior<GetBookingAvailabilityQuery, string>(Service(host, enforce: true))
+                    .Handle(new GetBookingAvailabilityQuery("mini", 2027, 1), _ => Task.FromResult("never"), CancellationToken.None));
+        }
+
+        [Fact]
         public async Task Nothing_is_refused_while_enforcement_is_off()
         {
             using var host = new TestHost();

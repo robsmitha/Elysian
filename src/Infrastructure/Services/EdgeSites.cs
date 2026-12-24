@@ -23,9 +23,10 @@ namespace Elysian.Infrastructure.Services
     {
         /// <summary>
         /// "host:{host}": which tenant an address belongs to and what to serve for it. JSON:
-        /// <c>{ tenant, status, template, templateVersion, contentVersion, primaryHost, modules }</c>.
+        /// <c>{ tenant, status, platform, template, templateVersion, contentVersion, primaryHost, modules }</c>.
         /// contentVersion is null until the site has published; primaryHost is where every other address
-        /// redirects to. A site that shows samples also has <c>samples</c>: <c>{ specialty, slots, categories,
+        /// redirects to. platform is the tenant's product line: each platform's Worker draws only its own
+        /// sites, and an entry written before it was recorded has none. A site that shows samples also has <c>samples</c>: <c>{ specialty, slots, categories,
         /// sessions, starter }</c> (EdgeSamples). It is left out for every other site.
         /// </summary>
         public static string Host(string host) => $"host:{host}";
@@ -202,6 +203,7 @@ namespace Elysian.Infrastructure.Services
             {
                 tenant = tenant.Identifier,
                 status = tenant.Status ?? TenantStatusNames.Active,
+                platform = tenant.Platform,
                 template = tenant.TemplateKey,
                 templateVersion = tenant.TemplateVersion,
                 contentVersion = contentVersion ?? tenant.ContentVersion,

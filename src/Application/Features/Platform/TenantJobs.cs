@@ -19,7 +19,12 @@ namespace Elysian.Application.Features.Platform
     /// <param name="Module">The module a tenant needs for the job to be queued for it; null runs it for every tenant</param>
     /// <param name="CreateRequest">The request that does the work, sent inside the tenant</param>
     /// <param name="OnRequest">Queued for one tenant by something that asked for it, never for every tenant on a timer</param>
-    public record TenantJobDefinition(string Key, string? Module, Func<IBaseRequest> CreateRequest, bool OnRequest = false);
+    /// <param name="Also">Other modules the job is queued for as well: a tenant with any one of them gets it</param>
+    public record TenantJobDefinition(string Key, string? Module, Func<IBaseRequest> CreateRequest, bool OnRequest = false, IReadOnlyList<string>? Also = null)
+    {
+        /// <summary>Every module the job is queued for; empty when it runs for every tenant</summary>
+        public IReadOnlyList<string> Modules => Module == null ? [] : Also == null ? [Module] : [Module, .. Also];
+    }
 
     public static class TenantJobCatalog
     {
@@ -188,7 +193,7 @@ namespace Elysian.Application.Features.Platform
         [
             new(InstagramSync, ModuleNames.Instagram, () => new SyncInstagramPostsCommand()),
             new(InstagramTokenRefresh, ModuleNames.Instagram, () => new RefreshInstagramTokenCommand()),
-            new(CalendarHealth, ModuleNames.Booking, () => new CheckGoogleCalendarHealthCommand()),
+            new(CalendarHealth, ModuleNames.Booking, () => new CheckGoogleCalendarHealthCommand(), Also: [ModuleNames.Stays]),
             new(BankSync, ModuleNames.Finance, () => new QueueDueBankSyncsCommand()),
             new(AssistantCleanup, ModuleNames.Assistant, () => new CleanUpAssistantActionsCommand()),
             new(CongressRefresh, ModuleNames.Congress, () => new RefreshTrackedBillsCommand()),
@@ -201,7 +206,7 @@ namespace Elysian.Application.Features.Platform
             new(MarketScan, ModuleNames.Investments, () => new Scanners.RunMarketScanCommand()),
             new(DeleteSite, null, () => new Commands.PurgeSiteCommand(), OnRequest: true),
             new(PaymentSettle, ModuleNames.Booking, () => new SettleBookingPaymentsCommand(), OnRequest: true),
-            new(PaymentAccountCheck, ModuleNames.Booking, () => new CheckPaymentAccountCommand()),
+            new(PaymentAccountCheck, ModuleNames.Booking, () => new CheckPaymentAccountCommand(), Also: [ModuleNames.Stays]),
             new(PaymentRefundCheck, ModuleNames.Booking, () => new CheckBookingRefundsCommand(), OnRequest: true),
             new(SiteOrderSettle, null, () => new Billing.SettleSiteOrdersCommand(), OnRequest: true),
             new(SiteBillingSync, null, () => new Billing.SyncSiteBillingCommand(), OnRequest: true),

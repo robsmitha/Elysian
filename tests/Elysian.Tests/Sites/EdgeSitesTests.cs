@@ -73,6 +73,8 @@ namespace Elysian.Tests.Sites
             var entry = Json(store.Values["host:friend.framenice.com"]);
             Assert.Equal("friend", entry.GetProperty("tenant").GetString());
             Assert.Equal("active", entry.GetProperty("status").GetString());
+            // Each platform's Worker draws only its own sites
+            Assert.Equal(PlatformNames.Photography, entry.GetProperty("platform").GetString());
             Assert.Equal("classic", entry.GetProperty("template").GetString());
             Assert.Equal(1, entry.GetProperty("templateVersion").GetInt32());
             // The version being published, not the one still recorded on the tenant
