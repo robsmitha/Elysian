@@ -840,6 +840,9 @@ namespace Elysian.Infrastructure
             services.TryAddScoped<Elysian.Application.Features.Invoices.InvoicePayments>();
             // A guest paying for a stay on a stays site
             services.TryAddScoped<Elysian.Application.Features.Stays.StayPayments>();
+            // A guest asking first and the owner answering, and the rest of a stay paid in two parts
+            services.TryAddScoped<Elysian.Application.Features.Stays.StayRequests>();
+            services.Configure<StaySettings>(configuration.GetSection(StaySettings.SectionName));
 
             return services;
         }

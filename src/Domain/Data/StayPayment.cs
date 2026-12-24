@@ -67,7 +67,10 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.StripeAccountId).IsRequired().HasMaxLength(64);
                 builder.Property(e => e.CheckoutSessionId).IsRequired().HasMaxLength(255);
                 builder.Property(e => e.StripePaymentId).HasMaxLength(255);
-                builder.Property(e => e.Status).IsRequired().HasMaxLength(16);
+                // Checked as it is saved: when two things learn at once that a page was paid, one of them writes
+                // it down and tells people, and the other finds it already done. A stay's own status can't do
+                // this for the rest of a stay paid in two parts, since paying it doesn't change that status.
+                builder.Property(e => e.Status).IsRequired().HasMaxLength(16).IsConcurrencyToken();
 
                 // One row per page at Stripe, however many times it is asked for
                 builder.HasIndex(e => e.CheckoutSessionId).IsUnique().HasDatabaseName("AK_StayPayment_Session");
@@ -85,6 +88,12 @@ namespace Elysian.Domain.Data
     {
         /// <summary>Everything the stay costs, at once</summary>
         public const string Full = "full";
+
+        /// <summary>The first part of a stay paid in two</summary>
+        public const string Deposit = "deposit";
+
+        /// <summary>What was left to pay</summary>
+        public const string Balance = "balance";
     }
 
     public static class StayPaymentStatuses

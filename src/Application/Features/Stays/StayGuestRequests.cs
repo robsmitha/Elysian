@@ -8,6 +8,7 @@ using Elysian.Application.Features.Testimonials;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
 using Elysian.Infrastructure.Context;
+using Elysian.Infrastructure.Settings;
 using FluentValidation;
 using FluentValidation.Results;
 using MediatR;
@@ -18,12 +19,16 @@ namespace Elysian.Application.Features.Stays
 {
     /// <summary>A guest's own booking, as their page shows it. Nothing of the owner's notes is in it.</summary>
     /// <param name="Status">One of <see cref="StayBookingStatuses"/></param>
-    /// <param name="PayUrl">Where to pay, while the stay is held and its page is open</param>
-    /// <param name="HoldEndsAt">When held dates are let go</param>
+    /// <param name="PayUrl">Where to pay, while a page at Stripe is open for this stay</param>
+    /// <param name="HoldEndsAt">When what the stay is waiting for runs out: the guest's payment (held, approved) or the owner's answer (requested)</param>
     /// <param name="CheckInTime">"15:00"; null when the place is no longer there</param>
+    /// <param name="OwedCents">What is still to pay, while the stay is alive; 0 otherwise</param>
+    /// <param name="DueNowCents">What paying now would charge: the first part, the rest, or everything. 0 when there is nothing to pay from this page.</param>
+    /// <param name="BalanceDueOn">The day the rest is due, on a stay paid in two parts</param>
+    /// <param name="CanPay">The page may offer a button to pay: the stay is approved and waiting, or confirmed with something left</param>
     public sealed record StayGuestBookingModel(string Status, string Reference, string PropertyName, string PropertySlug, DateOnly CheckIn, DateOnly CheckOut,
         int Nights, int Guests, long TotalCents, long PaidCents, long? RefundedCents, string Currency, string? PayUrl, DateTimeOffset? HoldEndsAt,
-        string? CheckInTime, string? CheckOutTime, string GuestName)
+        string? CheckInTime, string? CheckOutTime, string GuestName, long OwedCents = 0, long DueNowCents = 0, DateOnly? BalanceDueOn = null, bool CanPay = false)
     {
         // A guest's name and where they pay stay out of logs
         public override string ToString() => $"{nameof(StayGuestBookingModel)} {{ Reference = {Reference}, Status = {Status} }}";
@@ -46,6 +51,9 @@ namespace Elysian.Application.Features.Stays
         /// <summary>The same request again, for a stay that is already paid for</summary>
         public const string Confirmed = "confirmed";
 
+        /// <summary>The dates are kept while the owner answers. Nothing is charged; the guest hears back by email.</summary>
+        public const string Requested = "requested";
+
         /// <summary>What a bot is told</summary>
         public const string Received = "received";
     }
@@ -65,6 +73,7 @@ namespace Elysian.Application.Features.Stays
         public const string NotOnline = "Online booking isn't available right now. Please get in touch and we'll arrange your stay together.";
         public const string PaymentNotStarted = "We couldn't start your payment just now, and your card was not charged. Please try again in a moment.";
         public const string RanOut = "The time to pay for those dates ran out, so they were released. Please choose your dates again.";
+        public const string Closed = "That request is no longer open. Please choose your dates again.";
         public const string NotHuman = "We couldn't verify you're human. Please complete the verification again and resubmit.";
 
         [GeneratedRegex("^[A-Za-z0-9-]{16,64}$")]
@@ -101,15 +110,22 @@ namespace Elysian.Application.Features.Stays
             return token;
         }
 
-        public static async Task<StayGuestBookingModel> ToGuestModelAsync(this ElysianContext context, StayBooking booking, string? payUrl, CancellationToken cancellationToken)
+        /// <param name="online">False when the site can't take a card payment right now: the page then offers no button to pay with</param>
+        public static async Task<StayGuestBookingModel> ToGuestModelAsync(this ElysianContext context, StayBooking booking, string? payUrl, TimeProvider timeProvider,
+            CancellationToken cancellationToken, bool online = true)
         {
-            var times = await context.StayProperties.AsNoTracking().Where(p => p.StayPropertyId == booking.StayPropertyId)
-                .Select(p => new { p.CheckInTime, p.CheckOutTime }).FirstOrDefaultAsync(cancellationToken);
-            var held = booking.Status == StayBookingStatuses.Held;
+            var property = await context.StayProperties.AsNoTracking().FirstOrDefaultAsync(p => p.StayPropertyId == booking.StayPropertyId, cancellationToken);
+            var alive = StayBookingStatuses.HasNights.Contains(booking.Status);
+            var owed = alive ? Math.Max(0, booking.TotalCents - booking.PaidCents) : 0;
+            var today = property?.Today(timeProvider) ?? DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime);
+            var canPay = online && StayRequests.CanPay(booking);
+            // What the first press of the button charges, shown before it is pressed: a held stay's page is for exactly this
+            var dueNow = booking.Status == StayBookingStatuses.Held || StayRequests.CanPay(booking) ? StayPayPlan.DueFrom(booking, today)?.Cents ?? 0 : 0;
             return new StayGuestBookingModel(booking.Status, booking.Reference, booking.PropertyName, booking.PropertySlug, booking.CheckIn, booking.CheckOut,
                 booking.CheckOut.DayNumber - booking.CheckIn.DayNumber, booking.Guests, booking.TotalCents, booking.PaidCents, booking.RefundedCents, booking.Currency,
-                held ? payUrl : null, held ? booking.HoldEndsAt : null, times?.CheckInTime.ToString("HH:mm", CultureInfo.InvariantCulture),
-                times?.CheckOutTime.ToString("HH:mm", CultureInfo.InvariantCulture), booking.GuestName);
+                alive && owed > 0 ? payUrl : null, StayBookingStatuses.Waiting.Contains(booking.Status) ? booking.HoldEndsAt : null,
+                property?.CheckInTime.ToString("HH:mm", CultureInfo.InvariantCulture), property?.CheckOutTime.ToString("HH:mm", CultureInfo.InvariantCulture),
+                booking.GuestName, owed, dueNow, owed > 0 ? booking.BalanceDueOn : null, canPay);
         }
     }
 
@@ -171,7 +187,8 @@ namespace Elysian.Application.Features.Stays
     }
 
     public class CreateStayBookingCommandHandler(ElysianContext context, StayPayments payments, IHumanVerificationService humanVerificationService,
-        TimeProvider timeProvider, ILogger<CreateStayBookingCommandHandler> logger) : IRequestHandler<CreateStayBookingCommand, StayBookingStartModel>
+        ITenantSettings<StaySettings> settings, TimeProvider timeProvider, ILogger<CreateStayBookingCommandHandler> logger)
+        : IRequestHandler<CreateStayBookingCommand, StayBookingStartModel>
     {
         public async Task<StayBookingStartModel> Handle(CreateStayBookingCommand request, CancellationToken cancellationToken)
         {
@@ -186,6 +203,16 @@ namespace Elysian.Application.Features.Stays
             // The same press of the button, arriving again: its human check was spent the first time and passed
             if (await FindAsync(request.ClientRequestId!, cancellationToken) is { } before)
             {
+                // The first answer never reached them, and they corrected their details before pressing again:
+                // while nothing has been paid or sent, the stay takes what they typed last. Its dates and its
+                // price are never changed this way.
+                if (before.Status == StayBookingStatuses.Held)
+                {
+                    before.GuestName = SiteTestimonials.CleanLine(request.Name)!;
+                    before.GuestEmail = request.Email!.Trim().ToLowerInvariant();
+                    before.GuestPhone = SiteTestimonials.CleanLine(request.Phone);
+                    before.GuestNote = StayProperties.CleanText(request.Message);
+                }
                 return await AgainAsync(before, cancellationToken);
             }
 
@@ -194,25 +221,28 @@ namespace Elysian.Application.Features.Stays
                 throw new CustomValidationException([new ValidationFailure(nameof(request.TurnstileToken), StayGuests.NotHuman)]);
             }
 
-            var account = await AccountAsync(cancellationToken);
-            var site = account == null ? null : await context.PrimaryUrlAsync(cancellationToken);
-            if (account == null || site == null)
+            // A site with no address has nowhere for a guest to come back to, or for an email's link to lead
+            var site = await context.PrimaryUrlAsync(cancellationToken);
+            if (site == null)
             {
                 return new StayBookingStartModel(StayBookingOutcomes.Unavailable, StayGuests.NotOnline);
             }
 
+            var today = property.Today(timeProvider);
             var (checkIn, checkOut) = (request.CheckIn!.Value, request.CheckOut!.Value);
             var quoted = StayQuoteCalculator.Quote(property.Pricing(), await context.SeasonsAsync(property.StayPropertyId, cancellationToken),
-                checkIn, checkOut, request.Guests, property.Today(timeProvider));
+                checkIn, checkOut, request.Guests, today);
             if (quoted.Quote is not { } quote)
             {
                 return new StayBookingStartModel(StayBookingOutcomes.Problem, quoted.Message, quoted.Problem);
             }
-            if (!StayPayments.Payable(quote.TotalCents))
-            {
-                logger.LogWarning("A stay at {Slug} came to {Cents} cents, which can't be paid by card", property.Slug, quote.TotalCents);
-                return new StayBookingStartModel(StayBookingOutcomes.Unavailable, StayGuests.NotOnline);
-            }
+
+            // A guest pays at once when the site is set that way and can take the payment. Otherwise they ask
+            // and the owner answers: a site whose Stripe account isn't ready still takes bookings, as requests.
+            var plan = StayPayPlan.For(settings.Value, quote.TotalCents, checkIn, today);
+            var account = StayConfirmModes.Normalize(settings.Value.ConfirmMode) == StayConfirmModes.Instant ? await AccountAsync(cancellationToken) : null;
+            var instant = account != null && StayPayments.Payable(plan.DueNowCents);
+            var now = timeProvider.GetUtcNow();
 
             var booking = new StayBooking
             {
@@ -228,12 +258,15 @@ namespace Elysian.Application.Features.Stays
                 GuestEmail = request.Email!.Trim().ToLowerInvariant(),
                 GuestPhone = SiteTestimonials.CleanLine(request.Phone),
                 GuestNote = StayProperties.CleanText(request.Message),
-                Status = StayBookingStatuses.Held,
+                Status = instant ? StayBookingStatuses.Held : StayBookingStatuses.Requested,
                 Source = StayBookingSources.Site,
                 QuoteJson = StayPricingRead.QuoteJson(quote),
                 TotalCents = quote.TotalCents,
                 Currency = quote.Currency,
-                HoldEndsAt = timeProvider.GetUtcNow().AddMinutes(StayPayments.HoldMinutes),
+                HoldEndsAt = instant ? now.AddMinutes(StayPayments.HoldMinutes) : now.AddHours(StaySettings.AnswerHours),
+                ConfirmMode = instant ? StayConfirmModes.Instant : StayConfirmModes.Request,
+                DueNowCents = plan.DueNowCents,
+                BalanceDueOn = plan.LaterDueOn,
                 ClientRequestId = request.ClientRequestId,
             };
 
@@ -266,7 +299,14 @@ namespace Elysian.Application.Features.Stays
                 throw;
             }
 
-            var url = await payments.StartAsync(booking, account, site, cancellationToken);
+            if (!instant)
+            {
+                await payments.TellAsync(booking, (stay, link) => StayEmails.GuestRequested(stay, link, payments.MailSettings),
+                    (stay, to) => StayEmails.OwnerRequested(stay, to, payments.MailSettings), cancellationToken);
+                return new StayBookingStartModel(StayBookingOutcomes.Requested, Token: token, Booking: await context.ToGuestModelAsync(booking, null, timeProvider, cancellationToken));
+            }
+
+            var url = await payments.StartAsync(booking, account!, site, today, cancellationToken);
             if (url == null)
             {
                 // No page to pay on: the dates go straight back, and the guest can try again
@@ -275,7 +315,7 @@ namespace Elysian.Application.Features.Stays
             }
 
             return new StayBookingStartModel(StayBookingOutcomes.Pay, Token: token, PayUrl: url,
-                Booking: await context.ToGuestModelAsync(booking, url, cancellationToken));
+                Booking: await context.ToGuestModelAsync(booking, url, timeProvider, cancellationToken));
         }
 
         private Task<StayBooking?> FindAsync(string clientRequestId, CancellationToken cancellationToken) =>
@@ -322,9 +362,9 @@ namespace Elysian.Application.Features.Stays
                 }
             }
 
-            if (booking.Status is StayBookingStatuses.Expired or StayBookingStatuses.Cancelled)
+            if (!StayBookingStatuses.HasNights.Contains(booking.Status))
             {
-                return new StayBookingStartModel(StayBookingOutcomes.Unavailable, StayGuests.RanOut);
+                return new StayBookingStartModel(StayBookingOutcomes.Unavailable, booking.Status == StayBookingStatuses.Expired ? StayGuests.RanOut : StayGuests.Closed);
             }
             if (booking.Status == StayBookingStatuses.Held && url == null)
             {
@@ -333,8 +373,14 @@ namespace Elysian.Application.Features.Stays
 
             var token = context.NewStayLink(booking, timeProvider);
             await context.SaveChangesAsync(cancellationToken);
-            return new StayBookingStartModel(booking.Status == StayBookingStatuses.Held ? StayBookingOutcomes.Pay : StayBookingOutcomes.Confirmed,
-                Token: token, PayUrl: url, Booking: await context.ToGuestModelAsync(booking, url, cancellationToken));
+            var outcome = booking.Status switch
+            {
+                StayBookingStatuses.Held => StayBookingOutcomes.Pay,
+                StayBookingStatuses.Confirmed => StayBookingOutcomes.Confirmed,
+                _ => StayBookingOutcomes.Requested,
+            };
+            return new StayBookingStartModel(outcome, Token: token, PayUrl: outcome == StayBookingOutcomes.Pay ? url : null,
+                Booking: await context.ToGuestModelAsync(booking, url, timeProvider, cancellationToken));
         }
     }
 
@@ -348,14 +394,15 @@ namespace Elysian.Application.Features.Stays
         public override string ToString() => nameof(GetStayBookingStatusQuery);
     }
 
-    public class GetStayBookingStatusQueryHandler(ElysianContext context, StayPayments payments, ILogger<GetStayBookingStatusQueryHandler> logger)
+    public class GetStayBookingStatusQueryHandler(ElysianContext context, StayPayments payments, TimeProvider timeProvider, ILogger<GetStayBookingStatusQueryHandler> logger)
         : IRequestHandler<GetStayBookingStatusQuery, StayGuestBookingModel>
     {
         public async Task<StayGuestBookingModel> Handle(GetStayBookingStatusQuery request, CancellationToken cancellationToken)
         {
             var booking = await context.StayByTokenAsync(request.Token, cancellationToken);
             string? url = null;
-            if (booking.Status == StayBookingStatuses.Held)
+            // Wherever a page at Stripe could be open: a stay being paid for, an approved one, one with the rest still to pay
+            if (booking.Status == StayBookingStatuses.Held || StayRequests.CanPay(booking))
             {
                 try
                 {
@@ -363,33 +410,49 @@ namespace Elysian.Application.Features.Stays
                 }
                 catch (PaymentGatewayException ex)
                 {
-                    // Still held as far as anything here knows; the page asks again
+                    // As it stood, as far as anything here knows; the page asks again
                     logger.LogWarning(ex, "Stripe couldn't be asked about stay {Reference}", booking.Reference);
                 }
             }
-            return await context.ToGuestModelAsync(booking, url, cancellationToken);
+            // A button to pay is offered only where pressing it could work
+            var online = !StayRequests.CanPay(booking) || await payments.CanBookAsync(cancellationToken);
+            return await context.ToGuestModelAsync(booking, url, timeProvider, cancellationToken, online);
         }
     }
 
     /// <summary>
     /// Public, anonymous: a guest who went back without paying lets their held dates go, so someone else can
-    /// have them at once. If they had paid after all, the stay is confirmed instead and says so.
+    /// have them at once; or withdraws a request, answered or not, before paying anything. If they had paid
+    /// after all, the stay is confirmed instead and says so. A confirmed stay is never touched by this.
     /// </summary>
     public record ReleaseStayBookingCommand(string? Token) : IRequest<StayGuestBookingModel>
     {
         public override string ToString() => nameof(ReleaseStayBookingCommand);
     }
 
-    public class ReleaseStayBookingCommandHandler(ElysianContext context, StayPayments payments) : IRequestHandler<ReleaseStayBookingCommand, StayGuestBookingModel>
+    /// <param name="requests">Left out on a host with no requests: only held dates are let go</param>
+    public class ReleaseStayBookingCommandHandler(ElysianContext context, StayPayments payments, TimeProvider timeProvider, StayRequests? requests = null)
+        : IRequestHandler<ReleaseStayBookingCommand, StayGuestBookingModel>
     {
         public async Task<StayGuestBookingModel> Handle(ReleaseStayBookingCommand request, CancellationToken cancellationToken)
         {
             var booking = await context.StayByTokenAsync(request.Token, cancellationToken);
-            if (booking.Status == StayBookingStatuses.Held && !await payments.ClosePendingAsync(booking, cancellationToken))
+            if (booking.Status == StayBookingStatuses.Held)
             {
-                await payments.ReleaseAsync(booking, cancellationToken);
+                if (!await payments.ClosePendingAsync(booking, cancellationToken))
+                {
+                    await payments.ReleaseAsync(booking, cancellationToken);
+                }
             }
-            return await context.ToGuestModelAsync(booking, null, cancellationToken);
+            else if (requests != null && booking.Status == StayBookingStatuses.Requested)
+            {
+                await requests.WithdrawAsync(booking, cancellationToken);
+            }
+            else if (requests != null && booking.Status == StayBookingStatuses.Approved && !await payments.ClosePendingAsync(booking, cancellationToken))
+            {
+                await requests.WithdrawAsync(booking, cancellationToken);
+            }
+            return await context.ToGuestModelAsync(booking, null, timeProvider, cancellationToken);
         }
     }
 }

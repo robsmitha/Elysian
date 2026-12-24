@@ -195,6 +195,9 @@ namespace Elysian.Application.Features.Platform
         /// <summary>Keeps a stays site's published properties in step with today: the "from" price moves when a season ends. Hourly.</summary>
         public const string StayRefresh = "stay-refresh";
 
+        /// <summary>Emails the link to pay the rest of a stay when its day is near, and says when one is overdue. Hourly.</summary>
+        public const string StaySweep = "stay-sweep";
+
         /// <summary>Fills a new site with the samples that were asked for: queued when the site is made</summary>
         public const string SampleContent = "sample-content";
 
@@ -234,6 +237,7 @@ namespace Elysian.Application.Features.Platform
             new(StayPaymentSettle, ModuleNames.Stays, () => new Stays.SettleStayPaymentsCommand(), OnRequest: true),
             new(StayRefundCheck, ModuleNames.Stays, () => new Stays.CheckStayRefundsCommand(), OnRequest: true),
             new(StayRefresh, ModuleNames.Stays, () => new Stays.RefreshStaySiteCommand()),
+            new(StaySweep, ModuleNames.Stays, () => new Stays.RunStaySweepCommand()),
         ];
 
         public static TenantJobDefinition? Find(string? key) =>

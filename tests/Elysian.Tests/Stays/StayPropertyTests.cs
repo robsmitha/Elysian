@@ -74,14 +74,19 @@ namespace Elysian.Tests.Stays
             Assert.NotEmpty(requests);
             Assert.All(requests, r => Assert.Equal(ModuleNames.Stays, RequestModules.For(typeof(GetStayPropertiesQuery).Assembly.GetType("Elysian.Application.Features.Stays." + r.Key)!)));
             // What a visitor's own page asks: which nights are free and what a stay would cost; booking one, and
-            // their own booking by its key. And the three jobs only the queue runs. Nothing else is open.
+            // their own booking by its key, which also lets them pay what it owes. And the four jobs only the
+            // queue runs. Nothing else is open.
             string[] open = [nameof(GetStayAvailabilityQuery), nameof(GetStayQuoteQuery), nameof(CreateStayBookingCommand), nameof(GetStayBookingStatusQuery),
-                nameof(ReleaseStayBookingCommand), nameof(SettleStayPaymentsCommand), nameof(CheckStayRefundsCommand), nameof(RefreshStaySiteCommand)];
+                nameof(ReleaseStayBookingCommand), nameof(StartStayPaymentCommand), nameof(SettleStayPaymentsCommand), nameof(CheckStayRefundsCommand),
+                nameof(RefreshStaySiteCommand), nameof(RunStaySweepCommand)];
+            // When guests are charged, and how much, is the owner's alone to set
+            string[] owners = [nameof(SaveStaySettingsCommand)];
+            Assert.All(owners, name => Assert.Equal(PolicyNames.MemberWrite, requests[name]));
             Assert.All(open, name => Assert.Null(requests[name]));
             Assert.Equal(open.Length, requests.Count(r => r.Value == null));
             Assert.All(requests.Where(r => r.Key.StartsWith("Get") && !open.Contains(r.Key)), r => Assert.Equal(PolicyNames.ProductRead, r.Value));
             Assert.Equal(PolicyNames.ProductDelete, requests[nameof(DeleteStayPropertyCommand)]);
-            Assert.All(requests.Where(r => !r.Key.StartsWith("Get") && r.Key != nameof(DeleteStayPropertyCommand) && !open.Contains(r.Key)),
+            Assert.All(requests.Where(r => !r.Key.StartsWith("Get") && r.Key != nameof(DeleteStayPropertyCommand) && !open.Contains(r.Key) && !owners.Contains(r.Key)),
                 r => Assert.Equal(PolicyNames.ProductWrite, r.Value));
         }
 

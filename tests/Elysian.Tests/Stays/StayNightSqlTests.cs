@@ -260,19 +260,45 @@ namespace Elysian.Tests.Stays
             return new StayPayments(context, gateway, connections, mailer, TimeProvider.System, NullLogger<StayPayments>.Instance);
         }
 
-        private Task<StayBookingStartModel> GuestBooksAsync(ElysianTenantInfo tenant, DateOnly checkIn, DateOnly checkOut, string requestId)
+        private Task<StayBookingStartModel> GuestBooksAsync(ElysianTenantInfo tenant, DateOnly checkIn, DateOnly checkOut, string requestId, StaySettings? settings = null)
         {
             var context = Context(tenant);
             var human = Mock.Of<IHumanVerificationService>(h => h.VerifyAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()) == Task.FromResult(true));
-            return new CreateStayBookingCommandHandler(context, Payments(context, tenant), human, TimeProvider.System, NullLogger<CreateStayBookingCommandHandler>.Instance)
+            return new CreateStayBookingCommandHandler(context, Payments(context, tenant), human, new FixedTenantSettings<StaySettings>(settings ?? new StaySettings()), TimeProvider.System,
+                NullLogger<CreateStayBookingCommandHandler>.Instance)
                 .Handle(new CreateStayBookingCommand(checkIn, checkOut, 2, "Ana Reyes", "ana@example.com", null, null, requestId, "turnstile-token", null) { Slug = "lake-cabin" }, default);
         }
 
         private Task<StayGuestBookingModel> StatusAsync(ElysianTenantInfo tenant, string? token)
         {
             var context = Context(tenant);
-            return new GetStayBookingStatusQueryHandler(context, Payments(context, tenant), NullLogger<GetStayBookingStatusQueryHandler>.Instance)
+            return new GetStayBookingStatusQueryHandler(context, Payments(context, tenant), TimeProvider.System, NullLogger<GetStayBookingStatusQueryHandler>.Instance)
                 .Handle(new GetStayBookingStatusQuery(token), default);
+        }
+
+        private StayRequests Requests(ElysianContext context, ElysianTenantInfo tenant) =>
+            new(context, Payments(context, tenant), TimeProvider.System, NullLogger<StayRequests>.Instance);
+
+        private Task<StayGuestBookingModel> StartPaymentAsync(ElysianTenantInfo tenant, string? token)
+        {
+            var context = Context(tenant);
+            return new StartStayPaymentCommandHandler(context, Requests(context, tenant), TimeProvider.System).Handle(new StartStayPaymentCommand(token), default);
+        }
+
+        /// <summary>What Stripe's event and the five-minute sweep run</summary>
+        private Task<string> SettleAsync(ElysianTenantInfo tenant)
+        {
+            var context = Context(tenant);
+            return new SettleStayPaymentsCommandHandler(context, Payments(context, tenant), TimeProvider.System, NullLogger<SettleStayPaymentsCommandHandler>.Instance,
+                Requests(context, tenant)).Handle(new SettleStayPaymentsCommand(), default);
+        }
+
+        /// <summary>The hourly job</summary>
+        private Task<string> RemindAsync(ElysianTenantInfo tenant)
+        {
+            var context = Context(tenant);
+            return new RunStaySweepCommandHandler(context, Requests(context, tenant), TimeProvider.System, NullLogger<RunStaySweepCommandHandler>.Instance)
+                .Handle(new RunStaySweepCommand(), default);
         }
 
         /// <summary>A year from now, so the dates are ones the default rules offer whenever this runs</summary>
@@ -354,6 +380,67 @@ namespace Elysian.Tests.Stays
             Assert.Equal(["ana@example.com", "owner@example.com"], sent.Select(m => m.To).Order());
             // Whoever asks next is told the same
             Assert.Equal(StayBookingStatuses.Confirmed, (await StatusAsync(TenantA, booked.Token)).Status);
+        }
+
+        [Fact]
+        public async Task A_request_is_answered_paid_in_two_parts_and_chased_and_the_rest_settled_from_many_places_at_once_is_counted_and_told_once()
+        {
+            if (Server == null) return;
+            await PayableAsync(TenantA);
+            var settings = new StaySettings { ConfirmMode = StayConfirmModes.Request, PaySchedule = StayPaySchedules.Split, DepositPercent = 30, BalanceDaysBefore = 7 };
+
+            var asked = await GuestBooksAsync(TenantA, Day(4), Day(8), "one-press-of-the-button", settings);
+            Assert.Equal((StayBookingOutcomes.Requested, StayBookingStatuses.Requested), (asked.Outcome, asked.Booking!.Status));
+            // Nothing has run out yet, so the sweep leaves it alone; and the other site sees none of it
+            await SettleAsync(TenantA);
+            await SettleAsync(TenantB);
+            Assert.Equal(StayBookingStatuses.Requested, (await StatusAsync(TenantA, asked.Token)).Status);
+            Assert.Equal(4, await Context(TenantA).StayNights.CountAsync());
+
+            var owner = Context(TenantA);
+            var id = (await owner.StayBookings.SingleAsync()).StayBookingId;
+            var approved = await new ApproveStayBookingCommandHandler(owner, Requests(owner, TenantA)).Handle(new ApproveStayBookingCommand(id), default);
+            Assert.Equal(StayBookingStatuses.Approved, approved.Status);
+
+            // The first part, settled by Stripe's event
+            Assert.Equal(FakePaymentGateway.Url("cs_test_1"), (await StartPaymentAsync(TenantA, asked.Token)).PayUrl);
+            gateway.CheckoutStates["cs_test_1"] = CheckoutStatus.Paid;
+            await SettleAsync(TenantA);
+            var booking = await Context(TenantA).StayBookings.SingleAsync();
+            Assert.Equal((StayBookingStatuses.Confirmed, booking.DueNowCents), (booking.Status, booking.PaidCents));
+            Assert.True(booking.PaidCents > 0 && booking.PaidCents < booking.TotalCents && booking.BalanceDueOn != null);
+
+            // Time passes: the day for the rest was the day before yesterday
+            var later = Context(TenantA);
+            (await later.StayBookings.SingleAsync()).BalanceDueOn = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-2);
+            await later.SaveChangesAsync();
+            Assert.Equal("0 reminded, 0 found overdue", await RemindAsync(TenantB));
+            Assert.Equal("0 reminded, 1 found overdue", await RemindAsync(TenantA));
+            Assert.Equal("0 reminded, 0 found overdue", await RemindAsync(TenantA));
+            Assert.NotNull((await Context(TenantA).StayBookings.SingleAsync()).BalanceOverdueAt);
+
+            // The guest pays the rest, and their page, Stripe's event and the sweep all learn of it in the same moment
+            Assert.Equal(FakePaymentGateway.Url("cs_test_2"), (await StartPaymentAsync(TenantA, asked.Token)).PayUrl);
+            gateway.CheckoutStates["cs_test_2"] = CheckoutStatus.Paid;
+            sent.Clear();
+            await Task.WhenAll(Enumerable.Range(0, 6).Select(i => Task.Run(() => i % 2 == 0 ? StatusAsync(TenantA, asked.Token) : (Task)SettleAsync(TenantA))));
+
+            booking = await Context(TenantA).StayBookings.SingleAsync();
+            Assert.Equal((StayBookingStatuses.Confirmed, booking.TotalCents, (DateTimeOffset?)null), (booking.Status, booking.PaidCents, booking.BalanceOverdueAt));
+            Assert.Equal([(StayPaymentKinds.Deposit, StayPaymentStatuses.Paid), (StayPaymentKinds.Balance, StayPaymentStatuses.Paid)],
+                (await Context(TenantA).StayPayments.OrderBy(p => p.Attempt).ToListAsync()).Select(p => (p.Kind, p.Status)));
+            Assert.Equal(["ana@example.com", "owner@example.com"], sent.Select(m => m.To).Order());
+            Assert.Equal(4, await Context(TenantA).StayNights.CountAsync());
+
+            // A second request, which nobody answers: when its time is up the sweep declines it and frees its nights
+            var second = await GuestBooksAsync(TenantA, Day(20), Day(23), "a-second-press-of-it", settings);
+            Assert.Equal(7, await Context(TenantA).StayNights.CountAsync());
+            var waiting = Context(TenantA);
+            (await waiting.StayBookings.SingleAsync(b => b.Status == StayBookingStatuses.Requested)).HoldEndsAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+            await waiting.SaveChangesAsync();
+            await SettleAsync(TenantA);
+            Assert.Equal(StayBookingStatuses.Declined, (await StatusAsync(TenantA, second.Token)).Status);
+            Assert.Equal(4, await Context(TenantA).StayNights.CountAsync());
         }
 
         [Fact]

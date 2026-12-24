@@ -25,7 +25,7 @@ namespace Elysian.Tests.Stays
     /// morning on Thursday 24 December 2026 in New York; the stay is Monday 4 to Friday 8 January: four nights
     /// at $200 and a $75 cleaning fee.
     /// </summary>
-    public class StayPaymentTests : IDisposable
+    public partial class StayPaymentTests : IDisposable
     {
         private const string Slug = "lake-cabin";
         private const string Site = "https://lake.example.com";
@@ -39,6 +39,7 @@ namespace Elysian.Tests.Stays
         private readonly MutableClock clock = new(new DateTimeOffset(2026, 12, 24, 15, 0, 0, TimeSpan.Zero));
         private readonly StripeSettings stripe = new() { SecretKey = "sk_test_placeholder", AdminAppUrl = "https://manage.example.com", Tenants = "test", LiveTenants = "test" };
         private readonly Guid propertyId = Guid.NewGuid();
+        private readonly StaySettings stays = new();
         private bool isHuman = true;
 
         public StayPaymentTests()
@@ -350,40 +351,41 @@ namespace Elysian.Tests.Stays
         }
 
         [Fact]
-        public async Task A_site_that_cant_take_a_card_payment_offers_no_online_booking_and_holds_nothing()
+        public async Task A_site_that_cant_take_a_card_payment_still_takes_bookings_as_requests_and_charges_nothing()
         {
-            async Task Refused()
+            async Task AsksInstead()
             {
                 var availability = await Availability();
-                Assert.Equal((true, false), (availability.Bookable, availability.CanBook));
-                var result = await Book(requestId: Guid.NewGuid().ToString());
-                Assert.Equal((StayBookingOutcomes.Unavailable, StayGuests.NotOnline), (result.Outcome, result.Message));
+                Assert.Equal((true, true, StayConfirmModes.Request), (availability.Bookable, availability.CanBook, availability.Mode));
             }
+            Assert.Equal(StayConfirmModes.Instant, (await Availability()).Mode);
 
             // Not switched on for the public
             stripe.LiveTenants = "someone-else";
-            await Refused();
+            await AsksInstead();
             stripe.LiveTenants = "test";
 
             // An account Stripe hasn't cleared, or one that was disconnected
             var account = await host.Context.PaymentAccounts.SingleAsync();
             account.CanTakePayments = false;
             await host.Context.SaveChangesAsync();
-            await Refused();
+            await AsksInstead();
             (account.CanTakePayments, account.DisconnectedAt) = (true, clock.Now);
             await host.Context.SaveChangesAsync();
-            await Refused();
+            await AsksInstead();
             account.DisconnectedAt = null;
             await host.Context.SaveChangesAsync();
 
-            // No Stripe key on the platform at all
+            // No Stripe key on the platform at all: the guest asks, and the owner answers
             gateway.IsConfigured = false;
-            await Refused();
+            await AsksInstead();
+            var result = await Book();
+            Assert.Equal((StayBookingOutcomes.Requested, (string?)null, StayBookingStatuses.Requested), (result.Outcome, result.PayUrl, result.Booking!.Status));
             gateway.IsConfigured = true;
 
-            Assert.Empty(await host.OtherContext().StayBookings.ToListAsync());
             Assert.Empty(gateway.Checkouts);
-            Assert.True((await Availability()).CanBook);
+            Assert.Empty(await host.OtherContext().StayPayments.ToListAsync());
+            Assert.Equal(StayConfirmModes.Instant, (await Availability()).Mode);
 
             // A property with no price can't be booked whatever the site can do
             var property = await host.Context.StayProperties.SingleAsync();
@@ -730,21 +732,22 @@ namespace Elysian.Tests.Stays
 
         private Task<StayBookingStartModel> Book(DateOnly? checkIn = null, DateOnly? checkOut = null, int guests = 2, string name = "Ana Reyes", string email = "ana@example.com",
             string? message = "We arrive late.", string requestId = "first-request-00001", string? website = null, string slug = Slug) =>
-            new CreateStayBookingCommandHandler(host.Context, Payments(host.Context), human.Object, clock, NullLogger<CreateStayBookingCommandHandler>.Instance)
+            new CreateStayBookingCommandHandler(host.Context, Payments(host.Context), human.Object, new FixedTenantSettings<StaySettings>(stays), clock,
+                    NullLogger<CreateStayBookingCommandHandler>.Instance)
                 .Handle(new CreateStayBookingCommand(checkIn ?? Jan(4), checkOut ?? Jan(8), guests, name, $" {email.ToUpperInvariant()} ", "850  555 0100", message, requestId,
                     "turnstile-token", website) { Slug = slug, RemoteIp = "203.0.113.7" }, default);
 
         private void Pay() => gateway.CheckoutStates[$"cs_test_{gateway.Checkouts.Count}"] = CheckoutStatus.Paid;
 
         private Task<StayGuestBookingModel> Status(string? token, ElysianContext? context = null) =>
-            new GetStayBookingStatusQueryHandler(context ?? host.Context, Payments(context ?? host.Context), NullLogger<GetStayBookingStatusQueryHandler>.Instance)
+            new GetStayBookingStatusQueryHandler(context ?? host.Context, Payments(context ?? host.Context), clock, NullLogger<GetStayBookingStatusQueryHandler>.Instance)
                 .Handle(new GetStayBookingStatusQuery(token), default);
 
         private Task<StayGuestBookingModel> Release(string? token) =>
-            new ReleaseStayBookingCommandHandler(host.Context, Payments(host.Context)).Handle(new ReleaseStayBookingCommand(token), default);
+            new ReleaseStayBookingCommandHandler(host.Context, Payments(host.Context), clock, Requests(host.Context)).Handle(new ReleaseStayBookingCommand(token), default);
 
         private Task<string> Sweep() =>
-            new SettleStayPaymentsCommandHandler(host.Context, Payments(host.Context), clock, NullLogger<SettleStayPaymentsCommandHandler>.Instance)
+            new SettleStayPaymentsCommandHandler(host.Context, Payments(host.Context), clock, NullLogger<SettleStayPaymentsCommandHandler>.Instance, Requests(host.Context))
                 .Handle(new SettleStayPaymentsCommand(), default);
 
         private Task<string> CheckRefunds() => new CheckStayRefundsCommandHandler(Payments(host.Context)).Handle(new CheckStayRefundsCommand(), default);
@@ -752,10 +755,14 @@ namespace Elysian.Tests.Stays
         private Task<StayBookingModel> Cancel(Guid id, bool refund = false, string? reason = null) =>
             new CancelStayBookingCommandHandler(host.Context, clock, Payments(host.Context)).Handle(new CancelStayBookingCommand(id, reason, refund), default);
 
-        private Task<StayBookingModel> MarkPaid(Guid id) => new MarkStayBookingPaidCommandHandler(host.Context, clock).Handle(new MarkStayBookingPaidCommand(id), default);
+        private Task<StayBookingModel> MarkPaid(Guid id) =>
+            new MarkStayBookingPaidCommandHandler(host.Context, clock, Payments(host.Context)).Handle(new MarkStayBookingPaidCommand(id), default);
+
+        private StayRequests Requests(ElysianContext context) => new(context, Payments(context), clock, NullLogger<StayRequests>.Instance);
 
         private Task<StayAvailabilityModel> Availability() =>
-            new GetStayAvailabilityQueryHandler(host.Context, clock, Payments(host.Context)).Handle(new GetStayAvailabilityQuery(Slug), default);
+            new GetStayAvailabilityQueryHandler(host.Context, clock, Payments(host.Context), new FixedTenantSettings<StaySettings>(stays))
+                .Handle(new GetStayAvailabilityQuery(Slug), default);
 
         private Task<StayBookingListModel> Bookings(string? range = null) =>
             new GetStayBookingsQueryHandler(host.OtherContext(), clock).Handle(new GetStayBookingsQuery(range), default);

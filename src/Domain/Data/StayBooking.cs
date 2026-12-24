@@ -71,12 +71,37 @@ namespace Elysian.Domain.Data
         public string? CancelReason { get; set; }
 
         /// <summary>
-        /// While a guest is paying: when their page at Stripe stops taking payment and the nights go back.
-        /// Null once the stay is confirmed, and on a stay that never waited for a payment.
+        /// When what the stay is waiting for runs out and its nights go back: the guest's payment (held), the
+        /// owner's answer (requested), or the approved guest's payment (approved). Null once the stay is
+        /// confirmed, and on a stay that never waited for anything.
         /// </summary>
         public DateTimeOffset? HoldEndsAt { get; set; }
 
         public DateTimeOffset? ConfirmedAt { get; set; }
+
+        /// <summary>How it was to be confirmed, as the site was set when it was made: "instant" or "request". Null on a stay the owner entered.</summary>
+        public string? ConfirmMode { get; set; }
+
+        /// <summary>When the owner said yes to a request</summary>
+        public DateTimeOffset? ApprovedAt { get; set; }
+
+        /// <summary>
+        /// What the first payment is, in cents, when the stay is paid in two parts; the whole total when it is
+        /// paid at once. 0 on a stay the owner entered.
+        /// </summary>
+        public long DueNowCents { get; set; }
+
+        /// <summary>
+        /// The day the rest is due, where the property is, when the stay is paid in two parts. Null when it
+        /// is paid at once. A first payment made on or after this day is for everything.
+        /// </summary>
+        public DateOnly? BalanceDueOn { get; set; }
+
+        /// <summary>When the guest was first emailed the link to pay the rest</summary>
+        public DateTimeOffset? BalanceRemindedAt { get; set; }
+
+        /// <summary>When the rest was found unpaid after its day, and the guest and the owner were told. Cleared when it is paid.</summary>
+        public DateTimeOffset? BalanceOverdueAt { get; set; }
 
         /// <summary>
         /// Made up by the guest's browser for one press of the button, so a request sent twice (a retry after a
@@ -86,6 +111,9 @@ namespace Elysian.Domain.Data
 
         /// <summary>What has been paid towards it so far, in cents, by card or as the owner recorded</summary>
         public long PaidCents { get; set; }
+
+        /// <summary>How much of that the owner recorded as paid some other way. The rest was paid by card, and only that can be given back here.</summary>
+        public long OtherPaidCents { get; set; }
 
         public DateTimeOffset? PaidAt { get; set; }
 
@@ -132,6 +160,7 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.CancelReason).HasMaxLength(500);
                 builder.Property(e => e.ClientRequestId).HasMaxLength(64);
                 builder.Property(e => e.PaidMethod).HasMaxLength(16);
+                builder.Property(e => e.ConfirmMode).HasMaxLength(16);
 
                 builder.HasIndex(["TenantId", nameof(Reference)]).IsUnique().HasDatabaseName("AK_StayBooking_Reference");
                 builder.HasIndex(["TenantId", nameof(StayPropertyId), nameof(CheckIn)]).HasDatabaseName("IX_StayBooking_Property");
@@ -160,10 +189,22 @@ namespace Elysian.Domain.Data
         /// <summary>The guest never paid and the hold ran out. Its nights are free again. Not shown in any list.</summary>
         public const string Expired = "expired";
 
-        public static readonly IReadOnlyList<string> All = [Held, Confirmed, Cancelled, Expired];
+        /// <summary>A guest asked for the dates and the owner has not answered. The nights are kept until <see cref="StayBooking.HoldEndsAt"/>.</summary>
+        public const string Requested = "requested";
+
+        /// <summary>The owner said yes and the guest has not paid yet. The nights are kept until <see cref="StayBooking.HoldEndsAt"/>.</summary>
+        public const string Approved = "approved";
+
+        /// <summary>The owner said no, or never answered. Its nights are free again.</summary>
+        public const string Declined = "declined";
+
+        public static readonly IReadOnlyList<string> All = [Held, Requested, Approved, Confirmed, Cancelled, Declined, Expired];
 
         /// <summary>The statuses in which a stay has its nights</summary>
-        public static readonly IReadOnlyList<string> HasNights = [Held, Confirmed];
+        public static readonly IReadOnlyList<string> HasNights = [Held, Requested, Approved, Confirmed];
+
+        /// <summary>The statuses that end by themselves when <see cref="StayBooking.HoldEndsAt"/> passes</summary>
+        public static readonly IReadOnlyList<string> Waiting = [Held, Requested, Approved];
     }
 
     public static class StayPaidMethods

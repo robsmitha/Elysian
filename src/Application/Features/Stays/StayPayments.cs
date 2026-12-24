@@ -5,6 +5,7 @@ using Elysian.Application.Features.Sites;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
 using Elysian.Infrastructure.Context;
+using Elysian.Infrastructure.Settings;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -54,6 +55,7 @@ namespace Elysian.Application.Features.Stays
         public const string Busy = "The page this guest may be paying on couldn't be closed just now. Try again in a moment.";
         public const string RefundFailed = "The refund couldn't be made just now, so nothing was changed. Try again in a moment, or refund it in your Stripe dashboard and cancel here without a refund.";
         public const string PaidJustNow = "This guest paid a moment ago, so the stay is confirmed. Look at it again before you cancel it.";
+        public const string BalancePaidJustNow = "This guest paid by card a moment ago. Look at the stay again.";
 
         /// <summary>Whether an amount is one a card payment can be made for</summary>
         public static bool Payable(long cents) => cents is >= MinCents and <= MaxCents;
@@ -85,22 +87,37 @@ namespace Elysian.Application.Features.Stays
         }
 
         /// <summary>
-        /// Makes the page a held stay is paid on, good until the hold ends, and records it. Null when Stripe
-        /// wouldn't make one or it couldn't be recorded: the caller lets the dates go.
+        /// Makes the page a stay's next payment is made on, and records it: the first part, the rest, or
+        /// everything, as <see cref="StayPayPlan.DueFrom"/> says. A held stay's page lasts as long as its hold;
+        /// any other lasts half an hour. Null when nothing is owed, the amount isn't one a card can be
+        /// charged, Stripe wouldn't make the page or it couldn't be recorded.
         /// </summary>
-        public async Task<string?> StartAsync(StayBooking booking, PaymentAccount account, string site, CancellationToken cancellationToken)
+        /// <param name="today">Today's date where the property is</param>
+        public async Task<string?> StartAsync(StayBooking booking, PaymentAccount account, string site, DateOnly today, CancellationToken cancellationToken)
         {
-            var expires = booking.HoldEndsAt ?? timeProvider.GetUtcNow().AddMinutes(HoldMinutes);
+            if (StayPayPlan.DueFrom(booking, today) is not { } due || !Payable(due.Cents))
+            {
+                return null;
+            }
+
+            var now = timeProvider.GetUtcNow();
+            var expires = booking.Status == StayBookingStatuses.Held && booking.HoldEndsAt is { } held ? held : now.AddMinutes(HoldMinutes);
             var attempt = await context.StayPayments.CountAsync(p => p.StayBookingId == booking.StayBookingId, cancellationToken);
             var nights = booking.CheckOut.DayNumber - booking.CheckIn.DayNumber;
+            var what = due.Kind switch
+            {
+                StayPaymentKinds.Deposit => "First payment for ",
+                StayPaymentKinds.Balance => "The rest of the payment for ",
+                _ => "",
+            };
 
             CheckoutPage page;
             try
             {
                 // The guest's token is in neither address: their browser keeps it for the tab while they are away
                 page = await gateway.CreateCheckoutAsync(new NewCheckout(account.StripeAccountId, booking.StayBookingId, connections.Tenant.Identifier!,
-                    (int)booking.TotalCents, $"{booking.PropertyName}: {StayEmails.Range(booking.CheckIn, booking.CheckOut)}",
-                    $"{StayEmails.Count(nights, "night", "nights")}, {StayEmails.Count(booking.Guests, "guest", "guests")}. Booking {booking.Reference} with {connections.Tenant.Name}.",
+                    (int)due.Cents, $"{booking.PropertyName}: {StayEmails.Range(booking.CheckIn, booking.CheckOut)}",
+                    $"{what}{StayEmails.Count(nights, "night", "nights")}, {StayEmails.Count(booking.Guests, "guest", "guests")}. Booking {booking.Reference} with {connections.Tenant.Name}.",
                     booking.GuestEmail, $"{site}{StayLinks.BookingPath}?{StayLinks.PaidParameter}=1", $"{site}{StayLinks.BookingPath}?{StayLinks.CancelledParameter}=1",
                     expires, attempt, NewCheckout.StayPurpose), cancellationToken);
             }
@@ -114,8 +131,8 @@ namespace Elysian.Application.Features.Stays
             {
                 StayPaymentId = Guid.NewGuid(),
                 StayBookingId = booking.StayBookingId,
-                Kind = StayPaymentKinds.Full,
-                AmountCents = booking.TotalCents,
+                Kind = due.Kind,
+                AmountCents = due.Cents,
                 IsLive = gateway.IsLive,
                 StripeAccountId = account.StripeAccountId,
                 CheckoutSessionId = page.Id,
@@ -124,6 +141,11 @@ namespace Elysian.Application.Features.Stays
                 ExpiresAt = expires,
             };
             context.StayPayments.Add(payment);
+            // An approved guest who starts to pay in their last minutes is not cut off while Stripe's page is open
+            if (booking.Status == StayBookingStatuses.Approved && (booking.HoldEndsAt == null || booking.HoldEndsAt < expires))
+            {
+                booking.HoldEndsAt = expires;
+            }
             try
             {
                 await context.SaveChangesAsync(cancellationToken);
@@ -208,7 +230,8 @@ namespace Elysian.Application.Features.Stays
             {
                 await AfterPaidAsync(booking, payment, cancellationToken);
             }
-            return booking.Status == StayBookingStatuses.Held ? url : null;
+            // Somewhere to pay only while there is still something to pay and the stay is still alive
+            return paid.Count == 0 && stillOpen && StayBookingStatuses.HasNights.Contains(booking.Status) ? url : null;
         }
 
         /// <summary>
@@ -219,6 +242,7 @@ namespace Elysian.Application.Features.Stays
         /// </summary>
         public async Task<bool> ClosePendingAsync(StayBooking booking, CancellationToken cancellationToken)
         {
+            var was = booking.Status;
             var open = await OpenAsync(booking.StayBookingId, cancellationToken);
             if (open.Count == 0)
             {
@@ -252,7 +276,8 @@ namespace Elysian.Application.Features.Stays
 
             if (!await SaveAsync(cancellationToken))
             {
-                return booking.Status == StayBookingStatuses.Confirmed;
+                // Something else settled it in the same moment: if that confirmed it, it was paid
+                return was != StayBookingStatuses.Confirmed && booking.Status == StayBookingStatuses.Confirmed;
             }
 
             foreach (var payment in paid)
@@ -400,12 +425,16 @@ namespace Elysian.Application.Features.Stays
 
             booking.PaidCents += payment.AmountCents;
             booking.PaidAt ??= now;
-            booking.PaidMethod = StayPaidMethods.Card;
-            if (booking.Status == StayBookingStatuses.Held)
+            booking.PaidMethod ??= StayPaidMethods.Card;
+            if (booking.Status is StayBookingStatuses.Held or StayBookingStatuses.Approved)
             {
                 booking.Status = StayBookingStatuses.Confirmed;
                 booking.ConfirmedAt = now;
                 booking.HoldEndsAt = null;
+            }
+            if (booking.PaidCents >= booking.TotalCents)
+            {
+                booking.BalanceOverdueAt = null;
             }
         }
 
@@ -448,95 +477,132 @@ namespace Elysian.Application.Features.Stays
         /// <summary>Tells the guest and the owner. The record is already saved, so nothing here can undo it or throws.</summary>
         private async Task AfterPaidAsync(StayBooking booking, StayPayment payment, CancellationToken cancellationToken)
         {
+            if (booking.Status != StayBookingStatuses.Confirmed)
+            {
+                logger.LogCritical("Stay {Reference} was paid ({Cents} cents) after its dates had been let go", booking.Reference, payment.AmountCents);
+                await TellAsync(booking, null, (gone, to) => StayEmails.OwnerPaidWithoutDates(gone, payment.AmountCents, to, mailer.Settings), cancellationToken);
+                return;
+            }
+
+            if (payment.Kind == StayPaymentKinds.Balance)
+            {
+                await TellAsync(booking, (stay, link) => StayEmails.GuestBalancePaid(stay, link, payment.AmountCents, mailer.Settings),
+                    (stay, to) => StayEmails.OwnerBalancePaid(stay, payment.AmountCents, to, mailer.Settings), cancellationToken);
+                return;
+            }
+
+            await TellAsync(booking, (stay, link) => StayEmails.GuestConfirmed(stay, link, mailer.Settings),
+                (stay, to) => StayEmails.OwnerBooked(stay, to, mailer.Settings), cancellationToken);
+        }
+
+        /// <summary>
+        /// Emails the guest, the owner, or both about a stay as it now stands. The guest's email is given a
+        /// link to their booking with a key of its own, which is saved before anything is sent. Whatever goes
+        /// wrong is logged and never thrown: by now the stay itself is saved, and an email can be sent again.
+        /// </summary>
+        /// <param name="toGuest">Left out, or a guest with no email address: only the owner is told</param>
+        /// <returns>True when everyone who was to be told was</returns>
+        public async Task<bool> TellAsync(StayBooking booking, Func<StayEmails.Details, string?, OutgoingEmail>? toGuest,
+            Func<StayEmails.Details, string, OutgoingEmail>? toOwner, CancellationToken cancellationToken)
+        {
             try
             {
                 var property = await context.StayProperties.AsNoTracking().FirstOrDefaultAsync(p => p.StayPropertyId == booking.StayPropertyId, cancellationToken);
                 var start = new DateTimeOffset(booking.CheckIn.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
-                var siteName = connections.Tenant.Name ?? connections.Tenant.Identifier ?? string.Empty;
+                var stay = StayEmails.Details.From(booking, property, connections.Tenant.Name ?? connections.Tenant.Identifier ?? string.Empty);
 
-                if (booking.Status != StayBookingStatuses.Confirmed)
+                if (toGuest == null || booking.GuestEmail == null)
                 {
-                    logger.LogCritical("Stay {Reference} was paid ({Cents} cents) after its dates had been let go", booking.Reference, payment.AmountCents);
-                    var gone = StayEmails.Details.From(booking, property, siteName);
-                    await mailer.TellOwnerAsync(to => StayEmails.OwnerPaidWithoutDates(gone, payment.AmountCents, to, mailer.Settings), cancellationToken);
-                    return;
+                    return toOwner == null || await mailer.TellOwnerAsync(to => toOwner(stay, to), cancellationToken);
                 }
 
-                // The link in the email has a token of its own: the one the guest's browser holds is theirs for that tab
-                string? link = null;
-                var site = booking.GuestEmail == null ? null : await context.PrimaryUrlAsync(cancellationToken);
-                if (site != null)
+                var link = await LinkAsync(booking, cancellationToken);
+                if (toOwner == null)
                 {
-                    var token = context.NewStayLink(booking, timeProvider);
-                    await context.SaveChangesAsync(cancellationToken);
-                    link = StayLinks.Booking(site, token);
+                    return await mailer.TellClientAsync(booking.PropertySlug, start, () => toGuest(stay, link), cancellationToken);
                 }
 
-                var stay = StayEmails.Details.From(booking, property, siteName);
-                if (booking.GuestEmail == null)
-                {
-                    await mailer.TellOwnerAsync(to => StayEmails.OwnerBooked(stay, to, mailer.Settings), cancellationToken);
-                }
-                else
-                {
-                    await mailer.SendAsync(booking.PropertySlug, start, () => StayEmails.GuestConfirmed(stay, link, mailer.Settings),
-                        to => StayEmails.OwnerBooked(stay, to, mailer.Settings), cancellationToken);
-                }
+                await mailer.SendAsync(booking.PropertySlug, start, () => toGuest(stay, link), to => toOwner(stay, to), cancellationToken);
+                return true;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
-                logger.LogError(ex, "The emails for stay {Reference} couldn't be sent", booking.Reference);
+                logger.LogError(ex, "An email about stay {Reference} couldn't be sent", booking.Reference);
+                return false;
             }
+        }
+
+        /// <summary>A link to the guest's booking with a new key of its own, saved. Null when the site has no address to lead to.</summary>
+        public async Task<string?> LinkAsync(StayBooking booking, CancellationToken cancellationToken)
+        {
+            var site = await context.PrimaryUrlAsync(cancellationToken);
+            if (site == null)
+            {
+                return null;
+            }
+
+            var token = context.NewStayLink(booking, timeProvider);
+            await context.SaveChangesAsync(cancellationToken);
+            return StayLinks.Booking(site, token);
         }
 
         /// <summary>Tells the guest their stay was cancelled. False when there was nobody to tell or it couldn't be sent.</summary>
-        public async Task<bool> TellCancelledAsync(StayBooking booking, long refundedCents, CancellationToken cancellationToken)
-        {
-            if (booking.GuestEmail == null)
-            {
-                return false;
-            }
+        public async Task<bool> TellCancelledAsync(StayBooking booking, long refundedCents, CancellationToken cancellationToken) =>
+            booking.GuestEmail != null
+            && await TellAsync(booking, (stay, _) => StayEmails.GuestCancelled(stay, refundedCents, booking.CancelReason, mailer.Settings), null, cancellationToken);
 
-            try
-            {
-                var property = await context.StayProperties.AsNoTracking().FirstOrDefaultAsync(p => p.StayPropertyId == booking.StayPropertyId, cancellationToken);
-                var stay = StayEmails.Details.From(booking, property, connections.Tenant.Name ?? connections.Tenant.Identifier ?? string.Empty);
-                return await mailer.TellClientAsync(booking.PropertySlug, new DateTimeOffset(booking.CheckIn.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero),
-                    () => StayEmails.GuestCancelled(stay, refundedCents, booking.CancelReason, mailer.Settings), cancellationToken);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-            {
-                logger.LogError(ex, "The cancellation email for stay {Reference} couldn't be sent", booking.Reference);
-                return false;
-            }
-        }
+        public BookingSettings MailSettings => mailer.Settings;
     }
 
     /// <summary>
-    /// The site's part of the sweep, and what runs when Stripe says something happened on the site's account:
-    /// every held stay is brought level with Stripe, and one whose hold has run out has its page closed and,
-    /// unless it was paid in that moment, its dates given back. Safe to run at any time, any number of times.
+    /// The site's part of the sweep, and what runs when Stripe says something happened on the site's account.
+    /// Every stay with a page open at Stripe is brought level with it. And every stay that is waiting for
+    /// something whose time has run out is ended: a held stay has its page closed and, unless it was paid in
+    /// that moment, its dates given back; a request nobody answered is declined; an approved guest who never
+    /// paid loses the dates. Safe to run at any time, any number of times.
     /// </summary>
     public record SettleStayPaymentsCommand : IRequest<string>;
 
+    /// <param name="requests">Left out on a host with no requests: only stays being paid for are settled</param>
     public class SettleStayPaymentsCommandHandler(ElysianContext context, StayPayments payments, TimeProvider timeProvider,
-        ILogger<SettleStayPaymentsCommandHandler> logger) : IRequestHandler<SettleStayPaymentsCommand, string>
+        ILogger<SettleStayPaymentsCommandHandler> logger, StayRequests? requests = null) : IRequestHandler<SettleStayPaymentsCommand, string>
     {
         public async Task<string> Handle(SettleStayPaymentsCommand request, CancellationToken cancellationToken)
         {
-            var held = await context.StayBookings.Where(b => b.Status == StayBookingStatuses.Held)
+            var waiting = await context.StayBookings.Where(b => StayBookingStatuses.Waiting.Contains(b.Status))
                 .OrderBy(b => b.HoldEndsAt).Take(200).ToListAsync(cancellationToken);
+            // A confirmed stay with a page open for the rest of its payment: Stripe's event about it lands here too
+            var paying = await context.StayPayments.Where(p => p.Status == StayPaymentStatuses.Open).Select(p => p.StayBookingId).Distinct().Take(200).ToListAsync(cancellationToken);
+            var known = waiting.Select(b => b.StayBookingId).ToHashSet();
+            var others = paying.Where(id => !known.Contains(id)).ToList();
+            var held = others.Count == 0 ? waiting
+                : [.. waiting, .. await context.StayBookings.Where(b => others.Contains(b.StayBookingId)).ToListAsync(cancellationToken)];
 
             var (settled, failed) = (0, 0);
             foreach (var booking in held)
             {
                 try
                 {
-                    if (booking.HoldEndsAt == null || booking.HoldEndsAt <= timeProvider.GetUtcNow())
+                    var over = booking.HoldEndsAt == null || booking.HoldEndsAt <= timeProvider.GetUtcNow();
+                    if (booking.Status == StayBookingStatuses.Held && over)
                     {
                         if (!await payments.ClosePendingAsync(booking, cancellationToken))
                         {
                             await payments.ReleaseAsync(booking, cancellationToken);
+                        }
+                    }
+                    else if (booking.Status == StayBookingStatuses.Requested)
+                    {
+                        if (over && requests != null)
+                        {
+                            await requests.DeclineAsync(booking, null, unanswered: true, cancellationToken);
+                        }
+                    }
+                    else if (booking.Status == StayBookingStatuses.Approved && over && requests != null)
+                    {
+                        if (!await payments.ClosePendingAsync(booking, cancellationToken))
+                        {
+                            await requests.ExpireApprovalAsync(booking, cancellationToken);
                         }
                     }
                     else
@@ -547,7 +613,7 @@ namespace Elysian.Application.Features.Stays
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
-                    // Left held: the next run asks again, and the dates stay the guest's until Stripe answers
+                    // Left as it was: the next run asks again, and the dates stay the guest's until Stripe answers
                     failed++;
                     logger.LogWarning(ex, "A stay's payment couldn't be settled with Stripe");
                 }

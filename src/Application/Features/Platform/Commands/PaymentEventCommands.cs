@@ -122,9 +122,11 @@ namespace Elysian.Application.Features.Platform.Commands
                 .Distinct()
                 .ToListAsync(cancellationToken);
 
-            // A stays site's guest who never paid: their dates go back when the hold runs out, whether or not Stripe said so
+            // A stays site's stay that waited too long: a guest who never paid, a request nobody answered. Its
+            // dates go back when its time runs out, whether or not Stripe said anything.
+            var waiting = Elysian.Domain.Data.StayBookingStatuses.Waiting;
             var stays = await platform.StayBookings.AsNoTracking()
-                .Where(b => b.Status == Elysian.Domain.Data.StayBookingStatuses.Held && (b.HoldEndsAt == null || b.HoldEndsAt <= now))
+                .Where(b => waiting.Contains(b.Status) && (b.HoldEndsAt == null || b.HoldEndsAt <= now))
                 .Select(b => b.TenantId)
                 .Distinct()
                 .ToListAsync(cancellationToken);

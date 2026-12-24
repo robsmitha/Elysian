@@ -1,6 +1,8 @@
 using Elysian.Application.Exceptions;
 using Elysian.Domain.Data;
+using Elysian.Application.Interfaces;
 using Elysian.Infrastructure.Context;
+using Elysian.Infrastructure.Settings;
 using FluentValidation;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
@@ -9,17 +11,23 @@ namespace Elysian.Application.Features.Stays
 {
     /// <summary>What a property's page needs to draw its calendar. Nothing in it says who has a night, or why.</summary>
     /// <param name="Bookable">False while the owner has set no price: the page offers a way to ask instead</param>
-    /// <param name="CanBook">True when a guest can book and pay on the site right now: it has a price and the site can take a card payment</param>
+    /// <param name="CanBook">True when a guest can book on the site right now: the property has a price</param>
+    /// <param name="Mode">
+    /// "instant" when booking means paying now and the stay is theirs; "request" when the guest asks and the
+    /// owner answers, which is also what a site that can't take a card payment right now falls back to
+    /// </param>
     /// <param name="Today">Today's date where the property is</param>
     /// <param name="FirstCheckIn">The first day a guest booking now could arrive</param>
     /// <param name="LastCheckOut">The last day a stay booked now could end</param>
     /// <param name="CheckInDays">Days of the week (0 is Sunday) a stay may start on; empty for any</param>
     /// <param name="Taken">The nights that can't be booked, between today and the last check-out</param>
     public sealed record StayAvailabilityModel(string Slug, bool Bookable, DateOnly Today, DateOnly FirstCheckIn, DateOnly LastCheckOut, int MinNights, int MaxNights,
-        int MaxGuests, IReadOnlyList<int> CheckInDays, IReadOnlyList<DateOnly> Taken, long? FromCents, string Currency, bool CanBook = false);
+        int MaxGuests, IReadOnlyList<int> CheckInDays, IReadOnlyList<DateOnly> Taken, long? FromCents, string Currency, bool CanBook = false,
+        string Mode = StayConfirmModes.Request);
 
     /// <param name="Problem">One of <see cref="StayQuoteProblems"/> when there is no quote</param>
-    public sealed record StayQuoteModel(bool Ok, StayQuote? Quote, string? Problem, string? Message);
+    /// <param name="Payment">When the stay would be paid for: everything at once, or a part now and the rest later. With a quote only.</param>
+    public sealed record StayQuoteModel(bool Ok, StayQuote? Quote, string? Problem, string? Message, StayPayPlan? Payment = null);
 
     public static class StayPublic
     {
@@ -38,8 +46,8 @@ namespace Elysian.Application.Features.Stays
     /// </summary>
     public record GetStayAvailabilityQuery(string Slug) : IRequest<StayAvailabilityModel>;
 
-    /// <param name="payments">Left out on a host that takes no payments: nothing can then be booked online</param>
-    public class GetStayAvailabilityQueryHandler(ElysianContext context, TimeProvider timeProvider, StayPayments? payments = null)
+    /// <param name="payments">Left out on a host that takes no payments: every booking is then a request</param>
+    public class GetStayAvailabilityQueryHandler(ElysianContext context, TimeProvider timeProvider, StayPayments? payments = null, ITenantSettings<StaySettings>? settings = null)
         : IRequestHandler<GetStayAvailabilityQuery, StayAvailabilityModel>
     {
         public async Task<StayAvailabilityModel> Handle(GetStayAvailabilityQuery request, CancellationToken cancellationToken)
@@ -58,7 +66,9 @@ namespace Elysian.Application.Features.Stays
             return new StayAvailabilityModel(property.Slug, pricing.Bookable, today, pricing.FirstCheckIn(today), last, pricing.MinNights, pricing.MaxNights,
                 pricing.MaxGuests, [.. pricing.CheckInDays.Order()], taken,
                 StayQuoteCalculator.FromCents(pricing, await context.SeasonsAsync(property.StayPropertyId, cancellationToken), today), StayQuoteCalculator.Currency,
-                pricing.Bookable && payments != null && await payments.CanBookAsync(cancellationToken));
+                pricing.Bookable,
+                pricing.Bookable && payments != null && StayConfirmModes.Normalize(settings?.Value.ConfirmMode) == StayConfirmModes.Instant
+                    && await payments.CanBookAsync(cancellationToken) ? StayConfirmModes.Instant : StayConfirmModes.Request);
         }
     }
 
@@ -77,15 +87,17 @@ namespace Elysian.Application.Features.Stays
         }
     }
 
-    public class GetStayQuoteQueryHandler(ElysianContext context, TimeProvider timeProvider) : IRequestHandler<GetStayQuoteQuery, StayQuoteModel>
+    public class GetStayQuoteQueryHandler(ElysianContext context, TimeProvider timeProvider, ITenantSettings<StaySettings>? settings = null)
+        : IRequestHandler<GetStayQuoteQuery, StayQuoteModel>
     {
         public const string NotAvailable = "Those dates aren't available. Please choose others.";
 
         public async Task<StayQuoteModel> Handle(GetStayQuoteQuery request, CancellationToken cancellationToken)
         {
             var property = await context.ListedStayAsync(request.Slug, cancellationToken);
+            var today = property.Today(timeProvider);
             var result = StayQuoteCalculator.Quote(property.Pricing(), await context.SeasonsAsync(property.StayPropertyId, cancellationToken),
-                request.CheckIn, request.CheckOut, request.Guests, property.Today(timeProvider));
+                request.CheckIn, request.CheckOut, request.Guests, today);
             if (!result.Ok)
             {
                 return new StayQuoteModel(false, null, result.Problem, result.Message);
@@ -94,7 +106,8 @@ namespace Elysian.Application.Features.Stays
             {
                 return new StayQuoteModel(false, null, StayQuoteProblems.Taken, NotAvailable);
             }
-            return new StayQuoteModel(true, result.Quote, null, null);
+            return new StayQuoteModel(true, result.Quote, null, null,
+                StayPayPlan.For(settings?.Value ?? new StaySettings(), result.Quote!.TotalCents, request.CheckIn, today));
         }
     }
 }

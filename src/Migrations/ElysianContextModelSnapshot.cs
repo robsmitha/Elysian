@@ -9450,6 +9450,18 @@ namespace Elysian.Migrations
                     b.Property<Guid>("StayBookingId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<DateTimeOffset?>("ApprovedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateOnly?>("BalanceDueOn")
+                        .HasColumnType("date");
+
+                    b.Property<DateTimeOffset?>("BalanceOverdueAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset?>("BalanceRemindedAt")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<string>("CancelReason")
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
@@ -9467,6 +9479,10 @@ namespace Elysian.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("nvarchar(64)");
 
+                    b.Property<string>("ConfirmMode")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
                     b.Property<DateTimeOffset?>("ConfirmedAt")
                         .HasColumnType("datetimeoffset");
 
@@ -9481,6 +9497,9 @@ namespace Elysian.Migrations
                         .IsRequired()
                         .HasMaxLength(3)
                         .HasColumnType("nvarchar(3)");
+
+                    b.Property<long>("DueNowCents")
+                        .HasColumnType("bigint");
 
                     b.Property<string>("GuestEmail")
                         .HasMaxLength(254)
@@ -9514,6 +9533,9 @@ namespace Elysian.Migrations
                     b.Property<string>("ModifiedByUserId")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<long>("OtherPaidCents")
+                        .HasColumnType("bigint");
 
                     b.Property<string>("OwnerNote")
                         .HasMaxLength(2000)
@@ -9731,6 +9753,7 @@ namespace Elysian.Migrations
                         .HasColumnType("bigint");
 
                     b.Property<string>("Status")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasMaxLength(16)
                         .HasColumnType("nvarchar(16)");
