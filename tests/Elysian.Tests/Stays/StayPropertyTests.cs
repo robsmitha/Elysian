@@ -73,13 +73,16 @@ namespace Elysian.Tests.Stays
 
             Assert.NotEmpty(requests);
             Assert.All(requests, r => Assert.Equal(ModuleNames.Stays, RequestModules.For(typeof(GetStayPropertiesQuery).Assembly.GetType("Elysian.Application.Features.Stays." + r.Key)!)));
-            // What a visitor's own page asks: which nights are free, and what a stay would cost. Nothing else is open.
-            string[] open = [nameof(GetStayAvailabilityQuery), nameof(GetStayQuoteQuery)];
+            // What a visitor's own page asks: which nights are free and what a stay would cost; booking one, and
+            // their own booking by its key. And the three jobs only the queue runs. Nothing else is open.
+            string[] open = [nameof(GetStayAvailabilityQuery), nameof(GetStayQuoteQuery), nameof(CreateStayBookingCommand), nameof(GetStayBookingStatusQuery),
+                nameof(ReleaseStayBookingCommand), nameof(SettleStayPaymentsCommand), nameof(CheckStayRefundsCommand), nameof(RefreshStaySiteCommand)];
             Assert.All(open, name => Assert.Null(requests[name]));
             Assert.Equal(open.Length, requests.Count(r => r.Value == null));
             Assert.All(requests.Where(r => r.Key.StartsWith("Get") && !open.Contains(r.Key)), r => Assert.Equal(PolicyNames.ProductRead, r.Value));
             Assert.Equal(PolicyNames.ProductDelete, requests[nameof(DeleteStayPropertyCommand)]);
-            Assert.All(requests.Where(r => !r.Key.StartsWith("Get") && r.Key != nameof(DeleteStayPropertyCommand)), r => Assert.Equal(PolicyNames.ProductWrite, r.Value));
+            Assert.All(requests.Where(r => !r.Key.StartsWith("Get") && r.Key != nameof(DeleteStayPropertyCommand) && !open.Contains(r.Key)),
+                r => Assert.Equal(PolicyNames.ProductWrite, r.Value));
         }
 
         [Fact]
@@ -315,6 +318,38 @@ namespace Elysian.Tests.Stays
             before = edge.Calls.Count;
             await new DeletePhotoCommandHandler(host.Context, storage.Object, host.TenantAccessor, Publisher()).Handle(new DeletePhotoCommand(unreadyPhotoId), CancellationToken.None);
             Assert.Equal(before, edge.Calls.Count);
+        }
+
+        [Fact]
+        public async Task The_hourly_job_republishes_a_site_only_when_what_it_shows_is_no_longer_true()
+        {
+            var job = Elysian.Application.Features.Platform.TenantJobCatalog.Find(Elysian.Application.Features.Platform.TenantJobCatalog.StayRefresh)!;
+            Assert.Equal((false, ModuleNames.Stays), (job.OnRequest, job.Module));
+            Assert.IsType<RefreshStaySiteCommand>(job.CreateRequest());
+
+            var property = await ListedAsync("The Lake Cabin");
+            var calls = edge.Calls.Count;
+
+            // In step: read, and left alone
+            Assert.Equal("The site shows today's properties", await new RefreshStaySiteCommandHandler(Publisher()).Handle(new RefreshStaySiteCommand(), CancellationToken.None));
+            Assert.Equal(calls, edge.Calls.Count);
+
+            // Out of step for a reason no request of the owner's would have caught, as a price is when a season ends
+            var row = await host.Context.StayProperties.SingleAsync(p => p.StayPropertyId == property.Id);
+            row.NightlyRateCents = 18000;
+            await host.Context.SaveChangesAsync();
+            Assert.Equal(calls, edge.Calls.Count);
+
+            Assert.Equal("The site shows today's properties", await new RefreshStaySiteCommandHandler(Publisher()).Handle(new RefreshStaySiteCommand(), CancellationToken.None));
+            Assert.True(edge.Calls.Count > calls);
+            using var stays = JsonDocument.Parse(edge.Stays[edge.Stays.Keys.Max()]);
+            Assert.Equal(18000, stays.RootElement.GetProperty("properties")[0].GetProperty("fromCents").GetInt64());
+
+            // And once more changes nothing; nor does a host with no edge
+            calls = edge.Calls.Count;
+            await new RefreshStaySiteCommandHandler(Publisher()).Handle(new RefreshStaySiteCommand(), CancellationToken.None);
+            Assert.Equal("No edge to publish to", await new RefreshStaySiteCommandHandler().Handle(new RefreshStaySiteCommand(), CancellationToken.None));
+            Assert.Equal(calls, edge.Calls.Count);
         }
 
         [Fact]

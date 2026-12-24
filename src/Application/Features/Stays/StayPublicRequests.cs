@@ -9,13 +9,14 @@ namespace Elysian.Application.Features.Stays
 {
     /// <summary>What a property's page needs to draw its calendar. Nothing in it says who has a night, or why.</summary>
     /// <param name="Bookable">False while the owner has set no price: the page offers a way to ask instead</param>
+    /// <param name="CanBook">True when a guest can book and pay on the site right now: it has a price and the site can take a card payment</param>
     /// <param name="Today">Today's date where the property is</param>
     /// <param name="FirstCheckIn">The first day a guest booking now could arrive</param>
     /// <param name="LastCheckOut">The last day a stay booked now could end</param>
     /// <param name="CheckInDays">Days of the week (0 is Sunday) a stay may start on; empty for any</param>
     /// <param name="Taken">The nights that can't be booked, between today and the last check-out</param>
     public sealed record StayAvailabilityModel(string Slug, bool Bookable, DateOnly Today, DateOnly FirstCheckIn, DateOnly LastCheckOut, int MinNights, int MaxNights,
-        int MaxGuests, IReadOnlyList<int> CheckInDays, IReadOnlyList<DateOnly> Taken, long? FromCents, string Currency);
+        int MaxGuests, IReadOnlyList<int> CheckInDays, IReadOnlyList<DateOnly> Taken, long? FromCents, string Currency, bool CanBook = false);
 
     /// <param name="Problem">One of <see cref="StayQuoteProblems"/> when there is no quote</param>
     public sealed record StayQuoteModel(bool Ok, StayQuote? Quote, string? Problem, string? Message);
@@ -37,7 +38,9 @@ namespace Elysian.Application.Features.Stays
     /// </summary>
     public record GetStayAvailabilityQuery(string Slug) : IRequest<StayAvailabilityModel>;
 
-    public class GetStayAvailabilityQueryHandler(ElysianContext context, TimeProvider timeProvider) : IRequestHandler<GetStayAvailabilityQuery, StayAvailabilityModel>
+    /// <param name="payments">Left out on a host that takes no payments: nothing can then be booked online</param>
+    public class GetStayAvailabilityQueryHandler(ElysianContext context, TimeProvider timeProvider, StayPayments? payments = null)
+        : IRequestHandler<GetStayAvailabilityQuery, StayAvailabilityModel>
     {
         public async Task<StayAvailabilityModel> Handle(GetStayAvailabilityQuery request, CancellationToken cancellationToken)
         {
@@ -54,7 +57,8 @@ namespace Elysian.Application.Features.Stays
 
             return new StayAvailabilityModel(property.Slug, pricing.Bookable, today, pricing.FirstCheckIn(today), last, pricing.MinNights, pricing.MaxNights,
                 pricing.MaxGuests, [.. pricing.CheckInDays.Order()], taken,
-                StayQuoteCalculator.FromCents(pricing, await context.SeasonsAsync(property.StayPropertyId, cancellationToken), today), StayQuoteCalculator.Currency);
+                StayQuoteCalculator.FromCents(pricing, await context.SeasonsAsync(property.StayPropertyId, cancellationToken), today), StayQuoteCalculator.Currency,
+                pricing.Bookable && payments != null && await payments.CanBookAsync(cancellationToken));
         }
     }
 

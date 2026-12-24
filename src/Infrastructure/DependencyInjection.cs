@@ -838,6 +838,8 @@ namespace Elysian.Infrastructure
             services.TryAddScoped<BookingPayments>();
             services.TryAddScoped<BookingApprovals>();
             services.TryAddScoped<Elysian.Application.Features.Invoices.InvoicePayments>();
+            // A guest paying for a stay on a stays site
+            services.TryAddScoped<Elysian.Application.Features.Stays.StayPayments>();
 
             return services;
         }

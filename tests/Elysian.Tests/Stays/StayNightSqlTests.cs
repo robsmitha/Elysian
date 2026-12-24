@@ -7,8 +7,17 @@ using Elysian.Infrastructure.Context;
 using Elysian.Infrastructure.Identity;
 using Finbuckle.MultiTenant;
 using Finbuckle.MultiTenant.Abstractions;
+using Elysian.Application.Features.Booking;
+using Elysian.Application.Features.Payments;
+using Elysian.Application.Interfaces;
+using Elysian.Infrastructure.Services;
+using Elysian.Infrastructure.Settings;
+using Elysian.Tests.Payments;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Moq;
 
 namespace Elysian.Tests.Stays
 {
@@ -220,6 +229,164 @@ namespace Elysian.Tests.Stays
             var nobody = Context(new ElysianTenantInfo());
             Assert.Empty(await nobody.StayNights.IgnoreQueryFilters().ToListAsync());
             Assert.Empty(await nobody.StayBookings.IgnoreQueryFilters().ToListAsync());
+        }
+
+        // ---- Guests booking and paying
+
+        private readonly FakePaymentGateway gateway = new() { Status = new PaymentAccountStatus(true, false) };
+        private readonly ConcurrentBag<OutgoingEmail> sent = [];
+
+        /// <summary>A site that can take a card payment, with an address for the guest to come back to</summary>
+        private async Task<Guid> PayableAsync(ElysianTenantInfo tenant)
+        {
+            var property = await PropertyAsync(tenant, "lake-cabin");
+            var context = Context(tenant);
+            context.PaymentAccounts.Add(new PaymentAccount { StripeAccountId = "acct_" + tenant.Identifier, CanTakePayments = true, ReadyAt = DateTimeOffset.UtcNow });
+            context.TenantDomains.Add(new TenantDomain { Host = tenant.Identifier + ".example.com", Kind = TenantDomainKinds.Custom, Status = TenantDomainStatuses.Active, IsPrimary = true });
+            await context.SaveChangesAsync();
+            return property;
+        }
+
+        private StayPayments Payments(ElysianContext context, ElysianTenantInfo tenant)
+        {
+            var email = new Mock<IEmailService>();
+            email.Setup(e => e.SendAsync(It.IsAny<OutgoingEmail>(), It.IsAny<CancellationToken>()))
+                .Callback<OutgoingEmail, CancellationToken>((message, _) => sent.Add(message)).ReturnsAsync((string?)null);
+            var settings = new FixedTenantSettings<BookingSettings>(new BookingSettings());
+            var stripe = new StripeSettings { SecretKey = "sk_test_placeholder", AdminAppUrl = "https://manage.example.com", Tenants = "a,b", LiveTenants = "a,b" };
+            var connections = new PaymentConnections(context, gateway, Options.Create(stripe), new FixedTenantAccessor(tenant), TimeProvider.System);
+            var mailer = new BookingMailer(context, email.Object, settings,
+                new FixedTenantSettings<ResendSettings>(new ResendSettings { ToEmailAddress = "owner@example.com" }), NullLogger<BookingMailer>.Instance);
+            return new StayPayments(context, gateway, connections, mailer, TimeProvider.System, NullLogger<StayPayments>.Instance);
+        }
+
+        private Task<StayBookingStartModel> GuestBooksAsync(ElysianTenantInfo tenant, DateOnly checkIn, DateOnly checkOut, string requestId)
+        {
+            var context = Context(tenant);
+            var human = Mock.Of<IHumanVerificationService>(h => h.VerifyAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()) == Task.FromResult(true));
+            return new CreateStayBookingCommandHandler(context, Payments(context, tenant), human, TimeProvider.System, NullLogger<CreateStayBookingCommandHandler>.Instance)
+                .Handle(new CreateStayBookingCommand(checkIn, checkOut, 2, "Ana Reyes", "ana@example.com", null, null, requestId, "turnstile-token", null) { Slug = "lake-cabin" }, default);
+        }
+
+        private Task<StayGuestBookingModel> StatusAsync(ElysianTenantInfo tenant, string? token)
+        {
+            var context = Context(tenant);
+            return new GetStayBookingStatusQueryHandler(context, Payments(context, tenant), NullLogger<GetStayBookingStatusQueryHandler>.Instance)
+                .Handle(new GetStayBookingStatusQuery(token), default);
+        }
+
+        /// <summary>A year from now, so the dates are ones the default rules offer whenever this runs</summary>
+        private static DateOnly Day(int day) => new DateOnly(DateTime.UtcNow.Year + 1, DateTime.UtcNow.Month, 1).AddDays(-45 + day);
+
+        [Fact]
+        public async Task Of_many_guests_booking_the_same_nights_at_once_one_is_sent_to_pay_and_the_rest_are_told_they_are_taken()
+        {
+            if (Server == null) return;
+            await PayableAsync(TenantA);
+
+            using var start = new SemaphoreSlim(0);
+            var attempts = Enumerable.Range(0, 10).Select(i => Task.Run(async () =>
+            {
+                await start.WaitAsync();
+                return await GuestBooksAsync(TenantA, Day(4 + (i % 3)), Day(7 + (i % 3)), $"request-{i:D12}");
+            })).ToList();
+            start.Release(attempts.Count);
+            var results = await Task.WhenAll(attempts);
+
+            var won = Assert.Single(results, r => r.Outcome == StayBookingOutcomes.Pay);
+            Assert.All(results.Where(r => r != won), r => Assert.Equal((StayBookingOutcomes.Taken, (string?)null, (string?)null), (r.Outcome, r.Token, r.PayUrl)));
+
+            // One stay, its three nights, and one page to pay on: nothing of the others was kept, and Stripe was asked once
+            var check = Context(TenantA);
+            var booking = await check.StayBookings.SingleAsync();
+            Assert.Equal((StayBookingStatuses.Held, won.Booking!.Reference), (booking.Status, booking.Reference));
+            Assert.Equal(3, await check.StayNights.CountAsync());
+            Assert.All(await check.StayNights.ToListAsync(), n => Assert.Equal(booking.StayBookingId, n.StayBookingId));
+            Assert.Single(await check.StayPayments.ToListAsync());
+            Assert.Single(gateway.Checkouts);
+        }
+
+        [Fact]
+        public async Task The_same_press_of_the_button_arriving_many_times_at_once_is_one_stay_and_is_never_told_its_own_nights_are_taken()
+        {
+            if (Server == null) return;
+            await PayableAsync(TenantA);
+
+            using var start = new SemaphoreSlim(0);
+            var attempts = Enumerable.Range(0, 6).Select(_ => Task.Run(async () =>
+            {
+                await start.WaitAsync();
+                return await GuestBooksAsync(TenantA, Day(4), Day(8), "one-press-of-the-button");
+            })).ToList();
+            start.Release(attempts.Count);
+            var results = await Task.WhenAll(attempts);
+
+            Assert.Contains(results, r => r.Outcome == StayBookingOutcomes.Pay);
+            Assert.DoesNotContain(results, r => r.Outcome == StayBookingOutcomes.Taken);
+            var check = Context(TenantA);
+            Assert.Single(await check.StayBookings.ToListAsync());
+            Assert.Equal(4, await check.StayNights.CountAsync());
+            Assert.Single(gateway.Checkouts);
+
+            // And afterwards, the same press again is sent to the same page
+            var again = await GuestBooksAsync(TenantA, Day(4), Day(8), "one-press-of-the-button");
+            Assert.Equal((StayBookingOutcomes.Pay, FakePaymentGateway.Url("cs_test_1")), (again.Outcome, again.PayUrl));
+            Assert.Single(gateway.Checkouts);
+        }
+
+        [Fact]
+        public async Task A_payment_settled_by_several_askers_at_once_confirms_the_stay_and_tells_everyone_once()
+        {
+            if (Server == null) return;
+            await PayableAsync(TenantA);
+            var booked = await GuestBooksAsync(TenantA, Day(4), Day(8), "one-press-of-the-button");
+            gateway.CheckoutStates["cs_test_1"] = CheckoutStatus.Paid;
+
+            // The guest's page, Stripe's event and the sweep, all in the same moment
+            var statuses = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => Task.Run(() => StatusAsync(TenantA, booked.Token))));
+
+            Assert.Contains(statuses, s => s.Status == StayBookingStatuses.Confirmed);
+            var check = Context(TenantA);
+            var booking = await check.StayBookings.SingleAsync();
+            Assert.Equal((StayBookingStatuses.Confirmed, booking.TotalCents, StayPaidMethods.Card), (booking.Status, booking.PaidCents, booking.PaidMethod));
+            Assert.Equal(StayPaymentStatuses.Paid, (await check.StayPayments.SingleAsync()).Status);
+            Assert.Equal(4, await check.StayNights.CountAsync());
+            Assert.Equal(["ana@example.com", "owner@example.com"], sent.Select(m => m.To).Order());
+            // Whoever asks next is told the same
+            Assert.Equal(StayBookingStatuses.Confirmed, (await StatusAsync(TenantA, booked.Token)).Status);
+        }
+
+        [Fact]
+        public async Task One_sites_payments_and_guests_keys_are_invisible_to_another_and_stays_made_before_payments_read_as_unpaid()
+        {
+            if (Server == null) return;
+            await PayableAsync(TenantA);
+            var booked = await GuestBooksAsync(TenantA, Day(4), Day(8), "one-press-of-the-button");
+
+            var theirs = Context(TenantB);
+            Assert.Empty(await theirs.StayPayments.IgnoreQueryFilters().ToListAsync());
+            Assert.Empty(await theirs.StayBookings.IgnoreQueryFilters().ToListAsync());
+            // A's key opens nothing on B's site, and B can use the same request id for a stay of its own
+            await Assert.ThrowsAsync<NotFoundException>(() => StatusAsync(TenantB, booked.Token));
+            await PayableAsync(TenantB);
+            Assert.Equal(StayBookingOutcomes.Pay, (await GuestBooksAsync(TenantB, Day(4), Day(8), "one-press-of-the-button")).Outcome);
+            Assert.Empty(await Context(new ElysianTenantInfo()).StayPayments.IgnoreQueryFilters().ToListAsync());
+
+            // As the migration finds one: a stay with none of the new columns named
+            var property = (await Context(TenantA).StayProperties.SingleAsync()).StayPropertyId;
+            var raw = Context(new ElysianTenantInfo(), bypass: true);
+            await raw.Database.ExecuteSqlRawAsync("""
+                INSERT INTO StayBooking (StayBookingId, TenantId, Reference, StayPropertyId, PropertyName, PropertySlug, CheckIn, CheckOut, Guests, GuestName, Status, Source, TotalCents, Currency,
+                    CreatedByUserId, CreatedAt, ModifiedByUserId, ModifiedAt, IsDeleted)
+                VALUES (NEWID(), 'tenant-a', 'SOLD1', {0}, 'lake-cabin', 'lake-cabin', '2028-03-01', '2028-03-04', 2, 'Old', 'confirmed', 'owner', 60000, 'usd', 'x', SYSDATETIMEOFFSET(), 'x', SYSDATETIMEOFFSET(), 0),
+                       (NEWID(), 'tenant-a', 'SOLD2', {0}, 'lake-cabin', 'lake-cabin', '2028-04-01', '2028-04-04', 2, 'Older', 'confirmed', 'owner', 60000, 'usd', 'x', SYSDATETIMEOFFSET(), 'x', SYSDATETIMEOFFSET(), 0)
+                """, property);
+
+            // Two of them, with no request id between them, sit side by side
+            var old = await Context(TenantA).StayBookings.Where(b => b.Reference.StartsWith("SOLD")).ToListAsync();
+            Assert.Equal(2, old.Count);
+            Assert.All(old, b => Assert.Equal((0L, (string?)null, (long?)null, (string?)null, (string?)null, (DateTimeOffset?)null),
+                (b.PaidCents, b.PaidMethod, b.RefundedCents, b.ClientRequestId, b.LinkTokenHash, b.HoldEndsAt)));
         }
 
         [Fact]

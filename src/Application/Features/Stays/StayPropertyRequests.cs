@@ -381,7 +381,7 @@ namespace Elysian.Application.Features.Stays
 
             // Someone is expecting to stay: the owner cancels those first, each on its own terms, or hides the property instead
             var today = property.Today(timeProvider ?? TimeProvider.System);
-            if (await context.StayBookings.AnyAsync(b => b.StayPropertyId == property.StayPropertyId && b.Status != StayBookingStatuses.Cancelled && b.CheckOut >= today, cancellationToken))
+            if (await context.StayBookings.AnyAsync(b => b.StayPropertyId == property.StayPropertyId && StayBookingStatuses.HasNights.Contains(b.Status) && b.CheckOut >= today, cancellationToken))
             {
                 throw new ConflictException(StayProperties.HasStays);
             }

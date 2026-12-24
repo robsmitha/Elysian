@@ -39,6 +39,9 @@ namespace Elysian.Infrastructure.Context
         public DbSet<PaymentAccount> PaymentAccounts { get; set; }
         public DbSet<SessionBooking> SessionBookings { get; set; }
 
+        /// <summary>Stays, read across tenants only to find the sites with a guest's hold that has run out</summary>
+        public DbSet<StayBooking> StayBookings { get; set; }
+
         /// <summary>Emails to a site's mailing list, read across tenants to find the sites with one still going out</summary>
         public DbSet<Mailing> Mailings { get; set; }
 
@@ -163,6 +166,11 @@ namespace Elysian.Infrastructure.Context
             modelBuilder.Entity<SessionBooking>(builder =>
             {
                 SessionBooking.Configuration.ConfigureColumns(builder);
+                builder.HasQueryFilter(e => !e.IsDeleted);
+            });
+            modelBuilder.Entity<StayBooking>(builder =>
+            {
+                StayBooking.Configuration.ConfigureColumns(builder);
                 builder.HasQueryFilter(e => !e.IsDeleted);
             });
 

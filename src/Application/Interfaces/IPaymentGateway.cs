@@ -97,6 +97,9 @@ namespace Elysian.Application.Interfaces
     {
         public const string InvoicePurpose = "invoice";
 
+        /// <summary>A guest paying for a stay: <c>BookingId</c> is the stay's id, and the checkout is named and found by it</summary>
+        public const string StayPurpose = "stay";
+
         // The addresses carry the booking's token, and the email is a client's
         public override string ToString() => $"{nameof(NewCheckout)} {{ BookingId = {BookingId}, AmountCents = {AmountCents} }}";
     }

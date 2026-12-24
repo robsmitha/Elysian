@@ -186,6 +186,15 @@ namespace Elysian.Application.Features.Platform
         /// <summary>Asks Stripe which of a site's invoice payments were refunded: queued when Stripe says one was</summary>
         public const string InvoiceRefundCheck = "invoice-refund-check";
 
+        /// <summary>Settles a stays site's held stays with Stripe: queued by Stripe's events and by the sweep</summary>
+        public const string StayPaymentSettle = "stay-payment-settle";
+
+        /// <summary>Asks Stripe which of a stays site's payments were refunded: queued when Stripe says one was</summary>
+        public const string StayRefundCheck = "stay-refund-check";
+
+        /// <summary>Keeps a stays site's published properties in step with today: the "from" price moves when a season ends. Hourly.</summary>
+        public const string StayRefresh = "stay-refresh";
+
         /// <summary>Fills a new site with the samples that were asked for: queued when the site is made</summary>
         public const string SampleContent = "sample-content";
 
@@ -222,6 +231,9 @@ namespace Elysian.Application.Features.Platform
             new(MailingSend, null, () => new MailingList.SendDueMailingsCommand(), OnRequest: true),
             new(InvoiceRefundCheck, ModuleNames.Studio, () => new Invoices.CheckInvoiceRefundsCommand(), OnRequest: true),
             new(SampleContent, null, () => new Samples.SeedSampleContentCommand(), OnRequest: true),
+            new(StayPaymentSettle, ModuleNames.Stays, () => new Stays.SettleStayPaymentsCommand(), OnRequest: true),
+            new(StayRefundCheck, ModuleNames.Stays, () => new Stays.CheckStayRefundsCommand(), OnRequest: true),
+            new(StayRefresh, ModuleNames.Stays, () => new Stays.RefreshStaySiteCommand()),
         ];
 
         public static TenantJobDefinition? Find(string? key) =>

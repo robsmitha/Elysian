@@ -70,12 +70,59 @@ namespace Elysian.Domain.Data
 
         public string? CancelReason { get; set; }
 
+        /// <summary>
+        /// While a guest is paying: when their page at Stripe stops taking payment and the nights go back.
+        /// Null once the stay is confirmed, and on a stay that never waited for a payment.
+        /// </summary>
+        public DateTimeOffset? HoldEndsAt { get; set; }
+
+        public DateTimeOffset? ConfirmedAt { get; set; }
+
+        /// <summary>
+        /// The hash of the token the guest's browser holds while they book and pay. The token itself is never kept.
+        /// </summary>
+        public string? LinkTokenHash { get; set; }
+
+        /// <summary>The hash of the token in the link the guest is emailed, which outlives the browser's</summary>
+        public string? MailTokenHash { get; set; }
+
+        /// <summary>
+        /// Made up by the guest's browser for one press of the button, so a request sent twice (a retry after a
+        /// timeout) is the same stay and never a second one. Unique per tenant.
+        /// </summary>
+        public string? ClientRequestId { get; set; }
+
+        /// <summary>What has been paid towards it so far, in cents, by card or as the owner recorded</summary>
+        public long PaidCents { get; set; }
+
+        public DateTimeOffset? PaidAt { get; set; }
+
+        /// <summary>One of <see cref="StayPaidMethods"/>; null while nothing has been paid</summary>
+        public string? PaidMethod { get; set; }
+
+        /// <summary>How much of what was paid by card has been given back, in cents; null when none</summary>
+        public long? RefundedCents { get; set; }
+
+        public DateTimeOffset? RefundedAt { get; set; }
+
         public class Configuration : AuditableEntityConfiguration<StayBooking>
         {
+            public const string RequestIndex = "AK_StayBooking_Request";
+
             public override void Configure(EntityTypeBuilder<StayBooking> builder)
             {
                 base.Configure(builder);
+                ConfigureColumns(builder);
 
+                builder.IsMultiTenant();
+            }
+
+            /// <summary>
+            /// Shared with PlatformContext, which maps the same table without the tenant filter
+            /// </summary>
+            public static void ConfigureColumns(EntityTypeBuilder<StayBooking> builder)
+            {
+                builder.Property(e => e.TenantId).IsRequired().HasMaxLength(64);
                 builder.HasKey(k => k.StayBookingId);
                 builder.Property(e => e.StayBookingId).ValueGeneratedNever();
 
@@ -91,12 +138,21 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.Source).IsRequired().HasMaxLength(16);
                 builder.Property(e => e.Currency).IsRequired().HasMaxLength(3);
                 builder.Property(e => e.CancelReason).HasMaxLength(500);
+                builder.Property(e => e.LinkTokenHash).HasMaxLength(64);
+                builder.Property(e => e.MailTokenHash).HasMaxLength(64);
+                builder.Property(e => e.ClientRequestId).HasMaxLength(64);
+                builder.Property(e => e.PaidMethod).HasMaxLength(16);
 
                 builder.HasIndex(["TenantId", nameof(Reference)]).IsUnique().HasDatabaseName("AK_StayBooking_Reference");
                 builder.HasIndex(["TenantId", nameof(StayPropertyId), nameof(CheckIn)]).HasDatabaseName("IX_StayBooking_Property");
                 builder.HasIndex(["TenantId", nameof(CheckOut)]).HasDatabaseName("IX_StayBooking_CheckOut");
+                builder.HasIndex(e => e.LinkTokenHash).HasDatabaseName("IX_StayBooking_LinkToken");
+                builder.HasIndex(e => e.MailTokenHash).HasDatabaseName("IX_StayBooking_MailToken");
+                // One stay per press of the button, however many times the request arrives
+                builder.HasIndex(["TenantId", nameof(ClientRequestId)]).IsUnique().HasFilter("[ClientRequestId] IS NOT NULL").HasDatabaseName(RequestIndex);
+                // The sweep, outside any tenant: which sites have a hold that has run out
+                builder.HasIndex(e => new { e.Status, e.HoldEndsAt }).HasDatabaseName("IX_StayBooking_Hold");
 
-                builder.IsMultiTenant();
                 builder.ToTable("StayBooking");
             }
         }
@@ -104,13 +160,31 @@ namespace Elysian.Domain.Data
 
     public static class StayBookingStatuses
     {
+        /// <summary>A guest is paying for it right now. The nights are kept for them until <see cref="StayBooking.HoldEndsAt"/>.</summary>
+        public const string Held = "held";
+
         /// <summary>The nights are the guest's</summary>
         public const string Confirmed = "confirmed";
 
         /// <summary>Called off. Its nights are free again.</summary>
         public const string Cancelled = "cancelled";
 
-        public static readonly IReadOnlyList<string> All = [Confirmed, Cancelled];
+        /// <summary>The guest never paid and the hold ran out. Its nights are free again. Not shown in any list.</summary>
+        public const string Expired = "expired";
+
+        public static readonly IReadOnlyList<string> All = [Held, Confirmed, Cancelled, Expired];
+
+        /// <summary>The statuses in which a stay has its nights</summary>
+        public static readonly IReadOnlyList<string> HasNights = [Held, Confirmed];
+    }
+
+    public static class StayPaidMethods
+    {
+        /// <summary>By card on the site, through Stripe</summary>
+        public const string Card = "card";
+
+        /// <summary>Some other way, as the owner recorded: cash, a cheque, a transfer</summary>
+        public const string Other = "other";
     }
 
     public static class StayBookingSources

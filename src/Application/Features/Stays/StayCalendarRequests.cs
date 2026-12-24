@@ -14,7 +14,12 @@ namespace Elysian.Application.Features.Stays
     /// <param name="Quote">The price as it was worked out, or null for a stay entered at a price of the owner's own</param>
     public sealed record StayBookingModel(Guid Id, string Reference, Guid PropertyId, string PropertyName, DateOnly CheckIn, DateOnly CheckOut, int Nights, int Guests,
         string GuestName, string? GuestEmail, string? GuestPhone, string? GuestNote, string? OwnerNote, string Status, string Source, long TotalCents, string Currency,
-        StayQuote? Quote, DateTimeOffset CreatedAt, DateTimeOffset? CancelledAt, string? CancelReason);
+        StayQuote? Quote, DateTimeOffset CreatedAt, DateTimeOffset? CancelledAt, string? CancelReason, DateTimeOffset? HoldEndsAt = null, long PaidCents = 0,
+        DateTimeOffset? PaidAt = null, string? PaidMethod = null, long? RefundedCents = null, DateTimeOffset? RefundedAt = null)
+    {
+        // A guest's details stay out of logs
+        public override string ToString() => $"{nameof(StayBookingModel)} {{ Reference = {Reference}, Status = {Status} }}";
+    }
 
     /// <param name="End">The day it opens again</param>
     public sealed record StayBlockModel(Guid Id, Guid PropertyId, DateOnly Start, DateOnly End, int Nights, string? Note, string Source);
@@ -33,6 +38,9 @@ namespace Elysian.Application.Features.Stays
         public const string NotFound = "That stay isn't here any more.";
         public const string BlockNotFound = "Those closed dates aren't here any more.";
         public const string AlreadyCancelled = "This stay has already been cancelled.";
+        public const string NeverPaid = "This guest never paid, so their dates were already released. There is nothing to cancel.";
+        public const string AlreadyPaid = "This stay already has a payment recorded.";
+        public const string NotConfirmed = "Only a confirmed stay can be marked as paid.";
         public const string Changed = "This stay was changed a moment ago. Reload the page and try again.";
 
         /// <summary>The most a list shows at once: a year of full weekends is far fewer</summary>
@@ -46,7 +54,8 @@ namespace Elysian.Application.Features.Stays
         public static StayBookingModel ToModel(this StayBooking booking) => new(booking.StayBookingId, booking.Reference, booking.StayPropertyId, booking.PropertyName,
             booking.CheckIn, booking.CheckOut, booking.CheckOut.DayNumber - booking.CheckIn.DayNumber, booking.Guests, booking.GuestName, booking.GuestEmail,
             booking.GuestPhone, booking.GuestNote, booking.OwnerNote, booking.Status, booking.Source, booking.TotalCents, booking.Currency,
-            StayPricingRead.Quote(booking.QuoteJson), booking.CreatedAt, booking.CancelledAt, booking.CancelReason);
+            StayPricingRead.Quote(booking.QuoteJson), booking.CreatedAt, booking.CancelledAt, booking.CancelReason, booking.HoldEndsAt, booking.PaidCents,
+            booking.PaidAt, booking.PaidMethod, booking.RefundedCents, booking.RefundedAt);
 
         public static StayBlockModel ToModel(this StayBlock block) =>
             new(block.StayBlockId, block.StayPropertyId, block.Start, block.End, block.End.DayNumber - block.Start.DayNumber, block.Note, block.Source);
@@ -80,7 +89,7 @@ namespace Elysian.Application.Features.Stays
             }
 
             var bookings = await context.StayBookings.AsNoTracking()
-                .Where(b => b.StayPropertyId == property.StayPropertyId && b.Status == StayBookingStatuses.Confirmed && b.CheckIn < to && b.CheckOut > from)
+                .Where(b => b.StayPropertyId == property.StayPropertyId && StayBookingStatuses.HasNights.Contains(b.Status) && b.CheckIn < to && b.CheckOut > from)
                 .OrderBy(b => b.CheckIn)
                 .ToListAsync(cancellationToken);
             var blocks = await context.StayBlocks.AsNoTracking()
@@ -216,9 +225,14 @@ namespace Elysian.Application.Features.Stays
         }
     }
 
-    /// <summary>Calls a stay off and gives its nights back. The stay is kept, marked cancelled.</summary>
+    /// <summary>
+    /// Calls a stay off and gives its nights back. The stay is kept, marked cancelled, and a guest with an
+    /// email address is told.
+    /// </summary>
+    /// <param name="Reason">The owner's own words, which the guest is sent</param>
+    /// <param name="Refund">Give back what the guest paid by card. Nothing is cancelled unless the refund is made.</param>
     [Authorize(Policy = PolicyNames.ProductWrite)]
-    public record CancelStayBookingCommand(Guid Id, string? Reason = null) : IRequest<StayBookingModel>;
+    public record CancelStayBookingCommand(Guid Id, string? Reason = null, bool Refund = false) : IRequest<StayBookingModel>;
 
     public class CancelStayBookingCommandValidator : AbstractValidator<CancelStayBookingCommand>
     {
@@ -226,7 +240,9 @@ namespace Elysian.Application.Features.Stays
             RuleFor(v => v.Reason).Must(r => (SiteTestimonials.CleanLine(r)?.Length ?? 0) <= 500).WithMessage("A reason must be 500 characters or fewer.");
     }
 
-    public class CancelStayBookingCommandHandler(ElysianContext context, TimeProvider timeProvider) : IRequestHandler<CancelStayBookingCommand, StayBookingModel>
+    /// <param name="payments">Left out on a host that takes no payments: there is then nothing to close or give back</param>
+    public class CancelStayBookingCommandHandler(ElysianContext context, TimeProvider timeProvider, StayPayments? payments = null)
+        : IRequestHandler<CancelStayBookingCommand, StayBookingModel>
     {
         public async Task<StayBookingModel> Handle(CancelStayBookingCommand request, CancellationToken cancellationToken)
         {
@@ -235,7 +251,32 @@ namespace Elysian.Application.Features.Stays
             {
                 throw new ConflictException(StayBookings.AlreadyCancelled);
             }
+            if (booking.Status == StayBookingStatuses.Expired)
+            {
+                throw new ConflictException(StayBookings.NeverPaid);
+            }
 
+            // A guest may be on the page paying for it this moment. It is closed first, and if they had just
+            // paid, the stay is confirmed and the owner looks again: cancelling a paid stay is a different decision.
+            if (booking.Status == StayBookingStatuses.Held && payments != null && await payments.ClosePendingAsync(booking, cancellationToken))
+            {
+                throw new ConflictException(StayPayments.PaidJustNow);
+            }
+
+            // The money goes back before anything is called off: if Stripe won't, nothing has changed
+            long refunded = 0;
+            var owed = booking.PaidMethod == StayPaidMethods.Card ? booking.PaidCents - (booking.RefundedCents ?? 0) : 0;
+            if (request.Refund && owed > 0)
+            {
+                refunded = payments == null ? 0 : await payments.RefundAsync(booking, cancellationToken);
+                if (refunded == 0)
+                {
+                    throw new ConflictException(StayPayments.RefundFailed);
+                }
+            }
+
+            var tell = booking.Status == StayBookingStatuses.Confirmed;
+            booking.HoldEndsAt = null;
             booking.Status = StayBookingStatuses.Cancelled;
             booking.CancelledAt = timeProvider.GetUtcNow();
             booking.CancelReason = SiteTestimonials.CleanLine(request.Reason);
@@ -243,6 +284,48 @@ namespace Elysian.Application.Features.Stays
             try
             {
                 // The status is checked as it is saved, so the nights are given back once however many ask at once
+                await context.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                throw new ConflictException(StayBookings.Changed);
+            }
+
+            // A guest who was still paying is told nothing by email: their own page says the dates are gone
+            if (tell && payments != null)
+            {
+                await payments.TellCancelledAsync(booking, refunded, cancellationToken);
+            }
+            return booking.ToModel();
+        }
+    }
+
+    /// <summary>
+    /// The owner says a stay was paid for some other way (cash, a cheque, a transfer): the whole total is
+    /// recorded as paid. Only for a confirmed stay with nothing paid yet.
+    /// </summary>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record MarkStayBookingPaidCommand(Guid Id) : IRequest<StayBookingModel>;
+
+    public class MarkStayBookingPaidCommandHandler(ElysianContext context, TimeProvider timeProvider) : IRequestHandler<MarkStayBookingPaidCommand, StayBookingModel>
+    {
+        public async Task<StayBookingModel> Handle(MarkStayBookingPaidCommand request, CancellationToken cancellationToken)
+        {
+            var booking = await context.StayBookingAsync(request.Id, cancellationToken);
+            if (booking.Status != StayBookingStatuses.Confirmed)
+            {
+                throw new ConflictException(StayBookings.NotConfirmed);
+            }
+            if (booking.PaidCents > 0 || booking.PaidMethod != null)
+            {
+                throw new ConflictException(StayBookings.AlreadyPaid);
+            }
+
+            booking.PaidCents = booking.TotalCents;
+            booking.PaidAt = timeProvider.GetUtcNow();
+            booking.PaidMethod = StayPaidMethods.Other;
+            try
+            {
                 await context.SaveChangesAsync(cancellationToken);
             }
             catch (DbUpdateConcurrencyException)
@@ -275,8 +358,9 @@ namespace Elysian.Application.Features.Stays
     }
 
     /// <summary>
-    /// Every property's stays with who is staying, soonest first; or "past" for the ones that have ended,
-    /// latest first. Holds guests' contact details, so a host never caches it.
+    /// Every property's stays with who is staying, soonest first; or "past" for the ones that have ended or
+    /// were cancelled, latest first. A stay whose guest never paid is in neither: it never happened.
+    /// Holds guests' contact details, so a host never caches it.
     /// </summary>
     [Authorize(Policy = PolicyNames.ProductRead)]
     public record GetStayBookingsQuery(string? Range = null) : IRequest<StayBookingListModel>;
@@ -293,9 +377,9 @@ namespace Elysian.Application.Features.Stays
             var past = string.Equals(request.Range, Past, StringComparison.OrdinalIgnoreCase);
             var query = context.StayBookings.AsNoTracking();
             var bookings = past
-                ? await query.Where(b => b.CheckOut < today || b.Status == StayBookingStatuses.Cancelled)
+                ? await query.Where(b => (b.CheckOut < today && b.Status == StayBookingStatuses.Confirmed) || b.Status == StayBookingStatuses.Cancelled)
                     .OrderByDescending(b => b.CheckIn).Take(StayBookings.MaxListed).ToListAsync(cancellationToken)
-                : await query.Where(b => b.CheckOut >= today && b.Status != StayBookingStatuses.Cancelled)
+                : await query.Where(b => b.CheckOut >= today && StayBookingStatuses.HasNights.Contains(b.Status))
                     .OrderBy(b => b.CheckIn).Take(StayBookings.MaxListed).ToListAsync(cancellationToken);
             return new StayBookingListModel(past ? Past : Upcoming, [.. bookings.Select(b => b.ToModel())]);
         }
