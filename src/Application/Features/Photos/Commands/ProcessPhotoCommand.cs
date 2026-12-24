@@ -21,7 +21,8 @@ namespace Elysian.Application.Features.Photos.Commands
 
     public class ProcessPhotoCommandHandler(ElysianContext context, IPhotoStorage photoStorage, IPhotoProcessor photoProcessor,
         IOptions<PhotoStorageSettings> photoStorageSettings, IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor,
-        ILogger<ProcessPhotoCommandHandler> logger)
+        ILogger<ProcessPhotoCommandHandler> logger,
+        Elysian.Application.Features.Testimonials.SiteExtrasPublisher? publisher = null)
         : IRequestHandler<ProcessPhotoCommand, PhotoStatus?>
     {
         public async Task<PhotoStatus?> Handle(ProcessPhotoCommand request, CancellationToken cancellationToken)
@@ -62,6 +63,20 @@ namespace Elysian.Application.Features.Photos.Commands
                 photo.Version = version;
                 photo.Status = PhotoStatus.Ready;
                 await context.SaveChangesAsync(cancellationToken);
+
+                // A property on the site was published without this photo while it was being made: put it on its page now
+                if (publisher != null && await context.OnListedStayAsync([photo.PhotoId], cancellationToken))
+                {
+                    try
+                    {
+                        await publisher.PublishAsync(cancellationToken);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        // The photo is ready whatever the edge says; the next change to the property publishes it
+                        logger.LogWarning(ex, "Photo {PhotoId} is ready but the site could not be updated with it", photo.PhotoId);
+                    }
+                }
 
                 return photo.Status;
             }

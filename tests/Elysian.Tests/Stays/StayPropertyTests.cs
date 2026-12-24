@@ -318,6 +318,40 @@ namespace Elysian.Tests.Stays
         }
 
         [Fact]
+        public async Task A_photo_that_finishes_being_made_goes_onto_its_listed_propertys_page_by_itself()
+        {
+            var property = await ListedAsync("The Lake Cabin", photoId, unreadyPhotoId);
+            Assert.DoesNotContain(unreadyPhotoId.ToString(), edge.Stays[edge.Stays.Keys.Max()]);
+
+            var storage = new Mock<IPhotoStorage>();
+            storage.Setup(s => s.OpenOriginalAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(() => new MemoryStream([1]));
+            var processor = new Mock<IPhotoProcessor>();
+            processor.Setup(p => p.ProcessAsync(It.IsAny<Stream>(), It.IsAny<IReadOnlyCollection<int>>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new ProcessedPhoto(1200, 800, "data:", [new PhotoVariant(400, 267, [1], "image/webp"), new PhotoVariant(800, 533, [1], "image/webp")]));
+            ProcessPhotoCommandHandler Handler(SiteExtrasPublisher? publisher) => new(host.Context, storage.Object, processor.Object,
+                Microsoft.Extensions.Options.Options.Create(new Elysian.Infrastructure.Settings.PhotoStorageSettings()), host.TenantAccessor,
+                NullLogger<ProcessPhotoCommandHandler>.Instance, publisher);
+            var unready = await host.Context.Photos.SingleAsync(p => p.PhotoId == unreadyPhotoId);
+            unready.OriginalBlobName = "the-new-one";
+            await host.Context.SaveChangesAsync();
+
+            Assert.Equal(PhotoStatus.Ready, await Handler(Publisher()).Handle(new ProcessPhotoCommand("the-new-one"), CancellationToken.None));
+
+            using var stays = JsonDocument.Parse(edge.Stays[edge.Stays.Keys.Max()]);
+            Assert.Equal([photoId, unreadyPhotoId], stays.RootElement.GetProperty("properties")[0].GetProperty("photos").EnumerateArray().Select(p => p.GetProperty("id").GetGuid()));
+
+            // A photo on no listed property is made as it always was, with nothing published; and so is every photo on a host with no edge
+            var calls = edge.Calls.Count;
+            var loose = ReadyPhoto(Guid.NewGuid(), "Loose");
+            (loose.Status, loose.OriginalBlobName) = (PhotoStatus.Uploaded, "loose");
+            host.Context.Photos.Add(loose);
+            await host.Context.SaveChangesAsync();
+            await Handler(Publisher()).Handle(new ProcessPhotoCommand("loose"), CancellationToken.None);
+            await Handler(null).Handle(new ProcessPhotoCommand("the-new-one"), CancellationToken.None);
+            Assert.Equal(calls, edge.Calls.Count);
+        }
+
+        [Fact]
         public async Task The_order_of_the_list_is_the_owners_and_every_property_must_be_named()
         {
             var cabin = await ListedAsync("The Lake Cabin");
