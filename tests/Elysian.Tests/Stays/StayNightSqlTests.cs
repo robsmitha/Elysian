@@ -366,6 +366,7 @@ namespace Elysian.Tests.Stays
             var theirs = Context(TenantB);
             Assert.Empty(await theirs.StayPayments.IgnoreQueryFilters().ToListAsync());
             Assert.Empty(await theirs.StayBookings.IgnoreQueryFilters().ToListAsync());
+            Assert.Empty(await theirs.StayBookingLinks.IgnoreQueryFilters().ToListAsync());
             // A's key opens nothing on B's site, and B can use the same request id for a stay of its own
             await Assert.ThrowsAsync<NotFoundException>(() => StatusAsync(TenantB, booked.Token));
             await PayableAsync(TenantB);
@@ -385,8 +386,8 @@ namespace Elysian.Tests.Stays
             // Two of them, with no request id between them, sit side by side
             var old = await Context(TenantA).StayBookings.Where(b => b.Reference.StartsWith("SOLD")).ToListAsync();
             Assert.Equal(2, old.Count);
-            Assert.All(old, b => Assert.Equal((0L, (string?)null, (long?)null, (string?)null, (string?)null, (DateTimeOffset?)null),
-                (b.PaidCents, b.PaidMethod, b.RefundedCents, b.ClientRequestId, b.LinkTokenHash, b.HoldEndsAt)));
+            Assert.All(old, b => Assert.Equal((0L, (string?)null, (long?)null, (string?)null, (DateTimeOffset?)null),
+                (b.PaidCents, b.PaidMethod, b.RefundedCents, b.ClientRequestId, b.HoldEndsAt)));
         }
 
         [Fact]

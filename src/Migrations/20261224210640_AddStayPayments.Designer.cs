@@ -12,7 +12,7 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 namespace Elysian.Migrations
 {
     [DbContext(typeof(ElysianContext))]
-    [Migration("20261224202410_AddStayPayments")]
+    [Migration("20261224210640_AddStayPayments")]
     partial class AddStayPayments
     {
         /// <inheritdoc />
@@ -9511,14 +9511,6 @@ namespace Elysian.Migrations
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("bit");
 
-                    b.Property<string>("LinkTokenHash")
-                        .HasMaxLength(64)
-                        .HasColumnType("nvarchar(64)");
-
-                    b.Property<string>("MailTokenHash")
-                        .HasMaxLength(64)
-                        .HasColumnType("nvarchar(64)");
-
                     b.Property<DateTimeOffset>("ModifiedAt")
                         .HasColumnType("datetimeoffset");
 
@@ -9588,12 +9580,6 @@ namespace Elysian.Migrations
 
                     b.HasKey("StayBookingId");
 
-                    b.HasIndex("LinkTokenHash")
-                        .HasDatabaseName("IX_StayBooking_LinkToken");
-
-                    b.HasIndex("MailTokenHash")
-                        .HasDatabaseName("IX_StayBooking_MailToken");
-
                     b.HasIndex("Status", "HoldEndsAt")
                         .HasDatabaseName("IX_StayBooking_Hold");
 
@@ -9613,6 +9599,41 @@ namespace Elysian.Migrations
                         .HasDatabaseName("IX_StayBooking_Property");
 
                     b.ToTable("StayBooking", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.StayBookingLink", b =>
+                {
+                    b.Property<Guid>("StayBookingLinkId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid>("StayBookingId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("TokenHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("StayBookingLinkId");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique()
+                        .HasDatabaseName("AK_StayBookingLink_Token");
+
+                    b.HasIndex("TenantId", "StayBookingId")
+                        .HasDatabaseName("IX_StayBookingLink_Booking");
+
+                    b.ToTable("StayBookingLink", (string)null);
 
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });

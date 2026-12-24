@@ -31,20 +31,6 @@ namespace Elysian.Migrations
                 type: "datetimeoffset",
                 nullable: true);
 
-            migrationBuilder.AddColumn<string>(
-                name: "LinkTokenHash",
-                table: "StayBooking",
-                type: "nvarchar(64)",
-                maxLength: 64,
-                nullable: true);
-
-            migrationBuilder.AddColumn<string>(
-                name: "MailTokenHash",
-                table: "StayBooking",
-                type: "nvarchar(64)",
-                maxLength: 64,
-                nullable: true);
-
             migrationBuilder.AddColumn<DateTimeOffset>(
                 name: "PaidAt",
                 table: "StayBooking",
@@ -76,6 +62,21 @@ namespace Elysian.Migrations
                 table: "StayBooking",
                 type: "bigint",
                 nullable: true);
+
+            migrationBuilder.CreateTable(
+                name: "StayBookingLink",
+                columns: table => new
+                {
+                    StayBookingLinkId = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
+                    TenantId = table.Column<string>(type: "nvarchar(64)", maxLength: 64, nullable: false),
+                    StayBookingId = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
+                    TokenHash = table.Column<string>(type: "nvarchar(64)", maxLength: 64, nullable: false),
+                    CreatedAt = table.Column<DateTimeOffset>(type: "datetimeoffset", nullable: false)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("PK_StayBookingLink", x => x.StayBookingLinkId);
+                });
 
             migrationBuilder.CreateTable(
                 name: "StayPayment",
@@ -120,14 +121,15 @@ namespace Elysian.Migrations
                 columns: new[] { "Status", "HoldEndsAt" });
 
             migrationBuilder.CreateIndex(
-                name: "IX_StayBooking_LinkToken",
-                table: "StayBooking",
-                column: "LinkTokenHash");
+                name: "AK_StayBookingLink_Token",
+                table: "StayBookingLink",
+                column: "TokenHash",
+                unique: true);
 
             migrationBuilder.CreateIndex(
-                name: "IX_StayBooking_MailToken",
-                table: "StayBooking",
-                column: "MailTokenHash");
+                name: "IX_StayBookingLink_Booking",
+                table: "StayBookingLink",
+                columns: new[] { "TenantId", "StayBookingId" });
 
             migrationBuilder.CreateIndex(
                 name: "AK_StayPayment_Attempt",
@@ -146,7 +148,8 @@ namespace Elysian.Migrations
                 table: "StayPayment",
                 columns: new[] { "TenantId", "Status" });
 
-            // A site's payments are its own from the first row: no other tenant's connection can see or write them
+            // A site's payments and the keys to its guests' bookings are its own from the first row: no other tenant's connection can see or write them
+            migrationBuilder.AddTenantRowLevelSecurity("StayBookingLink", strict: true);
             migrationBuilder.AddTenantRowLevelSecurity("StayPayment", strict: true);
         }
 
@@ -154,6 +157,10 @@ namespace Elysian.Migrations
         protected override void Down(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.DropTenantRowLevelSecurity("StayPayment");
+            migrationBuilder.DropTenantRowLevelSecurity("StayBookingLink");
+
+            migrationBuilder.DropTable(
+                name: "StayBookingLink");
 
             migrationBuilder.DropTable(
                 name: "StayPayment");
@@ -166,14 +173,6 @@ namespace Elysian.Migrations
                 name: "IX_StayBooking_Hold",
                 table: "StayBooking");
 
-            migrationBuilder.DropIndex(
-                name: "IX_StayBooking_LinkToken",
-                table: "StayBooking");
-
-            migrationBuilder.DropIndex(
-                name: "IX_StayBooking_MailToken",
-                table: "StayBooking");
-
             migrationBuilder.DropColumn(
                 name: "ClientRequestId",
                 table: "StayBooking");
@@ -184,14 +183,6 @@ namespace Elysian.Migrations
 
             migrationBuilder.DropColumn(
                 name: "HoldEndsAt",
-                table: "StayBooking");
-
-            migrationBuilder.DropColumn(
-                name: "LinkTokenHash",
-                table: "StayBooking");
-
-            migrationBuilder.DropColumn(
-                name: "MailTokenHash",
                 table: "StayBooking");
 
             migrationBuilder.DropColumn(

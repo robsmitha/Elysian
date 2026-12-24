@@ -70,6 +70,7 @@ namespace Elysian.Application.Features.Stays
         [GeneratedRegex("^[A-Za-z0-9-]{16,64}$")]
         public static partial Regex RequestId();
 
+        /// <summary>The stay a key opens. A key that is no key, or opens nothing on this site, finds nothing: the two are never told apart.</summary>
         public static async Task<StayBooking> StayByTokenAsync(this ElysianContext context, string? token, CancellationToken cancellationToken)
         {
             if (!BookingLinkTokens.IsWellFormed(token))
@@ -78,8 +79,26 @@ namespace Elysian.Application.Features.Stays
             }
 
             var hash = BookingLinkTokens.Hash(token!);
-            return await context.StayBookings.FirstOrDefaultAsync(b => b.LinkTokenHash == hash || b.MailTokenHash == hash, cancellationToken)
+            var id = await context.StayBookingLinks.AsNoTracking().Where(l => l.TokenHash == hash).Select(l => (Guid?)l.StayBookingId).FirstOrDefaultAsync(cancellationToken)
                 ?? throw new NotFoundException();
+            return await context.StayBookings.FirstOrDefaultAsync(b => b.StayBookingId == id, cancellationToken) ?? throw new NotFoundException();
+        }
+
+        /// <summary>
+        /// A new key to a stay's own page, for a browser or an email. Added, not saved: the caller saves it with
+        /// whatever it is for. Keys given out before keep working, so an older email's link still opens.
+        /// </summary>
+        public static string NewStayLink(this ElysianContext context, StayBooking booking, TimeProvider timeProvider)
+        {
+            var token = BookingLinkTokens.New();
+            context.StayBookingLinks.Add(new StayBookingLink
+            {
+                StayBookingLinkId = Guid.NewGuid(),
+                StayBookingId = booking.StayBookingId,
+                TokenHash = BookingLinkTokens.Hash(token),
+                CreatedAt = timeProvider.GetUtcNow(),
+            });
+            return token;
         }
 
         public static async Task<StayGuestBookingModel> ToGuestModelAsync(this ElysianContext context, StayBooking booking, string? payUrl, CancellationToken cancellationToken)
@@ -195,7 +214,6 @@ namespace Elysian.Application.Features.Stays
                 return new StayBookingStartModel(StayBookingOutcomes.Unavailable, StayGuests.NotOnline);
             }
 
-            var token = BookingLinkTokens.New();
             var booking = new StayBooking
             {
                 StayBookingId = Guid.NewGuid(),
@@ -216,11 +234,12 @@ namespace Elysian.Application.Features.Stays
                 TotalCents = quote.TotalCents,
                 Currency = quote.Currency,
                 HoldEndsAt = timeProvider.GetUtcNow().AddMinutes(StayPayments.HoldMinutes),
-                LinkTokenHash = BookingLinkTokens.Hash(token),
                 ClientRequestId = request.ClientRequestId,
             };
 
             context.StayBookings.Add(booking);
+            // The key the guest's browser keeps while they are away paying. Saved with the stay or not at all.
+            var token = context.NewStayLink(booking, timeProvider);
             try
             {
                 await context.TakeNightsAsync(property.StayPropertyId, checkIn, checkOut, booking.StayBookingId, null, cancellationToken);
@@ -286,7 +305,7 @@ namespace Elysian.Application.Features.Stays
 
         /// <summary>
         /// What the same request is told the second time. The first answer may never have arrived, so the
-        /// browser is given a new key to the stay; the one it was sent before stops working.
+        /// browser is given another key to the stay; if the first did arrive, the key in it works too.
         /// </summary>
         private async Task<StayBookingStartModel> AgainAsync(StayBooking booking, CancellationToken cancellationToken)
         {
@@ -312,8 +331,7 @@ namespace Elysian.Application.Features.Stays
                 return new StayBookingStartModel(StayBookingOutcomes.Unavailable, StayGuests.PaymentNotStarted);
             }
 
-            var token = BookingLinkTokens.New();
-            booking.LinkTokenHash = BookingLinkTokens.Hash(token);
+            var token = context.NewStayLink(booking, timeProvider);
             await context.SaveChangesAsync(cancellationToken);
             return new StayBookingStartModel(booking.Status == StayBookingStatuses.Held ? StayBookingOutcomes.Pay : StayBookingOutcomes.Confirmed,
                 Token: token, PayUrl: url, Booking: await context.ToGuestModelAsync(booking, url, cancellationToken));

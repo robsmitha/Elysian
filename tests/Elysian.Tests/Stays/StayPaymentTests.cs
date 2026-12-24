@@ -94,9 +94,9 @@ namespace Elysian.Tests.Stays
             Assert.Equal(checkout.BookingId, record.StayBookingId);
             Assert.Equal((StayBookingStatuses.Held, StayBookingSources.Site, "Ana Reyes", "ana@example.com", "850 555 0100", "We arrive late.", Total, "usd"),
                 (record.Status, record.Source, record.GuestName, record.GuestEmail, record.GuestPhone, record.GuestNote, record.TotalCents, record.Currency));
-            // Only the key's hash is kept
-            Assert.Equal(BookingLinkTokens.Hash(result.Token!), record.LinkTokenHash);
-            Assert.Null(record.MailTokenHash);
+            // Only the key's hash is kept, and one key so far: the browser's
+            var key = await host.OtherContext().StayBookingLinks.SingleAsync();
+            Assert.Equal((record.StayBookingId, BookingLinkTokens.Hash(result.Token!)), (key.StayBookingId, key.TokenHash));
             Assert.Equal(Total, StayPricingRead.Quote(record.QuoteJson)!.TotalCents);
 
             var payment = await host.OtherContext().StayPayments.SingleAsync();
@@ -134,10 +134,11 @@ namespace Elysian.Tests.Stays
             Assert.Contains("We arrive late.", sent[1].TextBody);
             Assert.Equal("ana@example.com", sent[1].ReplyTo);
 
-            // The link in the email has a key of its own, which works, and isn't the one the browser holds
+            // The link in the email has a key of its own, which works, and so does the one the browser holds
             var mailed = Regex.Match(sent[0].TextBody, @"https://lake\.example\.com/booking#s=([A-Za-z0-9_-]{43})").Groups[1].Value;
             Assert.NotEqual(booked.Token, mailed);
             Assert.Equal(StayBookingStatuses.Confirmed, (await Status(mailed)).Status);
+            Assert.Equal(2, await host.OtherContext().StayBookingLinks.CountAsync());
 
             // Asked again by the page, by Stripe's event and by the sweep: nothing more happens
             await Status(booked.Token);
@@ -314,10 +315,10 @@ namespace Elysian.Tests.Stays
             Assert.Single(gateway.Checkouts);
             Assert.Equal(4, await host.OtherContext().StayNights.CountAsync());
             human.Verify(h => h.VerifyAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
-            // The answer that may never have arrived is replaced: the new key works and the old one doesn't
+            // The first answer may never have arrived, so there is another key; whichever the browser kept, it works
             Assert.NotEqual(first.Token, again.Token);
             Assert.Equal(StayBookingStatuses.Held, (await Status(again.Token)).Status);
-            await Assert.ThrowsAsync<NotFoundException>(() => Status(first.Token));
+            Assert.Equal(StayBookingStatuses.Held, (await Status(first.Token)).Status);
 
             Pay();
             var paid = await Book();

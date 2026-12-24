@@ -108,6 +108,7 @@ namespace Elysian.Infrastructure.Context
         public DbSet<StayBooking> StayBookings { get; set; }
         public DbSet<StayBlock> StayBlocks { get; set; }
         public DbSet<StayNight> StayNights { get; set; }
+        public DbSet<StayBookingLink> StayBookingLinks { get; set; }
         public DbSet<StayPayment> StayPayments { get; set; }
         public DbSet<StudioContact> StudioContacts { get; set; }
         public DbSet<SavedReply> SavedReplies { get; set; }

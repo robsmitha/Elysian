@@ -79,14 +79,6 @@ namespace Elysian.Domain.Data
         public DateTimeOffset? ConfirmedAt { get; set; }
 
         /// <summary>
-        /// The hash of the token the guest's browser holds while they book and pay. The token itself is never kept.
-        /// </summary>
-        public string? LinkTokenHash { get; set; }
-
-        /// <summary>The hash of the token in the link the guest is emailed, which outlives the browser's</summary>
-        public string? MailTokenHash { get; set; }
-
-        /// <summary>
         /// Made up by the guest's browser for one press of the button, so a request sent twice (a retry after a
         /// timeout) is the same stay and never a second one. Unique per tenant.
         /// </summary>
@@ -138,16 +130,12 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.Source).IsRequired().HasMaxLength(16);
                 builder.Property(e => e.Currency).IsRequired().HasMaxLength(3);
                 builder.Property(e => e.CancelReason).HasMaxLength(500);
-                builder.Property(e => e.LinkTokenHash).HasMaxLength(64);
-                builder.Property(e => e.MailTokenHash).HasMaxLength(64);
                 builder.Property(e => e.ClientRequestId).HasMaxLength(64);
                 builder.Property(e => e.PaidMethod).HasMaxLength(16);
 
                 builder.HasIndex(["TenantId", nameof(Reference)]).IsUnique().HasDatabaseName("AK_StayBooking_Reference");
                 builder.HasIndex(["TenantId", nameof(StayPropertyId), nameof(CheckIn)]).HasDatabaseName("IX_StayBooking_Property");
                 builder.HasIndex(["TenantId", nameof(CheckOut)]).HasDatabaseName("IX_StayBooking_CheckOut");
-                builder.HasIndex(e => e.LinkTokenHash).HasDatabaseName("IX_StayBooking_LinkToken");
-                builder.HasIndex(e => e.MailTokenHash).HasDatabaseName("IX_StayBooking_MailToken");
                 // One stay per press of the button, however many times the request arrives
                 builder.HasIndex(["TenantId", nameof(ClientRequestId)]).IsUnique().HasFilter("[ClientRequestId] IS NOT NULL").HasDatabaseName(RequestIndex);
                 // The sweep, outside any tenant: which sites have a hold that has run out

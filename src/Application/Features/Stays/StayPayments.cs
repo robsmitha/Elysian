@@ -467,8 +467,7 @@ namespace Elysian.Application.Features.Stays
                 var site = booking.GuestEmail == null ? null : await context.PrimaryUrlAsync(cancellationToken);
                 if (site != null)
                 {
-                    var token = BookingLinkTokens.New();
-                    booking.MailTokenHash = BookingLinkTokens.Hash(token);
+                    var token = context.NewStayLink(booking, timeProvider);
                     await context.SaveChangesAsync(cancellationToken);
                     link = StayLinks.Booking(site, token);
                 }
