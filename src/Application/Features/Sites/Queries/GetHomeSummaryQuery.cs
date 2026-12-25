@@ -22,7 +22,15 @@ namespace Elysian.Application.Features.Sites.Queries
     /// <param name="Template">The name of the template a site drawn from one is drawn with; null otherwise</param>
     /// <param name="Checklist">The steps of getting the site ready that apply to it, in the order they are shown</param>
     public sealed record HomeSummaryModel(string? Template, HomeWebsiteModel? Website, HomeBookingsModel? Bookings, HomeGalleriesModel? Galleries,
-        IReadOnlyList<HomeChecklistItemModel> Checklist);
+        IReadOnlyList<HomeChecklistItemModel> Checklist,
+        HomeStaysModel? Stays = null);
+
+    /// <summary>What is waiting on the owner of a stays site. Each is a count the database makes.</summary>
+    /// <param name="Requests">Guests who asked to book and are waiting for an answer</param>
+    /// <param name="DepositsToReturn">Security deposits that couldn't be returned by themselves and need the owner</param>
+    /// <param name="BookedTwice">Reservations read from another site's calendar that cross a stay booked here</param>
+    /// <param name="BalancesOverdue">Confirmed stays whose second payment is past its day and still owed</param>
+    public sealed record HomeStaysModel(int Requests, int DepositsToReturn, int BookedTwice, int BalancesOverdue);
 
     /// <summary>The photos module: what visitors see</summary>
     /// <param name="Photos">Photos in the site's collections; a story's photos are its own and aren't counted</param>
@@ -112,6 +120,17 @@ namespace Elysian.Application.Features.Sites.Queries
         /// <summary>The template field holding the owner's About text</summary>
         public const string AboutField = "about.body";
 
+        private async Task<HomeStaysModel> StaysAsync(CancellationToken cancellationToken)
+        {
+            var bookings = context.StayBookings.AsNoTracking();
+            return new HomeStaysModel(
+                await bookings.CountAsync(b => b.Status == StayBookingStatuses.Requested, cancellationToken),
+                await bookings.CountAsync(b => b.DepositNeedsOwnerAt != null && b.DepositReturnedAt == null, cancellationToken),
+                await context.StayBlocks.AsNoTracking().CountAsync(b => b.ConflictAt != null, cancellationToken),
+                // Marked by the hourly job on the day after it was due, in the property's own day, and cleared when it is paid
+                await bookings.CountAsync(b => b.Status == StayBookingStatuses.Confirmed && b.BalanceOverdueAt != null, cancellationToken));
+        }
+
         public async Task<HomeSummaryModel> Handle(GetHomeSummaryQuery request, CancellationToken cancellationToken)
         {
             var tenant = multiTenantContextAccessor.MultiTenantContext.TenantInfo!;
@@ -163,15 +182,17 @@ namespace Elysian.Application.Features.Sites.Queries
                         && context.ClientGalleries.Any(g => g.GalleryId == a.GalleryId && g.PublishedAt != null), cancellationToken)));
             }
 
+            HomeStaysModel? stays = null;
             if (Has(ModuleNames.Stays))
             {
                 checklist.Add(new(HomeChecklistKeys.StayProperty, await context.StayProperties.AsNoTracking()
                     .AnyAsync(p => p.Status == StayPropertyStatuses.Listed, cancellationToken)));
                 checklist.Add(new(HomeChecklistKeys.StayPayments, await context.PaymentAccounts.AsNoTracking()
                     .AnyAsync(account => account.CanTakePayments, cancellationToken)));
+                stays = await StaysAsync(cancellationToken);
             }
 
-            return new HomeSummaryModel(template?.Name, website, bookings, galleries, checklist);
+            return new HomeSummaryModel(template?.Name, website, bookings, galleries, checklist, stays);
         }
 
         /// <summary>The site's manifest, or none when it can't be read: Home still draws, without what needs it</summary>

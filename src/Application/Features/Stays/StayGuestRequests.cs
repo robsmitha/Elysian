@@ -35,11 +35,14 @@ namespace Elysian.Application.Features.Stays
     /// <param name="CanCancel">The guest can call it off from this page right now</param>
     /// <param name="CancelRefundCents">What would go back to their card if they did, security deposit included</param>
     /// <param name="CancelledBy">"guest" or "owner" on a cancelled stay</param>
+    /// <param name="Address">Where the place is, a line each, once the stay is confirmed and until it is over. Null otherwise: the site's pages give the town, never the door.</param>
+    /// <param name="ArrivalInstructions">The host's words on getting in (a door code, where the key is): only once nothing is owed, and only until check-out day</param>
     public sealed record StayGuestBookingModel(string Status, string Reference, string PropertyName, string PropertySlug, DateOnly CheckIn, DateOnly CheckOut,
         int Nights, int Guests, long TotalCents, long PaidCents, long? RefundedCents, string Currency, string? PayUrl, DateTimeOffset? HoldEndsAt,
         string? CheckInTime, string? CheckOutTime, string GuestName, long OwedCents = 0, long DueNowCents = 0, DateOnly? BalanceDueOn = null, bool CanPay = false,
         long SecurityDepositCents = 0, long DepositPaidCents = 0, DateOnly? DepositReturnOn = null, DateTimeOffset? DepositReturnedAt = null, long DepositKeptCents = 0,
-        string? DepositKeptNote = null, IReadOnlyList<string>? CancelTerms = null, bool CanCancel = false, long CancelRefundCents = 0, string? CancelledBy = null)
+        string? DepositKeptNote = null, IReadOnlyList<string>? CancelTerms = null, bool CanCancel = false, long CancelRefundCents = 0, string? CancelledBy = null,
+        IReadOnlyList<string>? Address = null, string? ArrivalInstructions = null)
     {
         // A guest's name and where they pay stay out of logs
         public override string ToString() => $"{nameof(StayGuestBookingModel)} {{ Reference = {Reference}, Status = {Status} }}";
@@ -135,6 +138,10 @@ namespace Elysian.Application.Features.Stays
             var canCancel = booking.Status == StayBookingStatuses.Confirmed && terms != null && today < booking.CheckIn;
             // What the first press of the button charges, shown before it is pressed: a held stay's page is for exactly this
             var dueNow = booking.Status == StayBookingStatuses.Held || StayRequests.CanPay(booking) ? StayPayPlan.DueFrom(booking, today)?.Cents ?? 0 : 0;
+            // Where the door is, for a guest whose stay is confirmed, until they have left. How to get in
+            // waits until nothing is owed: a door code is not handed over ahead of the money.
+            var arriving = property != null && booking.Status == StayBookingStatuses.Confirmed && today <= booking.CheckOut;
+            var address = arriving ? AddressLines(property!) : null;
             return new StayGuestBookingModel(booking.Status, booking.Reference, booking.PropertyName, booking.PropertySlug, booking.CheckIn, booking.CheckOut,
                 booking.CheckOut.DayNumber - booking.CheckIn.DayNumber, booking.Guests, booking.TotalCents, booking.PaidCents, booking.RefundedCents, booking.Currency,
                 alive && owed > 0 ? payUrl : null, StayBookingStatuses.Waiting.Contains(booking.Status) ? booking.HoldEndsAt : null,
@@ -142,7 +149,16 @@ namespace Elysian.Application.Features.Stays
                 booking.GuestName, owed, dueNow, owed > 0 ? booking.BalanceDueOn : null, canPay, booking.SecurityDepositCents, booking.DepositPaidCents,
                 booking.DepositReturnOn, booking.DepositReturnedAt, booking.DepositReturnedAt != null ? booking.DepositKeptCents : 0,
                 booking.DepositReturnedAt != null ? booking.DepositKeptNote : null, terms == null ? null : StayCancelTerms.Describe(terms), canCancel,
-                canCancel ? StayCancelTerms.RefundCents(terms!, booking, today) : 0, booking.CancelledBy);
+                canCancel ? StayCancelTerms.RefundCents(terms!, booking, today) : 0, booking.CancelledBy,
+                address is { Count: > 0 } ? address : null, arriving && owed == 0 ? property!.CheckInInstructions : null);
+        }
+
+        /// <summary>A property's address as it is written on an envelope: "12 Shore Road", "Unit 2", "Lakeside, NY 12345", "United States"</summary>
+        public static IReadOnlyList<string> AddressLines(StayProperty property)
+        {
+            var region = string.Join(" ", new[] { property.Region, property.PostalCode }.Where(part => !string.IsNullOrWhiteSpace(part)));
+            var town = string.Join(", ", new[] { property.City, region }.Where(part => !string.IsNullOrWhiteSpace(part)));
+            return [.. new[] { property.AddressLine1, property.AddressLine2, town, property.Country }.Where(line => !string.IsNullOrWhiteSpace(line)).Select(line => line!.Trim())];
         }
     }
 

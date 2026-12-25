@@ -639,6 +639,7 @@ namespace Elysian.Tests.Stays
         public async Task A_propertys_own_address_lists_when_it_is_taken_and_nothing_about_who_by()
         {
             Assert.Null((await Calendars()).ExportUrl);
+            Assert.Equal("The Lake Cabin", (await Calendars()).PropertyName);
 
             var url = (await ResetAddress()).ExportUrl!;
             var key = Regex.Match(url, @"^https://lake\.example\.com/api/stays/calendar/([A-Za-z0-9_-]{43})\.ics$").Groups[1].Value;

@@ -4,6 +4,7 @@ using Elysian.Application.Features.Payments;
 using Elysian.Application.Features.SiteContent;
 using Elysian.Application.Features.Sites;
 using Elysian.Application.Features.Sites.Queries;
+using Elysian.Application.Features.Stays;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
@@ -159,6 +160,53 @@ namespace Elysian.Tests.Sites
             var done = await Summary(mine, stays);
             Assert.True(Done(done, HomeChecklistKeys.StayProperty));
             Assert.True(Done(done, HomeChecklistKeys.StayPayments));
+        }
+
+        [Fact]
+        public async Task A_stays_site_is_told_how_many_stays_are_waiting_on_its_owner_and_a_photographer_is_told_nothing_of_stays()
+        {
+            string[] stays = [ModuleNames.Photos, ModuleNames.Stays];
+            Assert.Null((await Summary(mine, [ModuleNames.Photos, ModuleNames.Booking])).Stays);
+            Assert.Equal(new HomeStaysModel(0, 0, 0, 0), (await Summary(mine, stays)).Stays);
+
+            var place = Guid.NewGuid();
+            var now = DateTimeOffset.UtcNow;
+            var n = 0;
+            StayBooking Stay(string status, Action<StayBooking>? with = null)
+            {
+                var stay = new StayBooking
+                {
+                    StayBookingId = Guid.NewGuid(), Reference = $"S000000{++n}", StayPropertyId = place, PropertyName = "The Lake Cabin", PropertySlug = "lake-cabin",
+                    GuestName = "Ana Reyes", Status = status, Source = "site", Currency = "usd", TotalCents = 87500,
+                };
+                with?.Invoke(stay);
+                return stay;
+            }
+            mine.Context.StayBookings.AddRange(
+                Stay(StayBookingStatuses.Requested), Stay(StayBookingStatuses.Requested),
+                // Answered, paid for or over: not waiting on anyone
+                Stay(StayBookingStatuses.Approved), Stay(StayBookingStatuses.Confirmed), Stay(StayBookingStatuses.Declined),
+                // A deposit that couldn't go back by itself, and one that did after the owner stepped in
+                Stay(StayBookingStatuses.Confirmed, s => s.DepositNeedsOwnerAt = now),
+                Stay(StayBookingStatuses.Confirmed, s => (s.DepositNeedsOwnerAt, s.DepositReturnedAt) = (now, now)),
+                // The rest is late; and one that was late when it was cancelled
+                Stay(StayBookingStatuses.Confirmed, s => s.BalanceOverdueAt = now),
+                Stay(StayBookingStatuses.Confirmed, s => s.BalanceOverdueAt = now),
+                Stay(StayBookingStatuses.Confirmed, s => s.BalanceOverdueAt = now),
+                Stay(StayBookingStatuses.Cancelled, s => s.BalanceOverdueAt = now));
+            StayBlock Block(DateTimeOffset? conflict, bool deleted = false) => new()
+            {
+                StayBlockId = Guid.NewGuid(), StayPropertyId = place, Start = new DateOnly(2027, 1, 4), End = new DateOnly(2027, 1, 8), Source = StayBlockSources.Feed,
+                ConflictAt = conflict, IsDeleted = deleted,
+            };
+            mine.Context.StayBlocks.AddRange(Block(now), Block(now), Block(now), Block(now), Block(null), Block(now, deleted: true));
+            // Another site's are not this one's
+            theirs.Context.StayBookings.Add(Stay(StayBookingStatuses.Requested, s => (s.DepositNeedsOwnerAt, s.BalanceOverdueAt) = (now, now)));
+            theirs.Context.StayBlocks.Add(Block(now));
+            await mine.Context.SaveChangesAsync();
+            await theirs.Context.SaveChangesAsync();
+
+            Assert.Equal(new HomeStaysModel(Requests: 2, DepositsToReturn: 1, BookedTwice: 4, BalancesOverdue: 3), (await Summary(mine, stays)).Stays);
         }
 
         [Fact]

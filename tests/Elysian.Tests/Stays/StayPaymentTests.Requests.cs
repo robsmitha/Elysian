@@ -322,6 +322,69 @@ namespace Elysian.Tests.Stays
                     StayPayPlan.For(new StaySettings { PaySchedule = StayPaySchedules.Split, DepositPercent = 500, BalanceDaysBefore = -4 }, Total, Jan(4), today).LaterDueOn!.Value));
         }
 
+        // ---- Where the place is, and how to get in
+
+        [Fact]
+        public async Task A_guest_is_told_where_the_place_is_once_the_stay_is_confirmed_and_how_to_get_in_once_nothing_is_owed_and_neither_after_they_have_left()
+        {
+            var place = await host.Context.StayProperties.SingleAsync();
+            (place.AddressLine1, place.City, place.Region, place.PostalCode, place.Country) = ("12 Shore Road", "Lakeside", "NY", "12345", "United States");
+            place.CheckInInstructions = "The key is in the lockbox by the door: 4471.";
+            await host.Context.SaveChangesAsync();
+            Split();
+
+            // Holding the dates is not having them: nothing of where or how
+            var booked = await Book();
+            var held = await Status(booked.Token);
+            Assert.Equal(StayBookingStatuses.Held, held.Status);
+            Assert.Null(held.Address);
+            Assert.Null(held.ArrivalInstructions);
+
+            // The first part is paid and the stay is theirs: the address, but the door code waits for the rest
+            Pay();
+            var confirmed = await Status(booked.Token);
+            Assert.Equal((StayBookingStatuses.Confirmed, Rest), (confirmed.Status, confirmed.OwedCents));
+            Assert.Equal(["12 Shore Road", "Lakeside, NY 12345", "United States"], confirmed.Address);
+            Assert.Null(confirmed.ArrivalInstructions);
+
+            await MarkPaid((await host.OtherContext().StayBookings.SingleAsync()).StayBookingId);
+            var paid = await Status(booked.Token);
+            Assert.Equal((0L, "The key is in the lockbox by the door: 4471."), (paid.OwedCents, paid.ArrivalInstructions));
+            Assert.DoesNotContain("4471", paid.ToString());
+            Assert.DoesNotContain("Shore", paid.ToString());
+
+            // Through the day they leave, and not a day longer
+            clock.Now = new DateTimeOffset(2027, 1, 8, 15, 0, 0, TimeSpan.Zero);
+            var last = await Status(booked.Token);
+            Assert.NotNull(last.Address);
+            Assert.NotNull(last.ArrivalInstructions);
+            clock.Now = clock.Now.AddDays(1);
+            var gone = await Status(booked.Token);
+            Assert.Equal(StayBookingStatuses.Confirmed, gone.Status);
+            Assert.Null(gone.Address);
+            Assert.Null(gone.ArrivalInstructions);
+        }
+
+        [Fact]
+        public async Task A_cancelled_stay_is_told_nothing_of_the_door_and_a_place_with_no_address_on_record_shows_none()
+        {
+            var place = await host.Context.StayProperties.SingleAsync();
+            place.CheckInInstructions = "Ring the bell at number 3.";
+            await host.Context.SaveChangesAsync();
+
+            var booked = await Book();
+            Pay();
+            var confirmed = await Status(booked.Token);
+            Assert.Equal((StayBookingStatuses.Confirmed, 0L, "Ring the bell at number 3."), (confirmed.Status, confirmed.OwedCents, confirmed.ArrivalInstructions));
+            Assert.Null(confirmed.Address);
+
+            await Cancel((await host.OtherContext().StayBookings.SingleAsync()).StayBookingId);
+            var cancelled = await Status(booked.Token);
+            Assert.Equal(StayBookingStatuses.Cancelled, cancelled.Status);
+            Assert.Null(cancelled.Address);
+            Assert.Null(cancelled.ArrivalInstructions);
+        }
+
         [Fact]
         public async Task A_stay_paid_in_two_parts_charges_the_first_now_and_everyone_is_told_when_the_rest_is_due()
         {

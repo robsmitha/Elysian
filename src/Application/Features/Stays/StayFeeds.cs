@@ -24,8 +24,9 @@ namespace Elysian.Application.Features.Stays
     /// <summary>A property's calendars: the address others read its taken dates from, and the ones it reads</summary>
     /// <param name="ExportUrl">Null until the owner asks for one, or while the site has no address</param>
     /// <param name="EveryMinutes">How often the other calendars are read</param>
+    /// <param name="PropertyName">For the page's title, so it needn't ask for the property as well</param>
     public sealed record StayCalendarsModel(Guid PropertyId, string? ExportUrl, IReadOnlyList<StayFeedModel> Feeds, int MaxFeeds = StayFeed.MaxPerProperty,
-        int EveryMinutes = StayFeeds.EveryMinutes);
+        int EveryMinutes = StayFeeds.EveryMinutes, string? PropertyName = null);
 
     /// <summary>
     /// Keeping a property's calendar in step with the other sites it is listed on. Their reservations are read
@@ -66,7 +67,7 @@ namespace Elysian.Application.Features.Stays
                 .Select(b => b.StayFeedId!.Value).ToListAsync(cancellationToken);
             return new StayCalendarsModel(property.StayPropertyId, site == null ? null : ExportUrl(site, property.FeedKey!),
                 [.. feeds.Select(f => new StayFeedModel(f.StayFeedId, f.StayPropertyId, f.Name, StayFeedAddresses.HostOf(f.Url), f.LastFetchedAt, f.LastSucceededAt, f.LastError,
-                    f.EventCount, conflicts.Count(c => c == f.StayFeedId)))]);
+                    f.EventCount, conflicts.Count(c => c == f.StayFeedId)))], PropertyName: property.Name);
         }
 
         /// <summary>Reads a calendar's address and says what it holds; nothing is changed</summary>
