@@ -2,6 +2,7 @@ using Elysian.Application.Exceptions;
 using Elysian.Application.Features.SiteContent;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
+using Elysian.Domain.Platforms;
 using Elysian.Domain.Security;
 using Elysian.Infrastructure.Context;
 using Elysian.Infrastructure.Services;
@@ -640,6 +641,39 @@ namespace Elysian.Tests.Sites
             Links = links ?? [],
             Categories = categories ?? [],
         };
+
+        [Fact]
+        public async Task A_stays_site_nobody_has_worded_is_called_what_it_was_named_and_a_photographers_is_left_as_it_was()
+        {
+            const string nameField = """{ "key": "site.name", "label": "Your business name", "group": "Site", "maxLength": 20, "required": true, "default": "Your Stays" }, """;
+            var named = Schema.Replace("\"fields\": [", "\"fields\": [ " + nameField);
+            var haven = SiteTemplate.FromJson(named.Replace("\"key\": \"classic\"", "\"key\": \"haven\", \"platform\": \"stays\""));
+            var photography = SiteTemplate.FromJson(named);
+            Assert.Equal((PlatformNames.Stays, PlatformNames.Photography), (haven.Platform, photography.Platform));
+
+            async Task<string?> NameAsync(SiteTemplate template, string? siteName)
+            {
+                tenant = tenant with { Name = siteName, TemplateKey = template.Key };
+                return (await Reader().DraftAsync(template, CancellationToken.None)).Text.GetValueOrDefault(SiteContentReader.NameField);
+            }
+
+            Assert.Equal("Lakeside Stays", await NameAsync(haven, "  Lakeside Stays "));
+            // Nothing to call it, or a name the template has no room for: the template's own words stand
+            Assert.Null(await NameAsync(haven, null));
+            Assert.Null(await NameAsync(haven, "   "));
+            Assert.Null(await NameAsync(haven, "A name far longer than the header has room for"));
+            // A template with nowhere to put a name
+            Assert.Null(await NameAsync(SiteTemplate.FromJson(Schema.Replace("\"key\": \"classic\"", "\"key\": \"haven\", \"platform\": \"stays\"")), "Lakeside Stays"));
+            // A photographer's site gets its name with its samples, or from its owner: nothing changes for one
+            Assert.Null(await NameAsync(photography, "Ana Reyes Photography"));
+
+            // It is the draft like any other from then on: what is saved is what is read
+            var first = await Reader().DraftAsync(haven, CancellationToken.None);
+            Assert.Null(SiteContentReader.Checked(first, haven).Text.GetValueOrDefault("home.intro"));
+            host.Context.SiteContentDrafts.Add(new SiteContentDraft { TemplateKey = haven.Key, TemplateVersion = haven.Version, Json = new SiteContentDocument { Theme = first.Theme, Text = new Dictionary<string, string> { ["site.name"] = "Ours" }, Categories = first.Categories }.ToJson() });
+            await host.Context.SaveChangesAsync();
+            Assert.Equal("Ours", await NameAsync(haven, "Lakeside Stays"));
+        }
 
         private SiteContentReader Reader()
         {

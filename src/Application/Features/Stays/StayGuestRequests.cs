@@ -42,7 +42,7 @@ namespace Elysian.Application.Features.Stays
         string? CheckInTime, string? CheckOutTime, string GuestName, long OwedCents = 0, long DueNowCents = 0, DateOnly? BalanceDueOn = null, bool CanPay = false,
         long SecurityDepositCents = 0, long DepositPaidCents = 0, DateOnly? DepositReturnOn = null, DateTimeOffset? DepositReturnedAt = null, long DepositKeptCents = 0,
         string? DepositKeptNote = null, IReadOnlyList<string>? CancelTerms = null, bool CanCancel = false, long CancelRefundCents = 0, string? CancelledBy = null,
-        IReadOnlyList<string>? Address = null, string? ArrivalInstructions = null)
+        IReadOnlyList<string>? Address = null, string? ArrivalInstructions = null, bool PayOnline = true)
     {
         // A guest's name and where they pay stay out of logs
         public override string ToString() => $"{nameof(StayGuestBookingModel)} {{ Reference = {Reference}, Status = {Status} }}";
@@ -124,13 +124,19 @@ namespace Elysian.Application.Features.Stays
             return token;
         }
 
-        /// <param name="online">False when the site can't take a card payment right now: the page then offers no button to pay with</param>
+        /// <param name="online">
+        /// False when the site can't take a card payment right now. The page then offers no button to pay with,
+        /// and where money is still owed the host arranges it themselves: what is owed here is the stay's
+        /// price alone, and a security deposit is named but neither counted, taken nor given back by the site.
+        /// <see cref="StayPayments.GuestModelAsync"/> finds out; the default is for a stay that owes nothing or is over.
+        /// </param>
         public static async Task<StayGuestBookingModel> ToGuestModelAsync(this ElysianContext context, StayBooking booking, string? payUrl, TimeProvider timeProvider,
             CancellationToken cancellationToken, bool online = true)
         {
             var property = await context.StayProperties.AsNoTracking().FirstOrDefaultAsync(p => p.StayPropertyId == booking.StayPropertyId, cancellationToken);
             var alive = StayBookingStatuses.HasNights.Contains(booking.Status);
-            var owed = alive ? booking.DueCents() : 0;
+            var hostArranges = alive && !online && booking.DueCents() > 0;
+            var owed = !alive ? 0 : hostArranges ? Math.Max(0, booking.TotalCents - booking.PaidCents) : booking.DueCents();
             var today = property?.Today(timeProvider) ?? DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime);
             var canPay = online && StayRequests.CanPay(booking);
             var terms = StayCancelTerms.Read(booking.CancelTermsJson);
@@ -138,7 +144,7 @@ namespace Elysian.Application.Features.Stays
             // Nor one with money paid outside the site: the site can only give back what a card paid, so it can't keep the terms' promise
             var canCancel = booking.Status == StayBookingStatuses.Confirmed && terms != null && today < booking.CheckIn && booking.OtherPaidCents == 0;
             // What the first press of the button charges, shown before it is pressed: a held stay's page is for exactly this
-            var dueNow = booking.Status == StayBookingStatuses.Held || StayRequests.CanPay(booking) ? StayPayPlan.DueFrom(booking, today)?.Cents ?? 0 : 0;
+            var dueNow = !hostArranges && (booking.Status == StayBookingStatuses.Held || StayRequests.CanPay(booking)) ? StayPayPlan.DueFrom(booking, today)?.Cents ?? 0 : 0;
             // Where the door is, for a guest whose stay is confirmed, until they have left. How to get in
             // waits until nothing is owed: a door code is not handed over ahead of the money.
             var arriving = property != null && booking.Status == StayBookingStatuses.Confirmed && today <= booking.CheckOut;
@@ -147,19 +153,22 @@ namespace Elysian.Application.Features.Stays
                 booking.CheckOut.DayNumber - booking.CheckIn.DayNumber, booking.Guests, booking.TotalCents, booking.PaidCents, booking.RefundedCents, booking.Currency,
                 alive && owed > 0 ? payUrl : null, StayBookingStatuses.Waiting.Contains(booking.Status) ? booking.HoldEndsAt : null,
                 property?.CheckInTime.ToString("HH:mm", CultureInfo.InvariantCulture), property?.CheckOutTime.ToString("HH:mm", CultureInfo.InvariantCulture),
-                booking.GuestName, owed, dueNow, owed > 0 ? booking.BalanceDueOn : null, canPay, booking.SecurityDepositCents, booking.DepositPaidCents,
-                booking.DepositReturnOn, booking.DepositReturnedAt, booking.DepositReturnedAt != null ? booking.DepositKeptCents : 0,
+                booking.GuestName, owed, dueNow, owed > 0 && !hostArranges ? booking.BalanceDueOn : null, canPay, booking.SecurityDepositCents, booking.DepositPaidCents,
+                hostArranges && booking.DepositPaidCents == 0 ? null : booking.DepositReturnOn, booking.DepositReturnedAt, booking.DepositReturnedAt != null ? booking.DepositKeptCents : 0,
                 booking.DepositReturnedAt != null ? booking.DepositKeptNote : null, terms == null ? null : StayCancelTerms.Describe(terms), canCancel,
                 canCancel ? StayCancelTerms.RefundCents(terms!, booking, today) : 0, booking.CancelledBy,
-                address is { Count: > 0 } ? address : null, arriving && owed == 0 ? property!.CheckInInstructions : null);
+                address is { Count: > 0 } ? address : null, arriving && owed == 0 ? property!.CheckInInstructions : null, !hostArranges);
         }
+
+        /// <summary>Stored as "US" (properties are in the United States for now); a guest is shown the words</summary>
+        private static string? CountryName(string? country) => string.Equals(country?.Trim(), "US", StringComparison.OrdinalIgnoreCase) ? "United States" : country;
 
         /// <summary>A property's address as it is written on an envelope: "12 Shore Road", "Unit 2", "Lakeside, NY 12345", "United States"</summary>
         public static IReadOnlyList<string> AddressLines(StayProperty property)
         {
             var region = string.Join(" ", new[] { property.Region, property.PostalCode }.Where(part => !string.IsNullOrWhiteSpace(part)));
             var town = string.Join(", ", new[] { property.City, region }.Where(part => !string.IsNullOrWhiteSpace(part)));
-            return [.. new[] { property.AddressLine1, property.AddressLine2, town, property.Country }.Where(line => !string.IsNullOrWhiteSpace(line)).Select(line => line!.Trim())];
+            return [.. new[] { property.AddressLine1, property.AddressLine2, town, CountryName(property.Country) }.Where(line => !string.IsNullOrWhiteSpace(line)).Select(line => line!.Trim())];
         }
     }
 
@@ -342,7 +351,7 @@ namespace Elysian.Application.Features.Stays
             {
                 await payments.TellAsync(booking, (stay, link) => StayEmails.GuestRequested(stay, link, payments.MailSettings),
                     (stay, to) => StayEmails.OwnerRequested(stay, to, payments.MailSettings), cancellationToken);
-                return new StayBookingStartModel(StayBookingOutcomes.Requested, Token: token, Booking: await context.ToGuestModelAsync(booking, null, timeProvider, cancellationToken));
+                return new StayBookingStartModel(StayBookingOutcomes.Requested, Token: token, Booking: await payments.GuestModelAsync(booking, null, cancellationToken));
             }
 
             var url = await payments.StartAsync(booking, account!, site, today, cancellationToken);
@@ -419,7 +428,7 @@ namespace Elysian.Application.Features.Stays
                 _ => StayBookingOutcomes.Requested,
             };
             return new StayBookingStartModel(outcome, Token: token, PayUrl: outcome == StayBookingOutcomes.Pay ? url : null,
-                Booking: await context.ToGuestModelAsync(booking, url, timeProvider, cancellationToken));
+                Booking: await payments.GuestModelAsync(booking, url, cancellationToken));
         }
     }
 
@@ -454,8 +463,7 @@ namespace Elysian.Application.Features.Stays
                 }
             }
             // A button to pay is offered only where pressing it could work
-            var online = !StayRequests.CanPay(booking) || await payments.CanBookAsync(cancellationToken);
-            return await context.ToGuestModelAsync(booking, url, timeProvider, cancellationToken, online);
+            return await payments.GuestModelAsync(booking, url, cancellationToken);
         }
     }
 

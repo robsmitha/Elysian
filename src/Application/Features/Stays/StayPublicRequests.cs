@@ -32,8 +32,13 @@ namespace Elysian.Application.Features.Stays
     /// </param>
     /// <param name="SecurityDepositCents">On top of the quote's total, and given back <paramref name="DepositReturnDays"/> days after check-out. 0 for none.</param>
     /// <param name="CancelTerms">What a guest gets back if they cancel, in sentences, as a stay booked now would have it</param>
+    /// <param name="PayOnline">
+    /// False when the site can't take a card payment right now. The guest asks, the host answers and arranges
+    /// payment themselves, and a security deposit with it: there is then no <paramref name="Payment"/>, and
+    /// nothing is taken or given back by the site.
+    /// </param>
     public sealed record StayQuoteModel(bool Ok, StayQuote? Quote, string? Problem, string? Message, StayPayPlan? Payment = null, long SecurityDepositCents = 0,
-        int DepositReturnDays = 0, IReadOnlyList<string>? CancelTerms = null);
+        int DepositReturnDays = 0, IReadOnlyList<string>? CancelTerms = null, bool PayOnline = true);
 
     public static class StayPublic
     {
@@ -93,7 +98,8 @@ namespace Elysian.Application.Features.Stays
         }
     }
 
-    public class GetStayQuoteQueryHandler(ElysianContext context, TimeProvider timeProvider, ITenantSettings<StaySettings>? settings = null)
+    /// <param name="payments">Left out on a host that takes no payments: the host of every stay arranges payment themselves</param>
+    public class GetStayQuoteQueryHandler(ElysianContext context, TimeProvider timeProvider, StayPayments? payments = null, ITenantSettings<StaySettings>? settings = null)
         : IRequestHandler<GetStayQuoteQuery, StayQuoteModel>
     {
         public const string NotAvailable = "Those dates aren't available. Please choose others.";
@@ -113,10 +119,12 @@ namespace Elysian.Application.Features.Stays
                 return new StayQuoteModel(false, null, StayQuoteProblems.Taken, NotAvailable);
             }
             var site = settings?.Value ?? new StaySettings();
+            // What a card would be charged is only said where a card can be: the page must not promise an amount "to confirm" that nobody will take
+            var online = payments != null && await payments.CanBookAsync(cancellationToken);
             return new StayQuoteModel(true, result.Quote, null, null,
-                StayPayPlan.For(site, result.Quote!.TotalCents, request.CheckIn, today, property.SecurityDepositCents), property.SecurityDepositCents,
+                online ? StayPayPlan.For(site, result.Quote!.TotalCents, request.CheckIn, today, property.SecurityDepositCents) : null, property.SecurityDepositCents,
                 Math.Clamp(site.DepositReturnDays, StaySettings.MinDepositReturnDays, StaySettings.MaxDepositReturnDays),
-                StayCancelTerms.Describe(StayCancelTerms.For(site.CancelPolicy)));
+                StayCancelTerms.Describe(StayCancelTerms.For(site.CancelPolicy)), online);
         }
     }
 }

@@ -287,13 +287,69 @@ namespace Elysian.Tests.Stays
 
             // The guest's page offers no button to pay with, and one pressed anyway says so in words meant for them
             var page = await Status(asked.Token);
-            Assert.Equal((StayBookingStatuses.Confirmed, false, Total, Total), (page.Status, page.CanPay, page.OwedCents, page.DueNowCents));
+            // Nothing is due "now" where nothing can be paid: the host arranges it
+            Assert.Equal((StayBookingStatuses.Confirmed, false, Total, 0L, false), (page.Status, page.CanPay, page.OwedCents, page.DueNowCents, page.PayOnline));
             Assert.Equal(StayRequests.CantPayOnline, (await Assert.ThrowsAsync<ConflictException>(() => StartPayment(asked.Token))).Message);
             // A link can't be sent while the site can't take a card, and the owner is told why
             Assert.Equal(StayRequests.NotPayableHere, (await Assert.ThrowsAsync<ConflictException>(() => SendLink(approved.Id))).Message);
 
             var paid = await MarkPaid(approved.Id);
             Assert.Equal((Total, StayPaidMethods.Other, 0L, 0L), (paid.PaidCents, paid.PaidMethod, paid.OwedCents, paid.RefundableCents));
+        }
+
+        [Fact]
+        public async Task Where_the_site_cant_take_a_card_a_guest_is_told_the_price_and_the_security_deposit_and_that_the_host_arranges_both()
+        {
+            WithDeposit();
+            Split();
+
+            // With a card: what it would be charged, deposit and all
+            var online = await Quote();
+            Assert.Equal((true, Deposit), (online.PayOnline, online.SecurityDepositCents));
+            Assert.NotNull(online.Payment);
+
+            // Without one there is no amount "to confirm": the price and the deposit are said, and nobody is promised a charge
+            gateway.IsConfigured = false;
+            var quote = await Quote();
+            Assert.Equal((true, false, Total, Deposit), (quote.Ok, quote.PayOnline, quote.Quote!.TotalCents, quote.SecurityDepositCents));
+            Assert.Null(quote.Payment);
+            Assert.NotEmpty(quote.CancelTerms!);
+
+            // The request's own page: the stay's price is what is owed, never the price plus a deposit the site can't take
+            var asked = await Book();
+            Assert.Equal(StayBookingOutcomes.Requested, asked.Outcome);
+            Assert.Equal((false, Total, 0L, Deposit, (DateOnly?)null, (DateOnly?)null, false),
+                (asked.Booking!.PayOnline, asked.Booking.OwedCents, asked.Booking.DueNowCents, asked.Booking.SecurityDepositCents, asked.Booking.DepositReturnOn,
+                    asked.Booking.BalanceDueOn, asked.Booking.CanPay));
+
+            // Approved, it is confirmed as it is, and the page says the same
+            await Approve(await OnlyId());
+            var page = await Status(asked.Token);
+            Assert.Equal((StayBookingStatuses.Confirmed, false, Total, 0L, Deposit, (DateOnly?)null, false),
+                (page.Status, page.PayOnline, page.OwedCents, page.DueNowCents, page.SecurityDepositCents, page.DepositReturnOn, page.CanPay));
+
+            // The owner was paid some other way: nothing is owed, and the deposit is theirs to hold and to give back
+            await MarkPaid(await OnlyId());
+            var paid = await Status(asked.Token);
+            Assert.Equal((true, 0L, Total, 0L, 0L), (paid.PayOnline, paid.OwedCents, paid.PaidCents, paid.SecurityDepositCents, paid.DepositPaidCents));
+        }
+
+        [Fact]
+        public async Task A_stay_asked_for_while_no_card_could_be_taken_is_paid_for_in_full_deposit_and_all_once_one_can()
+        {
+            WithDeposit();
+            gateway.IsConfigured = false;
+            var asked = await Book();
+            Assert.False(asked.Booking!.PayOnline);
+
+            // The owner's Stripe account is ready before they answer: the guest pays on the site after all
+            gateway.IsConfigured = true;
+            var waiting = await Status(asked.Token);
+            Assert.Equal((true, Total + Deposit, ReturnOn), (waiting.PayOnline, waiting.OwedCents, waiting.DepositReturnOn!.Value));
+            var approved = await Approve(await OnlyId());
+            Assert.Equal(StayBookingStatuses.Approved, approved.Status);
+            var page = await Status(asked.Token);
+            Assert.Equal((true, true, Total + Deposit, Total + Deposit), (page.PayOnline, page.CanPay, page.OwedCents, page.DueNowCents));
         }
 
         // ---- Paid in two parts
@@ -328,7 +384,7 @@ namespace Elysian.Tests.Stays
         public async Task A_guest_is_told_where_the_place_is_once_the_stay_is_confirmed_and_how_to_get_in_once_nothing_is_owed_and_neither_after_they_have_left()
         {
             var place = await host.Context.StayProperties.SingleAsync();
-            (place.AddressLine1, place.City, place.Region, place.PostalCode, place.Country) = ("12 Shore Road", "Lakeside", "NY", "12345", "United States");
+            (place.AddressLine1, place.City, place.Region, place.PostalCode, place.Country) = ("12 Shore Road", "Lakeside", "NY", "12345", "US");
             place.CheckInInstructions = "The key is in the lockbox by the door: 4471.";
             await host.Context.SaveChangesAsync();
             Split();
@@ -750,6 +806,6 @@ namespace Elysian.Tests.Stays
             new RunStaySweepCommandHandler(host.Context, Requests(host.Context), clock, NullLogger<RunStaySweepCommandHandler>.Instance).Handle(new RunStaySweepCommand(), default);
 
         private Task<StayQuoteModel> Quote() =>
-            new GetStayQuoteQueryHandler(host.Context, clock, new FixedTenantSettings<StaySettings>(stays)).Handle(new GetStayQuoteQuery(Slug, Jan(4), Jan(8), 2), default);
+            new GetStayQuoteQueryHandler(host.Context, clock, Payments(host.Context), new FixedTenantSettings<StaySettings>(stays)).Handle(new GetStayQuoteQuery(Slug, Jan(4), Jan(8), 2), default);
     }
 }

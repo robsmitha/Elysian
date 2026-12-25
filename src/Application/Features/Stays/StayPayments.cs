@@ -87,6 +87,14 @@ namespace Elysian.Application.Features.Stays
         }
 
         /// <summary>
+        /// A stay as its guest's page shows it, knowing whether the site can take a card right now. That is
+        /// asked only while money is owed: nothing else on the page depends on it.
+        /// </summary>
+        public async Task<StayGuestBookingModel> GuestModelAsync(StayBooking booking, string? payUrl, CancellationToken cancellationToken) =>
+            await context.ToGuestModelAsync(booking, payUrl, timeProvider, cancellationToken,
+                online: booking.OwedCents() <= 0 || booking.Status == StayBookingStatuses.Held || await CanBookAsync(cancellationToken));
+
+        /// <summary>
         /// Makes the page a stay's next payment is made on, and records it: the first part, the rest, or
         /// everything, as <see cref="StayPayPlan.DueFrom"/> says. A held stay's page lasts as long as its hold;
         /// any other lasts half an hour. Null when nothing is owed, the amount isn't one a card can be
