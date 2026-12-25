@@ -74,11 +74,12 @@ namespace Elysian.Tests.Stays
             Assert.NotEmpty(requests);
             Assert.All(requests, r => Assert.Equal(ModuleNames.Stays, RequestModules.For(typeof(GetStayPropertiesQuery).Assembly.GetType("Elysian.Application.Features.Stays." + r.Key)!)));
             // What a visitor's own page asks: which nights are free and what a stay would cost; booking one, and
-            // their own booking by its key, which also lets them pay what it owes or call it off. And the four
-            // jobs only the queue runs. Nothing else is open.
+            // their own booking by its key, which also lets them pay what it owes or call it off. The
+            // calendar file other sites read, found by the secret in its address. And the five jobs only
+            // the queue runs. Nothing else is open.
             string[] open = [nameof(GetStayAvailabilityQuery), nameof(GetStayQuoteQuery), nameof(CreateStayBookingCommand), nameof(GetStayBookingStatusQuery),
                 nameof(ReleaseStayBookingCommand), nameof(StartStayPaymentCommand), nameof(CancelOwnStayBookingCommand), nameof(SettleStayPaymentsCommand), nameof(CheckStayRefundsCommand),
-                nameof(RefreshStaySiteCommand), nameof(RunStaySweepCommand)];
+                nameof(RefreshStaySiteCommand), nameof(RunStaySweepCommand), nameof(ReadStayFeedsCommand), nameof(GetStayCalendarFileQuery)];
             // When guests are charged, and how much, is the owner's alone to set
             string[] owners = [nameof(SaveStaySettingsCommand)];
             Assert.All(owners, name => Assert.Equal(PolicyNames.MemberWrite, requests[name]));

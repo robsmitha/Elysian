@@ -517,7 +517,7 @@ namespace Elysian.Tests.Stays
             var booked = await BookAndPay();
             gateway.FailRefunds = true;
 
-            Assert.Equal(StayPayments.RefundFailed, (await Assert.ThrowsAsync<ConflictException>(() => CancelOwn(booked.Token))).Message);
+            Assert.Equal(CancelOwnStayBookingCommandHandler.NotNow, (await Assert.ThrowsAsync<ConflictException>(() => CancelOwn(booked.Token))).Message);
 
             Assert.Equal((StayBookingStatuses.Confirmed, (long?)null), ((await host.OtherContext().StayBookings.SingleAsync()).Status, (await host.OtherContext().StayBookings.SingleAsync()).RefundedCents));
             Assert.Equal(4, await host.OtherContext().StayNights.CountAsync());

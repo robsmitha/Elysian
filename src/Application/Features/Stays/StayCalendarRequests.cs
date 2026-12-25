@@ -19,14 +19,20 @@ namespace Elysian.Application.Features.Stays
         long RefundableCents = 0, long DueNowCents = 0, DateOnly? BalanceDueOn = null, DateTimeOffset? BalanceOverdueAt = null, DateTimeOffset? BalanceRemindedAt = null,
         DateTimeOffset? ApprovedAt = null, string? ConfirmMode = null, long SecurityDepositCents = 0, long DepositPaidCents = 0, DateOnly? DepositReturnOn = null,
         DateTimeOffset? DepositReturnedAt = null, long DepositKeptCents = 0, string? DepositKeptNote = null, string? CancelPolicy = null,
-        IReadOnlyList<string>? CancelTerms = null, long? TermsRefundCents = null, string? CancelledBy = null, DateTimeOffset? DepositNeedsOwnerAt = null)
+        IReadOnlyList<string>? CancelTerms = null, long? TermsRefundCents = null, string? CancelledBy = null, DateTimeOffset? DepositNeedsOwnerAt = null,
+        string? ConflictsWith = null)
     {
         // A guest's details stay out of logs
         public override string ToString() => $"{nameof(StayBookingModel)} {{ Reference = {Reference}, Status = {Status} }}";
     }
 
     /// <param name="End">The day it opens again</param>
-    public sealed record StayBlockModel(Guid Id, Guid PropertyId, DateOnly Start, DateOnly End, int Nights, string? Note, string Source);
+    /// <param name="Source">"owner" for dates the owner closed, "feed" for a reservation read from another site's calendar</param>
+    /// <param name="Note">The owner's note; on a block from another calendar, what that site calls the reservation, which is somebody else's words</param>
+    /// <param name="FeedName">The owner's name for the calendar it came from</param>
+    /// <param name="ConflictAt">Set while a stay booked here has some of the same nights</param>
+    public sealed record StayBlockModel(Guid Id, Guid PropertyId, DateOnly Start, DateOnly End, int Nights, string? Note, string Source, Guid? FeedId = null,
+        string? FeedName = null, DateTimeOffset? ConflictAt = null);
 
     /// <summary>What has a property's nights between two dates</summary>
     /// <param name="Today">Today's date where the property is</param>
@@ -89,8 +95,9 @@ namespace Elysian.Application.Features.Stays
         public static long RefundableCents(this StayBooking booking) =>
             Math.Max(0, booking.PaidCents - booking.OtherPaidCents + booking.DepositPaidCents - (booking.RefundedCents ?? 0));
 
-        public static StayBlockModel ToModel(this StayBlock block) =>
-            new(block.StayBlockId, block.StayPropertyId, block.Start, block.End, block.End.DayNumber - block.Start.DayNumber, block.Note, block.Source);
+        public static StayBlockModel ToModel(this StayBlock block, string? feedName = null) =>
+            new(block.StayBlockId, block.StayPropertyId, block.Start, block.End, block.End.DayNumber - block.Start.DayNumber, block.Note, block.Source, block.StayFeedId,
+                block.StayFeedId == null ? null : feedName ?? StayFeeds.OtherCalendar, block.ConflictAt);
 
         public static async Task<StayBooking> StayBookingAsync(this ElysianContext context, Guid id, CancellationToken cancellationToken) =>
             await context.StayBookings.FirstOrDefaultAsync(b => b.StayBookingId == id, cancellationToken) ?? throw new NotFoundException(NotFound);
@@ -129,7 +136,12 @@ namespace Elysian.Application.Features.Stays
                 .OrderBy(b => b.Start)
                 .ToListAsync(cancellationToken);
 
-            return new StayCalendarModel(property.StayPropertyId, property.Name, from, to, today, [.. bookings.Select(b => b.ToModel())], [.. blocks.Select(b => b.ToModel())]);
+            var feeds = blocks.Any(b => b.StayFeedId != null)
+                ? await context.StayFeeds.AsNoTracking().Where(f => f.StayPropertyId == property.StayPropertyId).ToDictionaryAsync(f => f.StayFeedId, f => f.Name, cancellationToken)
+                : [];
+            return new StayCalendarModel(property.StayPropertyId, property.Name, from, to, today,
+                await context.WithConflictsAsync([.. bookings.Select(b => b.ToModel())], cancellationToken),
+                [.. blocks.Select(b => b.ToModel(b.StayFeedId is { } id && feeds.TryGetValue(id, out var name) ? name : null))]);
         }
     }
 
@@ -184,6 +196,11 @@ namespace Elysian.Application.Features.Stays
         {
             var block = await context.StayBlocks.FirstOrDefaultAsync(b => b.StayBlockId == request.Id, cancellationToken)
                 ?? throw new NotFoundException(StayBookings.BlockNotFound);
+            if (block.Source == StayBlockSources.Feed)
+            {
+                // It would only come back the next time that calendar is read
+                throw new ConflictException(StayFeeds.FromFeed);
+            }
             await context.FreeBlockNightsAsync(block.StayBlockId, cancellationToken);
             block.IsDeleted = true;
             await context.SaveChangesAsync(cancellationToken);
@@ -445,7 +462,7 @@ namespace Elysian.Application.Features.Stays
                     .OrderByDescending(b => b.CheckIn).Take(StayBookings.MaxListed).ToListAsync(cancellationToken)
                 : await query.Where(b => b.CheckOut >= today && StayBookingStatuses.HasNights.Contains(b.Status))
                     .OrderBy(b => b.CheckIn).Take(StayBookings.MaxListed).ToListAsync(cancellationToken);
-            return new StayBookingListModel(past ? Past : Upcoming, [.. bookings.Select(b => b.ToModel())]);
+            return new StayBookingListModel(past ? Past : Upcoming, await context.WithConflictsAsync([.. bookings.Select(b => b.ToModel())], cancellationToken));
         }
     }
 
@@ -461,11 +478,11 @@ namespace Elysian.Application.Features.Stays
                 ?? throw new NotFoundException(StayBookings.NotFound);
             if (timeProvider == null)
             {
-                return booking.ToModel();
+                return (await context.WithConflictsAsync([booking.ToModel()], cancellationToken))[0];
             }
 
             var property = await context.StayProperties.AsNoTracking().FirstOrDefaultAsync(p => p.StayPropertyId == booking.StayPropertyId, cancellationToken);
-            return booking.ToModel(property?.Today(timeProvider) ?? DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime));
+            return (await context.WithConflictsAsync([booking.ToModel(property?.Today(timeProvider) ?? DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime))], cancellationToken))[0];
         }
     }
 }

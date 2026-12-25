@@ -9395,6 +9395,13 @@ namespace Elysian.Migrations
                     b.Property<Guid>("StayBlockId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<DateTimeOffset?>("ConflictAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset?>("ConflictToldAt")
+                        .IsConcurrencyToken()
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("datetimeoffset");
 
@@ -9404,6 +9411,10 @@ namespace Elysian.Migrations
 
                     b.Property<DateOnly>("End")
                         .HasColumnType("date");
+
+                    b.Property<string>("ExternalUid")
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
 
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("bit");
@@ -9427,6 +9438,9 @@ namespace Elysian.Migrations
                     b.Property<DateOnly>("Start")
                         .HasColumnType("date");
 
+                    b.Property<Guid?>("StayFeedId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<Guid>("StayPropertyId")
                         .HasColumnType("uniqueidentifier");
 
@@ -9436,6 +9450,11 @@ namespace Elysian.Migrations
                         .HasColumnType("nvarchar(64)");
 
                     b.HasKey("StayBlockId");
+
+                    b.HasIndex("TenantId", "StayFeedId", "ExternalUid")
+                        .IsUnique()
+                        .HasDatabaseName("AK_StayBlock_Feed_Uid")
+                        .HasFilter("[StayFeedId] IS NOT NULL AND [IsDeleted] = 0");
 
                     b.HasIndex("TenantId", "StayPropertyId", "Start")
                         .HasDatabaseName("IX_StayBlock_Property");
@@ -9691,6 +9710,75 @@ namespace Elysian.Migrations
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.StayFeed", b =>
+                {
+                    b.Property<Guid>("StayFeedId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("EventCount")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<DateTimeOffset?>("LastFetchedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset?>("LastSucceededAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset>("ModifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ModifiedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
+                    b.Property<Guid>("StayPropertyId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTimeOffset?>("ToldFailingAt")
+                        .IsConcurrencyToken()
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Url")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.HasKey("StayFeedId");
+
+                    b.HasIndex("StayPropertyId");
+
+                    b.HasIndex("TenantId", "StayPropertyId")
+                        .HasDatabaseName("IX_StayFeed_Property");
+
+                    b.ToTable("StayFeed", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.StayNight", b =>
                 {
                     b.Property<long>("StayNightId")
@@ -9891,6 +9979,10 @@ namespace Elysian.Migrations
                     b.Property<string>("Description")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("FeedKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
                     b.Property<string>("HouseRules")
                         .HasColumnType("nvarchar(max)");
 
@@ -9983,6 +10075,10 @@ namespace Elysian.Migrations
                         .HasColumnType("bigint");
 
                     b.HasKey("StayPropertyId");
+
+                    b.HasIndex("TenantId", "FeedKey")
+                        .HasDatabaseName("IX_StayProperty_FeedKey")
+                        .HasFilter("[FeedKey] IS NOT NULL");
 
                     b.HasIndex("TenantId", "Slug")
                         .IsUnique()
@@ -12146,6 +12242,15 @@ namespace Elysian.Migrations
                         .IsRequired();
 
                     b.Navigation("Signal");
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.StayFeed", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.StayProperty", null)
+                        .WithMany()
+                        .HasForeignKey("StayPropertyId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Elysian.Domain.Data.StayPropertyPhoto", b =>

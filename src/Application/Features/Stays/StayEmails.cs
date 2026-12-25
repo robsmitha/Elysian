@@ -631,6 +631,67 @@ namespace Elysian.Application.Features.Stays
             : stay.OwedCents > 0 && stay.BalanceDueOn is { } dueOn ? ("Paid", $"{Money(stay.PaidInAllCents)}. The other {Money(stay.OwedCents)} is due by {Date(dueOn)}, and we will email you a link for it")
             : ("Paid", Money(stay.PaidInAllCents));
 
+        // ---- Other calendars
+
+        /// <summary>A stay booked here that another site's reservation crosses</summary>
+        public sealed record Crossed(string Reference, string GuestName, DateOnly CheckIn, DateOnly CheckOut, string Status)
+        {
+            public override string ToString() => $"{nameof(Crossed)} {{ Reference = {Reference} }}";
+        }
+
+        /// <summary>The same nights were sold here and on another site. Only the owner can decide which guest to move.</summary>
+        /// <param name="feedName">The owner's own name for the other calendar</param>
+        public static OutgoingEmail OwnerDoubleBooked(string propertyName, string feedName, DateOnly start, DateOnly end, IReadOnlyList<Crossed> stays, string to, BookingSettings settings)
+        {
+            var theirs = $"{Range(start, end)}";
+            string Line(Crossed stay) => $"{stay.GuestName}, {Range(stay.CheckIn, stay.CheckOut)}, booking {stay.Reference}{(stay.Status == StayBookingStatuses.Confirmed ? "" : " (not confirmed yet)")}";
+            var text = $"""
+                {propertyName} is booked twice
+
+                Your {feedName} calendar has a reservation for {theirs}. Some of those nights are already taken by a stay booked on your own site:
+
+                {string.Join("\n", stays.Select(Line))}
+
+                Nothing has been cancelled, and nobody has been told. One of the two has to move: cancel the stay here from Reservations in the admin app (you choose what to refund), or cancel the reservation on {feedName}.
+
+                The nights that were still free have been closed here so nobody else can book them.
+                """;
+
+            var html = $"""
+                <h2 style="{H}">{Encode(propertyName)} is booked twice</h2>
+                <p style="{P}">Your <strong>{Encode(feedName)}</strong> calendar has a reservation for <strong>{Encode(theirs)}</strong>. Some of those nights are already taken by a stay booked on your own site:</p>
+                <ul style="{P}">{string.Concat(stays.Select(s => $"<li>{Encode(Line(s))}</li>"))}</ul>
+                <p style="{P}">Nothing has been cancelled, and nobody has been told. One of the two has to move: cancel the stay here from Reservations in the admin app (you choose what to refund), or cancel the reservation on {Encode(feedName)}.</p>
+                <p style="{P}">The nights that were still free have been closed here so nobody else can book them.</p>
+                """;
+
+            return new OutgoingEmail(to, $"Needs you: {propertyName} is booked twice, {theirs}", html, text, From: BookingEmails.FromAddress(settings));
+        }
+
+        /// <summary>Another site's calendar hasn't been readable for a day: reservations made there are not closing nights here</summary>
+        /// <param name="error">Why, in our own words</param>
+        public static OutgoingEmail OwnerFeedFailing(string propertyName, string feedName, string error, string to, BookingSettings settings)
+        {
+            var text = $"""
+                We can't read your {feedName} calendar
+
+                For a day now we haven't been able to read the {feedName} calendar for {propertyName}. {error}
+
+                Until it can be read again, a reservation made on {feedName} does not close those nights on your own site, and a guest could book them here too. Dates that were already closed stay closed.
+
+                To fix it, copy the calendar address from {feedName} again and add it to {propertyName} in the admin app, under its calendars, then remove the old one. We keep trying the old one meanwhile.
+                """;
+
+            var html = $"""
+                <h2 style="{H}">We can't read your {Encode(feedName)} calendar</h2>
+                <p style="{P}">For a day now we haven't been able to read the {Encode(feedName)} calendar for {Encode(propertyName)}. {Encode(error)}</p>
+                <p style="{P}"><strong>Until it can be read again, a reservation made on {Encode(feedName)} does not close those nights on your own site</strong>, and a guest could book them here too. Dates that were already closed stay closed.</p>
+                <p style="{P}">To fix it, copy the calendar address from {Encode(feedName)} again and add it to {Encode(propertyName)} in the admin app, under its calendars, then remove the old one. We keep trying the old one meanwhile.</p>
+                """;
+
+            return new OutgoingEmail(to, $"Needs you: we can't read the {feedName} calendar for {propertyName}", html, text, From: BookingEmails.FromAddress(settings));
+        }
+
         // ---- Formatting
 
         public static string Money(long cents) => (cents / 100m).ToString("C2", Culture);

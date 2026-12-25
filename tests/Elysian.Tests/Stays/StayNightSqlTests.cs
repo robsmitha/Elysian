@@ -572,6 +572,137 @@ namespace Elysian.Tests.Stays
                 (b.PaidCents, b.PaidMethod, b.RefundedCents, b.ClientRequestId, b.HoldEndsAt)));
         }
 
+        private StayFeeds Feeds(ElysianContext context, string calendar, ConcurrentBag<OutgoingEmail> told)
+        {
+            var email = new Mock<IEmailService>();
+            email.Setup(e => e.SendAsync(It.IsAny<OutgoingEmail>(), It.IsAny<CancellationToken>()))
+                .Callback<OutgoingEmail, CancellationToken>((message, _) => told.Add(message)).ReturnsAsync((string?)null);
+            var fetcher = new Mock<IStayFeedFetcher>();
+            fetcher.Setup(f => f.FetchAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(new StayFeedFetch(calendar, null));
+            var mailer = new BookingMailer(context, email.Object, new FixedTenantSettings<BookingSettings>(new BookingSettings()),
+                new FixedTenantSettings<ResendSettings>(new ResendSettings { ToEmailAddress = "owner@example.com" }), NullLogger<BookingMailer>.Instance);
+            return new StayFeeds(context, fetcher.Object, mailer, TimeProvider.System, NullLogger<StayFeeds>.Instance);
+        }
+
+        [Fact]
+        public async Task Another_sites_calendar_read_from_many_places_at_once_while_a_guest_books_the_same_nights_leaves_one_block_for_each_reservation_and_no_night_held_twice()
+        {
+            if (Server == null) return;
+            var propertyId = await PayableAsync(TenantA);
+            static string Ev(string uid, DateOnly start, DateOnly end) =>
+                $"BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART;VALUE=DATE:{start:yyyyMMdd}\r\nDTEND;VALUE=DATE:{end:yyyyMMdd}\r\nSUMMARY:Reserved\r\nEND:VEVENT\r\n";
+            var calendar = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" + Ev("r1", Day(4), Day(8)) + Ev("r2", Day(10), Day(13)) + Ev("r3", Day(20), Day(22)) + "END:VCALENDAR\r\n";
+            var told = new ConcurrentBag<OutgoingEmail>();
+
+            var setup = Context(TenantA);
+            var feed = new StayFeed { StayFeedId = Guid.NewGuid(), StayPropertyId = propertyId, Name = "Airbnb", Url = "https://www.airbnb.com/calendar/ical/1.ics?s=secret" };
+            setup.StayFeeds.Add(feed);
+            await setup.SaveChangesAsync();
+
+            // The job on several machines and the owner pressing "read now", and in the same moment guests asking for nights the first reservation has
+            var reads = Enumerable.Range(0, 8).Select(_ => Task.Run(async () =>
+            {
+                // One that keeps losing the race gives up and says so; none throws
+                var context = Context(TenantA);
+                return await Feeds(context, calendar, told).ImportAsync(await context.StayFeeds.SingleAsync(), default);
+            })).ToList();
+            var guests = Enumerable.Range(0, 4).Select(i => Task.Run(async () =>
+            {
+                try
+                {
+                    await BookAsync(TenantA, propertyId, Day(6), Day(9), "Guest " + i);
+                    return true;
+                }
+                catch (ConflictException)
+                {
+                    return false;
+                }
+            })).ToList();
+            var read = await Task.WhenAll(reads);
+            var booked = (await Task.WhenAll(guests)).Count(b => b);
+            Assert.Contains(true, read);
+            Assert.InRange(booked, 0, 1);
+
+            // Its next turn, by itself
+            var again = Context(TenantA);
+            Assert.True(await Feeds(again, calendar, told).ImportAsync(await again.StayFeeds.SingleAsync(), default));
+
+            var check = Context(TenantA);
+            var blocks = await check.StayBlocks.OrderBy(b => b.Start).ToListAsync();
+            Assert.Equal(["r1", "r2", "r3"], blocks.Select(b => b.ExternalUid!));
+            var nights = await check.StayNights.OrderBy(n => n.Night).ToListAsync();
+            Assert.Equal(nights.Count, nights.Select(n => n.Night).Distinct().Count());
+            // Every night another site sold is closed here, by its block or by the stay that got there first
+            foreach (var block in blocks)
+            {
+                Assert.All(StayNights.Between(block.Start, block.End), night => Assert.Contains(nights, n => n.Night == night));
+            }
+            Assert.Equal(3 + 2, nights.Count(n => n.StayBlockId == blocks[1].StayBlockId || n.StayBlockId == blocks[2].StayBlockId));
+            if (booked == 1)
+            {
+                // The same nights sold twice: flagged, and the owner told exactly once however many reads saw it
+                Assert.Equal(3, nights.Count(n => n.StayBookingId != null));
+                Assert.Equal([true, false, false], blocks.Select(b => b.ConflictAt != null));
+                Assert.StartsWith("Needs you: lake-cabin is booked twice", Assert.Single(told).Subject);
+            }
+            else
+            {
+                Assert.Equal(4, nights.Count(n => n.StayBlockId == blocks[0].StayBlockId));
+                Assert.All(blocks, b => Assert.Null(b.ConflictAt));
+                Assert.Empty(told);
+            }
+
+            // The database itself refuses a second block for the same reservation
+            var twice = Context(TenantA);
+            twice.StayBlocks.Add(new StayBlock { StayBlockId = Guid.NewGuid(), StayPropertyId = propertyId, Start = Day(4), End = Day(8), Source = StayBlockSources.Feed, StayFeedId = feed.StayFeedId, ExternalUid = "r1" });
+            await Assert.ThrowsAsync<DbUpdateException>(() => twice.SaveChangesAsync());
+        }
+
+        [Fact]
+        public async Task One_sites_calendars_and_the_address_its_dates_are_read_from_are_out_of_reach_of_another_site_even_below_the_applications_own_filter()
+        {
+            if (Server == null) return;
+            var propertyId = await PayableAsync(TenantA);
+            await PayableAsync(TenantB);
+            var calendar = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n";
+            var told = new ConcurrentBag<OutgoingEmail>();
+
+            var a = Context(TenantA);
+            var added = await new AddStayFeedCommandHandler(a, Feeds(a, calendar, told)).Handle(new AddStayFeedCommand(propertyId, "Airbnb", "https://www.airbnb.com/calendar/ical/1.ics?s=secret"), default);
+            var url = (await new ResetStayCalendarAddressCommandHandler(a, Feeds(a, calendar, told)).Handle(new ResetStayCalendarAddressCommand(propertyId), default)).ExportUrl!;
+            Assert.StartsWith("https://a.example.com/api/stays/calendar/", url);
+            var key = url[(url.LastIndexOf('/') + 1)..^4];
+
+            // On its own site the address answers; on another site the same key finds nothing
+            Assert.StartsWith("BEGIN:VCALENDAR", (await new GetStayCalendarFileQueryHandler(Context(TenantA), TimeProvider.System).Handle(new GetStayCalendarFileQuery(key), default)).Text);
+            await Assert.ThrowsAsync<NotFoundException>(() => new GetStayCalendarFileQueryHandler(Context(TenantB), TimeProvider.System).Handle(new GetStayCalendarFileQuery(key), default));
+
+            // Below the application's filter: B's connection is shown none of A's calendars, and can't read, change or remove one
+            var b = Context(TenantB);
+            Assert.Empty(await b.StayFeeds.IgnoreQueryFilters().ToListAsync());
+            Assert.Equal(0, await b.Database.ExecuteSqlRawAsync("UPDATE StayFeed SET Url = 'https://example.org/x.ics'"));
+            Assert.Equal(0, await b.Database.ExecuteSqlRawAsync("DELETE FROM StayFeed"));
+            await Assert.ThrowsAsync<NotFoundException>(() => new ReadStayFeedCommandHandler(b, Feeds(b, calendar, told)).Handle(new ReadStayFeedCommand(added.Feeds[0].Id), default));
+            await Assert.ThrowsAsync<NotFoundException>(() => new RemoveStayFeedCommandHandler(b, Feeds(b, calendar, told)).Handle(new RemoveStayFeedCommand(added.Feeds[0].Id), default));
+            // And B's job reads only B's
+            Assert.Equal("0 read, 0 not read", await new ReadStayFeedsCommandHandler(b, Feeds(b, calendar, told), NullLogger<ReadStayFeedsCommandHandler>.Instance).Handle(new ReadStayFeedsCommand(), default));
+            Assert.Equal("https://www.airbnb.com/calendar/ical/1.ics?s=secret", (await Context(TenantA).StayFeeds.SingleAsync()).Url);
+            // No connection without a site declared sees any
+            Assert.Empty(await Context(new ElysianTenantInfo()).StayFeeds.IgnoreQueryFilters().ToListAsync());
+
+            // As the migration finds them: dates closed before calendars existed read as the owner's own, from no calendar
+            var raw = Context(new ElysianTenantInfo(), bypass: true);
+            await raw.Database.ExecuteSqlRawAsync("""
+                INSERT INTO StayBlock (StayBlockId, TenantId, StayPropertyId, Start, [End], Source, CreatedByUserId, CreatedAt, ModifiedByUserId, ModifiedAt, IsDeleted)
+                VALUES (NEWID(), 'tenant-a', {0}, '2028-03-01', '2028-03-04', 'owner', 'x', SYSDATETIMEOFFSET(), 'x', SYSDATETIMEOFFSET(), 0),
+                       (NEWID(), 'tenant-a', {0}, '2028-04-01', '2028-04-04', 'owner', 'x', SYSDATETIMEOFFSET(), 'x', SYSDATETIMEOFFSET(), 0)
+                """, propertyId);
+            var old = await Context(TenantA).StayBlocks.ToListAsync();
+            Assert.Equal(2, old.Count);
+            Assert.All(old, block => Assert.Equal(((Guid?)null, (string?)null, (DateTimeOffset?)null, (DateTimeOffset?)null), (block.StayFeedId, block.ExternalUid, block.ConflictAt, block.ConflictToldAt)));
+            Assert.Null((await Context(TenantB).StayProperties.SingleAsync()).FeedKey);
+        }
+
         [Fact]
         public async Task A_property_made_before_rates_existed_gets_the_same_starting_rules_as_a_new_one()
         {

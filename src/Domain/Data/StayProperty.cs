@@ -121,6 +121,14 @@ namespace Elysian.Domain.Data
         /// </summary>
         public long SecurityDepositCents { get; set; }
 
+        /// <summary>
+        /// The secret in the address other calendars read this property's taken dates from. Null until the
+        /// owner asks for an address; changed, the old address stops working. Kept as it is rather than as a
+        /// hash so the owner can be shown the address again: what it opens is which nights are taken, which
+        /// the property's own page already shows anyone.
+        /// </summary>
+        public string? FeedKey { get; set; }
+
         /// <summary>The taxes added to a stay, as JSON: a name, a percentage, and whether it applies to the cleaning fee too. Read through the stays feature.</summary>
         public string? TaxesJson { get; set; }
 
@@ -174,6 +182,8 @@ namespace Elysian.Domain.Data
                 // Among the properties that are still there: a deleted one gives its address back
                 builder.HasIndex(["TenantId", nameof(Slug)]).IsUnique().HasFilter("[IsDeleted] = 0").HasDatabaseName("AK_StayProperty_Slug");
                 builder.HasIndex(["TenantId", nameof(Status), nameof(SortOrder)]).HasDatabaseName("IX_StayProperty_Status");
+                builder.Property(e => e.FeedKey).HasMaxLength(64);
+                builder.HasIndex(["TenantId", nameof(FeedKey)]).HasFilter("[FeedKey] IS NOT NULL").HasDatabaseName("IX_StayProperty_FeedKey");
 
                 builder.HasMany(e => e.Photos).WithOne(p => p.Property).HasForeignKey(p => p.StayPropertyId).OnDelete(DeleteBehavior.Cascade);
 

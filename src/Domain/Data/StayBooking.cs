@@ -327,6 +327,8 @@ namespace Elysian.Domain.Data
     {
         public const int MaxNights = 731;
         public const int MaxNoteLength = 200;
+        public const int MaxUidLength = 300;
+        public const string FeedIndex = "AK_StayBlock_Feed_Uid";
 
         public Guid StayBlockId { get; set; }
 
@@ -348,6 +350,21 @@ namespace Elysian.Domain.Data
         /// <summary>One of <see cref="StayBlockSources"/></summary>
         public string Source { get; set; }
 
+        /// <summary>The calendar it was read from, when another site's reservation closed these nights</summary>
+        public Guid? StayFeedId { get; set; }
+
+        /// <summary>That calendar's own name for the reservation: how it is found again the next time the calendar is read</summary>
+        public string? ExternalUid { get; set; }
+
+        /// <summary>
+        /// Set while a stay booked here has any of these nights too: the same nights were sold twice, here and
+        /// on the other site. The block has whichever of its nights were free. Cleared when it has them all.
+        /// </summary>
+        public DateTimeOffset? ConflictAt { get; set; }
+
+        /// <summary>When the owner was emailed about it, so they are told once</summary>
+        public DateTimeOffset? ConflictToldAt { get; set; }
+
         public class Configuration : AuditableEntityConfiguration<StayBlock>
         {
             public override void Configure(EntityTypeBuilder<StayBlock> builder)
@@ -359,7 +376,14 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.Note).HasMaxLength(MaxNoteLength);
                 builder.Property(e => e.Source).IsRequired().HasMaxLength(16);
 
+                builder.Property(e => e.ExternalUid).HasMaxLength(MaxUidLength);
+
                 builder.HasIndex(["TenantId", nameof(StayPropertyId), nameof(Start)]).HasDatabaseName("IX_StayBlock_Property");
+                // Checked as it is saved: of two reads of a calendar at once, one tells the owner of a double booking
+                builder.Property(e => e.ConflictToldAt).IsConcurrencyToken();
+                // One block for each of a calendar's reservations, however many reads run at once
+                builder.HasIndex(["TenantId", nameof(StayFeedId), nameof(ExternalUid)]).IsUnique().HasFilter("[StayFeedId] IS NOT NULL AND [IsDeleted] = 0")
+                    .HasDatabaseName(FeedIndex);
 
                 builder.IsMultiTenant();
                 builder.ToTable("StayBlock");
@@ -370,6 +394,9 @@ namespace Elysian.Domain.Data
     public static class StayBlockSources
     {
         public const string Owner = "owner";
+
+        /// <summary>Read from another site's calendar</summary>
+        public const string Feed = "feed";
     }
 
     /// <summary>

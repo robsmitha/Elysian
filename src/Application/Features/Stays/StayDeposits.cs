@@ -110,6 +110,7 @@ namespace Elysian.Application.Features.Stays
         public const string AskHost = "This stay can't be cancelled here. Please get in touch with your host.";
         public const string Begun = "This stay has already begun, so it can't be cancelled here. Please get in touch with your host.";
         public const string NothingToCancel = "This booking is no longer open, so there is nothing to cancel.";
+        public const string NotNow = "Your stay couldn't be cancelled just now, so nothing was changed. Please try again in a moment, or get in touch with your host.";
 
         public async Task<StayGuestBookingModel> Handle(CancelOwnStayBookingCommand request, CancellationToken cancellationToken)
         {
@@ -153,7 +154,19 @@ namespace Elysian.Application.Features.Stays
 
             // The money goes back before anything is called off: if Stripe won't, nothing has changed
             var back = StayCancelTerms.RefundCents(terms, booking, today);
-            var refunded = back > 0 ? await payments.RefundAsync(booking, back, StayRefundReasons.Cancellation, cancellationToken) : 0;
+            long refunded = 0;
+            if (back > 0)
+            {
+                try
+                {
+                    refunded = await payments.RefundAsync(booking, back, StayRefundReasons.Cancellation, cancellationToken);
+                }
+                catch (ConflictException)
+                {
+                    // Said in words for a guest: the owner's version talks about their Stripe dashboard
+                    throw new ConflictException(NotNow);
+                }
+            }
 
             booking.Status = StayBookingStatuses.Cancelled;
             booking.HoldEndsAt = null;

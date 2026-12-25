@@ -198,6 +198,9 @@ namespace Elysian.Application.Features.Platform
         /// <summary>Emails the link to pay the rest of a stay when its day is near, and says when one is overdue. Hourly.</summary>
         public const string StaySweep = "stay-sweep";
 
+        /// <summary>Reads the other calendars a stays site's properties follow (Airbnb, Vrbo) and closes the nights reserved there. Every fifteen minutes.</summary>
+        public const string StayFeeds = "stay-feeds";
+
         /// <summary>Fills a new site with the samples that were asked for: queued when the site is made</summary>
         public const string SampleContent = "sample-content";
 
@@ -238,6 +241,7 @@ namespace Elysian.Application.Features.Platform
             new(StayRefundCheck, ModuleNames.Stays, () => new Stays.CheckStayRefundsCommand(), OnRequest: true),
             new(StayRefresh, ModuleNames.Stays, () => new Stays.RefreshStaySiteCommand()),
             new(StaySweep, ModuleNames.Stays, () => new Stays.RunStaySweepCommand()),
+            new(StayFeeds, ModuleNames.Stays, () => new Stays.ReadStayFeedsCommand()),
         ];
 
         public static TenantJobDefinition? Find(string? key) =>

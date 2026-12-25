@@ -842,6 +842,10 @@ namespace Elysian.Infrastructure
             services.TryAddScoped<Elysian.Application.Features.Stays.StayPayments>();
             // A guest asking first and the owner answering, and the rest of a stay paid in two parts
             services.TryAddScoped<Elysian.Application.Features.Stays.StayRequests>();
+            // Other sites' calendars for a stays property, read from addresses owners paste in: only ever through
+            // the handler that connects to public addresses and nothing else
+            services.AddHttpClient<IStayFeedFetcher, StayFeedFetcher>().ConfigurePrimaryHttpMessageHandler(StayFeedFetcher.NewHandler);
+            services.TryAddScoped<Elysian.Application.Features.Stays.StayFeeds>();
             services.Configure<StaySettings>(configuration.GetSection(StaySettings.SectionName));
 
             return services;

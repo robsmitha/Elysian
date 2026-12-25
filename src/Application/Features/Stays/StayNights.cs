@@ -55,16 +55,33 @@ namespace Elysian.Application.Features.Stays
             {
                 await context.SaveChangesAsync(cancellationToken);
             }
-            catch (DbUpdateException ex) when (IsNightTaken(ex))
+            catch (Exception ex) when (IsNightTaken(ex) || IsDeadlock(ex))
             {
+                // A deadlock here is two requests writing the same property's nights in the same moment, and
+                // this one was the one stopped: nothing of it was saved, and the nights are the other's
                 throw new ConflictException(message);
             }
         }
 
         /// <summary>Whether a save failed because a night already had a row: SQL Server's duplicate-key errors, on this index</summary>
         public static bool IsNightTaken(Exception ex) =>
-            (ex as SqlException ?? ex.InnerException as SqlException) is { Number: 2601 or 2627 } sql
-            && sql.Message.Contains(StayNight.Configuration.UniqueIndex, StringComparison.OrdinalIgnoreCase);
+            Sql(ex) is { Number: 2601 or 2627 } sql && sql.Message.Contains(StayNight.Configuration.UniqueIndex, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>Whether a save was the one SQL Server stopped so that another, writing the same rows, could finish</summary>
+        public static bool IsDeadlock(Exception ex) => Sql(ex) is { Number: 1205 };
+
+        /// <summary>The database's own error, however it was wrapped on the way up</summary>
+        private static SqlException? Sql(Exception? ex)
+        {
+            for (var depth = 0; ex != null && depth < 5; ex = ex.InnerException, depth++)
+            {
+                if (ex is SqlException sql)
+                {
+                    return sql;
+                }
+            }
+            return null;
+        }
 
         /// <summary>Gives a stay's nights back. Tracked, not saved.</summary>
         public static async Task FreeBookingNightsAsync(this ElysianContext context, Guid bookingId, CancellationToken cancellationToken) =>
