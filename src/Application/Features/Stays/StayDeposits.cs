@@ -95,8 +95,9 @@ namespace Elysian.Application.Features.Stays
     /// Public, anonymous: a guest with the key to their booking calls it off. A request, answered or not, is
     /// simply withdrawn. A confirmed stay is cancelled by the terms it was booked under: what those give back
     /// goes to the guest's card first, with any security deposit, and only then are the nights freed. The
-    /// amount is never the caller's to say. Once the day of check-in has come, or on a stay with no terms of
-    /// its own (one the owner entered), the guest is asked to get in touch instead.
+    /// amount is never the caller's to say. Once the day of check-in has come, on a stay with no terms of its
+    /// own (one the owner entered), or on one with money paid outside the site (which can't be sent back from
+    /// here), the guest is asked to get in touch instead.
     /// </summary>
     public record CancelOwnStayBookingCommand(string? Token) : IRequest<StayGuestBookingModel>
     {
@@ -144,6 +145,12 @@ namespace Elysian.Application.Features.Stays
 
             var today = await requests.TodayAsync(booking, cancellationToken);
             if (StayCancelTerms.Read(booking.CancelTermsJson) is not { } terms)
+            {
+                throw new ConflictException(AskHost);
+            }
+            // Money the host took themselves (a transfer, cash) can't be sent back from here, so the terms'
+            // refund couldn't be kept: the host cancels it, and returns what is owed the way it was paid
+            if (booking.OtherPaidCents > 0)
             {
                 throw new ConflictException(AskHost);
             }

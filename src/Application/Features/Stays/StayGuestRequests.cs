@@ -135,7 +135,8 @@ namespace Elysian.Application.Features.Stays
             var canPay = online && StayRequests.CanPay(booking);
             var terms = StayCancelTerms.Read(booking.CancelTermsJson);
             // A request is withdrawn rather than cancelled; a stay with no terms of its own, or one that has begun, is the host's to cancel
-            var canCancel = booking.Status == StayBookingStatuses.Confirmed && terms != null && today < booking.CheckIn;
+            // Nor one with money paid outside the site: the site can only give back what a card paid, so it can't keep the terms' promise
+            var canCancel = booking.Status == StayBookingStatuses.Confirmed && terms != null && today < booking.CheckIn && booking.OtherPaidCents == 0;
             // What the first press of the button charges, shown before it is pressed: a held stay's page is for exactly this
             var dueNow = booking.Status == StayBookingStatuses.Held || StayRequests.CanPay(booking) ? StayPayPlan.DueFrom(booking, today)?.Cents ?? 0 : 0;
             // Where the door is, for a guest whose stay is confirmed, until they have left. How to get in

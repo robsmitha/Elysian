@@ -541,6 +541,31 @@ namespace Elysian.Tests.Stays
         }
 
         [Fact]
+        public async Task A_stay_paid_outside_the_site_cant_be_cancelled_from_the_guests_page_because_that_money_cant_be_sent_back_from_here()
+        {
+            // The first part by card; the rest the guest paid the host by transfer, and the host said so
+            Split();
+            var booked = await BookAndPay();
+            var id = (await host.OtherContext().StayBookings.SingleAsync()).StayBookingId;
+            Assert.True((await Status(booked.Token)).CanCancel);
+            await MarkPaid(id);
+            sent.Clear();
+
+            var page = await Status(booked.Token);
+            Assert.Equal((StayBookingStatuses.Confirmed, 0L, false, 0L), (page.Status, page.OwedCents, page.CanCancel, page.CancelRefundCents));
+            // The terms are still shown: they are what the host owes the guest, the host's way
+            Assert.NotNull(page.CancelTerms);
+
+            Assert.Equal(CancelOwnStayBookingCommandHandler.AskHost, (await Assert.ThrowsAsync<ConflictException>(() => CancelOwn(booked.Token))).Message);
+
+            var record = await host.OtherContext().StayBookings.SingleAsync();
+            Assert.Equal((StayBookingStatuses.Confirmed, (string?)null), (record.Status, record.CancelledBy));
+            Assert.Equal(4, await host.OtherContext().StayNights.CountAsync());
+            Assert.Empty(gateway.PartRefunds);
+            Assert.Empty(sent);
+        }
+
+        [Fact]
         public async Task A_stay_the_owner_entered_has_no_terms_so_its_guest_cant_cancel_it_from_the_site()
         {
             var booked = await BookAndPay();
