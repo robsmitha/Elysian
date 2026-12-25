@@ -21,7 +21,7 @@ namespace Elysian.Application.Features.Stays
         /// <param name="BalanceDueOn">The day the rest is due, on a stay paid in two parts</param>
         public sealed record Details(string SiteName, string PropertyName, DateOnly CheckIn, DateOnly CheckOut, TimeOnly? CheckInTime, TimeOnly? CheckOutTime, int Guests,
             string Reference, long TotalCents, long PaidCents, string GuestName, string? GuestEmail, string? GuestPhone, string? GuestNote, DateOnly? BalanceDueOn = null,
-            long DepositCents = 0, long DepositPaidCents = 0, DateOnly? DepositReturnOn = null)
+            long DepositCents = 0, long DepositPaidCents = 0, DateOnly? DepositReturnOn = null, bool PayOnline = true)
         {
             public int Nights => CheckOut.DayNumber - CheckIn.DayNumber;
 
@@ -31,9 +31,10 @@ namespace Elysian.Application.Features.Stays
             /// <summary>Everything the guest has paid: towards the stay, and the security deposit held for them</summary>
             public long PaidInAllCents => PaidCents + DepositPaidCents;
 
-            public static Details From(StayBooking booking, StayProperty? property, string siteName) => new(siteName, booking.PropertyName, booking.CheckIn, booking.CheckOut,
+            /// <param name="payOnline">False when the site can't take a card right now: a security deposit not yet taken is then the host's to arrange</param>
+            public static Details From(StayBooking booking, StayProperty? property, string siteName, bool payOnline = true) => new(siteName, booking.PropertyName, booking.CheckIn, booking.CheckOut,
                 property?.CheckInTime, property?.CheckOutTime, booking.Guests, booking.Reference, booking.TotalCents, booking.PaidCents, booking.GuestName, booking.GuestEmail,
-                booking.GuestPhone, booking.GuestNote, booking.BalanceDueOn, booking.SecurityDepositCents, booking.DepositPaidCents, booking.DepositReturnOn);
+                booking.GuestPhone, booking.GuestNote, booking.BalanceDueOn, booking.SecurityDepositCents, booking.DepositPaidCents, booking.DepositReturnOn, payOnline);
 
             // A guest's details stay out of logs
             public override string ToString() => $"{nameof(Details)} {{ Reference = {Reference} }}";
@@ -720,7 +721,10 @@ namespace Elysian.Application.Features.Stays
             {
                 yield return ("Security deposit", stay.DepositPaidCents > 0
                     ? $"{Money(stay.DepositCents)}, paid and held on top of the total.{(stay.DepositReturnOn is { } back ? $" It is returned by {Date(back)}." : "")}"
-                    : $"{Money(stay.DepositCents)}, on top of the total. It is taken with the last payment and returned after the stay.");
+                    // Read by the guest and by the owner alike, so it names the host rather than "you"
+                    : stay.PayOnline
+                        ? $"{Money(stay.DepositCents)}, on top of the total. It is taken with the last payment and returned after the stay."
+                        : $"{Money(stay.DepositCents)}, on top of the total. It is arranged with the host, not taken on the site.");
             }
             yield return ("Booking", stay.Reference);
         }

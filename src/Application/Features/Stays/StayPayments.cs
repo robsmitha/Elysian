@@ -734,7 +734,9 @@ namespace Elysian.Application.Features.Stays
             {
                 var property = await context.StayProperties.AsNoTracking().FirstOrDefaultAsync(p => p.StayPropertyId == booking.StayPropertyId, cancellationToken);
                 var start = new DateTimeOffset(booking.CheckIn.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
-                var stay = StayEmails.Details.From(booking, property, connections.Tenant.Name ?? connections.Tenant.Identifier ?? string.Empty);
+                // Asked only where the answer changes a word: a security deposit that hasn't been taken
+                var online = booking.SecurityDepositCents <= booking.DepositPaidCents || await CanBookAsync(cancellationToken);
+                var stay = StayEmails.Details.From(booking, property, connections.Tenant.Name ?? connections.Tenant.Identifier ?? string.Empty, online);
 
                 if (toGuest == null || booking.GuestEmail == null)
                 {

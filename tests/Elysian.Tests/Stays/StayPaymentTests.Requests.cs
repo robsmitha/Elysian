@@ -316,8 +316,13 @@ namespace Elysian.Tests.Stays
             Assert.NotEmpty(quote.CancelTerms!);
 
             // The request's own page: the stay's price is what is owed, never the price plus a deposit the site can't take
+            sent.Clear();
             var asked = await Book();
             Assert.Equal(StayBookingOutcomes.Requested, asked.Outcome);
+            // The guest's email and the owner's say the same of the deposit, and neither says the site will take it
+            Assert.Equal(2, sent.Count);
+            Assert.All(sent, mail => Assert.Contains("Security deposit: $500.00, on top of the total. It is arranged with the host, not taken on the site.", mail.TextBody));
+            Assert.All(sent, mail => Assert.DoesNotContain("taken with the last payment", mail.TextBody + mail.HtmlBody));
             Assert.Equal((false, Total, 0L, Deposit, (DateOnly?)null, (DateOnly?)null, false),
                 (asked.Booking!.PayOnline, asked.Booking.OwedCents, asked.Booking.DueNowCents, asked.Booking.SecurityDepositCents, asked.Booking.DepositReturnOn,
                     asked.Booking.BalanceDueOn, asked.Booking.CanPay));
