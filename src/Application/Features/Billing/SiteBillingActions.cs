@@ -42,7 +42,8 @@ namespace Elysian.Application.Features.Billing
 
                 // A module no plan sells is given to a site by hand, so a plan has no say over it: without
                 // this, changing a site's plan would switch off what the platform owner switched on
-                if (!wanted && !SitePlanCatalog.All.Any(p => p.Modules.Contains(module, StringComparer.OrdinalIgnoreCase)))
+                // (a plan of this kind of site: what a photographer's plan sells says nothing about a stays site)
+                if (!wanted && !SitePlanCatalog.All.Any(p => SitePlanCatalog.Suits(p, tenant.Platform) && p.Modules.Contains(module, StringComparer.OrdinalIgnoreCase)))
                 {
                     continue;
                 }
@@ -236,6 +237,8 @@ namespace Elysian.Application.Features.Billing
                 : null;
         }
 
+        public const string OtherKind = "That plan is for another kind of site.";
+
         /// <summary>
         /// Moves a site's subscription to a plan and gives the site what that plan includes.
         /// </summary>
@@ -246,6 +249,11 @@ namespace Elysian.Application.Features.Billing
         {
             var (plan, price) = await PriceAsync(planKey, interval ?? row.Interval, cancellationToken);
             var definition = SitePlanCatalog.Find(plan.Key)!;
+            var kind = await platform.Tenants.AsNoTracking().Where(t => t.Identifier == row.TenantIdentifier).Select(t => t.Platform).FirstOrDefaultAsync(cancellationToken);
+            if (!SitePlanCatalog.Suits(definition, kind))
+            {
+                throw SiteOrders.Invalid("Plan", OtherKind);
+            }
             if (string.Equals(row.PlanKey, plan.Key, StringComparison.OrdinalIgnoreCase) && row.Interval == price.Kind && row.AmountCents == price.AmountCents)
             {
                 throw SiteOrders.Invalid("Plan", "The site is already on that plan at that price.");
@@ -573,6 +581,10 @@ namespace Elysian.Application.Features.Billing
             }
 
             var plan = SitePlanCatalog.Find(request.Plan);
+            if (plan != null && !SitePlanCatalog.Suits(plan, tenant.Platform))
+            {
+                throw SiteOrders.Invalid(nameof(request.Plan), SiteBillingActions.OtherKind);
+            }
             var interval = once ? BillingIntervals.Once : BillingIntervals.Find(request.Interval)!;
             var now = timeProvider.GetUtcNow();
             var token = SiteOrderTokens.New();
@@ -721,7 +733,9 @@ namespace Elysian.Application.Features.Billing
             // Up one plan, for a site that is paying as agreed, when Stripe can sell the plan above
             SitePlanUpgrade? upgrade = null;
             var index = plan == null ? -1 : plans.IndexOf(plan);
-            if (state == SiteBillingStates.Ok && index >= 0 && index + 1 < plans.Count && plans[index + 1] is { IsOffered: true, AtProvider: true } above)
+            if (state == SiteBillingStates.Ok && index >= 0 && index + 1 < plans.Count && plans[index + 1] is { IsOffered: true, AtProvider: true } above
+                // The plan above of its own kind: a photographer is never offered the stays plan
+                && string.Equals(above.Platform, plan!.Platform, StringComparison.OrdinalIgnoreCase))
             {
                 upgrade = new SitePlanUpgrade(above.Key, above.Name, Math.Max(0, above.SetupCents - plan!.SetupCents),
                     row.Interval == BillingIntervals.Yearly ? above.YearlyCents : above.MonthlyCents);

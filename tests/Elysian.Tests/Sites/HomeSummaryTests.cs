@@ -120,7 +120,45 @@ namespace Elysian.Tests.Sites
             Assert.NotNull(every.Website);
             Assert.NotNull(every.Bookings);
             Assert.NotNull(every.Galleries);
-            Assert.Equal(HomeChecklistKeys.All, every.Checklist.Select(i => i.Key));
+            // Everything a photographer's site can have, and nothing of a stays site's
+            Assert.Equal(HomeChecklistKeys.All.Where(k => k != HomeChecklistKeys.StayProperty && k != HomeChecklistKeys.StayPayments), every.Checklist.Select(i => i.Key));
+        }
+
+        [Fact]
+        public async Task A_stays_site_is_asked_for_a_place_to_stay_and_a_way_to_be_paid_and_each_is_done_only_by_its_own()
+        {
+            string[] stays = [ModuleNames.Photos, ModuleNames.Stays];
+            var before = await Summary(mine, stays);
+            Assert.Null(before.Bookings);
+            Assert.Null(before.Galleries);
+            Assert.Equal([HomeChecklistKeys.StayProperty, HomeChecklistKeys.StayPayments], before.Checklist.Select(i => i.Key).TakeLast(2));
+            Assert.False(Done(before, HomeChecklistKeys.StayProperty));
+            Assert.False(Done(before, HomeChecklistKeys.StayPayments));
+            Assert.DoesNotContain(before.Checklist, i => i.Key is HomeChecklistKeys.Calendar or HomeChecklistKeys.Availability or HomeChecklistKeys.FirstGallery);
+
+            // A draft is not on the site yet, and an account Stripe is still asking about can't take a card
+            StayProperty Place(string slug, string status) => new()
+            {
+                StayPropertyId = Guid.NewGuid(), Slug = slug, Name = slug, MaxGuests = 4, Bedrooms = 1, Beds = 1, Bathrooms = 1, TimeZone = "America/New_York",
+                CheckInTime = new TimeOnly(15, 0), CheckOutTime = new TimeOnly(11, 0), Status = status, NightlyRateCents = 20000,
+            };
+            mine.Context.StayProperties.Add(Place("draft-place", StayPropertyStatuses.Draft));
+            mine.Context.PaymentAccounts.Add(new PaymentAccount { StripeAccountId = "acct_mine", CanTakePayments = false });
+            // Another site's are not this one's
+            theirs.Context.StayProperties.Add(Place("their-place", StayPropertyStatuses.Listed));
+            theirs.Context.PaymentAccounts.Add(new PaymentAccount { StripeAccountId = "acct_theirs", CanTakePayments = true });
+            await mine.Context.SaveChangesAsync();
+            await theirs.Context.SaveChangesAsync();
+            var half = await Summary(mine, stays);
+            Assert.False(Done(half, HomeChecklistKeys.StayProperty));
+            Assert.False(Done(half, HomeChecklistKeys.StayPayments));
+
+            (await mine.Context.StayProperties.SingleAsync()).Status = StayPropertyStatuses.Listed;
+            (await mine.Context.PaymentAccounts.SingleAsync()).CanTakePayments = true;
+            await mine.Context.SaveChangesAsync();
+            var done = await Summary(mine, stays);
+            Assert.True(Done(done, HomeChecklistKeys.StayProperty));
+            Assert.True(Done(done, HomeChecklistKeys.StayPayments));
         }
 
         [Fact]

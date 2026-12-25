@@ -34,10 +34,42 @@ namespace Elysian.Domain.Platforms
             MonthlyCents: 20_00,
             YearlyCents: 200_00);
 
-        /// <summary>In the order they are shown</summary>
-        public static readonly IReadOnlyList<SitePlanDefinition> All = [Basic, Pro];
+        /// <summary>
+        /// A site for short-term stays: properties, their calendars and prices, and booking with payment. One
+        /// plan, at Pro's amounts until the platform's owner sets others on Plans and pricing. It can't be
+        /// bought until they have saved it there, which is what gives it prices at the payment provider.
+        /// </summary>
+        public static readonly SitePlanDefinition Stays = new(
+            "stays",
+            "Stays",
+            PlatformNames.Stays,
+            Modules: [ModuleNames.Photos, ModuleNames.Stays],
+            SetupCents: 400_00,
+            MonthlyCents: 20_00,
+            YearlyCents: 200_00);
+
+        /// <summary>In the order they are shown, a platform's plans together and from the least to the most</summary>
+        public static readonly IReadOnlyList<SitePlanDefinition> All = [Basic, Pro, Stays];
 
         public static SitePlanDefinition? Find(string? key) =>
             All.FirstOrDefault(p => string.Equals(p.Key, key?.Trim(), StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>The platform meant when none is named: photography, the only one there was</summary>
+        public static string PlatformOf(string? platform) =>
+            string.IsNullOrWhiteSpace(platform) ? PlatformNames.Photography : platform.Trim().ToLowerInvariant();
+
+        /// <summary>The plans a site of one platform can be bought on</summary>
+        public static IReadOnlyList<SitePlanDefinition> For(string? platform) =>
+            [.. All.Where(p => string.Equals(p.Platform, PlatformOf(platform), StringComparison.OrdinalIgnoreCase))];
+
+        /// <summary>
+        /// Whether a site of a platform may be put on a plan. A plan suits its own platform's sites. A site of
+        /// a platform that sells no plans of its own (one built by hand) may be put on a photography plan, as
+        /// it always could; nothing else crosses over, so a photographer's site is never moved to the stays
+        /// plan, nor a stays site to a photographer's.
+        /// </summary>
+        public static bool Suits(SitePlanDefinition plan, string? platform) =>
+            string.Equals(plan.Platform, PlatformOf(platform), StringComparison.OrdinalIgnoreCase)
+            || (For(platform).Count == 0 && plan.Platform == PlatformNames.Photography);
     }
 }

@@ -74,7 +74,13 @@ namespace Elysian.Application.Features.Sites.Queries
         /// <summary>A client gallery has been published and someone invited to it</summary>
         public const string FirstGallery = "firstGallery";
 
-        public static readonly IReadOnlyList<string> All = [Template, HomePhotos, About, Calendar, Availability, FirstGallery];
+        /// <summary>A stays site has a place to stay listed on it</summary>
+        public const string StayProperty = "stayProperty";
+
+        /// <summary>A stays site can take a guest's card: its Stripe account is connected and ready</summary>
+        public const string StayPayments = "stayPayments";
+
+        public static readonly IReadOnlyList<string> All = [Template, HomePhotos, About, Calendar, Availability, FirstGallery, StayProperty, StayPayments];
     }
 
     /// <summary>
@@ -155,6 +161,14 @@ namespace Elysian.Application.Features.Sites.Queries
                 checklist.Add(new(HomeChecklistKeys.FirstGallery, await context.ClientGalleryActivities.AsNoTracking()
                     .AnyAsync(a => a.Kind == ClientGalleryActivityKinds.Invited
                         && context.ClientGalleries.Any(g => g.GalleryId == a.GalleryId && g.PublishedAt != null), cancellationToken)));
+            }
+
+            if (Has(ModuleNames.Stays))
+            {
+                checklist.Add(new(HomeChecklistKeys.StayProperty, await context.StayProperties.AsNoTracking()
+                    .AnyAsync(p => p.Status == StayPropertyStatuses.Listed, cancellationToken)));
+                checklist.Add(new(HomeChecklistKeys.StayPayments, await context.PaymentAccounts.AsNoTracking()
+                    .AnyAsync(account => account.CanTakePayments, cancellationToken)));
             }
 
             return new HomeSummaryModel(template?.Name, website, bookings, galleries, checklist);

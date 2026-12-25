@@ -272,6 +272,70 @@ namespace Elysian.Tests.Billing
             Assert.Empty(await HistoryAsync());
         }
 
+        // ---- Two kinds of site: a plan never crosses from one to the other
+
+        private async Task<SiteSubscription> AStaysSiteAsync()
+        {
+            (await platform.Tenants.SingleAsync()).Platform = PlatformNames.Stays;
+            platform.TenantModules.Add(PlatformContext.Stamp(new TenantModule { TenantId = "t-1", ModuleKey = ModuleNames.Stays, Status = TenantModuleStatus.Active }, "seed", Now));
+            await platform.SaveChangesAsync();
+            return await SubscribedAsync("stays");
+        }
+
+        [Fact]
+        public async Task A_photographers_site_is_never_moved_to_the_stays_plan_nor_offered_it_however_it_is_asked()
+        {
+            await SubscribedAsync("pro");
+
+            var refused = await Assert.ThrowsAsync<CustomValidationException>(() =>
+                new ChangeSitePlanCommandHandler(Actions()).Handle(new ChangeSitePlanCommand(Site, "stays", "monthly", false, "x"), default));
+            Assert.Equal(SiteBillingActions.OtherKind, Said(refused));
+            Assert.Empty(gateway.Changes);
+            Assert.Empty(await HistoryAsync());
+
+            // At the top of its own plans there is nothing above, though Stripe could sell the stays plan
+            Assert.Contains(await platform.BillingPrices.ToListAsync(), p => p.PlanKey == "stays");
+            Assert.Null((await Reader().ReadAsync(default)).Model.Upgrade);
+
+            // Nor is it billed for one
+            platform.TenantMemberships.Add(PlatformContext.Stamp(new TenantMembership { TenantId = "t-1", Subject = "oid-1", Email = "owner@example.com", Role = RoleNames.Owner }, "seed", Now));
+            (await platform.SiteSubscriptions.SingleAsync()).Status = SubscriptionStatuses.Canceled;
+            await platform.SaveChangesAsync();
+            var bills = new SendSiteBillCommandHandler(Actions(), platform, Options.Create(settings), new Clock(), NullLogger<SendSiteBillCommandHandler>.Instance, mailer);
+            Assert.Equal(SiteBillingActions.OtherKind, Said(await Assert.ThrowsAsync<CustomValidationException>(() =>
+                bills.Handle(new SendSiteBillCommand(Site, "stays", "yearly", 200_00, 400_00, Reason: "x"), default))));
+            Assert.Empty(platform.SiteOrders);
+            Assert.Empty(mailer.Sent);
+        }
+
+        [Fact]
+        public async Task A_stays_site_moves_between_its_own_plans_prices_keeps_what_it_was_given_by_hand_and_is_never_put_on_a_photographers_plan()
+        {
+            var row = await AStaysSiteAsync();
+            // Instagram was switched on for it by hand. Pro sells Instagram to photographers, which says nothing here.
+            platform.TenantModules.Add(PlatformContext.Stamp(new TenantModule { TenantId = "t-1", ModuleKey = ModuleNames.Instagram, Status = TenantModuleStatus.Active }, "seed", Now));
+            await platform.SaveChangesAsync();
+            var handler = new ChangeSitePlanCommandHandler(Actions());
+
+            foreach (var plan in new[] { "basic", "pro" })
+            {
+                Assert.Equal(SiteBillingActions.OtherKind, Said(await Assert.ThrowsAsync<CustomValidationException>(() =>
+                    handler.Handle(new ChangeSitePlanCommand(Site, plan, "monthly", true, "x"), default))));
+            }
+            Assert.Empty(gateway.Changes);
+
+            await handler.Handle(new ChangeSitePlanCommand(Site, "stays", "yearly", ChargeSetupDifference: false, "Paying by the year"), default);
+
+            Assert.Equal(new SubscriptionChange("sub_1", "price_stays_yearly", 0, null, "stays"), Assert.Single(gateway.Changes));
+            Assert.Equal(("stays", "yearly", 200_00), (row.PlanKey, row.Interval, row.AmountCents));
+            var active = await platform.TenantModules.Where(m => m.Status == TenantModuleStatus.Active).Select(m => m.ModuleKey).ToListAsync();
+            Assert.Equal(new[] { ModuleNames.Instagram, ModuleNames.Photos, ModuleNames.Stays }.Order(), active.Order());
+
+            // Its own page shows its plan and nothing to move up to
+            var model = (await Reader().ReadAsync(default)).Model;
+            Assert.Equal(("stays", "Stays", (SitePlanUpgrade?)null), (model.PlanKey, model.PlanName, model.Upgrade));
+        }
+
         // ---- Free time
 
         [Fact]
