@@ -100,6 +100,18 @@ namespace Elysian.Infrastructure.Context
         public DbSet<SiteContentVersion> SiteContentVersions { get; set; }
         public DbSet<SiteManifest> SiteManifests { get; set; }
         public DbSet<Story> Stories { get; set; }
+
+        // Short-term stays (elysian-platform docs/plans/short-term-stays.md)
+        public DbSet<StayProperty> StayProperties { get; set; }
+        public DbSet<StayPropertyPhoto> StayPropertyPhotos { get; set; }
+        public DbSet<StayRate> StayRates { get; set; }
+        public DbSet<StayBooking> StayBookings { get; set; }
+        public DbSet<StayBlock> StayBlocks { get; set; }
+        public DbSet<StayNight> StayNights { get; set; }
+        public DbSet<StayBookingLink> StayBookingLinks { get; set; }
+        public DbSet<StayPayment> StayPayments { get; set; }
+        public DbSet<StayRefund> StayRefunds { get; set; }
+        public DbSet<StayFeed> StayFeeds { get; set; }
         public DbSet<StudioContact> StudioContacts { get; set; }
         public DbSet<SavedReply> SavedReplies { get; set; }
         public DbSet<StudioInquiry> StudioInquiries { get; set; }

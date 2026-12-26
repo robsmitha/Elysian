@@ -4,6 +4,7 @@ using Elysian.Application.Features.Payments;
 using Elysian.Application.Features.SiteContent;
 using Elysian.Application.Features.Sites;
 using Elysian.Application.Features.Sites.Queries;
+using Elysian.Application.Features.Stays;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
@@ -120,7 +121,92 @@ namespace Elysian.Tests.Sites
             Assert.NotNull(every.Website);
             Assert.NotNull(every.Bookings);
             Assert.NotNull(every.Galleries);
-            Assert.Equal(HomeChecklistKeys.All, every.Checklist.Select(i => i.Key));
+            // Everything a photographer's site can have, and nothing of a stays site's
+            Assert.Equal(HomeChecklistKeys.All.Where(k => k != HomeChecklistKeys.StayProperty && k != HomeChecklistKeys.StayPayments), every.Checklist.Select(i => i.Key));
+        }
+
+        [Fact]
+        public async Task A_stays_site_is_asked_for_a_place_to_stay_and_a_way_to_be_paid_and_each_is_done_only_by_its_own()
+        {
+            string[] stays = [ModuleNames.Photos, ModuleNames.Stays];
+            var before = await Summary(mine, stays);
+            Assert.Null(before.Bookings);
+            Assert.Null(before.Galleries);
+            Assert.Equal([HomeChecklistKeys.StayProperty, HomeChecklistKeys.StayPayments], before.Checklist.Select(i => i.Key).TakeLast(2));
+            Assert.False(Done(before, HomeChecklistKeys.StayProperty));
+            Assert.False(Done(before, HomeChecklistKeys.StayPayments));
+            Assert.DoesNotContain(before.Checklist, i => i.Key is HomeChecklistKeys.Calendar or HomeChecklistKeys.Availability or HomeChecklistKeys.FirstGallery);
+
+            // A draft is not on the site yet, and an account Stripe is still asking about can't take a card
+            StayProperty Place(string slug, string status) => new()
+            {
+                StayPropertyId = Guid.NewGuid(), Slug = slug, Name = slug, MaxGuests = 4, Bedrooms = 1, Beds = 1, Bathrooms = 1, TimeZone = "America/New_York",
+                CheckInTime = new TimeOnly(15, 0), CheckOutTime = new TimeOnly(11, 0), Status = status, NightlyRateCents = 20000,
+            };
+            mine.Context.StayProperties.Add(Place("draft-place", StayPropertyStatuses.Draft));
+            mine.Context.PaymentAccounts.Add(new PaymentAccount { StripeAccountId = "acct_mine", CanTakePayments = false });
+            // Another site's are not this one's
+            theirs.Context.StayProperties.Add(Place("their-place", StayPropertyStatuses.Listed));
+            theirs.Context.PaymentAccounts.Add(new PaymentAccount { StripeAccountId = "acct_theirs", CanTakePayments = true });
+            await mine.Context.SaveChangesAsync();
+            await theirs.Context.SaveChangesAsync();
+            var half = await Summary(mine, stays);
+            Assert.False(Done(half, HomeChecklistKeys.StayProperty));
+            Assert.False(Done(half, HomeChecklistKeys.StayPayments));
+
+            (await mine.Context.StayProperties.SingleAsync()).Status = StayPropertyStatuses.Listed;
+            (await mine.Context.PaymentAccounts.SingleAsync()).CanTakePayments = true;
+            await mine.Context.SaveChangesAsync();
+            var done = await Summary(mine, stays);
+            Assert.True(Done(done, HomeChecklistKeys.StayProperty));
+            Assert.True(Done(done, HomeChecklistKeys.StayPayments));
+        }
+
+        [Fact]
+        public async Task A_stays_site_is_told_how_many_stays_are_waiting_on_its_owner_and_a_photographer_is_told_nothing_of_stays()
+        {
+            string[] stays = [ModuleNames.Photos, ModuleNames.Stays];
+            Assert.Null((await Summary(mine, [ModuleNames.Photos, ModuleNames.Booking])).Stays);
+            Assert.Equal(new HomeStaysModel(0, 0, 0, 0), (await Summary(mine, stays)).Stays);
+
+            var place = Guid.NewGuid();
+            var now = DateTimeOffset.UtcNow;
+            var n = 0;
+            StayBooking Stay(string status, Action<StayBooking>? with = null)
+            {
+                var stay = new StayBooking
+                {
+                    StayBookingId = Guid.NewGuid(), Reference = $"S000000{++n}", StayPropertyId = place, PropertyName = "The Lake Cabin", PropertySlug = "lake-cabin",
+                    GuestName = "Ana Reyes", Status = status, Source = "site", Currency = "usd", TotalCents = 87500,
+                };
+                with?.Invoke(stay);
+                return stay;
+            }
+            mine.Context.StayBookings.AddRange(
+                Stay(StayBookingStatuses.Requested), Stay(StayBookingStatuses.Requested),
+                // Answered, paid for or over: not waiting on anyone
+                Stay(StayBookingStatuses.Approved), Stay(StayBookingStatuses.Confirmed), Stay(StayBookingStatuses.Declined),
+                // A deposit that couldn't go back by itself, and one that did after the owner stepped in
+                Stay(StayBookingStatuses.Confirmed, s => s.DepositNeedsOwnerAt = now),
+                Stay(StayBookingStatuses.Confirmed, s => (s.DepositNeedsOwnerAt, s.DepositReturnedAt) = (now, now)),
+                // The rest is late; and one that was late when it was cancelled
+                Stay(StayBookingStatuses.Confirmed, s => s.BalanceOverdueAt = now),
+                Stay(StayBookingStatuses.Confirmed, s => s.BalanceOverdueAt = now),
+                Stay(StayBookingStatuses.Confirmed, s => s.BalanceOverdueAt = now),
+                Stay(StayBookingStatuses.Cancelled, s => s.BalanceOverdueAt = now));
+            StayBlock Block(DateTimeOffset? conflict, bool deleted = false) => new()
+            {
+                StayBlockId = Guid.NewGuid(), StayPropertyId = place, Start = new DateOnly(2027, 1, 4), End = new DateOnly(2027, 1, 8), Source = StayBlockSources.Feed,
+                ConflictAt = conflict, IsDeleted = deleted,
+            };
+            mine.Context.StayBlocks.AddRange(Block(now), Block(now), Block(now), Block(now), Block(null), Block(now, deleted: true));
+            // Another site's are not this one's
+            theirs.Context.StayBookings.Add(Stay(StayBookingStatuses.Requested, s => (s.DepositNeedsOwnerAt, s.BalanceOverdueAt) = (now, now)));
+            theirs.Context.StayBlocks.Add(Block(now));
+            await mine.Context.SaveChangesAsync();
+            await theirs.Context.SaveChangesAsync();
+
+            Assert.Equal(new HomeStaysModel(Requests: 2, DepositsToReturn: 1, BookedTwice: 4, BalancesOverdue: 3), (await Summary(mine, stays)).Stays);
         }
 
         [Fact]

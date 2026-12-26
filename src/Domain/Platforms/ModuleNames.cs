@@ -30,6 +30,12 @@ namespace Elysian.Domain.Platforms
         /// </summary>
         public const string Studio = "studio";
 
-        public static readonly IReadOnlyList<string> All = [Photos, Booking, Instagram, Finance, Assistant, Congress, Code, Investments, Delivery, Studio];
+        /// <summary>
+        /// Short-term stays: properties an owner rents by the night, their calendars and prices, and the
+        /// reservations guests make
+        /// </summary>
+        public const string Stays = "stays";
+
+        public static readonly IReadOnlyList<string> All = [Photos, Booking, Instagram, Finance, Assistant, Congress, Code, Investments, Delivery, Studio, Stays];
     }
 }

@@ -23,9 +23,10 @@ namespace Elysian.Infrastructure.Services
     {
         /// <summary>
         /// "host:{host}": which tenant an address belongs to and what to serve for it. JSON:
-        /// <c>{ tenant, status, template, templateVersion, contentVersion, primaryHost, modules }</c>.
+        /// <c>{ tenant, status, platform, template, templateVersion, contentVersion, primaryHost, modules }</c>.
         /// contentVersion is null until the site has published; primaryHost is where every other address
-        /// redirects to. A site that shows samples also has <c>samples</c>: <c>{ specialty, slots, categories,
+        /// redirects to. platform is the tenant's product line: each platform's Worker draws only its own
+        /// sites, and an entry written before it was recorded has none. A site that shows samples also has <c>samples</c>: <c>{ specialty, slots, categories,
         /// sessions, starter }</c> (EdgeSamples). It is left out for every other site.
         /// </summary>
         public static string Host(string host) => $"host:{host}";
@@ -61,6 +62,15 @@ namespace Elysian.Infrastructure.Services
             ($"content:{tenantIdentifier}:starter-{name}", Blog(tenantIdentifier, $"starter-{name}"));
 
         public static string Gallery(string tenantIdentifier, string slug) => $"gallery:{tenantIdentifier}:{slug}";
+
+        /// <summary>
+        /// "stays:{tenant}:{version}": every listed property of a stays site as it stood at one version of its
+        /// content, which the Worker draws the list of properties and each property's page from. JSON:
+        /// <c>{ properties: [ { slug, name, summary, description, type, guests, bedrooms, beds, bathrooms,
+        /// amenities, rules, city, region, country, checkIn, checkOut, photos } ], amenities: [ { key, name,
+        /// group } ] }</c> (PublishedStays). Written only for a version whose content says there are properties.
+        /// </summary>
+        public static string Stays(string tenantIdentifier, int version) => $"stays:{tenantIdentifier}:{version.ToString(CultureInfo.InvariantCulture)}";
 
         /// <summary>
         /// "extras:{tenant}": for a site with its own code, what its own Worker draws besides the site's
@@ -142,6 +152,9 @@ namespace Elysian.Infrastructure.Services
         public Task WriteBlogAsync(string tenantIdentifier, int version, string json, CancellationToken cancellationToken) =>
             store.PutAsync(EdgeKeys.Blog(tenantIdentifier, version), json, cancellationToken);
 
+        public Task WriteStaysAsync(string tenantIdentifier, int version, string json, CancellationToken cancellationToken) =>
+            store.PutAsync(EdgeKeys.Stays(tenantIdentifier, version), json, cancellationToken);
+
         public async Task WriteExtrasAsync(string tenantIdentifier, int version, string headJson, string? blogJson, CancellationToken cancellationToken)
         {
             if (blogJson != null)
@@ -202,12 +215,18 @@ namespace Elysian.Infrastructure.Services
             {
                 tenant = tenant.Identifier,
                 status = tenant.Status ?? TenantStatusNames.Active,
+                platform = tenant.Platform,
                 template = tenant.TemplateKey,
                 templateVersion = tenant.TemplateVersion,
                 contentVersion = contentVersion ?? tenant.ContentVersion,
                 primaryHost,
                 modules,
             }, JsonOptions)!.AsObject();
+            if (tenant.Platform == null)
+            {
+                // A tenant from before platforms were recorded says nothing, and is taken for a photography site
+                fields.Remove("platform");
+            }
             if (TenantSamples.Read(tenant.Samples).Edge is { } samples)
             {
                 fields["samples"] = JsonSerializer.SerializeToNode(samples, JsonOptions);

@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using Elysian.Application.Features.Blog;
 using Elysian.Application.Features.MailingList;
 using Elysian.Application.Features.Samples;
+using Elysian.Application.Features.Stays;
 using Elysian.Application.Interfaces;
 using Elysian.Application.Features.Testimonials;
 using Elysian.Infrastructure.Context;
@@ -43,6 +44,7 @@ namespace Elysian.Application.Features.SiteContent
             var json = SiteTestimonials.WithTestimonials(contentJson, await context.ShownAsync(cancellationToken, samples));
             json = MailingLists.WithSignup(json, await context.SignupAsync(cancellationToken));
             json = Posts.WithBlog(json, await context.PublishedAsync(cancellationToken, samples));
+            json = PublishedStayProperties.WithStays(json, await context.PublishedStaysAsync(cancellationToken));
             return await context.WithSampleFieldsAsync(json, cancellationToken);
         }
 
@@ -58,6 +60,12 @@ namespace Elysian.Application.Features.SiteContent
             if (blog.Posts.Count > 0)
             {
                 await edge.WriteBlogAsync(tenantIdentifier, version, blog.ToJson(), cancellationToken);
+            }
+            // A stays site's properties, the same way: there before the version that says they are
+            var stays = await context.PublishedStaysAsync(cancellationToken);
+            if (stays.Properties.Count > 0)
+            {
+                await edge.WriteStaysAsync(tenantIdentifier, version, stays.ToJson(), cancellationToken);
             }
             await edge.WriteVersionAsync(tenantIdentifier, version, templateKey, templateVersion, json, cancellationToken);
         }

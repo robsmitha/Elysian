@@ -129,8 +129,10 @@ namespace Elysian.Application.Features.Platform.Commands
                 // Without a template a cloud site could never be drawn, so it is not created half made.
                 // A template that was asked for is that one or nothing; the platform's own choice falls
                 // back to the one every host has.
-                template = templates?.Latest(templateKey)
-                    ?? (asked ? null : templates?.Latest(definition.FallbackTemplate))
+                // Only one of its own platform's: a stays site drawn with a photographer's template would be
+                // pages about sessions
+                template = templates?.Latest(templateKey, definition.Key)
+                    ?? (asked ? null : templates?.Latest(definition.FallbackTemplate, definition.Key))
                     ?? throw new CustomValidationException([new FluentValidation.Results.ValidationFailure(nameof(request.Template),
                         $"This host has no template named {templateKey ?? "(none)"}.")]);
             }
@@ -152,7 +154,9 @@ namespace Elysian.Application.Features.Platform.Commands
                 TemplateVersion = template?.Version,
                 StorageQuotaGb = request.Paid?.StorageQuotaGb,
                 // Noted with the site itself, so what was asked for isn't lost if the job below is
-                Samples = template == null || request.Samples == null ? null : new TenantSamples(Ask: request.Samples).ToJson(),
+                // The samples there are (photos of weddings, sessions to book) are a photographer's
+                Samples = template == null || request.Samples == null || definition.Key != PlatformNames.Photography
+                    ? null : new TenantSamples(Ask: request.Samples).ToJson(),
             };
             platform.Tenants.Add(tenant);
 

@@ -219,6 +219,106 @@ namespace Elysian.Tests.Billing
 
         // ---- Who may buy
 
+        // ---- Another kind of site: short-term stays
+
+        private static string StaysTemplateJson(string key = "haven") =>
+            TemplateJson(key, 1).Replace($"\"key\": \"{key}\"", $"\"key\": \"{key}\", \"platform\": \"stays\"");
+
+        [Fact]
+        public async Task Each_kind_of_sites_form_lists_its_own_plans_and_its_own_address_and_never_the_others()
+        {
+            domains.Domains["stays"] = "staynice.example";
+
+            // Asked as it always was, with no kind named: a photographer's, exactly as before
+            var photography = await new GetSignupStateQueryHandler(Orders()).Handle(new GetSignupStateQuery(), default);
+            Assert.Equal((".framenice.example", "basic,pro"), (photography.AddressSuffix, string.Join(",", photography.Plans.Select(p => p.Key))));
+            Assert.Equal(photography, await new GetSignupStateQueryHandler(Orders()).Handle(new GetSignupStateQuery(null, "photography"), default) with { Plans = photography.Plans });
+
+            var stays = await new GetSignupStateQueryHandler(Orders()).Handle(new GetSignupStateQuery(null, " Stays "), default);
+            Assert.Equal((true, ".staynice.example", "stays"), (stays.Open, stays.AddressSuffix, string.Join(",", stays.Plans.Select(p => p.Key))));
+            Assert.Equal((400_00, 20_00, 200_00), (stays.Plans[0].SetupCents, stays.Plans[0].MonthlyCents, stays.Plans[0].YearlyCents));
+
+            // A kind nobody sells has nothing to buy and no address
+            var boats = await new GetSignupStateQueryHandler(Orders()).Handle(new GetSignupStateQuery(null, "boats"), default);
+            Assert.Equal((true, (string?)null), (boats.Open, boats.AddressSuffix));
+            Assert.Empty(boats.Plans);
+
+            // The name is one site's whatever its kind; the address shown is its own kind's
+            var (free, name, address, _) = await new CheckSiteAddressQueryHandler(Orders()).Handle(new CheckSiteAddressQuery("Harbor-Pine", null, "stays"), default);
+            Assert.Equal((true, "harbor-pine", "harbor-pine.staynice.example"), (free, name, address));
+            var (_, _, asBefore, _) = await new CheckSiteAddressQueryHandler(Orders()).Handle(new CheckSiteAddressQuery("Harbor-Pine"), default);
+            Assert.Equal("harbor-pine.framenice.example", asBefore);
+
+            // Until the platform's owner has saved the stays plan, Stripe has no price for it and it isn't listed
+            platform.BillingPrices.RemoveRange(await platform.BillingPrices.Where(p => p.PlanKey == "stays").ToListAsync());
+            await platform.SaveChangesAsync();
+            Assert.Empty((await Orders().StateAsync(null, default, "stays")).Plans);
+            Assert.Equal(2, (await Orders().StateAsync(null, default)).Plans.Count);
+            await Assert.ThrowsAsync<CustomValidationException>(() => StartAsync(Form(plan: "stays")));
+            Assert.Empty(platform.SiteOrders);
+        }
+
+        [Fact]
+        public async Task A_paid_order_for_the_stays_plan_makes_a_stays_site_on_a_stays_template_with_what_a_stays_site_includes()
+        {
+            domains.Domains["stays"] = "staynice.example";
+            templates = SiteTemplateCatalog.FromJson(TemplateJson("classic", 1), TemplateJson("journal", 1), StaysTemplateJson());
+
+            // Samples are a photographer's (weddings, sessions to book): asked for here, none are noted
+            var token = await StartedAsync(Form(plan: "stays") with { Samples = true, Specialty = "weddings", City = "Tampa" });
+            var order = await OrderAsync();
+            Assert.Equal(("stays", (string?)null, (string?)null, 400_00, 20_00), (order.PlanKey, order.SampleSpecialty, order.City, order.SetupCents, order.RecurringCents));
+
+            gateway.Pay();
+            var model = await CheckAsync(token);
+
+            Assert.Equal((SiteOrderStates.Ready, "harbor-pine.staynice.example"), (model.State, model.Address));
+            var site = await SiteAsync();
+            Assert.Equal((PlatformNames.Stays, RuntimeNames.Cloud, "haven", (string?)null), (site.Platform, site.Runtime, site.TemplateKey, site.Samples));
+            Assert.Equal(new[] { ModuleNames.Photos, ModuleNames.Stays }.Order(), (await platform.TenantModules.Select(m => m.ModuleKey).ToListAsync()).Order());
+            Assert.Contains("https://harbor-pine.staynice.example", mailer.Sent.Single(m => m.To == "sam@example.com").TextBody);
+        }
+
+        [Fact]
+        public void A_site_is_only_ever_started_on_a_template_of_its_own_kind()
+        {
+            var validator = new StartSiteOrderCommandValidator(SiteTemplateCatalog.FromJson(TemplateJson("classic", 1), StaysTemplateJson()));
+
+            Assert.True(validator.Validate(Form(plan: "stays") with { Template = "haven" }).IsValid);
+            Assert.True(validator.Validate(Form(plan: "stays") with { Template = null }).IsValid);
+            Assert.True(validator.Validate(Form(plan: "pro") with { Template = "classic" }).IsValid);
+            foreach (var crossed in new[] { Form(plan: "stays") with { Template = "classic" }, Form(plan: "pro") with { Template = "haven" }, Form(plan: "basic") with { Template = "haven" } })
+            {
+                var error = Assert.Single(validator.Validate(crossed).Errors);
+                Assert.Equal((nameof(StartSiteOrderCommand.Template), StartSiteOrderCommandValidator.TemplateUnavailable), (error.PropertyName, error.ErrorMessage));
+            }
+        }
+
+        [Fact]
+        public void A_plan_suits_its_own_kind_of_site_and_a_site_built_by_hand_keeps_the_photography_plans_it_could_always_have()
+        {
+            Assert.Equal(["basic", "pro"], SitePlanCatalog.For(null).Select(p => p.Key));
+            Assert.Equal(["basic", "pro"], SitePlanCatalog.For(" Photography ").Select(p => p.Key));
+            Assert.Equal(["stays"], SitePlanCatalog.For(PlatformNames.Stays).Select(p => p.Key));
+            Assert.Empty(SitePlanCatalog.For(PlatformNames.Personal));
+
+            foreach (var plan in new[] { SitePlanCatalog.Basic, SitePlanCatalog.Pro })
+            {
+                Assert.True(SitePlanCatalog.Suits(plan, null));
+                Assert.True(SitePlanCatalog.Suits(plan, PlatformNames.Photography));
+                Assert.True(SitePlanCatalog.Suits(plan, PlatformNames.Personal));
+                Assert.False(SitePlanCatalog.Suits(plan, PlatformNames.Stays));
+            }
+            Assert.True(SitePlanCatalog.Suits(SitePlanCatalog.Stays, PlatformNames.Stays));
+            Assert.False(SitePlanCatalog.Suits(SitePlanCatalog.Stays, null));
+            Assert.False(SitePlanCatalog.Suits(SitePlanCatalog.Stays, PlatformNames.Photography));
+            Assert.False(SitePlanCatalog.Suits(SitePlanCatalog.Stays, PlatformNames.Personal));
+
+            // What the stays plan switches on is what a stays site includes, and nothing a photographer's plan sells
+            Assert.Equal(PlatformCatalog.Find(PlatformNames.Stays)!.IncludedModules, SitePlanCatalog.Stays.Modules);
+            Assert.Equal(PlatformNames.Stays, SitePlanCatalog.Stays.Platform);
+        }
+
         [Fact]
         public async Task Sign_up_is_closed_until_it_is_opened_and_says_nothing_of_the_plans()
         {

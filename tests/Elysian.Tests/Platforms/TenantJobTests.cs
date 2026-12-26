@@ -68,6 +68,7 @@ namespace Elysian.Tests.Platforms
             foreach (var job in TenantJobCatalog.All)
             {
                 Assert.True(job.Module == null || ModuleNames.All.Contains(job.Module), job.Key);
+                Assert.All(job.Modules, module => Assert.Contains(module, ModuleNames.All));
                 Assert.NotNull(job.CreateRequest());
             }
         }
@@ -166,6 +167,24 @@ namespace Elysian.Tests.Platforms
             actions.Setup(a => a.CleanupAsync(7, It.IsAny<CancellationToken>())).ReturnsAsync(3);
 
             Assert.Equal("Removed 3 old assistant action(s)", await new CleanUpAssistantActionsCommandHandler(actions.Object).Handle(new CleanUpAssistantActionsCommand(), default));
+        }
+
+        [Fact]
+        public async Task A_job_two_modules_share_is_queued_for_a_site_with_either_and_once_for_a_site_with_both()
+        {
+            // Friend rents out stays; Rob has both, which only a personal site could
+            AddModule(Friend, ModuleNames.Stays, TenantModuleStatus.Active);
+            AddModule(Rob, ModuleNames.Stays, TenantModuleStatus.Active);
+            AddModule(Rob, ModuleNames.Booking, TenantModuleStatus.Active);
+            platform.SaveChanges();
+
+            var result = await Enqueue(TenantJobCatalog.PaymentAccountCheck);
+
+            Assert.Equal(new EnqueueTenantJobsResult(3, 0), result);
+            Assert.Equal(["aspensmitha", "friend", "robsmitha"], queue.Messages.Select(m => m.Tenant).Order());
+            Assert.Equal([ModuleNames.Booking, ModuleNames.Stays], TenantJobCatalog.Find(TenantJobCatalog.PaymentAccountCheck)!.Modules);
+            Assert.Equal([ModuleNames.Instagram], TenantJobCatalog.Find(TenantJobCatalog.InstagramSync)!.Modules);
+            Assert.Empty(TenantJobCatalog.Find(TenantJobCatalog.DeleteSite)!.Modules);
         }
 
         [Fact]

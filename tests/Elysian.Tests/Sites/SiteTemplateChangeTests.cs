@@ -196,6 +196,24 @@ namespace Elysian.Tests.Sites
         }
 
         [Fact]
+        public async Task A_site_is_offered_and_can_move_to_only_its_own_platforms_templates()
+        {
+            var catalog = SiteTemplateCatalog.FromFiles([
+                (Schema("classic", "Classic", "linen", "serif"), Manifest("", 2.2)),
+                (Schema("gallery", "Gallery", "paper", "sans"), Manifest("g-", 0.8)),
+                (Schema("haven", "Haven", "paper", "sans").Replace("\"key\": \"haven\",", "\"key\": \"haven\", \"platform\": \"stays\","), Manifest("hv-", 1.6)),
+            ]);
+
+            // This site is a photographer's, whether or not its record says so
+            Assert.Equal(["classic", "gallery"], Changer(catalog: catalog).Options().Select(o => o.Key));
+            var reader = new SiteContentReader(host.Context, catalog, Accessor());
+            await Assert.ThrowsAsync<CustomValidationException>(() =>
+                new ChangeSiteTemplateCommandHandler(reader, catalog, Changer(catalog: catalog)).Handle(new ChangeSiteTemplateCommand("haven"), default));
+            Assert.Empty(queued);
+            Assert.Null(await Changer(catalog: catalog).PendingAsync(default));
+        }
+
+        [Fact]
         public async Task The_templates_on_offer_are_the_ones_with_their_own_image_slots()
         {
             var options = Changer().Options();

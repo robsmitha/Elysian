@@ -12,10 +12,24 @@ namespace Elysian.Application.Behaviors
     {
         public async Task<TResponse> Handle(TRequest request, RequestHandlerDelegate<TResponse> next, CancellationToken cancellationToken)
         {
-            var module = RequestModules.For(request.GetType());
-            if (module != null && !await tenantModuleService.IsEnabledAsync(module, cancellationToken))
+            // Usually one module; a few features are open to a site with either of two
+            var modules = RequestModules.AnyOf(request.GetType());
+            if (modules.Count > 0)
             {
-                throw new ModuleNotEnabledException(module);
+                var enabled = false;
+                foreach (var module in modules)
+                {
+                    if (await tenantModuleService.IsEnabledAsync(module, cancellationToken))
+                    {
+                        enabled = true;
+                        break;
+                    }
+                }
+
+                if (!enabled)
+                {
+                    throw new ModuleNotEnabledException(modules[0]);
+                }
             }
 
             return await next(cancellationToken);

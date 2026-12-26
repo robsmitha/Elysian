@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Elysian.Application.Features.Sites;
+using Elysian.Domain.Platforms;
 
 namespace Elysian.Application.Features.SiteContent
 {
@@ -97,6 +98,13 @@ namespace Elysian.Application.Features.SiteContent
         public int Version { get; init; }
 
         public string Name { get; init; } = string.Empty;
+
+        /// <summary>
+        /// The product line whose sites it draws, one of <see cref="PlatformNames"/>: a site is only ever
+        /// drawn with a template of its own platform. A schema that doesn't say is a photography template's,
+        /// as every one was before there was a second platform.
+        /// </summary>
+        public string Platform { get; init; } = PlatformNames.Photography;
 
         /// <summary>
         /// A sentence about how it looks, for someone choosing between templates
@@ -256,6 +264,8 @@ namespace Elysian.Application.Features.SiteContent
             Require(IsKey(Key), "A template needs a key of lowercase letters, digits, dots and dashes.");
             Require(Version >= 1, $"{name}: the version must be 1 or more.");
             Require(!string.IsNullOrWhiteSpace(Name), $"{name}: give it a name.");
+            Require(PlatformCatalog.Find(Platform) is { HasCloudRuntime: true } && Platform == PlatformCatalog.Find(Platform)!.Key,
+                $"{name}: the platform must be one whose sites are drawn with templates ({string.Join(", ", PlatformCatalog.All.Where(p => p.HasCloudRuntime).Select(p => p.Key))}).");
             Require(Description is null or { Length: <= 200 }, $"{name}: the description must be 200 characters or fewer.");
 
             Require(Palettes.Count > 0, $"{name}: at least one palette is needed.");
@@ -365,14 +375,26 @@ namespace Elysian.Application.Features.SiteContent
             templates.Values.Where(t => t.Key == key).MaxBy(t => t.Version);
 
         /// <summary>
+        /// The newest version of a template, when it is one of <paramref name="platform"/>'s. A photography
+        /// template is nothing a stays site can be drawn with, and the other way round.
+        /// </summary>
+        /// <param name="platform">One of <see cref="PlatformNames"/>; a tenant with none recorded is a photography site</param>
+        public SiteTemplate? Latest(string? key, string? platform) =>
+            Latest(key) is { } template && IsFor(template, platform) ? template : null;
+
+        public static bool IsFor(SiteTemplate template, string? platform) =>
+            string.Equals(template.Platform, string.IsNullOrEmpty(platform) ? PlatformNames.Photography : platform, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
         /// The templates someone can choose from, in the order to show them: the newest version of each that
         /// ships its own image slots
         /// </summary>
-        public IReadOnlyList<SiteTemplate> Choices() =>
+        /// <param name="platform">Only this platform's; left out, every platform's</param>
+        public IReadOnlyList<SiteTemplate> Choices(string? platform = null) =>
             [.. templates.Values
                 .GroupBy(t => t.Key)
                 .Select(g => g.MaxBy(t => t.Version)!)
-                .Where(t => t.ManifestJson != null)
+                .Where(t => t.ManifestJson != null && (platform == null || IsFor(t, platform)))
                 .OrderBy(t => t.Order)
                 .ThenBy(t => t.Name, StringComparer.OrdinalIgnoreCase)];
 

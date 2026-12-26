@@ -248,5 +248,26 @@ namespace Elysian.Tests.Platforms
         {
             Assert.Equal(expected, TenantHosts.Url(host));
         }
+
+        [Fact]
+        public void A_local_domain_another_worker_serves_is_linked_on_that_workers_port()
+        {
+            var before = TenantHosts.LocalPorts;
+            try
+            {
+                TenantHosts.LocalPorts = new Dictionary<string, int> { ["stays.localhost"] = 8791 };
+
+                Assert.Equal("http://cabin.stays.localhost:8791", TenantHosts.Url("cabin.stays.localhost"));
+                Assert.Equal("http://CABIN.STAYS.LOCALHOST:8791", TenantHosts.Url("CABIN.STAYS.LOCALHOST"));
+                // Every other local site is where it always was, and a real one never gets a port
+                Assert.Equal("http://lumen.sites.localhost:8789", TenantHosts.Url("lumen.sites.localhost"));
+                Assert.Equal("http://notstays.localhost:8789", TenantHosts.Url("notstays.localhost"));
+                Assert.Equal("https://cabin.stays.example.com", TenantHosts.Url("cabin.stays.example.com"));
+            }
+            finally
+            {
+                TenantHosts.LocalPorts = before;
+            }
+        }
     }
 }

@@ -11,6 +11,7 @@ using Finbuckle.MultiTenant.Abstractions;
 using FluentValidation.Results;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
+using Elysian.Domain.Platforms;
 using Microsoft.Extensions.Logging;
 
 namespace Elysian.Application.Features.SiteContent
@@ -18,8 +19,9 @@ namespace Elysian.Application.Features.SiteContent
     /// <summary>A template a site could be drawn with</summary>
     /// <param name="Current">The one the site is on now</param>
     /// <param name="Shapes">The shape each of its photo spots is cropped to, so a change can be looked at before it is made</param>
+    /// <param name="Platform">The product line whose sites it draws: "photography", "stays"</param>
     public sealed record SiteTemplateOption(string Key, int Version, string Name, string? Description, bool Current,
-        IReadOnlyList<SiteTemplateShape>? Shapes = null);
+        IReadOnlyList<SiteTemplateShape>? Shapes = null, string? Platform = null);
 
     /// <summary>The shape a template crops one photo spot to</summary>
     /// <param name="Key">The spot, the same in every template: "home-hero"</param>
@@ -66,9 +68,11 @@ namespace Elysian.Application.Features.SiteContent
         public IReadOnlyList<SiteTemplateOption> Options()
         {
             var tenant = Tenant;
-            return [.. catalog.Choices()
+            // Only its own platform's: a stays site is never offered a photographer's template. The template it
+            // is on says which that is, as it does when the change is asked for.
+            return [.. catalog.Choices(catalog.Latest(tenant.TemplateKey)?.Platform ?? tenant.Platform ?? PlatformNames.Photography)
                 .Select(t => new SiteTemplateOption(t.Key, t.Version, t.Name, t.Description,
-                    t.Key == tenant.TemplateKey && t.Version == tenant.TemplateVersion, Shapes(t)))];
+                    t.Key == tenant.TemplateKey && t.Version == tenant.TemplateVersion, Shapes(t), t.Platform))];
         }
 
         /// <summary>
@@ -354,7 +358,8 @@ namespace Elysian.Application.Features.SiteContent
             // Only a site that is on a template can move to another
             var current = reader.Template();
 
-            var target = catalog.Latest(request.Template?.Trim().ToLowerInvariant());
+            // One of its own platform's: the template it is on says which that is
+            var target = catalog.Latest(request.Template?.Trim().ToLowerInvariant(), current.Platform);
             if (target?.ManifestJson == null)
             {
                 throw new CustomValidationException([new ValidationFailure(nameof(request.Template), "Choose one of the templates.")]);
@@ -399,7 +404,7 @@ namespace Elysian.Application.Features.SiteContent
     {
         public Task<List<SiteTemplateOption>> Handle(GetSiteTemplatesQuery request, CancellationToken cancellationToken) =>
             Task.FromResult(catalog.Choices()
-                .Select(t => new SiteTemplateOption(t.Key, t.Version, t.Name, t.Description, Current: false))
+                .Select(t => new SiteTemplateOption(t.Key, t.Version, t.Name, t.Description, Current: false, Platform: t.Platform))
                 .ToList());
     }
 }

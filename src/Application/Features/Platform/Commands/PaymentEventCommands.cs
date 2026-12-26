@@ -79,16 +79,19 @@ namespace Elysian.Application.Features.Platform.Commands
 
             // A failure here is thrown, so Stripe is told and sends the event again
             await queue.EnqueueAsync(new TenantJobMessage(identifier, job), cancellationToken);
-            // A checkout may be a deposit's or an invoice's. The event doesn't say which, and neither job
-            // minds being asked about nothing: a site without the Clients add-on skips the second.
+            // A checkout may be a deposit's, an invoice's or a stay's. The event doesn't say which, and no job
+            // minds being asked about nothing: a site without the Clients add-on skips the second, and one
+            // that isn't a stays site skips the third.
             if (job == TenantJobCatalog.PaymentSettle)
             {
                 await queue.EnqueueAsync(new TenantJobMessage(identifier, TenantJobCatalog.InvoicePaymentSettle), cancellationToken);
+                await queue.EnqueueAsync(new TenantJobMessage(identifier, TenantJobCatalog.StayPaymentSettle), cancellationToken);
             }
-            // The same for a refund: it may be a deposit's or an invoice payment's
+            // The same for a refund: it may be a deposit's, an invoice payment's or a stay's
             if (job == TenantJobCatalog.PaymentRefundCheck)
             {
                 await queue.EnqueueAsync(new TenantJobMessage(identifier, TenantJobCatalog.InvoiceRefundCheck), cancellationToken);
+                await queue.EnqueueAsync(new TenantJobMessage(identifier, TenantJobCatalog.StayRefundCheck), cancellationToken);
             }
             logger.LogInformation("Stripe event {Event} ({Type}): queued {Job} for {Tenant}", paymentEvent.Id, paymentEvent.Type, job, identifier);
             return WebhookResult.Accepted;
@@ -111,7 +114,7 @@ namespace Elysian.Application.Features.Platform.Commands
             var since = now.AddDays(-Payments.SettleBookingPaymentsCommandHandler.CalendarRetryDays);
 
             var follows = Payments.SettleBookingPaymentsCommandHandler.CalendarFollows;
-            var tenantIds = await platform.SessionBookings.AsNoTracking()
+            var sessions = await platform.SessionBookings.AsNoTracking()
                 .Where(b => (b.HoldEndsAt != null && b.HoldEndsAt <= now
                         && (b.Status == SessionBookingStatuses.PendingPayment || b.Status == SessionBookingStatuses.AwaitingDeposit))
                     || (follows.Contains(b.Status) && b.CalendarSyncedAt == null && b.ModifiedAt >= since))
@@ -119,29 +122,42 @@ namespace Elysian.Application.Features.Platform.Commands
                 .Distinct()
                 .ToListAsync(cancellationToken);
 
-            if (tenantIds.Count == 0)
+            // A stays site's stay that waited too long: a guest who never paid, a request nobody answered. Its
+            // dates go back when its time runs out, whether or not Stripe said anything.
+            var waiting = Elysian.Domain.Data.StayBookingStatuses.Waiting;
+            var stays = await platform.StayBookings.AsNoTracking()
+                .Where(b => waiting.Contains(b.Status) && (b.HoldEndsAt == null || b.HoldEndsAt <= now))
+                .Select(b => b.TenantId)
+                .Distinct()
+                .ToListAsync(cancellationToken);
+
+            if (sessions.Count == 0 && stays.Count == 0)
             {
                 return new EnqueueTenantJobsResult(0, 0);
             }
 
+            var tenantIds = sessions.Union(stays).ToList();
             var identifiers = await platform.Tenants.AsNoTracking()
                 .Where(t => tenantIds.Contains(t.Id!))
-                .Select(t => t.Identifier)
+                .Select(t => new { t.Id, t.Identifier })
                 .ToListAsync(cancellationToken);
 
             var queued = 0;
             var failed = 0;
-            foreach (var identifier in identifiers.Where(i => !string.IsNullOrEmpty(i)))
+            foreach (var (job, ids) in new[] { (TenantJobCatalog.PaymentSettle, sessions), (TenantJobCatalog.StayPaymentSettle, stays) })
             {
-                try
+                foreach (var identifier in identifiers.Where(t => ids.Contains(t.Id!) && !string.IsNullOrEmpty(t.Identifier)).Select(t => t.Identifier))
                 {
-                    await queue.EnqueueAsync(new TenantJobMessage(identifier!, TenantJobCatalog.PaymentSettle), cancellationToken);
-                    queued++;
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-                {
-                    failed++;
-                    logger.LogError(ex, "Couldn't queue {Job} for {Tenant}", TenantJobCatalog.PaymentSettle, identifier);
+                    try
+                    {
+                        await queue.EnqueueAsync(new TenantJobMessage(identifier!, job), cancellationToken);
+                        queued++;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                    {
+                        failed++;
+                        logger.LogError(ex, "Couldn't queue {Job} for {Tenant}", job, identifier);
+                    }
                 }
             }
 

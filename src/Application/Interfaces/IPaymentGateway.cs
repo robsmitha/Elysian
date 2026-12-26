@@ -69,6 +69,15 @@ namespace Elysian.Application.Interfaces
         Task RefundAsync(string accountId, string paymentId, CancellationToken cancellationToken = default);
 
         /// <summary>
+        /// Gives back part of a payment, to the card it was paid with. Asked again with the same key (a retry
+        /// after a timeout, a job run twice), it is the same refund and nothing more goes back. Throws when the
+        /// provider won't: more than is left of the payment, for one.
+        /// </summary>
+        /// <param name="paymentId">The payment's id, as <see cref="CheckoutState.PaymentId"/> gave it</param>
+        /// <param name="idempotencyKey">Names this one refund. Never reused for another.</param>
+        Task RefundAmountAsync(string accountId, string paymentId, long amountCents, string idempotencyKey, CancellationToken cancellationToken = default);
+
+        /// <summary>
         /// Reads an event the provider posted, after checking it was signed by the provider. Null when the
         /// signature doesn't check out, the event is too old, or no signing secret is set up: nothing in
         /// such a body may be believed.
@@ -96,6 +105,9 @@ namespace Elysian.Application.Interfaces
         string? CustomerEmail, string SuccessUrl, string CancelUrl, DateTimeOffset ExpiresAt, int Attempt = 0, string? Purpose = null)
     {
         public const string InvoicePurpose = "invoice";
+
+        /// <summary>A guest paying for a stay: <c>BookingId</c> is the stay's id, and the checkout is named and found by it</summary>
+        public const string StayPurpose = "stay";
 
         // The addresses carry the booking's token, and the email is a client's
         public override string ToString() => $"{nameof(NewCheckout)} {{ BookingId = {BookingId}, AmountCents = {AmountCents} }}";

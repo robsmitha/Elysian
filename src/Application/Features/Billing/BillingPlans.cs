@@ -19,8 +19,9 @@ namespace Elysian.Application.Features.Billing
     /// The payment provider has a price for each of these amounts, made with the key the platform is running
     /// on, so the plan can be bought. False until the plan is first saved with a key in place.
     /// </param>
+    /// <param name="Platform">The kind of site the plan is for: "photography" or "stays"</param>
     public record BillingPlanModel(string Key, string Name, IReadOnlyList<string> Modules, int SetupCents, int MonthlyCents,
-        int YearlyCents, int? StorageQuotaGb, bool IsOffered, bool IsSaved, bool AtProvider);
+        int YearlyCents, int? StorageQuotaGb, bool IsOffered, bool IsSaved, bool AtProvider, string Platform = PlatformNames.Photography);
 
     /// <param name="ProviderAvailable">The platform has a key for its payment provider</param>
     /// <param name="TestMode">That key is a sandbox key: the prices made with it are not real</param>
@@ -53,7 +54,7 @@ namespace Elysian.Application.Features.Billing
 
                 return new BillingPlanModel(definition.Key, definition.Name, definition.Modules,
                     amounts[BillingPriceKinds.Setup], amounts[BillingPriceKinds.Monthly], amounts[BillingPriceKinds.Yearly],
-                    row?.StorageQuotaGb, row?.IsOffered ?? true, row != null, atProvider);
+                    row?.StorageQuotaGb, row?.IsOffered ?? true, row != null, atProvider, definition.Platform);
             }).ToList();
         }
 

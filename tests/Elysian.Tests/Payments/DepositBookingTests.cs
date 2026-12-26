@@ -767,7 +767,8 @@ namespace Elysian.Tests.Payments
             var (result, queued) = await Receive("good");
 
             Assert.Equal(WebhookResult.Accepted, result);
-            Assert.Equal([new TenantJobMessage("test", TenantJobCatalog.PaymentSettle), new TenantJobMessage("test", TenantJobCatalog.InvoicePaymentSettle)], queued);
+            Assert.Equal([new TenantJobMessage("test", TenantJobCatalog.PaymentSettle), new TenantJobMessage("test", TenantJobCatalog.InvoicePaymentSettle),
+                new TenantJobMessage("test", TenantJobCatalog.StayPaymentSettle)], queued);
         }
 
         [Fact]

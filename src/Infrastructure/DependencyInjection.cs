@@ -510,6 +510,8 @@ namespace Elysian.Infrastructure
             services.TryAddScoped<ISiteContentEdge>(serviceProvider => serviceProvider.GetRequiredService<EdgeSites>());
             // Testimonials are part of what is published, so showing or hiding one writes a new version
             services.TryAddScoped<SiteExtrasPublisher>();
+            // A stays site's properties are published the same way, beside the content
+            services.TryAddScoped<Elysian.Application.Features.Stays.StayPropertyReader>();
             // The mailing list box on the contact and booking forms
             services.TryAddScoped<Elysian.Application.Features.MailingList.MailingListInvites>();
             services.TryAddScoped<IEdgeHostMap>(serviceProvider => serviceProvider.GetRequiredService<EdgeSites>());
@@ -836,6 +838,15 @@ namespace Elysian.Infrastructure
             services.TryAddScoped<BookingPayments>();
             services.TryAddScoped<BookingApprovals>();
             services.TryAddScoped<Elysian.Application.Features.Invoices.InvoicePayments>();
+            // A guest paying for a stay on a stays site
+            services.TryAddScoped<Elysian.Application.Features.Stays.StayPayments>();
+            // A guest asking first and the owner answering, and the rest of a stay paid in two parts
+            services.TryAddScoped<Elysian.Application.Features.Stays.StayRequests>();
+            // Other sites' calendars for a stays property, read from addresses owners paste in: only ever through
+            // the handler that connects to public addresses and nothing else
+            services.AddHttpClient<IStayFeedFetcher, StayFeedFetcher>().ConfigurePrimaryHttpMessageHandler(StayFeedFetcher.NewHandler);
+            services.TryAddScoped<Elysian.Application.Features.Stays.StayFeeds>();
+            services.Configure<StaySettings>(configuration.GetSection(StaySettings.SectionName));
 
             return services;
         }

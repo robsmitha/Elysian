@@ -166,27 +166,31 @@ namespace Elysian.Application.Features.Billing
         public async Task<List<BillingPlanModel>> PlansAsync(CancellationToken cancellationToken) =>
             (await BillingPlanReader.ReadAsync(platform, gateway, cancellationToken)).Where(p => p.IsOffered && p.AtProvider).ToList();
 
-        public async Task<SignupStateModel> StateAsync(string? previewKey, CancellationToken cancellationToken)
+        /// <param name="platformKey">The kind of site being bought. None named is photography, as the form always meant.</param>
+        public async Task<SignupStateModel> StateAsync(string? previewKey, CancellationToken cancellationToken, string? platformKey = null)
         {
+            var kind = SitePlanCatalog.PlatformOf(platformKey);
             var open = await MayBuyAsync(previewKey, cancellationToken);
-            var plans = open ? await PlansAsync(cancellationToken) : [];
-            return new SignupStateModel(open, ProviderReady && !IsLive, open ? AddressSuffix() : null,
+            // Only its own kind's plans: a photographer's form never lists the stays plan, nor the other way round
+            var plans = open ? (await PlansAsync(cancellationToken)).Where(p => string.Equals(p.Platform, kind, StringComparison.OrdinalIgnoreCase)).ToList() : [];
+            return new SignupStateModel(open, ProviderReady && !IsLive, open ? AddressSuffix(kind) : null,
                 plans.Select(p => new SignupPlanModel(p.Key, p.Name, p.SetupCents, p.MonthlyCents, p.YearlyCents)).ToList());
         }
 
         // ---- The site's name
 
-        private string? AddressFor(string identifier) => domains?.Value.AddressFor(PlatformNames.Photography, identifier);
+        private string? AddressFor(string identifier, string? platformKey = null) => domains?.Value.AddressFor(SitePlanCatalog.PlatformOf(platformKey), identifier);
 
-        private string? AddressSuffix()
+        private string? AddressSuffix(string? platformKey = null)
         {
             const string probe = "site-name-probe";
-            var address = AddressFor(probe);
+            var address = AddressFor(probe, platformKey);
             return address != null && address.StartsWith(probe, StringComparison.Ordinal) ? address[probe.Length..] : null;
         }
 
         /// <param name="except">An order that may hold the name itself</param>
-        public async Task<SiteAddressModel> CheckAddressAsync(string? name, CancellationToken cancellationToken, Guid? except = null)
+        /// <param name="platformKey">The kind of site, which decides the address shown. A name is one site's whatever its kind.</param>
+        public async Task<SiteAddressModel> CheckAddressAsync(string? name, CancellationToken cancellationToken, Guid? except = null, string? platformKey = null)
         {
             var identifier = TenantIdentifiers.Normalize(name);
             if (!TenantIdentifiers.IsWellFormed(identifier))
@@ -208,7 +212,7 @@ namespace Elysian.Application.Features.Billing
 
             return taken
                 ? new SiteAddressModel(false, identifier, null, "That name is taken. Please choose another.")
-                : new SiteAddressModel(true, identifier, AddressFor(identifier), null);
+                : new SiteAddressModel(true, identifier, AddressFor(identifier, platformKey), null);
         }
 
         /// <summary>A template's key as it is kept: trimmed and lowercase; null when none was chosen</summary>
@@ -227,8 +231,11 @@ namespace Elysian.Application.Features.Billing
             var plan = (await PlansAsync(cancellationToken)).FirstOrDefault(p => string.Equals(p.Key, request.Plan?.Trim(), StringComparison.OrdinalIgnoreCase))
                 ?? throw Invalid(nameof(request.Plan), "That plan can't be bought right now. Please choose another.");
             var interval = BillingIntervals.Find(request.Interval)!;
+            // The plan says what kind of site is being bought
+            var kind = plan.Platform;
+            var photography = string.Equals(kind, PlatformNames.Photography, StringComparison.OrdinalIgnoreCase);
 
-            var address = await CheckAddressAsync(request.Identifier, cancellationToken);
+            var address = await CheckAddressAsync(request.Identifier, cancellationToken, platformKey: kind);
             if (!address.Available)
             {
                 throw Invalid(nameof(request.Identifier), address.Problem!);
@@ -256,8 +263,9 @@ namespace Elysian.Application.Features.Billing
                 OwnerEmail = request.Email!.Trim(),
                 DomainNote = string.IsNullOrWhiteSpace(request.DomainNote) ? null : request.DomainNote.Trim(),
                 // Asked for without saying which is still asked for: the host has usual ones
-                SampleSpecialty = request.Samples ? (request.Specialty?.Trim().ToLowerInvariant() ?? string.Empty) : null,
-                City = !request.Samples || string.IsNullOrWhiteSpace(request.City) ? null : request.City.Trim(),
+                // The samples there are (weddings, sessions to book) are a photographer's
+                SampleSpecialty = request.Samples && photography ? (request.Specialty?.Trim().ToLowerInvariant() ?? string.Empty) : null,
+                City = !request.Samples || !photography || string.IsNullOrWhiteSpace(request.City) ? null : request.City.Trim(),
                 TemplateKey = TemplateKeyOf(request.Template),
                 Status = SiteOrderStatuses.Pending,
                 TokenHash = SiteOrderTokens.Hash(token),
@@ -622,7 +630,7 @@ namespace Elysian.Application.Features.Billing
                     // The template was there when they ordered. Should a release have taken it away since, the
                     // site they paid for is still made, on the platform's default, rather than left unmade.
                     var template = order.TemplateKey;
-                    if (template != null && templates?.Latest(template) == null)
+                    if (template != null && templates?.Latest(template, plan.Platform) == null)
                     {
                         logger.LogWarning("Order {Order}: the template {Template} it asked for is gone, so the site gets the default", orderId, template);
                         template = null;

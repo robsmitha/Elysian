@@ -39,7 +39,9 @@ namespace Elysian.Application.Features.SiteContent
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         Blog.PublishedBlog? Blog = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        EdgeSamples? Samples = null);
+        EdgeSamples? Samples = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        Stays.PublishedStays? Stays = null);
 
     /// <summary>
     /// The current tenant's site content for editing: its template's schema, the draft, and what is live
@@ -262,7 +264,8 @@ namespace Elysian.Application.Features.SiteContent
             var blog = await reader.PublishedPostsAsync(cancellationToken);
             return new SiteContentPreviewModel(template.Key, template.Version, await reader.DraftAsync(template, cancellationToken), shown.Count > 0 ? shown : null,
                 blog.Posts.Count > 0 ? blog : null,
-                samples != null && await reader.SampleStateAsync(cancellationToken) is { On: true } state ? await samples.StateAsync(state, template, cancellationToken) : null);
+                samples != null && await reader.SampleStateAsync(cancellationToken) is { On: true } state ? await samples.StateAsync(state, template, cancellationToken) : null,
+                await reader.ListedStaysAsync(cancellationToken) is { Properties.Count: > 0 } stays ? stays : null);
         }
     }
 
@@ -297,6 +300,10 @@ namespace Elysian.Application.Features.SiteContent
 
         public Task<SampleState?> SampleStateAsync(CancellationToken cancellationToken) => context.SampleStateAsync(cancellationToken);
 
+        /// <summary>A stays site's listed properties, which ride beside the draft as the posts do</summary>
+        public Task<Stays.PublishedStays> ListedStaysAsync(CancellationToken cancellationToken) =>
+            Stays.PublishedStayProperties.PublishedStaysAsync(context, cancellationToken);
+
         /// <summary>
         /// The stored draft, or the template's defaults when nothing has been saved. A draft saved under
         /// another template version is read as it is; saving or publishing checks it against the current one.
@@ -304,7 +311,32 @@ namespace Elysian.Application.Features.SiteContent
         public async Task<SiteContentDocument> DraftAsync(SiteTemplate template, CancellationToken cancellationToken)
         {
             var row = await context.SiteContentDrafts.AsNoTracking().FirstOrDefaultAsync(cancellationToken);
-            return row == null ? SiteContentDocument.DefaultFor(template).Normalize() : SiteContentDocument.FromJson(row.Json).Normalize();
+            if (row != null)
+            {
+                return SiteContentDocument.FromJson(row.Json).Normalize();
+            }
+
+            var usual = SiteContentDocument.DefaultFor(template);
+            // A stays site has no samples to bring its name with them. Until its owner words it, it is called
+            // what it was named when it was made, which is the name its emails already carry, and never the
+            // template's stand-in. A photographer's site is left exactly as it was.
+            if (template.Platform == Elysian.Domain.Platforms.PlatformNames.Stays && FirstName(template) is { } name)
+            {
+                usual = new SiteContentDocument
+                {
+                    Theme = usual.Theme, Text = new Dictionary<string, string> { [NameField] = name }, Links = usual.Links, Categories = usual.Categories,
+                };
+            }
+            return usual.Normalize();
+        }
+
+        public const string NameField = "site.name";
+
+        /// <summary>The site's own name, when the template has somewhere for it and it fits there</summary>
+        private string? FirstName(SiteTemplate template)
+        {
+            var name = SiteContentRules.NormalizeText(multiTenantContextAccessor.MultiTenantContext?.TenantInfo?.Name ?? string.Empty);
+            return name.Length > 0 && !name.Contains('\n') && template.FindField(NameField) is { } field && SiteContentRules.TextProblem(field, name) == null ? name : null;
         }
 
         /// <summary>

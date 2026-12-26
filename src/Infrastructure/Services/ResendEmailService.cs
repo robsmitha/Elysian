@@ -19,8 +19,9 @@ namespace Elysian.Infrastructure.Services
     /// A site with its own code sends exactly as before: from the caller's sender, or its configured one.
     ///
     /// A site drawn with a shared template ("cloud") never borrows the host's sender, which belongs to another
-    /// site. It sends from its own sender address if it has one, and otherwise as its name at the platform's
-    /// sending domain. It also has a daily allowance, so one site can't use up what every site shares.
+    /// site. It sends from its own sender address if it has one, and otherwise as its name at its platform's
+    /// sending domain (the shared one, unless its platform has its own). It also has a daily allowance, so one
+    /// site can't use up what every site shares.
     /// </summary>
     public class ResendEmailService(IResend resend, ITenantSettings<ResendSettings> options, IOptions<ResendSettings> hostOptions,
         IOptions<PlatformEmailSettings> platform, IServiceProvider services, TimeProvider timeProvider, ILogger<ResendEmailService> logger,
@@ -80,7 +81,7 @@ namespace Elysian.Infrastructure.Services
                 return own;
             }
 
-            var domain = platform.Value.SendingDomain?.Trim();
+            var domain = platform.Value.SendingDomainFor(tenant.Platform);
             if (string.IsNullOrEmpty(domain) || !TenantIdentifiers.IsWellFormed(tenant.Identifier))
             {
                 throw new InvalidOperationException(

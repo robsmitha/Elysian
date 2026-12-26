@@ -194,6 +194,7 @@ namespace Elysian.Infrastructure.Services
         /// </summary>
         public static string IdempotencyKey(NewCheckout checkout) =>
             checkout.Purpose == NewCheckout.InvoicePurpose ? $"invoice-{checkout.BookingId:N}-{checkout.Attempt}"
+            : checkout.Purpose == NewCheckout.StayPurpose ? $"stay-{checkout.BookingId:N}-{checkout.Attempt}"
             : checkout.Attempt <= 0 ? $"deposit-{checkout.BookingId:N}" : $"deposit-{checkout.BookingId:N}-{checkout.Attempt}";
 
         /// <summary>What a deposit's checkout is made with, kept separate so tests can check it without calling Stripe</summary>
@@ -202,7 +203,7 @@ namespace Elysian.Infrastructure.Services
             var metadata = new Dictionary<string, string>
             {
                 ["tenant"] = checkout.TenantIdentifier,
-                [checkout.Purpose == NewCheckout.InvoicePurpose ? "invoicePayment" : "booking"] = checkout.BookingId.ToString(),
+                [checkout.Purpose == NewCheckout.InvoicePurpose ? "invoicePayment" : checkout.Purpose == NewCheckout.StayPurpose ? "stay" : "booking"] = checkout.BookingId.ToString(),
             };
 
             return new Stripe.Checkout.SessionCreateOptions
@@ -316,6 +317,29 @@ namespace Elysian.Infrastructure.Services
             catch (Stripe.StripeException ex)
             {
                 throw Failed("give a payment back", ex);
+            }
+        }
+
+        public async Task RefundAmountAsync(string accountId, string paymentId, long amountCents, string idempotencyKey, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                var refund = await Client.V1.Refunds.CreateAsync(new Stripe.RefundCreateOptions
+                {
+                    PaymentIntent = paymentId,
+                    Amount = amountCents,
+                    Reason = "requested_by_customer",
+                }, new Stripe.RequestOptions { StripeAccount = accountId, IdempotencyKey = idempotencyKey }, cancellationToken);
+
+                // "pending" is Stripe waiting for the account's balance to cover it: taken, and not yet sent
+                if (refund.Status is "failed" or "canceled")
+                {
+                    throw new PaymentGatewayException($"Stripe couldn't give part of a payment back ({refund.Status}, {refund.FailureReason ?? "no reason"}).");
+                }
+            }
+            catch (Stripe.StripeException ex)
+            {
+                throw Failed("give part of a payment back", ex);
             }
         }
 

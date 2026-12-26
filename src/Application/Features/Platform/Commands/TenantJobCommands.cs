@@ -37,8 +37,9 @@ namespace Elysian.Application.Features.Platform.Commands
 
             if (job.Module != null)
             {
+                var modules = job.Modules.ToList();
                 var withModule = (await platform.TenantModules.AsNoTracking()
-                    .Where(m => m.ModuleKey == job.Module && (m.Status == TenantModuleStatus.Active || m.Status == TenantModuleStatus.Trial))
+                    .Where(m => modules.Contains(m.ModuleKey) && (m.Status == TenantModuleStatus.Active || m.Status == TenantModuleStatus.Trial))
                     .Select(m => m.TenantId)
                     .ToListAsync(cancellationToken)).ToHashSet();
 

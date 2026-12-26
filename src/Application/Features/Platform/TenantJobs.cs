@@ -19,7 +19,12 @@ namespace Elysian.Application.Features.Platform
     /// <param name="Module">The module a tenant needs for the job to be queued for it; null runs it for every tenant</param>
     /// <param name="CreateRequest">The request that does the work, sent inside the tenant</param>
     /// <param name="OnRequest">Queued for one tenant by something that asked for it, never for every tenant on a timer</param>
-    public record TenantJobDefinition(string Key, string? Module, Func<IBaseRequest> CreateRequest, bool OnRequest = false);
+    /// <param name="Also">Other modules the job is queued for as well: a tenant with any one of them gets it</param>
+    public record TenantJobDefinition(string Key, string? Module, Func<IBaseRequest> CreateRequest, bool OnRequest = false, IReadOnlyList<string>? Also = null)
+    {
+        /// <summary>Every module the job is queued for; empty when it runs for every tenant</summary>
+        public IReadOnlyList<string> Modules => Module == null ? [] : Also == null ? [Module] : [Module, .. Also];
+    }
 
     public static class TenantJobCatalog
     {
@@ -181,6 +186,21 @@ namespace Elysian.Application.Features.Platform
         /// <summary>Asks Stripe which of a site's invoice payments were refunded: queued when Stripe says one was</summary>
         public const string InvoiceRefundCheck = "invoice-refund-check";
 
+        /// <summary>Settles a stays site's held stays with Stripe: queued by Stripe's events and by the sweep</summary>
+        public const string StayPaymentSettle = "stay-payment-settle";
+
+        /// <summary>Asks Stripe which of a stays site's payments were refunded: queued when Stripe says one was</summary>
+        public const string StayRefundCheck = "stay-refund-check";
+
+        /// <summary>Keeps a stays site's published properties in step with today: the "from" price moves when a season ends. Hourly.</summary>
+        public const string StayRefresh = "stay-refresh";
+
+        /// <summary>Emails the link to pay the rest of a stay when its day is near, and says when one is overdue. Hourly.</summary>
+        public const string StaySweep = "stay-sweep";
+
+        /// <summary>Reads the other calendars a stays site's properties follow (Airbnb, Vrbo) and closes the nights reserved there. Every fifteen minutes.</summary>
+        public const string StayFeeds = "stay-feeds";
+
         /// <summary>Fills a new site with the samples that were asked for: queued when the site is made</summary>
         public const string SampleContent = "sample-content";
 
@@ -188,7 +208,7 @@ namespace Elysian.Application.Features.Platform
         [
             new(InstagramSync, ModuleNames.Instagram, () => new SyncInstagramPostsCommand()),
             new(InstagramTokenRefresh, ModuleNames.Instagram, () => new RefreshInstagramTokenCommand()),
-            new(CalendarHealth, ModuleNames.Booking, () => new CheckGoogleCalendarHealthCommand()),
+            new(CalendarHealth, ModuleNames.Booking, () => new CheckGoogleCalendarHealthCommand(), Also: [ModuleNames.Stays]),
             new(BankSync, ModuleNames.Finance, () => new QueueDueBankSyncsCommand()),
             new(AssistantCleanup, ModuleNames.Assistant, () => new CleanUpAssistantActionsCommand()),
             new(CongressRefresh, ModuleNames.Congress, () => new RefreshTrackedBillsCommand()),
@@ -201,7 +221,7 @@ namespace Elysian.Application.Features.Platform
             new(MarketScan, ModuleNames.Investments, () => new Scanners.RunMarketScanCommand()),
             new(DeleteSite, null, () => new Commands.PurgeSiteCommand(), OnRequest: true),
             new(PaymentSettle, ModuleNames.Booking, () => new SettleBookingPaymentsCommand(), OnRequest: true),
-            new(PaymentAccountCheck, ModuleNames.Booking, () => new CheckPaymentAccountCommand()),
+            new(PaymentAccountCheck, ModuleNames.Booking, () => new CheckPaymentAccountCommand(), Also: [ModuleNames.Stays]),
             new(PaymentRefundCheck, ModuleNames.Booking, () => new CheckBookingRefundsCommand(), OnRequest: true),
             new(SiteOrderSettle, null, () => new Billing.SettleSiteOrdersCommand(), OnRequest: true),
             new(SiteBillingSync, null, () => new Billing.SyncSiteBillingCommand(), OnRequest: true),
@@ -217,6 +237,11 @@ namespace Elysian.Application.Features.Platform
             new(MailingSend, null, () => new MailingList.SendDueMailingsCommand(), OnRequest: true),
             new(InvoiceRefundCheck, ModuleNames.Studio, () => new Invoices.CheckInvoiceRefundsCommand(), OnRequest: true),
             new(SampleContent, null, () => new Samples.SeedSampleContentCommand(), OnRequest: true),
+            new(StayPaymentSettle, ModuleNames.Stays, () => new Stays.SettleStayPaymentsCommand(), OnRequest: true),
+            new(StayRefundCheck, ModuleNames.Stays, () => new Stays.CheckStayRefundsCommand(), OnRequest: true),
+            new(StayRefresh, ModuleNames.Stays, () => new Stays.RefreshStaySiteCommand()),
+            new(StaySweep, ModuleNames.Stays, () => new Stays.RunStaySweepCommand()),
+            new(StayFeeds, ModuleNames.Stays, () => new Stays.ReadStayFeedsCommand()),
         ];
 
         public static TenantJobDefinition? Find(string? key) =>

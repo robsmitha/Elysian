@@ -22,7 +22,8 @@ namespace Elysian.Application.Features.Billing
     /// someone who may not.
     /// </summary>
     /// <param name="PreviewKey">The key from the owner's private link, when the page was opened with one</param>
-    public record GetSignupStateQuery(string? PreviewKey = null) : IRequest<SignupStateModel>
+    /// <param name="Platform">The kind of site the page sells: "stays", or nothing for photography</param>
+    public record GetSignupStateQuery(string? PreviewKey = null, string? Platform = null) : IRequest<SignupStateModel>
     {
         public override string ToString() => nameof(GetSignupStateQuery);
     }
@@ -32,12 +33,13 @@ namespace Elysian.Application.Features.Billing
         public async Task<SignupStateModel> Handle(GetSignupStateQuery request, CancellationToken cancellationToken)
         {
             orders.EnsureSignupTenant();
-            return await orders.StateAsync(request.PreviewKey, cancellationToken);
+            return await orders.StateAsync(request.PreviewKey, cancellationToken, request.Platform);
         }
     }
 
     /// <summary>Whether a name is free for a new site, asked as it is typed. Hosts should rate limit it per client.</summary>
-    public record CheckSiteAddressQuery(string? Name, string? PreviewKey = null) : IRequest<SiteAddressModel>
+    /// <param name="Platform">The kind of site, which decides the address shown: "stays", or nothing for photography</param>
+    public record CheckSiteAddressQuery(string? Name, string? PreviewKey = null, string? Platform = null) : IRequest<SiteAddressModel>
     {
         public override string ToString() => nameof(CheckSiteAddressQuery);
     }
@@ -53,7 +55,7 @@ namespace Elysian.Application.Features.Billing
                 throw SiteOrders.Invalid(nameof(request.Name), StartSiteOrderCommandHandler.NotOpen);
             }
 
-            return await orders.CheckAddressAsync(request.Name, cancellationToken);
+            return await orders.CheckAddressAsync(request.Name, cancellationToken, platformKey: request.Platform);
         }
     }
 
@@ -134,7 +136,8 @@ namespace Elysian.Application.Features.Billing
                     .MaximumLength(40).WithMessage("The city must be 40 characters or fewer.");
                 // Checked now, while the buyer can still choose another, rather than once they have paid
                 RuleFor(v => v.Template)
-                    .Must(t => templates?.Latest(SiteOrders.TemplateKeyOf(t)) != null).WithMessage(TemplateUnavailable)
+                    // One of the plan's own kind: a stays site is never started on a photographer's template
+                    .Must((v, t) => templates?.Latest(SiteOrders.TemplateKeyOf(t), SitePlanCatalog.Find(v.Plan)?.Platform ?? PlatformNames.Photography) != null).WithMessage(TemplateUnavailable)
                     .When(v => SiteOrders.TemplateKeyOf(v.Template) != null);
                 RuleFor(v => v.AcceptTerms)
                     .Equal(true).WithMessage("Please agree to the terms to continue.");
