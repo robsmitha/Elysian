@@ -98,10 +98,15 @@ namespace Elysian.Application.Features.Platform.Commands
     public class CreateTenantCommandHandler(PlatformContext platform, IClaimsPrincipalAccessor claimsPrincipalAccessor,
         TimeProvider timeProvider, IOptions<AuthSettings> options, SiteTemplateCatalog? templates = null,
         IPlacementPublishQueue? publishQueue = null, ILogger<CreateTenantCommandHandler>? logger = null,
-        IOptions<PlatformDomainSettings>? domains = null, IEdgeHostMap? hostMap = null, ITenantJobQueue? jobs = null)
+        IOptions<PlatformDomainSettings>? domains = null, IEdgeHostMap? hostMap = null, ITenantJobQueue? jobs = null,
+        SampleContentCatalog? samples = null)
         : IRequestHandler<CreateTenantCommand, CreatedTenant>
     {
         public const string PublishReason = "site-created";
+
+        /// <summary>Whether a new site of a platform can be filled with samples. A photographer's always could; the host says what else can.</summary>
+        private bool HasSamples(string platformKey) =>
+            platformKey == PlatformNames.Photography || samples?.Of(platformKey).HasContent == true;
 
         public async Task<CreatedTenant> Handle(CreateTenantCommand request, CancellationToken cancellationToken)
         {
@@ -154,8 +159,9 @@ namespace Elysian.Application.Features.Platform.Commands
                 TemplateVersion = template?.Version,
                 StorageQuotaGb = request.Paid?.StorageQuotaGb,
                 // Noted with the site itself, so what was asked for isn't lost if the job below is
-                // The samples there are (photos of weddings, sessions to book) are a photographer's
-                Samples = template == null || request.Samples == null || definition.Key != PlatformNames.Photography
+                // Only where there are samples of its kind: a photographer's (photos of weddings, sessions to
+                // book) are not a stays site's, which has a set of its own on a host that was given one
+                Samples = template == null || request.Samples == null || !HasSamples(definition.Key)
                     ? null : new TenantSamples(Ask: request.Samples).ToJson(),
             };
             platform.Tenants.Add(tenant);

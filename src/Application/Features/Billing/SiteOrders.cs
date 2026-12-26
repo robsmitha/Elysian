@@ -262,10 +262,11 @@ namespace Elysian.Application.Features.Billing
                 OwnerName = request.Name!.Trim(),
                 OwnerEmail = request.Email!.Trim(),
                 DomainNote = string.IsNullOrWhiteSpace(request.DomainNote) ? null : request.DomainNote.Trim(),
-                // Asked for without saying which is still asked for: the host has usual ones
-                // The samples there are (weddings, sessions to book) are a photographer's
-                SampleSpecialty = request.Samples && photography ? (request.Specialty?.Trim().ToLowerInvariant() ?? string.Empty) : null,
-                City = !request.Samples || !photography || string.IsNullOrWhiteSpace(request.City) ? null : request.City.Trim(),
+                // Asked for without saying which is still asked for: the host has usual ones. What is
+                // photographed is a photographer's to say: any other kind of site has one set of samples,
+                // and whether there is one at all is decided when the site is made (CreateTenantCommand).
+                SampleSpecialty = !request.Samples ? null : photography ? (request.Specialty?.Trim().ToLowerInvariant() ?? string.Empty) : string.Empty,
+                City = !request.Samples || string.IsNullOrWhiteSpace(request.City) ? null : request.City.Trim(),
                 TemplateKey = TemplateKeyOf(request.Template),
                 Status = SiteOrderStatuses.Pending,
                 TokenHash = SiteOrderTokens.Hash(token),

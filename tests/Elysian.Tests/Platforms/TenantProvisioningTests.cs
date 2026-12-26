@@ -281,6 +281,23 @@ namespace Elysian.Tests.Platforms
             jobs.VerifyNoOtherCalls();
         }
 
+        [Fact]
+        public async Task A_stays_site_is_filled_from_a_stays_set_on_a_host_that_has_one()
+        {
+            var jobs = new Moq.Mock<ITenantJobQueue>();
+            var handler = new CreateTenantCommandHandler(platform, admin, TimeProvider.System, Options.Create(settings), WithStays, jobs: jobs.Object,
+                samples: Elysian.Tests.Samples.StaySampleContentTests.Catalog);
+
+            await handler.Handle(new CreateTenantCommand("lake-cabin", "The Lake Cabin", "stays", "cloud", Samples: new(string.Empty, "Maya", "Pine Lake")), default);
+            await handler.Handle(new CreateTenantCommand("friend", "Friend", "photography", "cloud", Samples: new("families", "Jane", "Tampa")), default);
+
+            var stays = await platform.Tenants.SingleAsync(t => t.Identifier == "lake-cabin");
+            Assert.Equal(new Elysian.Application.Features.Samples.SampleAsk(string.Empty, "Maya", "Pine Lake"), Elysian.Application.Features.Samples.TenantSamples.Read(stays.Samples).Ask);
+            jobs.Verify(j => j.EnqueueAsync(new Elysian.Application.Features.Platform.TenantJobMessage("lake-cabin", Elysian.Application.Features.Platform.TenantJobCatalog.SampleContent), Moq.It.IsAny<CancellationToken>()), Moq.Times.Once);
+            // A photographer's site on the same host is asked for as it always was
+            Assert.NotNull(Elysian.Application.Features.Samples.TenantSamples.Read((await platform.Tenants.SingleAsync(t => t.Identifier == "friend")).Samples).Ask);
+        }
+
         // ---- A new site's address
 
         private readonly PlatformDomainSettings domains = new();

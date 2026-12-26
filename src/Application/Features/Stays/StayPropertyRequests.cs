@@ -18,7 +18,8 @@ namespace Elysian.Application.Features.Stays
     /// change on the live site
     /// </summary>
     public class StayPropertyReader(ElysianContext context, IPhotoStorage photoStorage,
-        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, SiteExtrasPublisher? publisher = null)
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, SiteExtrasPublisher? publisher = null,
+        Samples.SampleEdge? samples = null)
     {
         private string TenantIdentifier => multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
 
@@ -38,8 +39,21 @@ namespace Elysian.Application.Features.Stays
         /// been published shows nothing new until it is: that is "not on the site yet", and not an error.
         /// </summary>
         /// <param name="shown">Whether the change touched a property that is, or was, on the site</param>
-        public async Task<bool?> PublishAsync(bool shown, CancellationToken cancellationToken) =>
-            shown && publisher != null ? await publisher.PublishAsync(cancellationToken) : null;
+        public async Task<bool?> PublishAsync(bool shown, CancellationToken cancellationToken)
+        {
+            if (!shown || publisher == null)
+            {
+                return null;
+            }
+            var onSite = await publisher.PublishAsync(cancellationToken);
+            // A site that began with made-up places shows them only while it lists none of its own, and that
+            // may just have changed. (Before its first publish the publisher has seen to it already.)
+            if (onSite && samples != null)
+            {
+                await samples.RefreshQuietlyAsync(cancellationToken);
+            }
+            return onSite;
+        }
 
         public async Task<StayPropertiesModel> ListAsync(bool? onSite, CancellationToken cancellationToken)
         {

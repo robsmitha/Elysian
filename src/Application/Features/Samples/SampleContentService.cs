@@ -29,6 +29,9 @@ namespace Elysian.Application.Features.Samples
 
         /// <summary>A gallery, by its category's slug</summary>
         public const string Gallery = "gallery";
+
+        /// <summary>A made-up place to stay, by the last part of its page's address</summary>
+        public const string Place = "place";
     }
 
     /// <param name="Kind">One of <see cref="SampleKinds"/></param>
@@ -51,11 +54,14 @@ namespace Elysian.Application.Features.Samples
     /// Puts sample content on a site, says what of it is left, and takes it away. A sample is only ever put
     /// where the owner has nothing: nothing of theirs is changed, hidden or counted.
     /// </summary>
-    public class SampleContentService(ElysianContext context, PlatformContext platform, SampleContentCatalog catalog, SiteContentReader reader,
+    public class SampleContentService(ElysianContext context, PlatformContext platform, SampleContentCatalog catalogs, SiteContentReader reader,
         ITenantModuleService modules, TimeProvider timeProvider, SampleEdge sampleEdge, SiteExtrasPublisher publisher, ILogger<SampleContentService> logger,
         SiteManifestReader? manifests = null)
     {
         public const string NotHere = "Sample content isn't available for this site.";
+
+        /// <summary>What a site of this one's kind is filled from: a photographer's set, or a stays site's own</summary>
+        private SampleContentCatalog Catalog => catalogs.Of(reader.Tenant.Platform);
 
         /// <summary>The days before today that sample posts are dated, newest first. As in the host's sampleContent.ts.</summary>
         private static readonly int[] PostDays = [6, 34];
@@ -71,7 +77,7 @@ namespace Elysian.Application.Features.Samples
         public async Task<bool> AddAsync(SampleAsk? ask, CancellationToken cancellationToken)
         {
             var tenant = reader.Tenant;
-            if (!catalog.HasContent || !string.Equals(tenant.Runtime, RuntimeNames.Cloud, StringComparison.OrdinalIgnoreCase))
+            if (!Catalog.HasContent || !string.Equals(tenant.Runtime, RuntimeNames.Cloud, StringComparison.OrdinalIgnoreCase))
             {
                 throw new ConflictException(NotHere);
             }
@@ -116,11 +122,11 @@ namespace Elysian.Application.Features.Samples
         private async Task FillAsync(ElysianTenantInfo tenant, SiteTemplate template, TenantSetting? setting, SampleAsk ask, CancellationToken cancellationToken)
         {
             var now = timeProvider.GetUtcNow();
-            var specialty = catalog.SpecialtyFor(ask.Specialty);
+            var specialty = Catalog.SpecialtyFor(ask.Specialty);
             var city = Short(ask.City, 40);
             var business = Short(tenant.Name, 60);
             var person = new SamplePerson(Short(ask.FirstName, 30), business, city);
-            var samples = catalog.For(specialty);
+            var samples = Catalog.For(specialty);
 
             // ---- The wording: only a field the owner has left alone, and only one this template has
             var draft = await context.SiteContentDrafts.FirstOrDefaultAsync(cancellationToken);
@@ -128,7 +134,7 @@ namespace Elysian.Application.Features.Samples
             var content = draft == null ? SiteContentDocument.DefaultFor(template).Normalize() : SiteContentDocument.FromJson(draft.Json).Normalize();
             var text = content.Text.ToDictionary(t => t.Key, t => t.Value);
             var given = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var (key, value) in catalog.WordsFor(specialty, person))
+            foreach (var (key, value) in Catalog.WordsFor(specialty, person))
             {
                 if (Put(text, template, key, value))
                 {
@@ -140,7 +146,7 @@ namespace Elysian.Application.Features.Samples
             Put(text, template, CityField, city);
 
             // A site nobody has touched shows the kinds of work its owner does
-            var shown = catalog.Specialties[specialty].Categories.Where(slug => template.FindCategory(slug) != null).ToList();
+            var shown = Catalog.Specialties[specialty].Categories.Where(slug => template.FindCategory(slug) != null).ToList();
             var categories = draft != null || published || shown.Count == 0 ? content.Categories : Shown(template, shown);
 
             var filled = SiteContentReader.Checked(new SiteContentDocument
@@ -155,7 +161,7 @@ namespace Elysian.Application.Features.Samples
             (draft.Json, draft.TemplateKey, draft.TemplateVersion) = (filled.ToJson(), template.Key, template.Version);
 
             // What visitors see until the first publish: the samples as they were put in, and never a word of the draft
-            var first = published ? null : First(template, catalog.WordsFor(specialty, person), business, city, shown).ToJson();
+            var first = published ? null : First(template, Catalog.WordsFor(specialty, person), business, city, shown).ToJson();
 
             // ---- Sessions, for a site that has somewhere to show them and none of its own
             var has = await modules.GetActiveModulesAsync(cancellationToken);
@@ -186,13 +192,13 @@ namespace Elysian.Application.Features.Samples
             {
                 context.Testimonials.AddRange(samples.Testimonials.Select((item, index) => new Testimonial
                 {
-                    TestimonialId = Guid.NewGuid(), Quote = item.Quote, Name = item.Name, Detail = catalog.TestimonialDetail,
+                    TestimonialId = Guid.NewGuid(), Quote = item.Quote, Name = item.Name, Detail = Catalog.TestimonialDetail,
                     Status = TestimonialStatuses.Shown, Source = TestimonialSources.Owner, SortOrder = index + 1, IsSample = true,
                 }));
             }
             if (!await context.Posts.AnyAsync(cancellationToken))
             {
-                foreach (var (post, index) in catalog.PostsFor(specialty).Select((p, i) => (p, i)))
+                foreach (var (post, index) in Catalog.PostsFor(specialty).Select((p, i) => (p, i)))
                 {
                     context.Posts.Add(new Post
                     {
@@ -256,12 +262,12 @@ namespace Elysian.Application.Features.Samples
         public async Task<SampleContentModel> SummaryAsync(CancellationToken cancellationToken)
         {
             var tenant = reader.Tenant;
-            if (!catalog.HasContent || !string.Equals(tenant.Runtime, RuntimeNames.Cloud, StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(tenant.TemplateKey))
+            if (!Catalog.HasContent || !string.Equals(tenant.Runtime, RuntimeNames.Cloud, StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(tenant.TemplateKey))
             {
                 return new SampleContentModel([], false, false, false, false, false, null, []);
             }
 
-            var options = catalog.Specialties.Select(s => new SampleSpecialtyOption(s.Key, s.Value.Name)).ToList();
+            var options = Catalog.Specialties.Select(s => new SampleSpecialtyOption(s.Key, s.Value.Name)).ToList();
             var template = reader.Template();
             var state = await context.SampleStateAsync(cancellationToken);
             var published = await context.SiteContentVersions.AnyAsync(cancellationToken);
@@ -285,7 +291,7 @@ namespace Elysian.Application.Features.Samples
                 .Select(group => new SampleItem(SampleKinds.Wording, group, group)));
 
             // Until the photos themselves have been chosen, a place with none shows its plain frame: nothing to replace
-            if (state.On && catalog.Photos.Count > 0)
+            if (state.On && Catalog.Photos.Count > 0)
             {
                 var shown = template.Categories
                     .Select(c => (c.Slug, Name: draft.Categories.FirstOrDefault(d => d.Slug == c.Slug)?.Name ?? c.Name, On: draft.Categories.FirstOrDefault(d => d.Slug == c.Slug)?.Enabled ?? c.Enabled))
@@ -296,7 +302,17 @@ namespace Elysian.Application.Features.Samples
                 // A gallery's cover goes when the gallery does, so it is not counted twice
                 items.AddRange((await sampleEdge.SlotsAsync(template, cancellationToken)).Where(key => !key.StartsWith(cover, StringComparison.Ordinal))
                     .Select(key => new SampleItem(SampleKinds.Photo, key, spots.FirstOrDefault(s => s.Key == key)?.Label ?? key)));
-                items.AddRange((await sampleEdge.CategoriesAsync(template, cancellationToken)).Where(shown.ContainsKey).Select(slug => new SampleItem(SampleKinds.Gallery, slug, shown[slug])));
+                // A stays set has no galleries: its photos are its places'
+                if (Catalog.Places.Count == 0)
+                {
+                    items.AddRange((await sampleEdge.CategoriesAsync(template, cancellationToken)).Where(shown.ContainsKey).Select(slug => new SampleItem(SampleKinds.Gallery, slug, shown[slug])));
+                }
+            }
+
+            // The made-up places, for as long as the site lists none of its owner's: listing one takes them all away
+            if (state.On && await sampleEdge.PlacesLeftAsync(cancellationToken))
+            {
+                items.AddRange(Catalog.Places.Select(place => new SampleItem(SampleKinds.Place, place.Slug, place.Name)));
             }
 
             return new SampleContentModel(items, items.Count > 0 && (state.Live || !published), published, items.Count > 0 && !state.Live, !state.On, false, state.Specialty, options);

@@ -264,10 +264,11 @@ namespace Elysian.Tests.Billing
             domains.Domains["stays"] = "staynice.example";
             templates = SiteTemplateCatalog.FromJson(TemplateJson("classic", 1), TemplateJson("journal", 1), StaysTemplateJson());
 
-            // Samples are a photographer's (weddings, sessions to book): asked for here, none are noted
+            // Asked for, so noted on the order, without what a photographer photographs: a stays site has one
+            // set of samples. This host was given none, so the site is made with none (CreateTenantCommand decides).
             var token = await StartedAsync(Form(plan: "stays") with { Samples = true, Specialty = "weddings", City = "Tampa" });
             var order = await OrderAsync();
-            Assert.Equal(("stays", (string?)null, (string?)null, 400_00, 20_00), (order.PlanKey, order.SampleSpecialty, order.City, order.SetupCents, order.RecurringCents));
+            Assert.Equal(("stays", string.Empty, "Tampa", 400_00, 20_00), (order.PlanKey, order.SampleSpecialty, order.City, order.SetupCents, order.RecurringCents));
 
             gateway.Pay();
             var model = await CheckAsync(token);
