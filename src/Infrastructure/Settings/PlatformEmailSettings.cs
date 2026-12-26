@@ -16,6 +16,26 @@ namespace Elysian.Infrastructure.Settings
         public string? SendingDomain { get; set; }
 
         /// <summary>
+        /// A sending domain of its own for one platform's sites, by platform key: "PlatformEmail:SendingDomains:stays"
+        /// = "send.example-stays.com". Each is verified with the email provider like the one above. A platform
+        /// left out, or left empty, sends from <see cref="SendingDomain"/>.
+        /// </summary>
+        public Dictionary<string, string> SendingDomains { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// The domain a platform's shared-template sites send from: the platform's own where it has one, and
+        /// the shared one otherwise. Null when neither is configured.
+        /// </summary>
+        public string? SendingDomainFor(string? platformKey)
+        {
+            var own = string.IsNullOrWhiteSpace(platformKey)
+                ? null
+                : SendingDomains.FirstOrDefault(d => string.Equals(d.Key, platformKey.Trim(), StringComparison.OrdinalIgnoreCase)).Value?.Trim();
+            var domain = string.IsNullOrEmpty(own) ? SendingDomain?.Trim() : own;
+            return string.IsNullOrEmpty(domain) ? null : domain;
+        }
+
+        /// <summary>
         /// The most emails one site may send in a day (UTC). 0 means no limit.
         /// </summary>
         public int DailyLimitPerTenant { get; set; } = 200;

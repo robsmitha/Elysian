@@ -9,6 +9,7 @@ using Elysian.Infrastructure.Services;
 using Elysian.Infrastructure.Settings;
 using Finbuckle.MultiTenant.Abstractions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -276,8 +277,63 @@ namespace Elysian.Tests.Contact
         private static ElysianTenantInfo Custom() =>
             new() { Id = TestHost.Tenant.Id, Identifier = "another", Name = "Another Site", Runtime = RuntimeNames.Custom };
 
-        private static ElysianTenantInfo Cloud(string name = "Harbor") =>
-            new() { Id = TestHost.Tenant.Id, Identifier = "harbor", Name = name, Runtime = RuntimeNames.Cloud };
+        private static ElysianTenantInfo Cloud(string name = "Harbor", string? platform = null) =>
+            new() { Id = TestHost.Tenant.Id, Identifier = "harbor", Name = name, Runtime = RuntimeNames.Cloud, Platform = platform ?? PlatformNames.Photography };
+
+        // ---- A platform with a sending domain of its own
+
+        [Fact]
+        public async Task A_platform_with_its_own_sending_domain_sends_from_it_and_every_other_platform_from_the_shared_one()
+        {
+            var own = new Dictionary<string, string> { ["stays"] = " send.lodging.example " };
+
+            await Service(Cloud(name: "Lakeside Stays", platform: PlatformNames.Stays), platformDomains: own)
+                .SendAsync(new OutgoingEmail("to@example.com", "Hi", "<p>Hi</p>", "Hi"));
+            await Service(Cloud(), platformDomains: own).SendAsync(new OutgoingEmail("to@example.com", "Hi", "<p>Hi</p>", "Hi"));
+
+            Assert.Equal("\"Lakeside Stays\" <harbor@send.lodging.example>", sent[0].From.ToString());
+            // A photographer's site is where it was
+            Assert.Equal("\"Harbor\" <harbor@send.example.com>", sent[1].From.ToString());
+        }
+
+        [Theory]
+        [InlineData("")]
+        [InlineData("   ")]
+        public async Task A_platform_whose_own_sending_domain_is_left_empty_sends_from_the_shared_one(string empty)
+        {
+            await Service(Cloud(platform: PlatformNames.Stays), platformDomains: new() { ["stays"] = empty })
+                .SendAsync(new OutgoingEmail("to@example.com", "Hi", "<p>Hi</p>", "Hi"));
+
+            Assert.Equal("\"Harbor\" <harbor@send.example.com>", sent.Single().From.ToString());
+        }
+
+        [Fact]
+        public async Task A_site_sender_of_its_own_still_comes_before_its_platforms_sending_domain()
+        {
+            await Service(Cloud(platform: PlatformNames.Stays), tenantSender: "Harbor <hello@harbor.example>", platformDomains: new() { ["stays"] = "send.lodging.example" })
+                .SendAsync(new OutgoingEmail("to@example.com", "Hi", "<p>Hi</p>", "Hi"));
+
+            Assert.Equal("Harbor <hello@harbor.example>", sent.Single().From.ToString());
+        }
+
+        [Fact]
+        public void The_setting_reads_one_domain_per_platform_whatever_the_case_of_its_key()
+        {
+            var configuration = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["PlatformEmail:SendingDomain"] = "send.example.com",
+                    ["PlatformEmail:SendingDomains:Stays"] = "send.lodging.example",
+                })
+                .Build();
+            var settings = new PlatformEmailSettings();
+            configuration.GetSection(PlatformEmailSettings.SectionName).Bind(settings);
+
+            Assert.Equal("send.lodging.example", settings.SendingDomainFor("stays"));
+            Assert.Equal("send.example.com", settings.SendingDomainFor("photography"));
+            Assert.Equal("send.example.com", settings.SendingDomainFor(null));
+            Assert.Null(new PlatformEmailSettings().SendingDomainFor("stays"));
+        }
 
         // ---- A developer's machine
 
@@ -323,7 +379,7 @@ namespace Elysian.Tests.Contact
         }
 
         private ResendEmailService Service(ElysianTenantInfo tenant, string sendingDomain = "send.example.com", int dailyLimit = 200, string? tenantSender = null,
-            ILocalMailbox? mailbox = null)
+            ILocalMailbox? mailbox = null, Dictionary<string, string>? platformDomains = null)
         {
             var resend = new Mock<IResend>();
             resend.Setup(r => r.EmailSendAsync(It.IsAny<EmailMessage>(), It.IsAny<CancellationToken>()))
@@ -338,8 +394,18 @@ namespace Elysian.Tests.Contact
             return new ResendEmailService(resend.Object,
                 new FixedSettings(new ResendSettings { FromEmailAddress = tenantSender ?? HostSender }),
                 Options.Create(new ResendSettings { FromEmailAddress = HostSender }),
-                Options.Create(new PlatformEmailSettings { SendingDomain = sendingDomain, DailyLimitPerTenant = dailyLimit }),
+                Options.Create(Platform(sendingDomain, dailyLimit, platformDomains)),
                 services, time, NullLogger<ResendEmailService>.Instance, accessor.Object, mailbox);
+        }
+
+        private static PlatformEmailSettings Platform(string sendingDomain, int dailyLimit, Dictionary<string, string>? platformDomains)
+        {
+            var settings = new PlatformEmailSettings { SendingDomain = sendingDomain, DailyLimitPerTenant = dailyLimit };
+            foreach (var (platform, domain) in platformDomains ?? [])
+            {
+                settings.SendingDomains[platform] = domain;
+            }
+            return settings;
         }
 
         private sealed class FixedSettings(ResendSettings value) : ITenantSettings<ResendSettings>
