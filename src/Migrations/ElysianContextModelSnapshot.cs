@@ -10001,6 +10001,9 @@ namespace Elysian.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("nvarchar(64)");
 
+                    b.Property<bool>("GalleryOnly")
+                        .HasColumnType("bit");
+
                     b.Property<string>("HouseRules")
                         .HasColumnType("nvarchar(max)");
 
@@ -10872,6 +10875,9 @@ namespace Elysian.Migrations
 
                     b.Property<int>("FailedAttempts")
                         .HasColumnType("int");
+
+                    b.Property<bool>("FormHidden")
+                        .HasColumnType("bit");
 
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("bit");

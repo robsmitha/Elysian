@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.Json;
 using Elysian.Application.Behaviors;
 using Elysian.Application.Exceptions;
+using Elysian.Application.Features.Contact;
 using Elysian.Application.Features.Photos.Commands;
 using Elysian.Application.Features.SiteContent;
 using Elysian.Application.Features.Stays;
@@ -190,6 +191,9 @@ namespace Elysian.Tests.Stays
             Assert.Equal((2, 2400, 1600, "The kitchen"), (photos[0].GetProperty("version").GetInt32(), photos[0].GetProperty("width").GetInt32(), photos[0].GetProperty("height").GetInt32(), photos[0].GetProperty("alt").GetString()));
             Assert.Equal([480, 960, 1600], photos[0].GetProperty("widths").EnumerateArray().Select(w => w.GetInt32()));
 
+            // A place to stay says nothing about the gallery: it is published as it was before there was such a thing
+            Assert.False(published.TryGetProperty("galleryOnly", out _));
+
             // Where it is to the street, and how to get in, are for a guest with a confirmed stay
             Assert.DoesNotContain("Shore Road", edge.Stays[2]);
             Assert.DoesNotContain("Unit B", edge.Stays[2]);
@@ -200,6 +204,85 @@ namespace Elysian.Tests.Stays
             Assert.DoesNotContain(property.Id.ToString(), edge.Stays[2]);
             Assert.DoesNotContain("admin@example.com", edge.Stays[2]);
             Assert.DoesNotContain("tenant-1", edge.Stays[2]);
+        }
+
+        [Fact]
+        public async Task A_gallery_only_place_is_published_as_photos_and_is_not_somewhere_to_stay()
+        {
+            var grounds = await ListedAsync("The Grounds", photoId, secondPhotoId);
+            // Even one that was given a price while it was a place to stay
+            (await host.Context.StayProperties.SingleAsync()).NightlyRateCents = 20000;
+            await host.Context.SaveChangesAsync();
+            Assert.NotNull(await host.Context.ListedStayAsync("the-grounds", CancellationToken.None));
+            edge.Calls.Clear();
+
+            grounds = await UpdateAsync(grounds, galleryOnly: true);
+
+            Assert.True(grounds.GalleryOnly);
+            Assert.True(grounds.OnSite);
+            Assert.Equal(["stays test 3", "write test 3 haven@1", "point test 3"], edge.Calls);
+            using (var stays = JsonDocument.Parse(edge.Stays[3]))
+            {
+                var published = stays.RootElement.GetProperty("properties")[0];
+                Assert.True(published.GetProperty("galleryOnly").GetBoolean());
+                Assert.Equal(2, published.GetProperty("photos").GetArrayLength());
+                // Nothing a page could offer dates from
+                Assert.False(published.TryGetProperty("fromCents", out _));
+                Assert.False(published.TryGetProperty("currency", out _));
+                Assert.False(published.TryGetProperty("minNights", out _));
+            }
+            Assert.True(Assert.Single((await ListAsync()).Items).GalleryOnly);
+            // A visitor's page can't ask for its nights, a price or a booking: every one of those finds it this way
+            await Assert.ThrowsAsync<NotFoundException>(() => host.Context.ListedStayAsync("the-grounds", CancellationToken.None));
+
+            // Left out of a save, it stays as it is
+            grounds = await UpdateAsync(grounds, summary: "The lawns and the lake path");
+            Assert.True(grounds.GalleryOnly);
+
+            grounds = await UpdateAsync(grounds, galleryOnly: false);
+
+            Assert.False(grounds.GalleryOnly);
+            using var again = JsonDocument.Parse(edge.Stays[5]);
+            Assert.False(again.RootElement.GetProperty("properties")[0].TryGetProperty("galleryOnly", out _));
+            Assert.Equal(20000, again.RootElement.GetProperty("properties")[0].GetProperty("fromCents").GetInt64());
+            Assert.NotNull(await host.Context.ListedStayAsync("the-grounds", CancellationToken.None));
+        }
+
+        [Fact]
+        public async Task Hiding_the_contact_form_is_said_in_the_published_content_and_showing_it_takes_that_out_again()
+        {
+            // A site that never hid its form publishes what it always did
+            Assert.Same(LiveContent, ContactEmails.WithContactForm(LiveContent, false));
+            Assert.Same(LiveContent, await host.Context.WithExtrasAsync(LiveContent, CancellationToken.None));
+            Assert.Equal(PolicyNames.SitePublish, typeof(SetContactFormCommand).GetCustomAttribute<AuthorizeAttribute>()?.Policy);
+
+            Task<ContactEmailModel> Set(bool? hidden) =>
+                new SetContactFormCommandHandler(host.Context, TimeProvider.System, Publisher()).Handle(new SetContactFormCommand(hidden), CancellationToken.None);
+
+            var model = await Set(true);
+
+            Assert.True(model.FormHidden);
+            Assert.True(model.OnSite);
+            Assert.Equal(["write test 2 haven@1", "point test 2"], edge.Calls);
+            using (var content = JsonDocument.Parse(edge.Written[2]))
+            {
+                Assert.False(content.RootElement.GetProperty("contact").GetProperty("form").GetBoolean());
+                // The owner's wording is as it was
+                Assert.Equal("Hello", content.RootElement.GetProperty("text").GetProperty("home.heading").GetString());
+            }
+
+            // Chosen again, nothing is written
+            edge.Calls.Clear();
+            Assert.True((await Set(true)).FormHidden);
+            Assert.Empty(edge.Calls);
+
+            model = await Set(false);
+
+            Assert.False(model.FormHidden);
+            using var shown = JsonDocument.Parse(edge.Written[3]);
+            Assert.False(shown.RootElement.TryGetProperty("contact", out _));
+
+            await Assert.ThrowsAsync<CustomValidationException>(() => Set(null));
         }
 
         [Fact]
@@ -520,11 +603,11 @@ namespace Elysian.Tests.Stays
 
         private Task<StayPropertyModel> UpdateAsync(StayPropertyModel p, string? slug = null, string? summary = null, string? description = null, string? type = null,
             int? guests = null, int? bedrooms = null, int? beds = null, decimal? bathrooms = null, IReadOnlyList<string>? amenities = null, string? rules = null,
-            StayAddressModel? address = null, string? timeZone = null, string? instructions = null, bool keepSlug = true) =>
+            StayAddressModel? address = null, string? timeZone = null, string? instructions = null, bool keepSlug = true, bool? galleryOnly = null) =>
             new UpdateStayPropertyCommandHandler(host.Context, Reader()).Handle(new UpdateStayPropertyCommand(p.Id, p.Name, slug ?? (keepSlug ? p.Slug : null),
                 summary ?? p.Summary, description ?? p.Description, type ?? p.PropertyType, guests ?? p.MaxGuests, bedrooms ?? p.Bedrooms, beds ?? p.Beds,
                 bathrooms ?? p.Bathrooms, amenities ?? p.Amenities, rules ?? p.HouseRules, address ?? p.Address, timeZone ?? p.TimeZone, p.CheckInTime, p.CheckOutTime,
-                instructions ?? p.CheckInInstructions), CancellationToken.None);
+                instructions ?? p.CheckInInstructions, galleryOnly), CancellationToken.None);
 
         private Task<StayPropertyModel> PhotosAsync(Guid id, params Guid[] photoIds) =>
             new SetStayPropertyPhotosCommandHandler(host.Context, Reader()).Handle(new SetStayPropertyPhotosCommand(id, photoIds), CancellationToken.None);

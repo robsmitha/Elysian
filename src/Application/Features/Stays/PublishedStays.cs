@@ -23,10 +23,14 @@ namespace Elysian.Application.Features.Stays
     /// <param name="Photos">In the order its owner put them; the first is its cover. Each can be drawn with no layout shift.</param>
     /// <param name="FromCents">The least a night costs, for "from $180 a night"; left out while the property can't be booked online</param>
     /// <param name="MinNights">The shortest stay, with the price; left out with it</param>
+    /// <param name="GalleryOnly">
+    /// True for one that is only photos for the Gallery page: the edge gives it no card and no page, and it
+    /// never has a price. Left out for every place to stay, so those are published exactly as they were.
+    /// </param>
     public sealed record PublishedStayProperty(string Slug, string Name, string? Summary, string? Description, string? Type,
         int Guests, int Bedrooms, int Beds, decimal Bathrooms, IReadOnlyList<string> Amenities, string? Rules,
         string? City, string? Region, string? Country, string CheckIn, string CheckOut, string TimeZone, IReadOnlyList<PublishedPhoto> Photos,
-        long? FromCents = null, string? Currency = null, int? MinNights = null);
+        long? FromCents = null, string? Currency = null, int? MinNights = null, bool? GalleryOnly = null);
 
     /// <summary>Every listed property of a site, in its owner's order: what the edge draws their pages from</summary>
     /// <param name="Amenities">The name and heading of each amenity any of them has, once, in the order to list them</param>
@@ -83,9 +87,10 @@ namespace Elysian.Application.Features.Stays
                 p.MaxGuests, p.Bedrooms, p.Beds, p.Bathrooms, [.. StayAmenities.InOrder(p.Amenities).Select(a => a.Key)], p.HouseRules,
                 p.City, p.Region, p.Country, Clock(p.CheckInTime), Clock(p.CheckOutTime), p.TimeZone,
                 [.. byProperty[p.StayPropertyId].Where(photos.ContainsKey).Select(id => photos[id]).Take(StayProperty.MaxPhotos)],
-                StayQuoteCalculator.FromCents(p.Pricing(), [.. seasons[p.StayPropertyId]], p.Today(timeProvider)) is { } from ? from : null,
-                p.Pricing().Bookable ? StayQuoteCalculator.Currency : null,
-                p.Pricing().Bookable ? p.MinNights : null)).ToList();
+                !p.GalleryOnly && StayQuoteCalculator.FromCents(p.Pricing(), [.. seasons[p.StayPropertyId]], p.Today(timeProvider)) is { } from ? from : null,
+                !p.GalleryOnly && p.Pricing().Bookable ? StayQuoteCalculator.Currency : null,
+                !p.GalleryOnly && p.Pricing().Bookable ? p.MinNights : null,
+                p.GalleryOnly ? true : null)).ToList();
 
             return new PublishedStays(published, StayAmenities.InOrder(published.SelectMany(p => p.Amenities)));
         }

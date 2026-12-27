@@ -148,6 +148,13 @@ namespace Elysian.Domain.Data
         /// <summary>One of <see cref="StayPropertyStatuses"/></summary>
         public string Status { get; set; }
 
+        /// <summary>
+        /// Its photos are a row on the site's Gallery page and it is nowhere else: no card, no page of its own,
+        /// no dates. For photos that belong to no one place to stay (the grounds, the town). It is listed and
+        /// hidden as any other is.
+        /// </summary>
+        public bool GalleryOnly { get; set; }
+
         /// <summary>When it was first put on the site. From then on its <see cref="Slug"/> never changes.</summary>
         public DateTimeOffset? ListedAt { get; set; }
 
