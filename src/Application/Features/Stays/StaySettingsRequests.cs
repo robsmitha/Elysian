@@ -50,7 +50,7 @@ namespace Elysian.Application.Features.Stays
     public class GetStaySettingsQueryHandler(ITenantSettings<StaySettings> settings, StayPayments? payments = null) : IRequestHandler<GetStaySettingsQuery, StaySettingsModel>
     {
         public async Task<StaySettingsModel> Handle(GetStaySettingsQuery request, CancellationToken cancellationToken) =>
-            StaySettingsModel.From(settings.Value, payments != null && await payments.CanBookAsync(cancellationToken));
+            StaySettingsModel.From(settings.Value, payments != null && await payments.CanBookAsync(test: false, cancellationToken));
     }
 
     /// <summary>
@@ -106,7 +106,7 @@ namespace Elysian.Application.Features.Stays
                 "This site's settings for stays can't be read, so nothing was changed.", cancellationToken);
 
             var saved = TenantSettingsSection.Overlay(settings.Value, new JObject(values.Select(v => new JProperty(v.Key, v.Value))).ToString(), StaySettings.SectionName);
-            return StaySettingsModel.From(saved, payments != null && await payments.CanBookAsync(cancellationToken));
+            return StaySettingsModel.From(saved, payments != null && await payments.CanBookAsync(test: false, cancellationToken));
         }
     }
 }

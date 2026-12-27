@@ -525,7 +525,7 @@ namespace Elysian.Application.Features.Contracts
             var now = timeProvider.GetUtcNow();
             // Booked since it was switched on, still to come, and with no contract of any kind made for it
             var bookings = await context.SessionBookings.AsNoTracking()
-                .Where(b => b.Status == SessionBookingStatuses.Confirmed && !b.IsPreview && b.CreatedAt >= since && b.Start > now
+                .Where(b => b.Status == SessionBookingStatuses.Confirmed && !b.IsPreview && !b.IsTest && b.CreatedAt >= since && b.Start > now
                     && !context.Contracts.Any(c => c.BookingId == b.SessionBookingId))
                 .OrderBy(b => b.CreatedAt).Take(MaxARun).ToListAsync(cancellationToken);
             if (bookings.Count == 0)

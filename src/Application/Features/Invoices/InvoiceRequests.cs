@@ -22,9 +22,11 @@ namespace Elysian.Application.Features.Invoices
     [Authorize(Policy = PolicyNames.ClientRead)]
     public record GetInvoicesQuery : IRequest<InvoicesModel>;
 
-    public class GetInvoicesQueryHandler(ElysianContext context) : IRequestHandler<GetInvoicesQuery, InvoicesModel>
+    /// <param name="online">Left out on a host that takes no payments: no test invoice can then be made</param>
+    public class GetInvoicesQueryHandler(ElysianContext context, InvoicePayments? online = null) : IRequestHandler<GetInvoicesQuery, InvoicesModel>
     {
-        public Task<InvoicesModel> Handle(GetInvoicesQuery request, CancellationToken cancellationToken) => context.ToInvoicesModelAsync(cancellationToken);
+        public async Task<InvoicesModel> Handle(GetInvoicesQuery request, CancellationToken cancellationToken) =>
+            await context.ToInvoicesModelAsync(cancellationToken) with { CanTest = online?.CanTest == true };
     }
 
     [Authorize(Policy = PolicyNames.ClientRead)]
@@ -90,7 +92,8 @@ namespace Elysian.Application.Features.Invoices
             var rows = await (
                 from payment in context.InvoicePayments.AsNoTracking()
                 join invoice in context.Invoices.AsNoTracking() on payment.InvoiceId equals invoice.InvoiceId
-                where payment.PaidAt != null && invoice.Status != InvoiceStatuses.Draft
+                // The owner's own books: a test invoice was never money
+                where payment.PaidAt != null && invoice.Status != InvoiceStatuses.Draft && !invoice.IsTest
                 orderby payment.PaidAt
                 select new { payment.PaymentId, payment.PaidAt, payment.Amount, payment.Method, payment.Note, invoice.Number, invoice.Title, invoice.ClientName, invoice.ClientEmail })
                 .Take(MostExported).ToListAsync(cancellationToken);
@@ -117,8 +120,13 @@ namespace Elysian.Application.Features.Invoices
     }
 
     /// <summary>Starts an invoice for one client as a draft, with the next number</summary>
+    /// <param name="Test">
+    /// A test invoice, for the owner to send to themselves and pay with a test card while the site's payments
+    /// are in sandbox. It is for no client (<paramref name="ContactId"/> is not looked at), is numbered apart
+    /// from real invoices, and is only ever emailed to the site's own owner.
+    /// </param>
     [Authorize(Policy = PolicyNames.ClientWrite)]
-    public record CreateInvoiceCommand(Guid ContactId, Guid? BookingId, string? Title) : IRequest<InvoiceModel>;
+    public record CreateInvoiceCommand(Guid ContactId, Guid? BookingId, string? Title, bool Test = false) : IRequest<InvoiceModel>;
 
     public class CreateInvoiceCommandValidator : AbstractValidator<CreateInvoiceCommand>
     {
@@ -131,6 +139,11 @@ namespace Elysian.Application.Features.Invoices
     {
         public async Task<InvoiceModel> Handle(CreateInvoiceCommand request, CancellationToken cancellationToken)
         {
+            if (request.Test)
+            {
+                return await TestAsync(request, cancellationToken);
+            }
+
             // Only this site's: the tenant filter leaves out everyone else's
             var contact = await context.StudioContacts.AsNoTracking().FirstOrDefaultAsync(c => c.ContactId == request.ContactId, cancellationToken)
                 ?? throw new ConflictException(CreateContractCommandHandler.NoContact);
@@ -143,10 +156,37 @@ namespace Elysian.Application.Features.Invoices
             {
                 InvoiceId = Guid.NewGuid(),
                 // The next number for this site. Two made in the same instant can't both keep it: the second
-                // is refused by the unique index and the person tries again.
-                Number = (await context.Invoices.MaxAsync(i => (int?)i.Number, cancellationToken) ?? 0) + 1,
+                // is refused by the unique index and the person tries again. Test invoices are counted apart.
+                Number = (await context.Invoices.Where(i => !i.IsTest).MaxAsync(i => (int?)i.Number, cancellationToken) ?? 0) + 1,
                 ContactId = contact.ContactId,
                 BookingId = request.BookingId,
+                Title = ContractParts.Line(request.Title)!,
+                LinesJson = "[]",
+                Status = InvoiceStatuses.Draft,
+            };
+            context.Invoices.Add(invoice);
+            await context.SaveChangesAsync(cancellationToken);
+            return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value)).WithOnlineAsync(online, cancellationToken);
+        }
+
+        /// <summary>
+        /// A test invoice. Only while the site's payments are in sandbox and the sandbox is there to pay it in:
+        /// one made at any other time could only confuse. It belongs to no client and to no booking.
+        /// </summary>
+        private async Task<InvoiceModel> TestAsync(CreateInvoiceCommand request, CancellationToken cancellationToken)
+        {
+            if (online?.CanTest != true)
+            {
+                throw new ConflictException(InvoicePayments.NotInSandbox);
+            }
+
+            var invoice = new Invoice
+            {
+                InvoiceId = Guid.NewGuid(),
+                Number = (await context.Invoices.Where(i => i.IsTest).MaxAsync(i => (int?)i.Number, cancellationToken) ?? 0) + 1,
+                IsTest = true,
+                ContactId = Guid.Empty,
+                ClientName = InvoicePayments.TestClientName,
                 Title = ContractParts.Line(request.Title)!,
                 LinesJson = "[]",
                 Status = InvoiceStatuses.Draft,
@@ -237,7 +277,7 @@ namespace Elysian.Application.Features.Invoices
             var invoice = new Invoice
             {
                 InvoiceId = Guid.NewGuid(),
-                Number = (await context.Invoices.MaxAsync(i => (int?)i.Number, cancellationToken) ?? 0) + 1,
+                Number = (await context.Invoices.Where(i => !i.IsTest).MaxAsync(i => (int?)i.Number, cancellationToken) ?? 0) + 1,
                 ContactId = contact.ContactId,
                 Title = title.Length > Invoice.MaxTitleLength ? title[..Invoice.MaxTitleLength] : title,
                 LinesJson = JsonSerializer.Serialize(lines),
@@ -342,10 +382,19 @@ namespace Elysian.Application.Features.Invoices
                 {
                     throw new ConflictException(problem);
                 }
-                var contact = await context.StudioContacts.AsNoTracking().FirstOrDefaultAsync(c => c.ContactId == invoice.ContactId, cancellationToken)
-                    ?? throw new ConflictException(CreateContractCommandHandler.NoContact);
-                invoice.ClientName = contact.Name;
-                invoice.ClientEmail = contact.Email;
+                if (invoice.IsTest)
+                {
+                    // A test invoice goes to the site's own owner and to nobody else, whatever was typed anywhere
+                    invoice.ClientName = InvoicePayments.TestClientName;
+                    invoice.ClientEmail = await context.OwnerAddressAsync(resendSettings.Value, cancellationToken) ?? throw new ConflictException(InvoicePayments.NoOwnerAddress);
+                }
+                else
+                {
+                    var contact = await context.StudioContacts.AsNoTracking().FirstOrDefaultAsync(c => c.ContactId == invoice.ContactId, cancellationToken)
+                        ?? throw new ConflictException(CreateContractCommandHandler.NoContact);
+                    invoice.ClientName = contact.Name;
+                    invoice.ClientEmail = contact.Email;
+                }
                 invoice.SentAt = now;
                 // A deposit that covers all of it leaves nothing to pay
                 var covered = payments.All(p => p.PaidAt != null);
@@ -359,11 +408,12 @@ namespace Elysian.Application.Features.Invoices
             var due = next == null ? "It is paid in full. Thank you."
                 : payments.Count == 1 ? $"{StudioEmails.Money(next.Amount)} is due on {StudioEmails.Day(next.DueOn)}."
                 : $"{StudioEmails.Money(owed)} is still to pay. The next payment, {StudioEmails.Money(next.Amount)}, is due on {StudioEmails.Day(next.DueOn)}.";
-            // Sent before anything is saved: an invoice whose email never left is still a draft
-            await emailService.SendAsync(StudioEmails.Build(invoice.ClientEmail!, $"Invoice {invoice.Number} from {siteName}",
+            var email = StudioEmails.Build(invoice.ClientEmail!, $"Invoice {invoice.Number} from {siteName}",
                 $"Hi {StudioEmails.FirstName(invoice.ClientName!)},\n\nHere is your invoice from {siteName}: {invoice.Title}, for {StudioEmails.Money(invoice.Total)}.\n\n{due}",
                 new EmailButton("See the invoice", $"{site}{Invoices.PagePath}#{token}"), await context.OwnerAddressAsync(resendSettings.Value, cancellationToken),
-                "The link is only for you. Please don't forward it."), cancellationToken);
+                "The link is only for you. Please don't forward it.");
+            // Sent before anything is saved: an invoice whose email never left is still a draft
+            await emailService.SendAsync(invoice.IsTest ? Payments.TestMarks.Mark(email, Payments.TestMarks.InvoiceLine) : email, cancellationToken);
             await context.SaveChangesAsync(cancellationToken);
             return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value)).WithOnlineAsync(online, cancellationToken);
         }
@@ -568,7 +618,7 @@ namespace Elysian.Application.Features.Invoices
                 [.. payments.Select(p => new ClientInvoicePaymentModel(Invoices.Day(p.DueOn), p.Amount, p.PaidAt != null, refunds.GetValueOrDefault(p.PaymentId),
                     p.Method == InvoicePaymentMethods.Deposit))], invoice.Total, Invoices.PaidOf(payments), invoice.SentAt,
                 invoice.Total - Invoices.TaxOf(Invoices.TotalOf(Invoices.LinesOf(invoice)), invoice.TaxBasisPoints), invoice.TaxBasisPoints,
-                Invoices.TaxOf(Invoices.TotalOf(Invoices.LinesOf(invoice)), invoice.TaxBasisPoints));
+                Invoices.TaxOf(Invoices.TotalOf(Invoices.LinesOf(invoice)), invoice.TaxBasisPoints), IsTest: invoice.IsTest);
         }
     }
 }

@@ -25,7 +25,8 @@ namespace Elysian.Application.Features.Studio
             // Every unpaid payment of an invoice that is with its client
             var unpaid = await (from payment in context.InvoicePayments.AsNoTracking()
                                 join invoice in context.Invoices.AsNoTracking() on payment.InvoiceId equals invoice.InvoiceId
-                                where invoice.Status == InvoiceStatuses.Sent && payment.PaidAt == null
+                                // A test invoice is never chased: nothing is owed on it
+                                where invoice.Status == InvoiceStatuses.Sent && payment.PaidAt == null && !invoice.IsTest
                                 select new { payment, invoice }).ToListAsync(cancellationToken);
             foreach (var step in about)
             {

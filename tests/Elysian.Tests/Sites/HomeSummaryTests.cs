@@ -587,7 +587,7 @@ namespace Elysian.Tests.Sites
         internal static Deposits Deposits(ElysianContext context, IMultiTenantContextAccessor<ElysianTenantInfo> accessor, TimeProvider clock, string mode)
         {
             var tenant = accessor.MultiTenantContext.TenantInfo!.Identifier!;
-            var stripe = new StripeSettings { SecretKey = "sk_test_placeholder", AdminAppUrl = "https://manage.example.com", Tenants = tenant, LiveTenants = tenant };
+            var stripe = new StripeSettings { SecretKey = "sk_test_placeholder", AdminAppUrl = "https://manage.example.com", Tenants = tenant };
             var connections = new PaymentConnections(context, new FakePaymentGateway(), Options.Create(stripe), accessor, clock);
             return new Deposits(connections, new FixedTenantSettings<BookingSettings>(new BookingSettings { DepositMode = mode, DepositCents = 5000 }));
         }

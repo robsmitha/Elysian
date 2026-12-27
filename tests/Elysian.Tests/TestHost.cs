@@ -14,7 +14,12 @@ namespace Elysian.Tests
     /// </summary>
     public sealed class TestHost : IDisposable
     {
-        public static readonly ElysianTenantInfo Tenant = new() { Id = "tenant-1", Identifier = "test", Name = "Test App" };
+        /// <summary>The site most tests run in. Its payments are live, so its visitors are asked for them; nothing in it is ever changed.</summary>
+        public static readonly ElysianTenantInfo Tenant = new() { Id = "tenant-1", Identifier = "test", Name = "Test App", PaymentsMode = Elysian.Domain.Platforms.PaymentsModes.Live };
+
+        /// <summary>The same site as a new one starts: its payments in sandbox. For a test that asks what its visitors, or its owner's test link, get.</summary>
+        public static IMultiTenantContextAccessor<ElysianTenantInfo> InSandbox(string? platform = null) =>
+            new FixedTenantAccessor(new ElysianTenantInfo { Id = Tenant.Id, Identifier = Tenant.Identifier, Name = Tenant.Name, Platform = platform });
 
         private readonly ServiceProvider serviceProvider;
         private readonly List<ElysianContext> otherTenants = [];

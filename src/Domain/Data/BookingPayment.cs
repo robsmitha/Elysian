@@ -38,6 +38,13 @@ namespace Elysian.Domain.Data
         public bool IsLive { get; set; }
 
         /// <summary>
+        /// A test payment, on a test booking: made with the platform's sandbox key on its practice account,
+        /// never on the site's own. Kept apart from <see cref="IsLive"/>, which only says what kind of key
+        /// made it: on a developer's machine both keys are sandbox keys.
+        /// </summary>
+        public bool IsTest { get; set; }
+
+        /// <summary>
         /// "cs_..."
         /// </summary>
         public string CheckoutSessionId { get; set; }

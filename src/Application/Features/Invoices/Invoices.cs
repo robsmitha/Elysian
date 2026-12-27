@@ -20,8 +20,9 @@ namespace Elysian.Application.Features.Invoices
 
     /// <param name="Paid">How much of it has been recorded as paid, in cents</param>
     /// <param name="NextDueOn">When the earliest unpaid payment is due, as yyyy-MM-dd</param>
+    /// <param name="IsTest">A test invoice: numbered apart ("Test 1"), sent only to the owner, and paid with a test card</param>
     public sealed record InvoiceSummaryModel(Guid InvoiceId, int Number, string Title, string Status, Guid ContactId, string ClientName, string ClientEmail,
-        long Total, long Paid, string? NextDueOn, DateTimeOffset? SentAt, DateTimeOffset ModifiedAt);
+        long Total, long Paid, string? NextDueOn, DateTimeOffset? SentAt, DateTimeOffset ModifiedAt, bool IsTest = false);
 
     /// <param name="Refunded">How much of what was paid by card was since given back in Stripe, in cents</param>
     /// <param name="Deposit">
@@ -32,10 +33,11 @@ namespace Elysian.Application.Features.Invoices
         string? Notes, IReadOnlyList<InvoiceLineModel> Lines, IReadOnlyList<InvoicePaymentModel> Payments, long Total, long Paid,
         DateTimeOffset? SentAt, DateTimeOffset? ViewedAt, DateTimeOffset? PaidAt, DateTimeOffset? VoidedAt, DateTimeOffset ModifiedAt, bool CanSend,
         long Subtotal = 0, int TaxBasisPoints = 0, long Tax = 0, string? SessionOn = null, string? SessionName = null,
-        string OnlinePayments = InvoiceOnlineModes.Off, long Refunded = 0, long? Deposit = null);
+        string OnlinePayments = InvoiceOnlineModes.Off, long Refunded = 0, long? Deposit = null, bool IsTest = false);
 
-    /// <param name="Outstanding">What is with clients and not yet paid, in cents</param>
-    public sealed record InvoicesModel(IReadOnlyList<InvoiceSummaryModel> Items, long Outstanding, bool CanSend);
+    /// <param name="Outstanding">What is with clients and not yet paid, in cents. Test invoices are never counted.</param>
+    /// <param name="CanTest">A test invoice can be made right now: the site's payments are in sandbox, and the sandbox is set up</param>
+    public sealed record InvoicesModel(IReadOnlyList<InvoiceSummaryModel> Items, long Outstanding, bool CanSend, bool CanTest = false);
 
     /// <summary>One payment as the client sees it: no note, no method</summary>
     public sealed record ClientInvoicePaymentModel(string DueOn, long Amount, bool Paid, long Refunded = 0, bool Deposit = false);
@@ -43,7 +45,7 @@ namespace Elysian.Application.Features.Invoices
     /// <summary>An invoice as the client's page shows it. Nothing here but what the client is party to.</summary>
     public sealed record ClientInvoiceModel(string SiteName, int Number, string Title, string Status, string ClientName, string? Notes,
         IReadOnlyList<InvoiceLineModel> Lines, IReadOnlyList<ClientInvoicePaymentModel> Payments, long Total, long Paid, DateTimeOffset? SentAt,
-        long Subtotal = 0, int TaxBasisPoints = 0, long Tax = 0, bool PayOnline = false, long PayAmount = 0, bool PayTest = false);
+        long Subtotal = 0, int TaxBasisPoints = 0, long Tax = 0, bool PayOnline = false, long PayAmount = 0, bool PayTest = false, bool IsTest = false);
 
     /// <summary>A line or a payment as it is sent in to be saved</summary>
     public sealed record InvoiceLineInput(string? Description, int Quantity, long UnitAmount);
@@ -184,7 +186,8 @@ namespace Elysian.Application.Features.Invoices
                 return null;
             }
             var booking = await context.SessionBookings.AsNoTracking()
-                .FirstOrDefaultAsync(b => b.SessionBookingId == id && b.Status == SessionBookingStatuses.Confirmed, cancellationToken);
+                // A test booking's deposit was never money: no invoice counts it
+                .FirstOrDefaultAsync(b => b.SessionBookingId == id && !b.IsTest && b.Status == SessionBookingStatuses.Confirmed, cancellationToken);
             if (booking?.DepositCents is not { } cents || cents <= 0)
             {
                 return null;
@@ -212,7 +215,7 @@ namespace Elysian.Application.Features.Invoices
         public static InvoiceSummaryModel ToSummary(this Invoice invoice, StudioContact? contact, IReadOnlyList<InvoicePayment> payments) =>
             new(invoice.InvoiceId, invoice.Number, invoice.Title, invoice.Status, invoice.ContactId, invoice.ClientName ?? contact?.Name ?? string.Empty,
                 invoice.ClientEmail ?? contact?.Email ?? string.Empty, invoice.Total, PaidOf(payments),
-                payments.Where(p => p.PaidAt == null).OrderBy(p => p.DueOn).Select(p => Day(p.DueOn)).FirstOrDefault(), invoice.SentAt, invoice.ModifiedAt);
+                payments.Where(p => p.PaidAt == null).OrderBy(p => p.DueOn).Select(p => Day(p.DueOn)).FirstOrDefault(), invoice.SentAt, invoice.ModifiedAt, invoice.IsTest);
 
         public static async Task<Invoice> InvoiceAsync(this ElysianContext context, Guid invoiceId, CancellationToken cancellationToken) =>
             await context.Invoices.FirstOrDefaultAsync(i => i.InvoiceId == invoiceId, cancellationToken) ?? throw new NotFoundException(NotFound);
@@ -245,18 +248,19 @@ namespace Elysian.Application.Features.Invoices
                 await context.CanSendAsync(cancellationToken),
                 invoice.Total - TaxOf(TotalOf(LinesOf(invoice)), invoice.TaxBasisPoints), invoice.TaxBasisPoints, TaxOf(TotalOf(LinesOf(invoice)), invoice.TaxBasisPoints),
                 session == null ? null : Day(DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(session.Start, zone ?? TimeZoneInfo.Utc).Date)), session?.SessionName,
-                Refunded: refunds.Values.Sum(), Deposit: deposit?.Amount);
+                Refunded: refunds.Values.Sum(), Deposit: deposit?.Amount, IsTest: invoice.IsTest);
         }
 
         public static async Task<InvoicesModel> ToInvoicesModelAsync(this ElysianContext context, CancellationToken cancellationToken)
         {
-            var invoices = await context.Invoices.AsNoTracking().OrderByDescending(i => i.Number).Take(500).ToListAsync(cancellationToken);
+            // Test invoices first, while there are any: they are what the owner is looking at, and they go when the site goes live
+            var invoices = await context.Invoices.AsNoTracking().OrderByDescending(i => i.IsTest).ThenByDescending(i => i.Number).Take(500).ToListAsync(cancellationToken);
             var ids = invoices.Select(i => i.InvoiceId).ToList();
             var payments = (await context.InvoicePayments.AsNoTracking().Where(p => ids.Contains(p.InvoiceId)).ToListAsync(cancellationToken)).ToLookup(p => p.InvoiceId);
             var contactIds = invoices.Select(i => i.ContactId).Distinct().ToList();
             var contacts = await context.StudioContacts.AsNoTracking().Where(c => contactIds.Contains(c.ContactId)).ToDictionaryAsync(c => c.ContactId, cancellationToken);
             var items = invoices.Select(i => i.ToSummary(contacts.GetValueOrDefault(i.ContactId), [.. payments[i.InvoiceId]])).ToList();
-            return new InvoicesModel(items, items.Where(i => i.Status == InvoiceStatuses.Sent).Sum(i => i.Total - i.Paid), await context.CanSendAsync(cancellationToken));
+            return new InvoicesModel(items, items.Where(i => i.Status == InvoiceStatuses.Sent && !i.IsTest).Sum(i => i.Total - i.Paid), await context.CanSendAsync(cancellationToken));
         }
     }
 }

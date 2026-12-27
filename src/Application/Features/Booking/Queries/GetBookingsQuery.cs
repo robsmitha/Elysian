@@ -79,8 +79,8 @@ namespace Elysian.Application.Features.Booking.Queries
             // What the photographer can do about a booking that hasn't happened yet. Deposits off: nothing,
             // and the page is as it always was.
             var offered = past ? new Offered(false, false) : await OfferedAsync(preview: false, cancellationToken);
-            // A booking made through the preview link is the owner's to approve even before the site is live
-            var offeredPreview = !past && !deposits.Live && records.Any(r => r.IsPreview) ? await OfferedAsync(preview: true, cancellationToken) : offered;
+            // A test booking is the owner's to approve while the site's payments are in sandbox: its link to pay leads to the sandbox
+            var offeredTest = !past && records.Any(r => r.IsTest) ? await OfferedAsync(preview: true, cancellationToken) : offered;
             var recordIds = records.Select(r => r.SessionBookingId).ToList();
             var refunds = (await context.BookingPayments.AsNoTracking()
                     .Where(p => recordIds.Contains(p.SessionBookingId) && p.RefundedCents != null)
@@ -99,7 +99,7 @@ namespace Elysian.Application.Features.Booking.Queries
                 var state = calendarEvent.Tentative ? BookingListStates.Pending : BookingListStates.Confirmed;
                 if (recordsByEvent.Remove(calendarEvent.Id, out var record))
                 {
-                    bookings.Add(Item(record, calendarEvent.Start, calendarEvent.End, state, record.IsPreview ? offeredPreview : offered, refunds, past));
+                    bookings.Add(Item(record, calendarEvent.Start, calendarEvent.End, state, record.IsTest ? offeredTest : offered, refunds, past));
                 }
                 else
                 {
@@ -113,7 +113,7 @@ namespace Elysian.Application.Features.Booking.Queries
             foreach (var record in recordsByEvent.Values.Where(r => !Gone(r.Status)))
             {
                 bookings.Add(Item(record, record.Start, record.End,
-                    events == null ? BookingListStates.Unknown : BookingListStates.NotOnCalendar, record.IsPreview ? offeredPreview : offered, refunds, past));
+                    events == null ? BookingListStates.Unknown : BookingListStates.NotOnCalendar, record.IsTest ? offeredTest : offered, refunds, past));
             }
 
             // An event is found by overlap, so one under way, or one that ended a moment ago, can come back
@@ -121,13 +121,15 @@ namespace Elysian.Application.Features.Booking.Queries
             var listed = bookings.Where(b => past ? b.Start < now : b.Start >= now);
             listed = past ? listed.OrderByDescending(b => b.Start) : listed.OrderBy(b => b.Start);
 
-            return new BookingListModel(events != null, [.. listed.Take(MaxBookings)]);
+            var tests = await context.SessionBookings.CountAsync(b => b.IsTest, cancellationToken);
+            return new BookingListModel(events != null, [.. listed.Take(MaxBookings)], tests);
         }
 
         /// <param name="Approve">A link to pay can be sent right now: deposits are on and the account can take them</param>
         /// <param name="End">The owner has deposits switched on, so requests are theirs to decline or mark as paid</param>
         private sealed record Offered(bool Approve, bool End);
 
+        /// <param name="preview">Asked for a test booking</param>
         private async Task<Offered> OfferedAsync(bool preview, CancellationToken cancellationToken)
         {
             try
@@ -170,8 +172,9 @@ namespace Elysian.Application.Features.Booking.Queries
                     refunds.TryGetValue(record.SessionBookingId, out var refunded) && refunded > 0 ? refunded : null,
                     approved ? record.ApprovedAt : null,
                     BookingReferences.For(record.SessionBookingId),
-                    record.IsPreview,
-                    record.SocialHandle),
+                    record.IsPreview && !record.IsTest,
+                    record.SocialHandle,
+                    record.IsTest),
                 CanApprove: offered.Approve && (open || approved),
                 CanDecline: approved || (offered.End && open),
                 CanMarkPaid: approved || (offered.End && open),

@@ -1,5 +1,6 @@
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Constants;
+using Elysian.Domain.Platforms;
 using Elysian.Infrastructure.Context;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
@@ -19,14 +20,20 @@ namespace Elysian.Application.Features.Platform.Commands
     /// </summary>
     /// <param name="Payload">The request body exactly as it arrived</param>
     /// <param name="Signature">The Stripe-Signature header</param>
-    public record HandlePaymentEventCommand(string Payload, string? Signature) : IRequest<WebhookResult>
+    /// <param name="Sandbox">
+    /// It arrived at the address only the platform's sandbox posts to, so it is checked with the sandbox's
+    /// own signing secret. Set by the host from the route, never from anything in the request.
+    /// </param>
+    public record HandlePaymentEventCommand(string Payload, string? Signature, bool Sandbox = false) : IRequest<WebhookResult>
     {
         // The body holds a client's details
         public override string ToString() => nameof(HandlePaymentEventCommand);
     }
 
+    /// <param name="gateways">Left out on a host with no sandbox: an event at the sandbox's address is then refused</param>
     public class HandlePaymentEventCommandHandler(IPaymentGateway gateway, PlatformContext platform, ITenantJobQueue queue,
-        ILogger<HandlePaymentEventCommandHandler> logger) : IRequestHandler<HandlePaymentEventCommand, WebhookResult>
+        ILogger<HandlePaymentEventCommandHandler> logger, IPaymentGateways? gateways = null,
+        Microsoft.Extensions.Options.IOptions<Infrastructure.Settings.StripeSettings>? options = null) : IRequestHandler<HandlePaymentEventCommand, WebhookResult>
     {
         /// <summary>
         /// The events that are followed, and the job each one queues for its site. An event only says that
@@ -49,8 +56,11 @@ namespace Elysian.Application.Features.Platform.Commands
 
         public async Task<WebhookResult> Handle(HandlePaymentEventCommand request, CancellationToken cancellationToken)
         {
-            var paymentEvent = gateway.ReadEvent(request.Payload, request.Signature);
-            if (paymentEvent == null)
+            // Each address has its own signing secret, and an event is only ever checked with the one of the
+            // address it arrived at: the sandbox can't speak at the live address, nor the other way round
+            var door = request.Sandbox ? gateways?.Sandbox : gateway;
+            var paymentEvent = door?.ReadEvent(request.Payload, request.Signature);
+            if (door == null || paymentEvent == null)
             {
                 logger.LogWarning("An event claiming to be from Stripe was refused: its signature didn't check out");
                 return WebhookResult.Rejected;
@@ -58,18 +68,36 @@ namespace Elysian.Application.Features.Platform.Commands
 
             // A sandbox event reaching a live deployment (or the other way round), one about the platform's
             // own account, or one of a kind nothing here follows: received, and nothing to do
-            if (paymentEvent.IsLive != gateway.IsLive || paymentEvent.AccountId == null || !Handled.TryGetValue(paymentEvent.Type, out var job))
+            if (paymentEvent.IsLive != door.IsLive || paymentEvent.AccountId == null || !Handled.TryGetValue(paymentEvent.Type, out var job))
             {
                 return WebhookResult.Accepted;
             }
 
-            var tenantId = await platform.PaymentAccounts.AsNoTracking()
-                .Where(a => a.StripeAccountId == paymentEvent.AccountId)
-                .Select(a => a.TenantId)
-                .FirstOrDefaultAsync(cancellationToken);
-            var identifier = tenantId == null
-                ? null
-                : await platform.Tenants.AsNoTracking().Where(t => t.Id == tenantId).Select(t => t.Identifier).FirstOrDefaultAsync(cancellationToken);
+            string? identifier;
+            if (options?.Value.PracticeAccountId is { } practice && string.Equals(practice, paymentEvent.AccountId, StringComparison.Ordinal))
+            {
+                // The practice account is shared by every site's test payments, so the account doesn't say
+                // whose this is. The checkout does: this platform wrote the site on it when making it, and
+                // Stripe signed it back. Only ever for a sandbox event about a checkout; anything else on
+                // that account (it is nobody's own to check or refund) is received and left.
+                var named = TenantIdentifiers.Normalize(paymentEvent.Tenant);
+                if (paymentEvent.IsLive || job != TenantJobCatalog.PaymentSettle || !TenantIdentifiers.IsWellFormed(named))
+                {
+                    return WebhookResult.Accepted;
+                }
+
+                identifier = await platform.Tenants.AsNoTracking().Where(t => t.Identifier == named).Select(t => t.Identifier).FirstOrDefaultAsync(cancellationToken);
+            }
+            else
+            {
+                var tenantId = await platform.PaymentAccounts.AsNoTracking()
+                    .Where(a => a.StripeAccountId == paymentEvent.AccountId)
+                    .Select(a => a.TenantId)
+                    .FirstOrDefaultAsync(cancellationToken);
+                identifier = tenantId == null
+                    ? null
+                    : await platform.Tenants.AsNoTracking().Where(t => t.Id == tenantId).Select(t => t.Identifier).FirstOrDefaultAsync(cancellationToken);
+            }
 
             if (string.IsNullOrEmpty(identifier))
             {

@@ -1,0 +1,298 @@
+using Elysian.Application.Features.Platform;
+using Elysian.Application.Interfaces;
+using Elysian.Domain.Constants;
+using Elysian.Domain.Data;
+using Elysian.Domain.Platforms;
+using Elysian.Domain.Security;
+using Elysian.Infrastructure.Context;
+using MediatR;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+
+namespace Elysian.Application.Features.Payments
+{
+    /// <summary>How many of each were removed</summary>
+    public sealed record RemovedTestsModel(int Bookings, int Stays, int Invoices)
+    {
+        public int Total => Bookings + Stays + Invoices;
+    }
+
+    /// <summary>
+    /// Removes what was made through a site's test link: test bookings, test stays and test invoices, with
+    /// everything that hangs off them. Only ever rows marked as tests; nothing real is looked at. A page at
+    /// Stripe that could still be paid is closed first, in the sandbox, and a page that can't be closed is
+    /// left to run out by itself there: it can take no real money either way.
+    /// </summary>
+    /// <param name="calendarService">Left out on a host with no calendar: there is then no event to take off it</param>
+    public class TestCleanup(ElysianContext context, PaymentConnections connections, ILogger<TestCleanup> logger, IGoogleCalendarService? calendarService = null)
+    {
+        public async Task<int> RemoveSessionsAsync(CancellationToken cancellationToken)
+        {
+            var bookings = await context.SessionBookings.Where(b => b.IsTest).ToListAsync(cancellationToken);
+            if (bookings.Count == 0)
+            {
+                return 0;
+            }
+
+            var ids = bookings.Select(b => b.SessionBookingId).ToList();
+            var payments = await context.BookingPayments.Where(p => ids.Contains(p.SessionBookingId)).ToListAsync(cancellationToken);
+            var practice = connections.PracticeAccount()?.StripeAccountId;
+            foreach (var payment in payments.Where(p => p.IsTest && p.Status == BookingPaymentStatuses.Pending))
+            {
+                await CloseAsync(practice, payment.CheckoutSessionId, cancellationToken);
+            }
+
+            foreach (var booking in bookings.Where(b => !SessionBookingStatuses.Ended.Contains(b.Status)))
+            {
+                try
+                {
+                    if (calendarService != null)
+                    {
+                        await calendarService.DeleteEventAsync(booking.CalendarEventId, cancellationToken);
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    // Its title says TEST, so it can be taken off by hand; the record still goes
+                    logger.LogWarning(ex, "A test booking's calendar event couldn't be removed");
+                }
+            }
+
+            context.BookingPayments.RemoveRange(payments);
+            context.SessionBookings.RemoveRange(bookings);
+            await context.SaveChangesAsync(cancellationToken);
+            return bookings.Count;
+        }
+
+        public async Task<int> RemoveStaysAsync(CancellationToken cancellationToken)
+        {
+            var stays = await context.StayBookings.Where(b => b.IsTest).ToListAsync(cancellationToken);
+            if (stays.Count == 0)
+            {
+                return 0;
+            }
+
+            var ids = stays.Select(b => b.StayBookingId).ToList();
+            var payments = await context.StayPayments.Where(p => ids.Contains(p.StayBookingId)).ToListAsync(cancellationToken);
+            foreach (var payment in payments.Where(p => p.IsTest && p.Status == StayPaymentStatuses.Open))
+            {
+                await CloseAsync(payment.StripeAccountId, payment.CheckoutSessionId, cancellationToken);
+            }
+
+            // Their nights open again for real guests
+            context.StayNights.RemoveRange(await context.StayNights.Where(n => n.StayBookingId != null && ids.Contains(n.StayBookingId.Value)).ToListAsync(cancellationToken));
+            context.StayRefunds.RemoveRange(await context.StayRefunds.Where(r => ids.Contains(r.StayBookingId)).ToListAsync(cancellationToken));
+            context.StayBookingLinks.RemoveRange(await context.StayBookingLinks.Where(l => ids.Contains(l.StayBookingId)).ToListAsync(cancellationToken));
+            context.StayPayments.RemoveRange(payments);
+            context.StayBookings.RemoveRange(stays);
+            await context.SaveChangesAsync(cancellationToken);
+            return stays.Count;
+        }
+
+        public async Task<int> RemoveInvoicesAsync(CancellationToken cancellationToken)
+        {
+            var invoices = await context.Invoices.Where(i => i.IsTest).ToListAsync(cancellationToken);
+            if (invoices.Count == 0)
+            {
+                return 0;
+            }
+
+            var ids = invoices.Select(i => i.InvoiceId).ToList();
+            var checkouts = await context.InvoiceCheckouts.Where(c => ids.Contains(c.InvoiceId)).ToListAsync(cancellationToken);
+            foreach (var checkout in checkouts.Where(c => c.IsTest && c.Status == InvoiceCheckoutStatuses.Open))
+            {
+                await CloseAsync(checkout.StripeAccountId, checkout.CheckoutSessionId, cancellationToken);
+            }
+
+            context.ClientLinks.RemoveRange(await context.ClientLinks.Where(l => l.Kind == ClientLinkKinds.Invoice && ids.Contains(l.RefId)).ToListAsync(cancellationToken));
+            context.InvoiceCheckouts.RemoveRange(checkouts);
+            context.InvoicePayments.RemoveRange(await context.InvoicePayments.Where(p => ids.Contains(p.InvoiceId)).ToListAsync(cancellationToken));
+            context.Invoices.RemoveRange(invoices);
+            await context.SaveChangesAsync(cancellationToken);
+            return invoices.Count;
+        }
+
+        /// <summary>Closes a test payment's page in the sandbox. Never throws: a page that can't be closed takes no real money, and runs out by itself.</summary>
+        private async Task CloseAsync(string? accountId, string checkoutId, CancellationToken cancellationToken)
+        {
+            var sandbox = connections.Gateway(test: true);
+            if (accountId == null || !sandbox.IsConfigured)
+            {
+                return;
+            }
+
+            try
+            {
+                await sandbox.ExpireCheckoutAsync(accountId, checkoutId, cancellationToken);
+            }
+            catch (PaymentGatewayException ex)
+            {
+                logger.LogWarning(ex, "A test payment's page couldn't be closed in the sandbox; it runs out by itself");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Removes every test booking the site holds: sessions booked through its test link, and on a stays site
+    /// the test stays, whose nights open again. Nothing real is touched. Anyone who manages the site's
+    /// bookings may: there is nothing in a test to lose.
+    /// </summary>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record RemoveTestBookingsCommand : IRequest<RemovedTestsModel>;
+
+    public class RemoveTestBookingsCommandHandler(TestCleanup cleanup) : IRequestHandler<RemoveTestBookingsCommand, RemovedTestsModel>
+    {
+        public async Task<RemovedTestsModel> Handle(RemoveTestBookingsCommand request, CancellationToken cancellationToken) =>
+            new(await cleanup.RemoveSessionsAsync(cancellationToken), await cleanup.RemoveStaysAsync(cancellationToken), 0);
+    }
+
+    /// <summary>
+    /// The owner asks for payments to be switched on for their visitors. Only the people who run the platform
+    /// can do that; this notes the request on the site and tells them. Refused until the site's own Stripe
+    /// account can take a payment: there would be nothing to switch on. Asking twice is asking once.
+    /// </summary>
+    [Authorize(Policy = PolicyNames.MemberWrite)]
+    public record RequestLivePaymentsCommand : IRequest<PaymentConnectionModel>;
+
+    public class RequestLivePaymentsCommandHandler(PaymentConnections connections, PlatformContext platform, ITenantJobQueue queue,
+        Microsoft.Extensions.Options.IOptions<Infrastructure.Settings.BillingSettings> billing, TimeProvider timeProvider,
+        ILogger<RequestLivePaymentsCommandHandler> logger) : IRequestHandler<RequestLivePaymentsCommand, PaymentConnectionModel>
+    {
+        public const string NotReady = "Connect your Stripe account and finish setting it up first. Payments can be switched on for your visitors once it can take one.";
+
+        public async Task<PaymentConnectionModel> Handle(RequestLivePaymentsCommand request, CancellationToken cancellationToken)
+        {
+            connections.EnsureAvailable();
+
+            var account = await connections.FindAccountAsync(cancellationToken);
+            if (connections.Live)
+            {
+                return connections.Model(account);
+            }
+            if (account is not { DisconnectedAt: null, CanTakePayments: true })
+            {
+                throw new Exceptions.ConflictException(NotReady);
+            }
+
+            var now = timeProvider.GetUtcNow();
+            var tenant = await platform.Tenants.FirstOrDefaultAsync(t => t.Id == connections.Tenant.Id, cancellationToken)
+                ?? throw new Exceptions.NotFoundException();
+            var first = tenant.PaymentsLiveRequestedAt == null;
+            tenant.PaymentsLiveRequestedAt ??= now;
+            await platform.SaveChangesAsync(cancellationToken);
+
+            // The platform's own site is where its people's email goes. Told once per request; the request
+            // itself is on the site either way, and shows under Platform > Sites.
+            var home = billing.Value.SignupTenant?.Trim();
+            if (first && !string.IsNullOrEmpty(home))
+            {
+                try
+                {
+                    await queue.EnqueueAsync(new TenantJobMessage(home, Platform.TenantJobCatalog.PaymentsLiveAsked), cancellationToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    logger.LogError(ex, "{Tenant} asked for live payments, and the platform couldn't be told by email", connections.Tenant.Identifier);
+                }
+            }
+
+            return connections.Model(account) with { LiveRequestedAt = tenant.PaymentsLiveRequestedAt };
+        }
+    }
+
+    /// <summary>
+    /// Runs in a site once its payments have been switched to live (TenantJobCatalog.PaymentsWentLive):
+    /// removes everything that was made while testing, so nothing marked "test" is left beside real
+    /// bookings, and tells the owner their visitors can now pay. Safe to run twice: the second run finds
+    /// nothing to remove and says nothing. Sent by the host's tenant-jobs queue, never from a route.
+    /// </summary>
+    [RequiresModule(null)]
+    public record FinishGoingLiveCommand : IRequest<string>;
+
+    public class FinishGoingLiveCommandHandler(TestCleanup cleanup, PaymentConnections connections, Booking.BookingMailer mailer,
+        ILogger<FinishGoingLiveCommandHandler> logger) : IRequestHandler<FinishGoingLiveCommand, string>
+    {
+        public async Task<string> Handle(FinishGoingLiveCommand request, CancellationToken cancellationToken)
+        {
+            // Put back in sandbox before this ran: nothing went live after all, and the tests are still the owner's
+            if (!connections.Live)
+            {
+                return "Not live";
+            }
+
+            var removed = new RemovedTestsModel(await cleanup.RemoveSessionsAsync(cancellationToken), await cleanup.RemoveStaysAsync(cancellationToken),
+                await cleanup.RemoveInvoicesAsync(cancellationToken));
+
+            var stays = connections.Tenant.Platform == PlatformNames.Stays;
+            var told = await mailer.TellOwnerAsync(to => WentLive(to, stays, removed.Total, mailer.Settings), cancellationToken);
+            if (!told)
+            {
+                logger.LogWarning("{Tenant} went live for payments and its owner couldn't be told by email", connections.Tenant.Identifier);
+            }
+            return $"{removed.Bookings} test bookings, {removed.Stays} test stays and {removed.Invoices} test invoices removed";
+        }
+
+        public static OutgoingEmail WentLive(string to, bool stays, int removed, Infrastructure.Settings.BookingSettings settings)
+        {
+            var who = stays ? "guests" : "clients";
+            var lines = new List<string>
+            {
+                $"Payments are now live on your site. From now on your {who} can pay by card, and the money goes into your own Stripe account.",
+                stays
+                    ? "Guests pay the way you chose under Booking and payment. Look there once more, so it is set as you want it."
+                    : "Clients are asked for the deposit you set under Integrations > Payments. Look there once more, so it is set as you want it.",
+            };
+            if (removed > 0)
+            {
+                lines.Add("Everything you made while testing has been removed, so only real bookings are left.");
+            }
+            lines.Add("Your test link no longer does anything.");
+            var text = string.Join("\n\n", lines);
+            return new OutgoingEmail(to, "Payments are live on your site", Billing.SiteOrderEmails.Paragraphs(lines), text,
+                From: Booking.BookingEmails.FromAddress(settings));
+        }
+    }
+
+    /// <summary>
+    /// Runs in the platform's own site when an owner asks for live payments (TenantJobCatalog.PaymentsLiveAsked):
+    /// emails the platform's people which sites are waiting. It lists every site that is waiting, so a
+    /// message that arrives twice says the same thing twice and misses nobody.
+    /// </summary>
+    [RequiresModule(null)]
+    public record TellPlatformLiveAskedCommand : IRequest<string>;
+
+    public class TellPlatformLiveAskedCommandHandler(PlatformContext platform, Microsoft.Extensions.Options.IOptions<Infrastructure.Settings.StripeSettings> stripe,
+        IEmailService? emailService = null, ITenantSettings<Infrastructure.Settings.ResendSettings>? resendSettings = null)
+        : IRequestHandler<TellPlatformLiveAskedCommand, string>
+    {
+        public async Task<string> Handle(TellPlatformLiveAskedCommand request, CancellationToken cancellationToken)
+        {
+            var to = resendSettings?.Value.ToEmailAddress;
+            if (emailService == null || string.IsNullOrWhiteSpace(to))
+            {
+                return "Nowhere to send it";
+            }
+
+            var waiting = (await platform.Tenants.AsNoTracking()
+                    .Where(t => t.PaymentsLiveRequestedAt != null && t.Status != TenantStatusNames.Deleting)
+                    .Select(t => new { t.Identifier, t.Name, t.PaymentsMode })
+                    .ToListAsync(cancellationToken))
+                .Where(t => !PaymentsModes.IsLive(t.PaymentsMode))
+                .OrderBy(t => t.Identifier, StringComparer.Ordinal).ToList();
+            if (waiting.Count == 0)
+            {
+                return "Nobody is waiting";
+            }
+
+            var lines = new List<string>
+            {
+                waiting.Count == 1 ? "A site's owner has asked for payments to be switched on for their visitors:" : "These sites' owners have asked for payments to be switched on for their visitors:",
+            };
+            lines.AddRange(waiting.Select(t => $"{t.Name ?? t.Identifier} ({t.Identifier})"));
+            lines.Add($"Switch each one under Platform > Sites > Manage: {stripe.Value.AdminAppUrl.TrimEnd('/')}/platform/sites");
+            await emailService.SendAsync(new OutgoingEmail(to.Trim(), waiting.Count == 1 ? $"{waiting[0].Name ?? waiting[0].Identifier} asked for live payments" : $"{waiting.Count} sites asked for live payments",
+                Billing.SiteOrderEmails.Paragraphs(lines), string.Join("\n\n", lines)), cancellationToken);
+            return $"{waiting.Count} waiting";
+        }
+    }
+}

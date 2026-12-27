@@ -29,7 +29,8 @@ namespace Elysian.Application.Features.Payments
     /// <summary>
     /// A deposit that will be taken for a booking, and the account it goes to
     /// </summary>
-    public record DepositPlan(PaymentAccount Account, int AmountCents);
+    /// <param name="Test">A test deposit: the account is the platform's practice account, and it is paid in the sandbox</param>
+    public record DepositPlan(PaymentAccount Account, int AmountCents, bool Test = false);
 
     /// <summary>
     /// What a site asks for online right now
@@ -41,10 +42,10 @@ namespace Elysian.Application.Features.Payments
     /// <summary>
     /// Whether a site takes a deposit online, and how much.
     ///
-    /// Every question here is asked for the public or for a preview. A site that is offered payments but not
-    /// yet live answers "none" to the public, whatever its owner has set; a preview (a visitor holding the
-    /// site's preview key, or a booking that was made by one) gets the answer the public will get once the
-    /// site is live.
+    /// Every question here is asked for the public or for a test. A site whose payments are in sandbox
+    /// answers "none" to the public, whatever its owner has set; a test (a visitor holding the site's test
+    /// key, or a booking that was made by one) gets the answer the public will get once the site is live,
+    /// and pays it in the sandbox, on the platform's practice account, with a test card.
     /// </summary>
     public class Deposits(PaymentConnections connections, ITenantSettings<BookingSettings> settings)
     {
@@ -52,19 +53,30 @@ namespace Elysian.Application.Features.Payments
         public bool Live => connections.Live;
 
         /// <summary>
-        /// Whether this is the key of the site's preview link. Never true on a site that isn't offered
+        /// Whether a visitor holding this key is the owner trying payments out: the site's payments are in
+        /// sandbox, the platform's sandbox is set up, and the key is the site's own. Decided once, when a
+        /// booking is made; after that the booking's own mark says what it is, never the key.
+        /// With no sandbox to pay in, a key opens nothing and its holder is a visitor like any other: a real
+        /// card is never charged for a test.
+        /// </summary>
+        public bool Tests(string? testKey) => connections.CanTest && Opens(testKey);
+
+        /// <summary>
+        /// Whether this is the key of the site's test link. Never true on a site that isn't offered
         /// payments, or has no link.
         /// </summary>
-        public bool Opens(string? previewKey)
+        public bool Opens(string? previewKey) => connections.Available && KeyOpens(settings.Value.PaymentsPreviewKeyHash, previewKey);
+
+        /// <summary>Whether a key is the one a stored hash was made from. Compared in constant time; an empty hash matches nothing.</summary>
+        public static bool KeyOpens(string? storedHash, string? key)
         {
-            var stored = settings.Value.PaymentsPreviewKeyHash;
-            if (!connections.Available || string.IsNullOrWhiteSpace(stored) || !BookingLinkTokens.IsWellFormed(previewKey))
+            if (string.IsNullOrWhiteSpace(storedHash) || !BookingLinkTokens.IsWellFormed(key))
             {
                 return false;
             }
 
             return CryptographicOperations.FixedTimeEquals(
-                Encoding.ASCII.GetBytes(BookingLinkTokens.Hash(previewKey!)), Encoding.ASCII.GetBytes(stored.Trim().ToLowerInvariant()));
+                Encoding.ASCII.GetBytes(BookingLinkTokens.Hash(key!)), Encoding.ASCII.GetBytes(storedHash.Trim().ToLowerInvariant()));
         }
 
         /// <summary>
@@ -74,38 +86,38 @@ namespace Elysian.Application.Features.Payments
         /// </summary>
         /// <param name="price">The session's price in dollars</param>
         /// <param name="sessionDepositCents">The session's own deposit, when it has one</param>
-        /// <param name="preview">Asked for a preview, not for the public</param>
-        public Task<DepositPlan?> PlanAsync(decimal? price, bool isPriceFrom, int? sessionDepositCents, bool preview, CancellationToken cancellationToken) =>
-            ModeFor(preview) == BookingDepositModes.Required ? PlanForAsync(price, isPriceFrom, sessionDepositCents, cancellationToken) : Task.FromResult<DepositPlan?>(null);
+        /// <param name="test">Asked for a test, not for the public</param>
+        public Task<DepositPlan?> PlanAsync(decimal? price, bool isPriceFrom, int? sessionDepositCents, bool test, CancellationToken cancellationToken) =>
+            ModeFor(test) == BookingDepositModes.Required ? PlanForAsync(price, isPriceFrom, sessionDepositCents, test, cancellationToken) : Task.FromResult<DepositPlan?>(null);
 
         /// <summary>
         /// The deposit a client is sent a link to pay once the photographer approves, in either mode: a
         /// request on a site that takes a deposit to book (one whose deposit couldn't be taken) can be
         /// approved the same way. Null when deposits are off or can't be taken right now.
         /// </summary>
-        /// <param name="preview">The booking was made through the preview link</param>
-        public Task<DepositPlan?> PlanForApprovalAsync(decimal? price, bool isPriceFrom, int? sessionDepositCents, bool preview, CancellationToken cancellationToken) =>
-            ModeFor(preview) != BookingDepositModes.Off ? PlanForAsync(price, isPriceFrom, sessionDepositCents, cancellationToken) : Task.FromResult<DepositPlan?>(null);
+        /// <param name="test">The booking is a test booking</param>
+        public Task<DepositPlan?> PlanForApprovalAsync(decimal? price, bool isPriceFrom, int? sessionDepositCents, bool test, CancellationToken cancellationToken) =>
+            ModeFor(test) != BookingDepositModes.Off ? PlanForAsync(price, isPriceFrom, sessionDepositCents, test, cancellationToken) : Task.FromResult<DepositPlan?>(null);
 
-        private async Task<DepositPlan?> PlanForAsync(decimal? price, bool isPriceFrom, int? sessionDepositCents, CancellationToken cancellationToken)
+        private async Task<DepositPlan?> PlanForAsync(decimal? price, bool isPriceFrom, int? sessionDepositCents, bool test, CancellationToken cancellationToken)
         {
             if (Amount(settings.Value.DepositCents, price, isPriceFrom, sessionDepositCents) is not int amount)
             {
                 return null;
             }
 
-            var account = await connections.FindAccountAsync(cancellationToken);
-            return account is { DisconnectedAt: null, CanTakePayments: true } ? new DepositPlan(account, amount) : null;
+            var account = await connections.AccountAsync(test, cancellationToken);
+            return account is { DisconnectedAt: null, CanTakePayments: true } ? new DepositPlan(account, amount, test) : null;
         }
 
         /// <summary>
         /// What the site asks for online right now; null when nothing is. For telling visitors what to
         /// expect, so anything that goes wrong reading it is "none" and never an error.
         /// </summary>
-        /// <param name="preview">Asked for a preview, not for the public</param>
-        public async Task<ActiveDeposit?> ActiveAsync(bool preview, CancellationToken cancellationToken)
+        /// <param name="test">Asked for a test, not for the public</param>
+        public async Task<ActiveDeposit?> ActiveAsync(bool test, CancellationToken cancellationToken)
         {
-            var mode = ModeFor(preview);
+            var mode = ModeFor(test);
             if (mode == BookingDepositModes.Off)
             {
                 return null;
@@ -113,7 +125,7 @@ namespace Elysian.Application.Features.Payments
 
             try
             {
-                var account = await connections.FindAccountAsync(cancellationToken);
+                var account = await connections.AccountAsync(test, cancellationToken);
                 return account is { DisconnectedAt: null, CanTakePayments: true } ? new ActiveDeposit(mode, settings.Value.DepositCents) : null;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -124,10 +136,10 @@ namespace Elysian.Application.Features.Payments
 
         /// <summary>
         /// How deposits work, as one of <see cref="BookingDepositModes"/>: what the owner has set, on a live
-        /// site or for a preview. <see cref="BookingDepositModes.Off"/> on a site that isn't offered
-        /// payments, and for the public of one that isn't live yet.
+        /// site or for a test. <see cref="BookingDepositModes.Off"/> on a site that isn't offered
+        /// payments, and for the public of one whose payments are in sandbox.
         /// </summary>
-        public string ModeFor(bool preview) => connections.Available && (connections.Live || preview)
+        public string ModeFor(bool test) => connections.Available && (connections.Live || test)
             ? BookingDepositModes.Normalize(settings.Value.DepositMode)
             : BookingDepositModes.Off;
 
@@ -152,8 +164,8 @@ namespace Elysian.Application.Features.Payments
     /// </summary>
     /// <param name="Mode">One of <see cref="BookingDepositModes"/></param>
     /// <param name="AmountCents">0 when none has been set yet</param>
-    /// <param name="IsLive">The site's visitors are asked for deposits. False: these settings are kept and only a preview uses them.</param>
-    /// <param name="HasPreviewLink">A preview link has been made for the site. The link itself is shown once, when it is made.</param>
+    /// <param name="IsLive">The site's visitors are asked for deposits. False: its payments are in sandbox, these settings are kept and only a test uses them.</param>
+    /// <param name="HasPreviewLink">A test link has been made for the site. The link itself is shown once, when it is made.</param>
     public record DepositSettingsModel(string Mode, int AmountCents, int MinCents = DepositLimits.MinCents, int MaxCents = DepositLimits.MaxCents,
         bool IsLive = false, bool HasPreviewLink = false)
     {
@@ -203,7 +215,9 @@ namespace Elysian.Application.Features.Payments
                 throw Invalid(nameof(request.AmountCents), "Enter a deposit between $1 and $5,000.");
             }
 
-            if (required)
+            // In sandbox there is nothing real to charge, so the owner can set deposits up and try them
+            // before their own Stripe account is finished. Going live is refused until it is.
+            if (required && connections.Live)
             {
                 var account = await connections.FindAccountAsync(cancellationToken);
                 if (account is not { DisconnectedAt: null, CanTakePayments: true })
@@ -241,10 +255,11 @@ namespace Elysian.Application.Features.Payments
     }
 
     /// <summary>
-    /// Makes the site's payments preview link: the site's booking page with a key in its address. Whoever
-    /// opens it sees and books with deposits as the owner has them set; everyone else sees the site as it
-    /// was. A link made before stops working, so making a new one is also how an old one is taken back.
-    /// Only an owner may: a booking made through it can be charged a deposit.
+    /// Makes the site's test link: the site's booking page with a key in its address. While the site's
+    /// payments are in sandbox, whoever opens it sees and books with payments as the owner has them set,
+    /// and pays with a test card: nothing is charged. Everyone else sees the site as it was. A link made
+    /// before stops working, so making a new one is also how an old one is taken back. Once the site is
+    /// live the link opens nothing more than the site.
     /// </summary>
     [Authorize(Policy = PolicyNames.MemberWrite)]
     public record CreatePaymentsPreviewLinkCommand : IRequest<PaymentsPreviewLinkModel>;
@@ -253,16 +268,44 @@ namespace Elysian.Application.Features.Payments
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor)
         : IRequestHandler<CreatePaymentsPreviewLinkCommand, PaymentsPreviewLinkModel>
     {
+        public const string IsLive = "Payments are live on your site, so there is nothing left to test: your visitors already pay for real.";
+        public const string NoSandbox = "Test payments aren't switched on for your site yet. Please ask us to set them up.";
+        public const string NoProperty = "List a place first, so there is a page to book a test stay on.";
+
         public async Task<PaymentsPreviewLinkModel> Handle(CreatePaymentsPreviewLinkCommand request, CancellationToken cancellationToken)
         {
             connections.EnsureAvailable();
+            // A link that would open nothing isn't handed out: the owner is told why instead
+            if (connections.Live)
+            {
+                throw new CustomValidationException([new ValidationFailure("Payments", IsLive)]);
+            }
+            if (!connections.CanTest)
+            {
+                throw new CustomValidationException([new ValidationFailure("Payments", NoSandbox)]);
+            }
 
             var host = await context.TenantDomains.AsNoTracking()
                 .Where(d => d.IsPrimary && d.Status == Domain.Platforms.TenantDomainStatuses.Active)
                 .Select(d => d.Host)
                 .FirstOrDefaultAsync(cancellationToken);
-            var page = BookingLinks.SessionPage(host, BookingLinks.ListPath, string.Empty)
-                ?? throw new CustomValidationException([new ValidationFailure("Payments", "This site has no address of its own yet, so there is nowhere for a preview link to lead.")]);
+
+            // Where the link leads must be a page that books: on a stays site that is a place's own page
+            var path = BookingLinks.ListPath;
+            if (connections.Tenant.Platform == Domain.Platforms.PlatformNames.Stays)
+            {
+                var slug = await context.StayProperties.AsNoTracking()
+                    .Where(p => p.Status == StayPropertyStatuses.Listed)
+                    // A place with a price first: one without can't be booked online, and its page runs no script to read the key
+                    .OrderBy(p => p.NightlyRateCents > 0 ? 0 : 1).ThenBy(p => p.SortOrder).ThenBy(p => p.Name)
+                    .Select(p => p.Slug)
+                    .FirstOrDefaultAsync(cancellationToken)
+                    ?? throw new CustomValidationException([new ValidationFailure("Payments", NoProperty)]);
+                path = $"/stays/{slug}";
+            }
+
+            var page = BookingLinks.SessionPage(host, path, string.Empty)
+                ?? throw new CustomValidationException([new ValidationFailure("Payments", "This site has no address of its own yet, so there is nowhere for a test link to lead.")]);
 
             var key = BookingLinkTokens.New();
             await BookingSettingsWriter.WriteAsync(context, cache, multiTenantContextAccessor,

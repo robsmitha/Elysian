@@ -22,7 +22,7 @@ namespace Elysian.Application.Features.Invoices
         /// <summary>They can't: the photographer records each payment by hand</summary>
         public const string Off = "off";
 
-        /// <summary>By card, on a sandbox: Stripe's test cards only, and no money moves</summary>
+        /// <summary>By card, in a sandbox: Stripe's test cards only, and no money moves. What a test invoice is always paid with.</summary>
         public const string Test = "test";
 
         /// <summary>By card, for real</summary>
@@ -59,9 +59,29 @@ namespace Elysian.Application.Features.Invoices
 
         public const string Busy = "The page your client may be paying on couldn't be closed just now. Try again in a moment.";
 
-        /// <summary>The site's account, when its clients can pay online right now; null when they can't</summary>
-        public async Task<PaymentAccount?> AccountAsync(CancellationToken cancellationToken)
+        public const string NotInSandbox = "Test invoices can be made while your site's payments are in sandbox, and the sandbox is set up.";
+        public const string NoOwnerAddress = "A test invoice is emailed to you, and this site has no email address for you yet. Add one under Settings first.";
+
+        /// <summary>What a test invoice is made out to: it is only ever sent to the site's own owner</summary>
+        public const string TestClientName = "Test client";
+
+        /// <summary>New test invoices can be made on this site right now: its payments are in sandbox, and the sandbox is set up</summary>
+        public bool CanTest => connections.CanTest;
+
+        /// <summary>The door an invoice's payments go through: the sandbox for a test invoice, the platform's own key for every other</summary>
+        private IPaymentGateway Door(bool test) => test ? connections.Gateway(true) : gateway;
+
+        /// <summary>
+        /// The account an invoice is paid into, when it can be paid online right now; null when it can't.
+        /// A test invoice pays into the platform's practice account, in the sandbox. Any other pays into the
+        /// site's own, and only while its clients are asked for payments at all.
+        /// </summary>
+        public async Task<PaymentAccount?> AccountAsync(bool test, CancellationToken cancellationToken)
         {
+            if (test)
+            {
+                return connections.PracticeAccount();
+            }
             if (!connections.Live)
             {
                 return null;
@@ -72,12 +92,13 @@ namespace Elysian.Application.Features.Invoices
         }
 
         /// <summary>One of <see cref="InvoiceOnlineModes"/>. Anything that goes wrong reading it is "off", never an error.</summary>
-        public async Task<string> ModeAsync(CancellationToken cancellationToken)
+        /// <param name="test">Asked for a test invoice</param>
+        public async Task<string> ModeAsync(bool test, CancellationToken cancellationToken)
         {
             try
             {
-                return await AccountAsync(cancellationToken) == null ? InvoiceOnlineModes.Off
-                    : gateway.IsLive ? InvoiceOnlineModes.Live : InvoiceOnlineModes.Test;
+                return await AccountAsync(test, cancellationToken) == null ? InvoiceOnlineModes.Off
+                    : Door(test).IsLive ? InvoiceOnlineModes.Live : InvoiceOnlineModes.Test;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
@@ -100,7 +121,7 @@ namespace Elysian.Application.Features.Invoices
         public async Task<Dictionary<Guid, string>> SettleAsync(Invoice invoice, List<InvoicePayment> payments, CancellationToken cancellationToken)
         {
             var stillOpen = new Dictionary<Guid, string>();
-            var open = await OpenAsync(invoice.InvoiceId, null, cancellationToken);
+            var open = await OpenAsync(invoice, null, cancellationToken);
             if (open.Count == 0)
             {
                 return stillOpen;
@@ -109,7 +130,7 @@ namespace Elysian.Application.Features.Invoices
             var paid = new List<InvoiceCheckout>();
             foreach (var checkout in open)
             {
-                var state = await gateway.GetCheckoutAsync(checkout.StripeAccountId, checkout.CheckoutSessionId, cancellationToken);
+                var state = await Door(invoice.IsTest).GetCheckoutAsync(checkout.StripeAccountId, checkout.CheckoutSessionId, cancellationToken);
                 if (state.Status == CheckoutStatus.Paid)
                 {
                     Confirm(invoice, payments, checkout, state);
@@ -141,7 +162,7 @@ namespace Elysian.Application.Features.Invoices
         /// </summary>
         public async Task<bool> ClosePendingAsync(Invoice invoice, List<InvoicePayment> payments, Guid? paymentId, CancellationToken cancellationToken)
         {
-            var open = await OpenAsync(invoice.InvoiceId, paymentId, cancellationToken);
+            var open = await OpenAsync(invoice, paymentId, cancellationToken);
             if (open.Count == 0)
             {
                 return false;
@@ -152,7 +173,7 @@ namespace Elysian.Application.Features.Invoices
             {
                 foreach (var checkout in open)
                 {
-                    var state = await gateway.ExpireCheckoutAsync(checkout.StripeAccountId, checkout.CheckoutSessionId, cancellationToken);
+                    var state = await Door(invoice.IsTest).ExpireCheckoutAsync(checkout.StripeAccountId, checkout.CheckoutSessionId, cancellationToken);
                     if (state.Status == CheckoutStatus.Paid)
                     {
                         Confirm(invoice, payments, checkout, state);
@@ -199,7 +220,8 @@ namespace Elysian.Application.Features.Invoices
             var since = now.AddDays(-RefundWindowDays);
             var live = gateway.IsLive;
             var paid = await context.InvoiceCheckouts
-                .Where(c => c.Status == InvoiceCheckoutStatuses.Paid && c.StripePaymentId != null && c.IsLive == live
+                // A test payment is in the sandbox, where nobody refunds anything behind the site's back: only real ones are asked about
+                .Where(c => c.Status == InvoiceCheckoutStatuses.Paid && c.StripePaymentId != null && c.IsLive == live && !c.IsTest
                     && (invoiceId == null ? c.PaidAt >= since : c.InvoiceId == invoiceId))
                 .OrderByDescending(c => c.PaidAt).Take(100).ToListAsync(cancellationToken);
 
@@ -229,13 +251,17 @@ namespace Elysian.Application.Features.Invoices
             return (paid.Count, changed, failed);
         }
 
-        /// <summary>The pages made with the key the platform is running on now. A sandbox page is never asked about with a live key.</summary>
-        private Task<List<InvoiceCheckout>> OpenAsync(Guid invoiceId, Guid? paymentId, CancellationToken cancellationToken) =>
-            context.InvoiceCheckouts
-                .Where(c => c.InvoiceId == invoiceId && c.Status == InvoiceCheckoutStatuses.Open && c.IsLive == gateway.IsLive
+        /// <summary>The pages made through the door that is there now. A sandbox page is never asked about with a live key.</summary>
+        private Task<List<InvoiceCheckout>> OpenAsync(Invoice invoice, Guid? paymentId, CancellationToken cancellationToken)
+        {
+            var door = Door(invoice.IsTest);
+            var (invoiceId, live, reachable) = (invoice.InvoiceId, door.IsLive, door.IsConfigured);
+            return context.InvoiceCheckouts
+                .Where(c => reachable && c.InvoiceId == invoiceId && c.Status == InvoiceCheckoutStatuses.Open && c.IsLive == live
                     && (paymentId == null || c.PaymentId == paymentId))
                 .OrderBy(c => c.Attempt)
                 .ToListAsync(cancellationToken);
+        }
 
         /// <summary>Writes down that a page was paid. Nothing is saved here.</summary>
         private void Confirm(Invoice invoice, List<InvoicePayment> payments, InvoiceCheckout checkout, CheckoutState state)
@@ -285,7 +311,9 @@ namespace Elysian.Application.Features.Invoices
             var next = Next(payments);
             var remaining = next == null ? "The invoice is now paid in full."
                 : $"{StudioEmails.Money(owed)} is still to pay. The next payment, {StudioEmails.Money(next.Amount)}, is due on {StudioEmails.Day(next.DueOn)}.";
-            var test = checkout.IsLive ? string.Empty : "\n\nThis was a test payment: no money moved.";
+            // A test invoice says so at the top of both emails; a real one paid with a sandbox key (a developer's machine) says it underneath
+            var test = checkout.IsLive || invoice.IsTest ? string.Empty : "\n\nThis was a test payment: no money moved.";
+            OutgoingEmail Marked(OutgoingEmail email) => invoice.IsTest ? TestMarks.Mark(email, TestMarks.InvoiceLine) : email;
 
             try
             {
@@ -300,16 +328,18 @@ namespace Elysian.Application.Features.Invoices
                         await context.SaveChangesAsync(cancellationToken);
                         button = new EmailButton("See the invoice", $"{site}{Invoices.PagePath}#{token}");
                     }
-                    await emailService.SendAsync(StudioEmails.Build(invoice.ClientEmail, $"Receipt for invoice {invoice.Number} from {siteName}",
+                    await emailService.SendAsync(Marked(StudioEmails.Build(invoice.ClientEmail, $"Receipt for invoice {invoice.Number} from {siteName}",
                         $"Hi {StudioEmails.FirstName(invoice.ClientName ?? string.Empty)},\n\nThank you. Your payment of {amount} for {invoice.Title} has been received.\n\n{remaining}{test}",
-                        button, owner, button == null ? null : "The link is only for you. Please don't forward it."), cancellationToken);
+                        button, owner, button == null ? null : "The link is only for you. Please don't forward it.")), cancellationToken);
                 }
 
                 if (!string.IsNullOrWhiteSpace(owner))
                 {
-                    await emailService.SendAsync(StudioEmails.Build(owner, $"{invoice.ClientName} paid {amount} on invoice {invoice.Number}",
-                        $"{invoice.ClientName} paid {amount} by card for invoice {invoice.Number}: {invoice.Title}.\n\n{remaining}\n\nThe money is in your Stripe account, and the invoice already shows it as paid.{test}",
-                        null, invoice.ClientEmail), cancellationToken);
+                    var where = invoice.IsTest ? "This is how you are told when a client pays; the invoice already shows it as paid."
+                        : "The money is in your Stripe account, and the invoice already shows it as paid.";
+                    await emailService.SendAsync(Marked(StudioEmails.Build(owner, $"{invoice.ClientName} paid {amount} on invoice {invoice.Number}",
+                        $"{invoice.ClientName} paid {amount} by card for invoice {invoice.Number}: {invoice.Title}.\n\n{remaining}\n\n{where}{test}",
+                        null, invoice.ClientEmail)), cancellationToken);
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -327,7 +357,7 @@ namespace Elysian.Application.Features.Invoices
                 return model;
             }
 
-            var mode = await ModeAsync(cancellationToken);
+            var mode = await ModeAsync(invoice.IsTest, cancellationToken);
             return mode == InvoiceOnlineModes.Off ? model : model with { PayOnline = true, PayAmount = next.Amount, PayTest = mode == InvoiceOnlineModes.Test };
         }
     }
@@ -336,7 +366,10 @@ namespace Elysian.Application.Features.Invoices
     {
         /// <summary>The invoice as the photographer sees it, with whether their clients can pay it online</summary>
         public static async Task<InvoiceModel> WithOnlineAsync(this Task<InvoiceModel> model, InvoicePayments? online, CancellationToken cancellationToken) =>
-            online == null ? await model : await model with { OnlinePayments = await online.ModeAsync(cancellationToken) };
+            online == null ? await model : await WithOnlineAsync(await model, online, cancellationToken);
+
+        private static async Task<InvoiceModel> WithOnlineAsync(InvoiceModel model, InvoicePayments online, CancellationToken cancellationToken) =>
+            model with { OnlinePayments = await online.ModeAsync(model.IsTest, cancellationToken) };
     }
 
     // ---- The client's side. No sign-in: the link's token is the key, and it pays one invoice.
@@ -394,7 +427,8 @@ namespace Elysian.Application.Features.Invoices
                 return await Answer(already);
             }
 
-            var account = await online.AccountAsync(cancellationToken);
+            var account = await online.AccountAsync(invoice.IsTest, cancellationToken);
+            var door = invoice.IsTest ? connections.Gateway(true) : gateway;
             var site = await context.PrimaryUrlAsync(cancellationToken);
             if (account == null || site == null)
             {
@@ -409,9 +443,9 @@ namespace Elysian.Application.Features.Invoices
             try
             {
                 // The link's token is in neither address: the page keeps it for the tab while the client is away
-                page = await gateway.CreateCheckoutAsync(new NewCheckout(account.StripeAccountId, next.PaymentId, connections.Tenant.Identifier!,
+                page = await door.CreateCheckoutAsync(new NewCheckout(account.StripeAccountId, next.PaymentId, connections.Tenant.Identifier!,
                     (int)next.Amount, $"Invoice {invoice.Number}: {invoice.Title}", $"{which}, to {siteName}", invoice.ClientEmail,
-                    $"{site}{Invoices.PagePath}?{PaidParameter}=1", $"{site}{Invoices.PagePath}", expires, attempt, NewCheckout.InvoicePurpose), cancellationToken);
+                    $"{site}{Invoices.PagePath}?{PaidParameter}=1", $"{site}{Invoices.PagePath}", expires, attempt, NewCheckout.InvoicePurpose, invoice.IsTest), cancellationToken);
             }
             catch (PaymentGatewayException ex)
             {
@@ -425,7 +459,8 @@ namespace Elysian.Application.Features.Invoices
                 InvoiceId = invoice.InvoiceId,
                 PaymentId = next.PaymentId,
                 AmountCents = next.Amount,
-                IsLive = gateway.IsLive,
+                IsLive = door.IsLive,
+                IsTest = invoice.IsTest,
                 StripeAccountId = account.StripeAccountId,
                 CheckoutSessionId = page.Id,
                 Status = InvoiceCheckoutStatuses.Open,
@@ -451,7 +486,7 @@ namespace Elysian.Application.Features.Invoices
                 try
                 {
                     // Nothing here would know of a payment made on that page, so it must not be payable
-                    await gateway.ExpireCheckoutAsync(account.StripeAccountId, page.Id, cancellationToken);
+                    await door.ExpireCheckoutAsync(account.StripeAccountId, page.Id, cancellationToken);
                 }
                 catch (Exception closing) when (closing is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
@@ -495,8 +530,9 @@ namespace Elysian.Application.Features.Invoices
     {
         public async Task<string> Handle(SettleInvoicePaymentsCommand request, CancellationToken cancellationToken)
         {
+            // A test page is always a sandbox one, whatever key the platform itself runs on; settling asks through its own door
             var invoiceIds = await context.InvoiceCheckouts
-                .Where(c => c.Status == InvoiceCheckoutStatuses.Open && c.IsLive == gateway.IsLive)
+                .Where(c => c.Status == InvoiceCheckoutStatuses.Open && (c.IsTest || c.IsLive == gateway.IsLive))
                 .Select(c => c.InvoiceId).Distinct().Take(200).ToListAsync(cancellationToken);
 
             var (settled, failed) = (0, 0);

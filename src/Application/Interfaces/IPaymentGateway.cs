@@ -101,9 +101,21 @@ namespace Elysian.Application.Interfaces
     /// Null for a booking's deposit. <see cref="InvoicePurpose"/> for one payment of an invoice: <c>BookingId</c>
     /// is then that payment's id, and the checkout is named and found by it.
     /// </param>
+    /// <param name="Test">A test payment, in the sandbox: the page the payer sees says so, in what it is for</param>
     public record NewCheckout(string AccountId, Guid BookingId, string TenantIdentifier, int AmountCents, string Title, string Description,
-        string? CustomerEmail, string SuccessUrl, string CancelUrl, DateTimeOffset ExpiresAt, int Attempt = 0, string? Purpose = null)
+        string? CustomerEmail, string SuccessUrl, string CancelUrl, DateTimeOffset ExpiresAt, int Attempt = 0, string? Purpose = null, bool Test = false)
     {
+        /// <summary>Put before what a test payment is for, on the page at the provider and in its dashboard</summary>
+        public const string TestPrefix = "TEST: ";
+
+        /// <summary>Said under it, in place of nothing</summary>
+        public const string TestNote = "A test payment. No money is taken.";
+
+        /// <summary>What the payer reads they are paying for</summary>
+        public string ShownTitle => Test ? TestPrefix + Title : Title;
+
+        public string ShownDescription => Test ? string.IsNullOrWhiteSpace(Description) ? TestNote : $"{TestNote} {Description}" : Description;
+
         public const string InvoicePurpose = "invoice";
 
         /// <summary>A guest paying for a stay: <c>BookingId</c> is the stay's id, and the checkout is named and found by it</summary>
@@ -131,7 +143,12 @@ namespace Elysian.Application.Interfaces
 
     /// <param name="AccountId">The tenant's account the event is about; null for one about the platform itself</param>
     /// <param name="IsLive">False for an event from a sandbox</param>
-    public record PaymentEvent(string Id, string Type, string? AccountId, bool IsLive);
+    /// <param name="Tenant">
+    /// For an event about a checkout: the site this platform wrote on the checkout when making it. Null for
+    /// every other event. Only believed for the platform's own practice account, which every site's test
+    /// payments share; a site's own account is found from the account's id, never from this.
+    /// </param>
+    public record PaymentEvent(string Id, string Type, string? AccountId, bool IsLive, string? Tenant = null);
 
     /// <param name="TenantIdentifier">Stored on the account, so it can be traced back from the provider's dashboard</param>
     /// <param name="DisplayName">The business's name, as the platform knows it. The owner can change it during onboarding.</param>

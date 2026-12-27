@@ -292,9 +292,16 @@ namespace Elysian.Application.Features.Platform.Commands
     /// <param name="StorageQuotaGb">The site's own storage limit in gigabytes, or null when it has the platform's</param>
     /// <param name="ShowsSamples">Visitors see sample content on it: worth knowing before its owner's domain is pointed at it</param>
     /// <param name="DeleteAfter">For a site being deleted, when its photos and data are removed; it can be brought back until then</param>
+    /// <param name="PaymentsMode">One of <see cref="PaymentsModes"/>: whether the site's visitors can pay by card</param>
+    /// <param name="PaymentsOffered">The site is offered payments at all (Stripe:Tenants). False: there is nothing to switch.</param>
+    /// <param name="PaymentsReady">The site's own Stripe account can take a payment, which going live needs</param>
+    /// <param name="PaymentsLiveRequestedAt">When its owner asked for live payments; null if they haven't, or it is live</param>
+    /// <param name="PaymentsModeChangedAt">When the mode was last changed</param>
     public record TenantSummary(string Identifier, string? Name, string? Platform, string? Runtime, string? Status,
         string? TemplateKey, int? TemplateVersion, int? ContentVersion, string? PrimaryHost, IReadOnlyList<string> Modules,
-        DateTimeOffset? DeleteAfter = null, int? StorageQuotaGb = null, bool ShowsSamples = false);
+        DateTimeOffset? DeleteAfter = null, int? StorageQuotaGb = null, bool ShowsSamples = false,
+        string PaymentsMode = PaymentsModes.Sandbox, bool PaymentsOffered = false, bool PaymentsReady = false,
+        DateTimeOffset? PaymentsLiveRequestedAt = null, DateTimeOffset? PaymentsModeChangedAt = null);
 
     /// <summary>
     /// Every site on the platform, by identifier
@@ -302,7 +309,9 @@ namespace Elysian.Application.Features.Platform.Commands
     [RequiresPlatformAdmin]
     public record GetTenantsQuery : IRequest<List<TenantSummary>>;
 
-    public class GetTenantsQueryHandler(PlatformContext platform) : IRequestHandler<GetTenantsQuery, List<TenantSummary>>
+    /// <param name="gateway">Left out on a host that takes no payments: no site is then offered them</param>
+    public class GetTenantsQueryHandler(PlatformContext platform, IPaymentGateway? gateway = null, IOptions<StripeSettings>? stripe = null)
+        : IRequestHandler<GetTenantsQuery, List<TenantSummary>>
     {
         public async Task<List<TenantSummary>> Handle(GetTenantsQuery request, CancellationToken cancellationToken)
         {
@@ -313,6 +322,14 @@ namespace Elysian.Application.Features.Platform.Commands
                     .Where(m => m.Status != TenantModuleStatus.Suspended)
                     .ToListAsync(cancellationToken))
                 .ToLookup(m => m.TenantId, m => m.ModuleKey);
+            // Which sites' own Stripe accounts can take a payment, of the kind the platform's key can use
+            var offers = gateway is { IsConfigured: true } && stripe != null;
+            var live = gateway?.IsLive == true;
+            var ready = offers
+                ? (await platform.PaymentAccounts.AsNoTracking()
+                    .Where(a => a.IsLive == live && a.DisconnectedAt == null && a.CanTakePayments)
+                    .Select(a => a.TenantId).ToListAsync(cancellationToken)).ToHashSet()
+                : [];
 
             return [.. tenants
                 .OrderBy(t => t.Identifier, StringComparer.Ordinal)
@@ -321,7 +338,9 @@ namespace Elysian.Application.Features.Platform.Commands
                     primaryHosts.GetValueOrDefault(t.Id!),
                     [.. modules[t.Id!].Order(StringComparer.Ordinal)],
                     t.Status == TenantStatusNames.Deleting ? t.DeleteAfter : null,
-                    t.StorageQuotaGb, TenantSamples.Read(t.Samples).Edge != null))];
+                    t.StorageQuotaGb, TenantSamples.Read(t.Samples).Edge != null,
+                    PaymentsModes.Normalize(t.PaymentsMode), offers && stripe!.Value.Allows(t.Identifier), ready.Contains(t.Id!),
+                    PaymentsModes.IsLive(t.PaymentsMode) ? null : t.PaymentsLiveRequestedAt, t.PaymentsModeChangedAt))];
         }
     }
 

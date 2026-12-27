@@ -35,7 +35,12 @@ namespace Elysian.Application.Features.Booking.Models
         string? DepositMode = null,
         System.Text.Json.JsonElement? DescriptionDoc = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-        bool IsSample = false);
+        bool IsSample = false,
+        // Only ever true for a browser holding the key of the owner's test link, while the site's payments are in
+        // sandbox: booking from this answer makes a test booking, paid with a test card. The page says so only when
+        // this does, never because it holds a key (a key opens nothing once a site is live). Left out of every other answer.
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        bool IsTest = false);
 
     /// <summary>
     /// Bookable start times for one month. <see cref="Days"/> are the photographer's dates (with a day either side,

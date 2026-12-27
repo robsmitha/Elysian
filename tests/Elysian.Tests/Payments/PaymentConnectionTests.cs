@@ -3,6 +3,7 @@ using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Payments;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
+using Elysian.Domain.Platforms;
 using Elysian.Domain.Security;
 using Elysian.Infrastructure.Services;
 using Elysian.Infrastructure.Settings;
@@ -64,16 +65,19 @@ namespace Elysian.Tests.Payments
             Assert.Equal(allowed, new StripeSettings { Tenants = list }.Allows(tenant));
 
         [Theory]
-        [InlineData("aspen,cloud", "cloud", "cloud", true)]
-        [InlineData("aspen,cloud", "cloud", "aspen", false)]
-        [InlineData("aspen,cloud", "", "cloud", false)]
-        [InlineData("aspen,cloud", "*", "aspen", true)]
-        // Live for a site that isn't offered payments means nothing
-        [InlineData("cloud", "aspen,cloud", "aspen", false)]
-        [InlineData("cloud", "*", "aspen", false)]
-        public void A_sites_visitors_are_asked_for_deposits_only_when_it_is_on_both_lists(string offered, string live, string tenant, bool expected)
+        [InlineData("live", true)]
+        [InlineData("LIVE", true)]
+        [InlineData(" live ", true)]
+        // A new site has no mode, and anything that isn't plainly "live" is sandbox: a typo never switches payments on
+        [InlineData(null, false)]
+        [InlineData("", false)]
+        [InlineData("sandbox", false)]
+        [InlineData("lives", false)]
+        [InlineData("on", false)]
+        public void A_sites_payments_are_live_only_when_its_mode_plainly_says_so(string? mode, bool live)
         {
-            Assert.Equal(expected, new StripeSettings { Tenants = offered, LiveTenants = live }.AllowsLive(tenant));
+            Assert.Equal(live, PaymentsModes.IsLive(mode));
+            Assert.Equal(live ? PaymentsModes.Live : PaymentsModes.Sandbox, PaymentsModes.Normalize(mode));
         }
 
         [Theory]

@@ -249,7 +249,8 @@ namespace Elysian.Application.Features.Stays
             foreach (var block in untold)
             {
                 var stays = await context.StayBookings.AsNoTracking()
-                    .Where(b => b.StayPropertyId == property.StayPropertyId && StayBookingStatuses.HasNights.Contains(b.Status) && b.CheckIn < block.End && b.CheckOut > block.Start)
+                    // A test stay is the owner trying things out: nobody is told it was double booked
+                    .Where(b => b.StayPropertyId == property.StayPropertyId && !b.IsTest && StayBookingStatuses.HasNights.Contains(b.Status) && b.CheckIn < block.End && b.CheckOut > block.Start)
                     .OrderBy(b => b.CheckIn).ToListAsync(cancellationToken);
                 block.ConflictToldAt = timeProvider.GetUtcNow();
                 try
@@ -531,7 +532,8 @@ namespace Elysian.Application.Features.Stays
 
             var from = property.Today(timeProvider).AddDays(-1);
             var stays = await context.StayBookings.AsNoTracking()
-                .Where(b => b.StayPropertyId == property.StayPropertyId && StayBookingStatuses.HasNights.Contains(b.Status) && b.CheckOut > from)
+                // A test stay never leaves this site: no other site closes its dates for one
+                .Where(b => b.StayPropertyId == property.StayPropertyId && !b.IsTest && StayBookingStatuses.HasNights.Contains(b.Status) && b.CheckOut > from)
                 .Select(b => new { Id = b.StayBookingId, Start = b.CheckIn, End = b.CheckOut }).ToListAsync(cancellationToken);
             var blocks = await context.StayBlocks.AsNoTracking()
                 .Where(b => b.StayPropertyId == property.StayPropertyId && b.End > from)

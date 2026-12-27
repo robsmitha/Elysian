@@ -25,7 +25,15 @@ namespace Elysian.Tests.Studio
 
         private readonly TestHost host = new();
         private readonly FakePaymentGateway gateway = new();
-        private readonly StripeSettings stripe = new() { SecretKey = "sk_test_placeholder", AdminAppUrl = "https://manage.example.com", Tenants = "test", LiveTenants = "test" };
+        private readonly StripeSettings stripe = new() { SecretKey = "sk_test_placeholder", AdminAppUrl = "https://manage.example.com", Tenants = "test", SandboxAccountId = FakePaymentGateway.PracticeAccount };
+        private readonly FakePaymentGateway sandbox = FakePaymentGateway.Sandbox();
+
+        /// <summary>The site as the request sees it: live for payments unless a test puts it in sandbox</summary>
+        private Finbuckle.MultiTenant.Abstractions.IMultiTenantContextAccessor<ElysianTenantInfo>? asSite;
+        private Finbuckle.MultiTenant.Abstractions.IMultiTenantContextAccessor<ElysianTenantInfo> SiteNow => asSite ?? host.TenantAccessor;
+
+        /// <summary>Puts the site's payments in sandbox, as a new site's are</summary>
+        private void InSandbox() => asSite = TestHost.InSandbox();
         private readonly List<OutgoingEmail> sent = [];
         private readonly Mock<IEmailService> email = new();
         private readonly Mock<ITenantSettings<ResendSettings>> resend = new();
@@ -50,7 +58,7 @@ namespace Elysian.Tests.Studio
             return clock.Object;
         }
 
-        private PaymentConnections Connections() => new(host.Context, gateway, Options.Create(stripe), host.TenantAccessor, Clock());
+        private PaymentConnections Connections() => new(host.Context, gateway, Options.Create(stripe), SiteNow, Clock(), new FakePaymentGateways(gateway, sandbox));
 
         private InvoicePayments Online() => new(host.Context, gateway, Connections(), email.Object, resend.Object, host.TenantAccessor, Clock(), NullLogger<InvoicePayments>.Instance);
 
@@ -87,6 +95,101 @@ namespace Elysian.Tests.Studio
         }
 
         [Fact]
+        public async Task A_test_invoice_is_numbered_apart_goes_only_to_the_owner_and_is_paid_in_the_sandbox()
+        {
+            // Real invoices are there already: number 1 and 2
+            var (real, _) = await SentInvoice();
+            await SentInvoice();
+
+            // A live site makes none
+            var live = await Assert.ThrowsAsync<ConflictException>(() => CreateTest());
+            Assert.Equal(InvoicePayments.NotInSandbox, live.Message);
+
+            InSandbox();
+            var draft = await CreateTest();
+            Assert.Equal((1, true, InvoicePayments.TestClientName, Guid.Empty), (draft.Number, draft.IsTest, draft.ClientName, draft.ContactId));
+            Assert.Equal(2, (await CreateTest()).Number);
+            // And a real one made now takes the next real number
+            Assert.Equal(3, (await new CreateInvoiceCommandHandler(host.Context, null, Online())
+                .Handle(new CreateInvoiceCommand(real.ContactId, null, "Portraits"), CancellationToken.None)).Number);
+
+            await new UpdateInvoiceCommandHandler(host.Context).Handle(new UpdateInvoiceCommand(draft.InvoiceId, "A practice run", null,
+                [new("Session", 1, 20_000)], [new("2027-01-09", 20_000)]), CancellationToken.None);
+            sent.Clear();
+            var out_ = await new SendInvoiceCommandHandler(host.Context, email.Object, resend.Object, host.TenantAccessor, Clock(), null, Online())
+                .Handle(new SendInvoiceCommand(draft.InvoiceId), CancellationToken.None);
+
+            // To the owner, and marked
+            Assert.Equal((InvoiceStatuses.Sent, "owner@example.com", true), (out_.Status, out_.ClientEmail, out_.IsTest));
+            var mail = Assert.Single(sent);
+            Assert.Equal("owner@example.com", mail.To);
+            Assert.StartsWith(TestMarks.SubjectPrefix, mail.Subject);
+            Assert.StartsWith(TestMarks.InvoiceLine, mail.TextBody);
+            var token = mail.TextBody![(mail.TextBody.IndexOf("/client/invoice#", StringComparison.Ordinal) + 16)..][..43];
+
+            // Opened and paid: in the sandbox, into the practice account
+            var opened = await Open(token);
+            Assert.Equal((true, true, true), (opened.IsTest, opened.PayOnline, opened.PayTest));
+            Assert.Equal($"https://checkout.stripe.com/c/pay/{FakePaymentGateway.SandboxPrefix}1", (await Pay(token)).Url);
+            Assert.Empty(gateway.Checkouts);
+            var page = Assert.Single(sandbox.Checkouts);
+            Assert.Equal((FakePaymentGateway.PracticeAccount, true, "test"), (page.AccountId, page.Test, page.TenantIdentifier));
+            var row = await host.Context.InvoiceCheckouts.SingleAsync();
+            Assert.Equal((true, false, FakePaymentGateway.PracticeAccount), (row.IsTest, row.IsLive, row.StripeAccountId));
+
+            sent.Clear();
+            sandbox.CheckoutStates[$"{FakePaymentGateway.SandboxPrefix}1"] = CheckoutStatus.Paid;
+            Assert.Equal(InvoiceStatuses.Paid, (await Open(token)).Status);
+            Assert.Equal(2, sent.Count);
+            Assert.All(sent, m =>
+            {
+                Assert.Equal("owner@example.com", m.To);
+                Assert.StartsWith(TestMarks.SubjectPrefix, m.Subject);
+            });
+
+            // The list: test invoices are marked, and never counted as money owed or taken
+            var list = await new GetInvoicesQueryHandler(host.Context, Online()).Handle(new GetInvoicesQuery(), CancellationToken.None);
+            Assert.True(list.CanTest);
+            Assert.Equal(2, list.Items.Count(i => i.IsTest));
+            Assert.Equal(90_000, list.Outstanding);
+
+            // Removed: every test invoice and what hangs off it, and no real one
+            var removed = await new RemoveTestInvoicesCommandHandler(new TestCleanup(host.Context, Connections(), NullLogger<TestCleanup>.Instance))
+                .Handle(new RemoveTestInvoicesCommand(), CancellationToken.None);
+            Assert.Equal(2, removed.Invoices);
+            Assert.Equal(3, await host.Context.Invoices.CountAsync());
+            Assert.DoesNotContain(await host.Context.Invoices.ToListAsync(), i => i.IsTest);
+            Assert.Empty(await host.Context.InvoiceCheckouts.ToListAsync());
+            Assert.DoesNotContain(await host.Context.ClientLinks.ToListAsync(), l => l.RefId == draft.InvoiceId);
+        }
+
+        [Fact]
+        public async Task A_test_invoice_is_not_sent_when_there_is_no_owner_to_send_it_to_and_a_real_one_is_never_paid_in_the_sandbox()
+        {
+            InSandbox();
+            var draft = await CreateTest();
+            await new UpdateInvoiceCommandHandler(host.Context).Handle(new UpdateInvoiceCommand(draft.InvoiceId, "A practice run", null,
+                [new("Session", 1, 20_000)], [new("2027-01-09", 20_000)]), CancellationToken.None);
+            resend.Setup(r => r.Value).Returns(new ResendSettings());
+
+            var none = await Assert.ThrowsAsync<ConflictException>(() =>
+                new SendInvoiceCommandHandler(host.Context, email.Object, resend.Object, host.TenantAccessor, Clock(), null, Online())
+                    .Handle(new SendInvoiceCommand(draft.InvoiceId), CancellationToken.None));
+            Assert.Equal(InvoicePayments.NoOwnerAddress, none.Message);
+            Assert.Empty(sent);
+
+            // A real invoice on a site in sandbox: its client sees it and is offered no card payment at all
+            var (_, token) = await SentInvoice();
+            Assert.False((await Open(token)).PayOnline);
+            Assert.Null((await Pay(token)).Url);
+            Assert.Empty(sandbox.Checkouts);
+            Assert.Empty(gateway.Checkouts);
+        }
+
+        private Task<InvoiceModel> CreateTest() =>
+            new CreateInvoiceCommandHandler(host.Context, null, Online()).Handle(new CreateInvoiceCommand(Guid.Empty, null, "A practice run", Test: true), CancellationToken.None);
+
+        [Fact]
         public async Task A_client_is_offered_paying_only_where_the_site_s_public_is_asked_for_payments()
         {
             var (_, token) = await SentInvoice();
@@ -96,20 +199,21 @@ namespace Elysian.Tests.Studio
             Assert.Equal(10_000, offered.PayAmount);
             // A sandbox key: the page says so, and no money moves
             Assert.True(offered.PayTest);
-            Assert.Equal(InvoiceOnlineModes.Test, await Online().ModeAsync(CancellationToken.None));
+            Assert.Equal(InvoiceOnlineModes.Test, await Online().ModeAsync(test: false, CancellationToken.None));
             gateway.IsLive = true;
             host.Context.PaymentAccounts.Add(new PaymentAccount { StripeAccountId = "acct_live", IsLive = true, CanTakePayments = true, ReadyAt = now });
             await host.Context.SaveChangesAsync();
             Assert.False((await Open(token)).PayTest);
-            Assert.Equal(InvoiceOnlineModes.Live, await Online().ModeAsync(CancellationToken.None));
+            Assert.Equal(InvoiceOnlineModes.Live, await Online().ModeAsync(test: false, CancellationToken.None));
             gateway.IsLive = false;
 
             // Offered payments, but not yet switched on for the public: its clients see an invoice and no button
-            stripe.LiveTenants = "someone-else";
+            InSandbox();
             Assert.False((await Open(token)).PayOnline);
             Assert.Null((await Pay(token)).Url);
             Assert.Empty(gateway.Checkouts);
-            stripe.LiveTenants = "test";
+            Assert.Empty(sandbox.Checkouts);
+            asSite = null;
 
             // An account that can't take a payment right now, and no key at all
             var account = await host.Context.PaymentAccounts.FirstAsync(a => !a.IsLive);

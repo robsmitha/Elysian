@@ -37,6 +37,12 @@ namespace Elysian.Domain.Data
         /// <summary>Counts up from 1 within a site. What the client and the photographer both call it.</summary>
         public int Number { get; set; }
 
+        /// <summary>
+        /// A test invoice: made while the site's payments were in sandbox, for its owner to send to themselves
+        /// and pay with a test card. Counted apart from real invoices ("Test 1"), so real numbers have no gaps.
+        /// </summary>
+        public bool IsTest { get; set; }
+
         public Guid ContactId { get; set; }
 
         /// <summary>The booking it is about, if any</summary>
@@ -87,8 +93,8 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.ClientName).HasMaxLength(100);
                 builder.Property(e => e.ClientEmail).HasMaxLength(254);
 
-                // Two invoices of one site can never share a number
-                builder.HasIndex(["TenantId", nameof(Number)]).IsUnique().HasDatabaseName("AK_Invoice_Number");
+                // Two invoices of one site can never share a number; test invoices are counted on their own
+                builder.HasIndex(["TenantId", nameof(IsTest), nameof(Number)]).IsUnique().HasDatabaseName("AK_Invoice_Number");
                 builder.HasIndex(["TenantId", nameof(ContactId)]).HasDatabaseName("IX_Invoice_Contact");
                 builder.HasIndex(["TenantId", nameof(Status)]).HasDatabaseName("IX_Invoice_Status");
 

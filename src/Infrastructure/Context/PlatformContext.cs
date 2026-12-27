@@ -122,6 +122,8 @@ namespace Elysian.Infrastructure.Context
                 builder.Property(t => t.Runtime).HasMaxLength(64);
                 builder.Property(t => t.Status).HasMaxLength(64);
                 builder.Property(t => t.TemplateKey).HasMaxLength(64);
+                builder.Property(t => t.PaymentsMode).HasMaxLength(16);
+                builder.Property(t => t.PaymentsModeChangedBy).HasMaxLength(256);
                 builder.ToTable("TenantInfo");
             });
 

@@ -53,7 +53,7 @@ namespace Elysian.Application.Features.Stays
             var now = timeProvider.GetUtcNow();
             var due = StayPayPlan.DueFrom(booking, await TodayAsync(booking, cancellationToken));
             var online = due is { } owed && StayPayments.Payable(owed.Cents) && booking.GuestEmail != null
-                && await payments.CanBookAsync(cancellationToken) && await context.PrimaryUrlAsync(cancellationToken) != null;
+                && await payments.CanBookAsync(booking.IsTest, cancellationToken) && await context.PrimaryUrlAsync(cancellationToken) != null;
 
             booking.ApprovedAt = now;
             if (online)
@@ -178,7 +178,7 @@ namespace Elysian.Application.Features.Stays
             PaymentAccount? account;
             try
             {
-                account = await payments.AccountAsync(cancellationToken);
+                account = await payments.AccountAsync(booking.IsTest, cancellationToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
@@ -213,7 +213,7 @@ namespace Elysian.Application.Features.Stays
             {
                 throw new ConflictException(NothingOwed);
             }
-            if (!await payments.CanBookAsync(cancellationToken) || await context.PrimaryUrlAsync(cancellationToken) == null)
+            if (!await payments.CanBookAsync(booking.IsTest, cancellationToken) || await context.PrimaryUrlAsync(cancellationToken) == null)
             {
                 throw new ConflictException(NotPayableHere);
             }

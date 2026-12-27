@@ -122,7 +122,8 @@ namespace Elysian.Application.Features.Sites.Queries
 
         private async Task<HomeStaysModel> StaysAsync(CancellationToken cancellationToken)
         {
-            var bookings = context.StayBookings.AsNoTracking();
+            // Test bookings are the owner trying things out: Home counts what is real
+            var bookings = context.StayBookings.AsNoTracking().Where(b => !b.IsTest);
             return new HomeStaysModel(
                 await bookings.CountAsync(b => b.Status == StayBookingStatuses.Requested, cancellationToken),
                 await bookings.CountAsync(b => b.DepositNeedsOwnerAt != null && b.DepositReturnedAt == null, cancellationToken),
@@ -296,13 +297,14 @@ namespace Elysian.Application.Features.Sites.Queries
         {
             var until = now.AddDays(UpcomingDays);
             var coming = context.SessionBookings.AsNoTracking()
-                .Where(b => b.Start >= now && !SessionBookingStatuses.Ended.Contains(b.Status));
+                // Test bookings are the owner trying things out: Home counts what is real
+                .Where(b => b.Start >= now && !b.IsTest && !SessionBookingStatuses.Ended.Contains(b.Status));
 
             var upcoming = await coming.CountAsync(b => b.Start < until, cancellationToken);
             var awaiting = await coming.CountAsync(b => b.Status == SessionBookingStatuses.AwaitingDeposit, cancellationToken);
 
             // A site that stopped taking deposits still has the ones it asked for to see through
-            var takesDeposits = deposits != null && deposits.ModeFor(preview: false) != BookingDepositModes.Off;
+            var takesDeposits = deposits != null && deposits.ModeFor(test: false) != BookingDepositModes.Off;
             return new HomeBookingsModel(upcoming, takesDeposits || awaiting > 0 ? awaiting : null);
         }
 

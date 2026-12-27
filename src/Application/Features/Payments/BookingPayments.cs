@@ -128,9 +128,10 @@ namespace Elysian.Application.Features.Payments
     /// <param name="IsPriceFrom">The price was a starting point ("$400+")</param>
     /// <param name="Reference">A short name for the booking, e.g. "4F7K-2M9Q"</param>
     /// <param name="DepositPaidOnline">The deposit was paid by card on Stripe's page (not straight to the photographer)</param>
+    /// <param name="IsTest">A test booking, made through the site's test link: nothing is booked and no money moves. The page says so.</param>
     public record BookingStatusModel(string State, string Slug, string Title, DateTimeOffset Start, DateTimeOffset End, int DurationMinutes,
         string Name, string Email, int? DepositCents, string? PaymentUrl, DateTimeOffset? HoldEndsAt,
-        int? PriceCents = null, bool IsPriceFrom = false, string? Reference = null, bool DepositPaidOnline = false)
+        int? PriceCents = null, bool IsPriceFrom = false, string? Reference = null, bool DepositPaidOnline = false, bool IsTest = false)
     {
         // Keeps client details out of logging
         public override string ToString() => $"{nameof(BookingStatusModel)} {{ State = {State}, Slug = {Slug} }}";
@@ -213,25 +214,25 @@ namespace Elysian.Application.Features.Payments
             // A hold runs out with the booking. The page an approved client pays on runs out by itself.
             var over = release || now >= (held ? HoldEnd(booking) : payment.ExpiresAt);
 
-            // Made with the other kind of key (sandbox or live): not this deployment's to settle
-            if (payment.IsLive != gateway.IsLive)
+            // Made with the other kind of key (sandbox or live), or a test with no sandbox to ask: not this deployment's to settle
+            if (Door(payment) is not { } door)
             {
                 return null;
             }
 
-            var account = await connections.FindAccountAsync(cancellationToken);
+            var account = await connections.AccountAsync(payment.IsTest, cancellationToken);
             if (account == null)
             {
                 logger.LogError("A deposit for {Slug} at {Start:O} can't be settled: the site has no payment account", booking.SessionSlug, booking.Start);
                 return null;
             }
 
-            var state = await gateway.GetCheckoutAsync(account.StripeAccountId, payment.CheckoutSessionId, cancellationToken);
+            var state = await door.GetCheckoutAsync(account.StripeAccountId, payment.CheckoutSessionId, cancellationToken);
             if (state.Status == CheckoutStatus.Open && over)
             {
                 // Closed at Stripe before anything is let go here. If it was paid in this very moment Stripe
                 // says so, and the booking is confirmed instead.
-                state = await gateway.ExpireCheckoutAsync(account.StripeAccountId, payment.CheckoutSessionId, cancellationToken);
+                state = await door.ExpireCheckoutAsync(account.StripeAccountId, payment.CheckoutSessionId, cancellationToken);
             }
 
             switch (state.Status)
@@ -256,6 +257,14 @@ namespace Elysian.Application.Features.Payments
         private static DateTimeOffset HoldEnd(SessionBooking booking) => booking.HoldEndsAt ?? booking.CreatedAt.AddMinutes(HoldMinutes);
 
         /// <summary>
+        /// The door a payment was made through, by its own record: the sandbox for a test payment, the
+        /// platform's own key for any other. Null when that door isn't there now, or runs on the other kind
+        /// of key: the payment is then left exactly as it is.
+        /// </summary>
+        private IPaymentGateway? Door(BookingPayment payment) =>
+            payment.IsTest ? connections.GatewayFor(true, payment.IsLive) : gateway.IsConfigured && payment.IsLive == gateway.IsLive ? gateway : null;
+
+        /// <summary>
         /// Closes every page this booking can still be paid on, after the photographer has ended it another
         /// way (declined it, or said the deposit was paid outside). If one turns out to have been paid in
         /// that moment, the payment wins: the booking is confirmed as paid online, both emails go out, and
@@ -267,13 +276,14 @@ namespace Elysian.Application.Features.Payments
             var pending = await context.BookingPayments
                 .Where(p => p.SessionBookingId == booking.SessionBookingId && p.Status == BookingPaymentStatuses.Pending)
                 .ToListAsync(cancellationToken);
-            pending = pending.Where(p => p.IsLive == gateway.IsLive).ToList();
+            pending = pending.Where(p => Door(p) != null).ToList();
             if (pending.Count == 0)
             {
                 return false;
             }
 
-            var account = await connections.FindAccountAsync(cancellationToken);
+            // A booking's payments are all of one kind: a test booking is only ever paid in the sandbox
+            var account = await connections.AccountAsync(pending[0].IsTest, cancellationToken);
             if (account == null)
             {
                 return false;
@@ -281,7 +291,7 @@ namespace Elysian.Application.Features.Payments
 
             foreach (var payment in pending)
             {
-                var state = await gateway.ExpireCheckoutAsync(account.StripeAccountId, payment.CheckoutSessionId, cancellationToken);
+                var state = await Door(payment)!.ExpireCheckoutAsync(account.StripeAccountId, payment.CheckoutSessionId, cancellationToken);
                 if (state.Status == CheckoutStatus.Paid)
                 {
                     booking.PaidOutsideAt = null;
@@ -316,8 +326,12 @@ namespace Elysian.Application.Features.Payments
             logger.LogInformation("Deposit paid: {Slug} at {Start:O} is confirmed", booking.SessionSlug, booking.Start);
 
             // Whoever paid is someone the photographer now deals with. The booking is already saved; this never undoes it.
-            await context.TrySeeContactAsync(new Studio.SeenContact(booking.ClientName, booking.ClientEmail, booking.ClientPhone,
-                StudioContactSources.Booking, IsClient: true, now), logger, cancellationToken);
+            // A test booking is the owner trying things out: it makes nobody a client.
+            if (!booking.IsTest)
+            {
+                await context.TrySeeContactAsync(new Studio.SeenContact(booking.ClientName, booking.ClientEmail, booking.ClientPhone,
+                    StudioContactSources.Booking, IsClient: true, now), logger, cancellationToken);
+            }
 
             // The record is what makes it confirmed. The calendar and the emails follow, and neither failing undoes it.
             var onCalendar = await SyncCalendarAsync(booking, cancellationToken);
@@ -411,11 +425,11 @@ namespace Elysian.Application.Features.Payments
 
                 var found = await calendarService.UpdateEventAsync(booking.CalendarEventId, new CalendarEventChange(
                     confirmed
-                        ? BookingEvents.ConfirmedTitle(booking.SessionName, booking.ClientName)
-                        : BookingEvents.PendingTitle(booking.SessionName, booking.ClientName),
+                        ? BookingEvents.ConfirmedTitle(booking.SessionName, booking.ClientName, booking.IsTest)
+                        : BookingEvents.PendingTitle(booking.SessionName, booking.ClientName, booking.IsTest),
                     BookingEvents.Description(booking.SessionName, booking.DurationMinutes, Dollars(booking.PriceCents), booking.IsPriceFrom,
                         status, booking.ClientName, booking.ClientEmail, booking.ClientPhone, booking.ReferralSource, booking.Message,
-                        BookingEvents.ClientLocalTime(booking.Start, ClientZone(booking), zone), booking.SocialHandle),
+                        BookingEvents.ClientLocalTime(booking.Start, ClientZone(booking), zone), booking.SocialHandle, booking.IsTest),
                     Tentative: !confirmed), cancellationToken);
                 if (!found)
                 {
@@ -435,14 +449,15 @@ namespace Elysian.Application.Features.Payments
         }
 
         /// <summary>
-        /// The deposit a client paid online for a booking; null when none was. Only a payment made in the mode
-        /// the platform is running in: one made with the other kind of key isn't this deployment's to touch.
+        /// The deposit a client paid online for a booking; null when none was. Only a payment whose door is
+        /// still there: one made with the other kind of key isn't this deployment's to touch.
         /// </summary>
         public async Task<BookingPayment?> PaidOnlineAsync(SessionBooking booking, CancellationToken cancellationToken) =>
-            await context.BookingPayments
-                .Where(p => p.SessionBookingId == booking.SessionBookingId && p.Status == BookingPaymentStatuses.Paid && p.IsLive == gateway.IsLive)
+            (await context.BookingPayments
+                .Where(p => p.SessionBookingId == booking.SessionBookingId && p.Status == BookingPaymentStatuses.Paid)
                 .OrderByDescending(p => p.PaidAt)
-                .FirstOrDefaultAsync(cancellationToken);
+                .ToListAsync(cancellationToken))
+            .FirstOrDefault(p => Door(p) != null);
 
         /// <summary>
         /// Gives back what is left of a deposit, to the card it was paid with, and notes it on the payment. The
@@ -452,13 +467,13 @@ namespace Elysian.Application.Features.Payments
         /// <exception cref="PaymentGatewayException">Stripe couldn't do it, or the site's account is gone; nothing was given back</exception>
         public async Task RefundAsync(BookingPayment payment, CancellationToken cancellationToken)
         {
-            var account = await connections.FindAccountAsync(cancellationToken);
-            if (account is not { DisconnectedAt: null } || payment.PaymentId == null)
+            var account = await connections.AccountAsync(payment.IsTest, cancellationToken);
+            if (account is not { DisconnectedAt: null } || payment.PaymentId == null || Door(payment) is not { } door)
             {
                 throw new PaymentGatewayException("The account a deposit was paid into isn't connected any more.");
             }
 
-            await gateway.RefundAsync(account.StripeAccountId, payment.PaymentId, cancellationToken);
+            await door.RefundAsync(account.StripeAccountId, payment.PaymentId, cancellationToken);
             payment.RefundedCents = payment.AmountCents;
             payment.RefundedAt ??= timeProvider.GetUtcNow();
         }
@@ -515,8 +530,11 @@ namespace Elysian.Application.Features.Payments
             await mailer.SendAsync(booking.SessionSlug, booking.Start,
                 () => BookingEmails.ToClientPaid(details, payment.AmountCents, ClientZone(booking) ?? ownerZone, mailer.Settings),
                 owner => BookingEmails.ToOwnerPaid(details, payment.AmountCents, ownerZone, booking.ClientTimeZone, owner, mailer.Settings, onCalendar),
-                cancellationToken);
+                cancellationToken, TestLine(booking));
         }
+
+        /// <summary>What every email about a test booking says first; null for a real one</summary>
+        public static string? TestLine(SessionBooking booking) => booking.IsTest ? TestMarks.BookingLine : null;
 
         public static BookingStatusModel Model(SessionBooking booking, CheckoutState? state)
         {
@@ -538,7 +556,8 @@ namespace Elysian.Application.Features.Payments
                 payable && state?.Status == CheckoutStatus.Open ? state.Url : null,
                 held ? booking.HoldEndsAt : null,
                 booking.PriceCents, booking.IsPriceFrom, BookingReferences.For(booking.SessionBookingId),
-                booking.Status == SessionBookingStatuses.Confirmed && booking.DepositCents != null && booking.PaidOutsideAt == null);
+                booking.Status == SessionBookingStatuses.Confirmed && booking.DepositCents != null && booking.PaidOutsideAt == null,
+                booking.IsTest);
         }
 
         public static decimal? Dollars(int? cents) => cents is int value ? value / 100m : null;
@@ -658,7 +677,12 @@ namespace Elysian.Application.Features.Payments
             }
 
             var returnTo = BookingLinks.BookingPage(request.SiteHost, mailer.Settings, booking.SessionSlug);
-            var account = connections.Available ? await connections.FindAccountAsync(cancellationToken) : null;
+            // A test booking pays in the sandbox, on the practice account. Any other pays into the site's
+            // own account, and only while its visitors are asked for payments at all: a site put back in
+            // sandbox takes no new payment from anybody.
+            var test = booking.IsTest;
+            var door = test ? connections.Gateway(true) : gateway;
+            var account = test ? connections.PracticeAccount() : connections.Live ? await connections.FindAccountAsync(cancellationToken) : null;
             if (returnTo == null || booking.DepositCents is not int amount || account is not { DisconnectedAt: null, CanTakePayments: true })
             {
                 logger.LogError("The deposit for an approved booking ({Slug} at {Start:O}) can't be taken online right now", booking.SessionSlug, booking.Start);
@@ -672,11 +696,11 @@ namespace Elysian.Application.Features.Payments
             CheckoutPage checkout;
             try
             {
-                checkout = await gateway.CreateCheckoutAsync(new NewCheckout(account.StripeAccountId, booking.SessionBookingId,
+                checkout = await door.CreateCheckoutAsync(new NewCheckout(account.StripeAccountId, booking.SessionBookingId,
                     connections.Tenant.Identifier!, amount, $"Deposit: {booking.SessionName}",
                     $"{BookingEmails.FormatWhen(booking.Start, payments.EmailZone(booking))}. Paying this deposit confirms your session.",
                     booking.ClientEmail, $"{returnTo}?{BookingLinks.PaidParameter}={request.Token}", $"{returnTo}?{BookingLinks.PayParameter}={request.Token}",
-                    expires, attempt), cancellationToken);
+                    expires, attempt, Test: test), cancellationToken);
             }
             catch (PaymentGatewayException ex)
             {
@@ -690,7 +714,8 @@ namespace Elysian.Application.Features.Payments
                 SessionBookingId = booking.SessionBookingId,
                 AmountCents = amount,
                 Currency = Infrastructure.Services.StripePaymentGateway.Currency,
-                IsLive = gateway.IsLive,
+                IsLive = door.IsLive,
+                IsTest = test,
                 CheckoutSessionId = checkout.Id,
                 Status = BookingPaymentStatuses.Pending,
                 ExpiresAt = expires,
@@ -720,7 +745,7 @@ namespace Elysian.Application.Features.Payments
                 try
                 {
                     // Nothing here would know of a payment made on that page, so it must not be payable
-                    await gateway.ExpireCheckoutAsync(account.StripeAccountId, checkout.Id, cancellationToken);
+                    await door.ExpireCheckoutAsync(account.StripeAccountId, checkout.Id, cancellationToken);
                 }
                 catch (Exception closing) when (closing is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
@@ -761,7 +786,8 @@ namespace Elysian.Application.Features.Payments
             var live = gateway.IsLive;
             var paid = await (from payment in context.BookingPayments
                               join booking in context.SessionBookings on payment.SessionBookingId equals booking.SessionBookingId
-                              where payment.Status == BookingPaymentStatuses.Paid && payment.PaymentId != null && payment.IsLive == live
+                              // A test deposit is on the practice account, never the site's own: nothing to ask this account about
+                              where payment.Status == BookingPaymentStatuses.Paid && payment.PaymentId != null && payment.IsLive == live && !payment.IsTest
                                   && booking.Start >= since
                               orderby payment.PaidAt descending
                               select payment).Take(MaxPayments).ToListAsync(cancellationToken);

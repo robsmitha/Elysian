@@ -2,6 +2,7 @@ using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Booking;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
+using Elysian.Domain.Platforms;
 using Elysian.Domain.Security;
 using Elysian.Infrastructure.Context;
 using Elysian.Infrastructure.Settings;
@@ -39,7 +40,11 @@ namespace Elysian.Application.Features.Payments
     /// <param name="NeedsInformation">Stripe is waiting on something from the owner. With <see cref="PaymentConnectionStates.Ready"/>, payments still work for now. False with <see cref="PaymentConnectionStates.SetupIncomplete"/> or <see cref="PaymentConnectionStates.Restricted"/>: Stripe is checking what it was given.</param>
     /// <param name="TestMode">The platform is running with a sandbox key: no real money moves</param>
     /// <param name="LastCheckedAt">When Stripe was last asked</param>
-    public record PaymentConnectionModel(bool Available, string State, bool NeedsInformation, bool TestMode, DateTimeOffset? LastCheckedAt)
+    /// <param name="Mode">One of <see cref="PaymentsModes"/>: whether the site's visitors can pay by card. Only the platform's people change it.</param>
+    /// <param name="CanTest">The site's payments are in sandbox and the platform's sandbox is set up: its test link takes test payments</param>
+    /// <param name="LiveRequestedAt">When the owner last asked for payments to be switched on for their visitors; null once they are, or if they never asked</param>
+    public record PaymentConnectionModel(bool Available, string State, bool NeedsInformation, bool TestMode, DateTimeOffset? LastCheckedAt,
+        string Mode = PaymentsModes.Sandbox, bool CanTest = false, DateTimeOffset? LiveRequestedAt = null)
     {
         public static readonly PaymentConnectionModel Unavailable = new(false, PaymentConnectionStates.NotConnected, false, false, null);
 
@@ -58,19 +63,72 @@ namespace Elysian.Application.Features.Payments
     /// <summary>
     /// What both the reads and the writes need: whether this site is offered payments, and its account
     /// </summary>
+    /// <param name="gateways">Left out on a host with no sandbox: nothing is then tested, and nothing else changes</param>
     public class PaymentConnections(ElysianContext context, IPaymentGateway gateway, IOptions<StripeSettings> options,
-        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, TimeProvider timeProvider)
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, TimeProvider timeProvider, IPaymentGateways? gateways = null)
     {
         public ElysianTenantInfo Tenant => multiTenantContextAccessor.MultiTenantContext.TenantInfo!;
 
         public bool Available => gateway.IsConfigured && options.Value.Allows(Tenant.Identifier);
 
         /// <summary>
-        /// The site's visitors are asked for deposits. False on a site that is offered payments and not
-        /// switched on for the public yet: its owner can set everything up, and only a booking made through
-        /// the preview link is treated as one that takes a deposit.
+        /// The site's visitors can pay by card: the people who run the platform have switched its payments
+        /// to live. False on a site whose payments are in sandbox, which is where every site starts: its
+        /// owner can set everything up, its visitors see the site exactly as one with no payments, and only
+        /// a booking made through its test link is asked to pay, with a test card.
         /// </summary>
-        public bool Live => gateway.IsConfigured && options.Value.AllowsLive(Tenant.Identifier);
+        public bool Live => Available && PaymentsModes.IsLive(Tenant.PaymentsMode);
+
+        /// <summary>
+        /// The platform's sandbox, when it and its practice account are both set up. A gateway that says it
+        /// takes real money is never the sandbox, whatever it was registered as.
+        /// </summary>
+        private IPaymentGateway? Sandbox =>
+            gateways?.Sandbox is { IsConfigured: true, IsLive: false } sandbox && options.Value.PracticeAccountId != null ? sandbox : null;
+
+        /// <summary>
+        /// New test payments can be made on this site: its payments are in sandbox, and the platform's
+        /// sandbox is set up. Never true on a live site, so nobody books a test on one by holding an old link.
+        /// </summary>
+        public bool CanTest => Available && !PaymentsModes.IsLive(Tenant.PaymentsMode) && Sandbox != null;
+
+        /// <summary>
+        /// The door a payment goes through: the sandbox for a test, the platform's own key for everything
+        /// else. A test with no sandbox to go to gets one that refuses everything, never the real one.
+        /// </summary>
+        public IPaymentGateway Gateway(bool test) => test ? Sandbox ?? NoPaymentGateway.Instance : gateway;
+
+        /// <summary>
+        /// The door a payment that was already started can be asked about through: the one it was made on,
+        /// and only while that one still runs on the same kind of key. Null otherwise: the payment is then
+        /// left alone, never asked about with the wrong key.
+        /// </summary>
+        /// <param name="isLive">What the payment's own record says about the key that made it</param>
+        public IPaymentGateway? GatewayFor(bool test, bool isLive)
+        {
+            var door = Gateway(test);
+            return door.IsConfigured && door.IsLive == isLive ? door : null;
+        }
+
+        /// <summary>
+        /// The platform's practice account, which every site's test payments are made on. Never saved and
+        /// never a site's own: it is only how a test payment says where it goes. Null with no sandbox.
+        /// </summary>
+        public PaymentAccount? PracticeAccount() => Sandbox == null ? null : new PaymentAccount
+        {
+            StripeAccountId = options.Value.PracticeAccountId!,
+            IsLive = false,
+            CanTakePayments = true,
+            ReadyAt = timeProvider.GetUtcNow(),
+        };
+
+        /// <summary>The account a payment goes to: the practice account for a test, the site's own for everything else</summary>
+        public async Task<PaymentAccount?> AccountAsync(bool test, CancellationToken cancellationToken) =>
+            test ? PracticeAccount() : await FindAccountAsync(cancellationToken);
+
+        /// <summary>Whether an account id is the practice account's: it is then nobody's own, and is never checked, refreshed or saved</summary>
+        public bool IsPractice(string? stripeAccountId) =>
+            options.Value.PracticeAccountId is { } practice && string.Equals(practice, stripeAccountId, StringComparison.Ordinal);
 
         public void EnsureAvailable()
         {
@@ -81,8 +139,8 @@ namespace Elysian.Application.Features.Payments
         }
 
         /// <summary>
-        /// The site's account for the mode the platform is running in. An account made with a sandbox key is
-        /// never used with a live one, and the other way round.
+        /// The site's own account, for the kind of key the platform itself is running on. An account made
+        /// with a sandbox key is never used with a live one, and the other way round.
         /// </summary>
         public Task<PaymentAccount?> FindAccountAsync(CancellationToken cancellationToken) =>
             context.PaymentAccounts.FirstOrDefaultAsync(a => a.IsLive == gateway.IsLive, cancellationToken);
@@ -95,15 +153,17 @@ namespace Elysian.Application.Features.Payments
             }
 
             var testMode = !gateway.IsLive;
+            var mode = PaymentsModes.Normalize(Tenant.PaymentsMode);
+            var asked = mode == PaymentsModes.Live ? null : Tenant.PaymentsLiveRequestedAt;
             if (account == null || account.DisconnectedAt != null)
             {
-                return new PaymentConnectionModel(true, PaymentConnectionStates.NotConnected, false, testMode, null);
+                return new PaymentConnectionModel(true, PaymentConnectionStates.NotConnected, false, testMode, null, mode, CanTest, asked);
             }
 
             var state = account.CanTakePayments ? PaymentConnectionStates.Ready
                 : account.ReadyAt != null ? PaymentConnectionStates.Restricted
                 : PaymentConnectionStates.SetupIncomplete;
-            return new PaymentConnectionModel(true, state, account.NeedsInformation, testMode, account.LastCheckedAt);
+            return new PaymentConnectionModel(true, state, account.NeedsInformation, testMode, account.LastCheckedAt, mode, CanTest, asked);
         }
 
         /// <summary>

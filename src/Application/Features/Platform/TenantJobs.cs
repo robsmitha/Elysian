@@ -204,6 +204,12 @@ namespace Elysian.Application.Features.Platform
         /// <summary>Fills a new site with the samples that were asked for: queued when the site is made</summary>
         public const string SampleContent = "sample-content";
 
+        /// <summary>A site's payments were switched to live: removes what was made while testing and tells its owner. Queued by the switch.</summary>
+        public const string PaymentsWentLive = "payments-went-live";
+
+        /// <summary>An owner asked for live payments: emails the platform's people who is waiting. Queued for the platform's own site.</summary>
+        public const string PaymentsLiveAsked = "payments-live-asked";
+
         public static readonly IReadOnlyList<TenantJobDefinition> All =
         [
             new(InstagramSync, ModuleNames.Instagram, () => new SyncInstagramPostsCommand()),
@@ -237,6 +243,8 @@ namespace Elysian.Application.Features.Platform
             new(MailingSend, null, () => new MailingList.SendDueMailingsCommand(), OnRequest: true),
             new(InvoiceRefundCheck, ModuleNames.Studio, () => new Invoices.CheckInvoiceRefundsCommand(), OnRequest: true),
             new(SampleContent, null, () => new Samples.SeedSampleContentCommand(), OnRequest: true),
+            new(PaymentsWentLive, null, () => new FinishGoingLiveCommand(), OnRequest: true),
+            new(PaymentsLiveAsked, null, () => new TellPlatformLiveAskedCommand(), OnRequest: true),
             new(StayPaymentSettle, ModuleNames.Stays, () => new Stays.SettleStayPaymentsCommand(), OnRequest: true),
             new(StayRefundCheck, ModuleNames.Stays, () => new Stays.CheckStayRefundsCommand(), OnRequest: true),
             new(StayRefresh, ModuleNames.Stays, () => new Stays.RefreshStaySiteCommand()),
