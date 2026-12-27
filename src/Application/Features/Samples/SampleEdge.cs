@@ -25,8 +25,13 @@ namespace Elysian.Application.Features.Samples
     /// </summary>
     public class SampleEdge(ElysianContext context, PlatformContext platform, SiteTemplateCatalog templates,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, ILogger<SampleEdge> logger,
-        PlacementResolver? resolver = null, ISampleContentEdge? edge = null, IEdgeHostMap? hostMap = null)
+        PlacementResolver? resolver = null, ISampleContentEdge? edge = null, IEdgeHostMap? hostMap = null, SampleContentCatalog? catalogs = null)
     {
+        private ElysianTenantInfo Tenant => multiTenantContextAccessor.MultiTenantContext.TenantInfo!;
+
+        /// <summary>The made-up places a site of this one's kind can show. None for a photographer's.</summary>
+        private IReadOnlyList<SamplePlace> Places => catalogs?.Of(Tenant.Platform).Places ?? [];
+
         /// <summary>For after something the owner did, which has been saved and has worked: a failure is logged, and the next run puts it right</summary>
         public async Task RefreshQuietlyAsync(CancellationToken cancellationToken)
         {
@@ -93,12 +98,31 @@ namespace Elysian.Application.Features.Samples
 
         /// <summary>Which places on the site show samples, as a page needs to know it. With no starter: that is only for the edge.</summary>
         public async Task<EdgeSamples> StateAsync(SampleState state, SiteTemplate template, CancellationToken cancellationToken) =>
-            new(state.Specialty, await SlotsAsync(template, cancellationToken), await CategoriesAsync(template, cancellationToken),
-                await context.LiveSessions().AnyAsync(s => s.IsSample, cancellationToken));
+            new(state.Specialty, await SlotsAsync(template, cancellationToken),
+                // A stays set has no galleries: its photos are its places'
+                Places.Count > 0 ? [] : await CategoriesAsync(template, cancellationToken),
+                await context.LiveSessions().AnyAsync(s => s.IsSample, cancellationToken),
+                Places: await PlacesShownAsync(cancellationToken));
+
+        /// <summary>
+        /// Whether the site still has the made-up places in place of its owner's: it is a stays site and lists
+        /// none of its own. One listed place, and they are all gone: an owner's place is never shown among
+        /// places that don't exist.
+        /// </summary>
+        public async Task<bool> PlacesLeftAsync(CancellationToken cancellationToken) =>
+            Places.Count > 0 && !await context.StayProperties.AsNoTracking().AnyAsync(p => p.Status == StayPropertyStatuses.Listed, cancellationToken);
+
+        /// <summary>
+        /// Whether visitors are shown the made-up places. Before a site's first publish nothing of its owner's
+        /// is on it, a place they have listed included, so the made-up ones are; from then on, only while it
+        /// lists none.
+        /// </summary>
+        private async Task<bool> PlacesShownAsync(CancellationToken cancellationToken) =>
+            Places.Count > 0 && (!await context.SiteContentVersions.AnyAsync(cancellationToken) || await PlacesLeftAsync(cancellationToken));
 
         private static bool Same(EdgeSamples? a, EdgeSamples? b) =>
             a == null || b == null ? a == null && b == null
-                : a.Specialty == b.Specialty && a.Sessions == b.Sessions && a.Starter == b.Starter && a.Slots.SequenceEqual(b.Slots) && a.Categories.SequenceEqual(b.Categories);
+                : a.Specialty == b.Specialty && a.Sessions == b.Sessions && a.Places == b.Places && a.Starter == b.Starter && a.Slots.SequenceEqual(b.Slots) && a.Categories.SequenceEqual(b.Categories);
 
         /// <summary>The template's image slots that would otherwise show a plain frame, in its order</summary>
         public async Task<IReadOnlyList<string>> SlotsAsync(SiteTemplate template, CancellationToken cancellationToken)
@@ -133,6 +157,12 @@ namespace Elysian.Application.Features.Samples
             // The site may have changed template since, before it was ever published
             var content = SiteTemplateChanger.Fitted(SiteContentDocument.FromJson(state.First).Normalize(), template);
             var json = await context.WithExtrasAsync(content.Normalize().ToJson(), cancellationToken, samples: true);
+            if (string.Equals(tenant.Platform, PlatformNames.Stays, StringComparison.OrdinalIgnoreCase))
+            {
+                // Nothing of the owner's is on a site before its first publish, and a place is no exception: the
+                // places it lists go out with that publish, as its wording does. Until then it shows the made-up ones.
+                json = Stays.PublishedStayProperties.WithStays(json, Stays.PublishedStays.None);
+            }
             var blog = await context.PublishedAsync(cancellationToken, samples: true);
             var blogJson = blog.Posts.Count == 0 ? null : blog.ToJson();
             var name = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{template.Key}@{template.Version}\n{json}\n{blogJson}")))[..16].ToLowerInvariant();

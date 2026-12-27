@@ -7,6 +7,7 @@ using Elysian.Application.Features.RichText;
 using Elysian.Application.Features.SiteContent;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
+using Elysian.Domain.Platforms;
 using Elysian.Infrastructure.Context;
 using Microsoft.EntityFrameworkCore;
 
@@ -32,8 +33,15 @@ namespace Elysian.Application.Features.Samples
         IReadOnlyList<SampleTestimonial> Testimonials, IReadOnlyList<SamplePost> Posts);
 
     /// <summary>samples/content.json</summary>
+    /// <param name="Properties">A stays set's made-up places to stay. A photographer's set has none.</param>
     public sealed record SampleContentFile(IReadOnlyDictionary<string, JsonElement> Text, string TestimonialDetail, IReadOnlyList<SamplePost> Posts,
-        IReadOnlyDictionary<string, SampleSpecialtyContent> Specialties);
+        IReadOnlyDictionary<string, SampleSpecialtyContent> Specialties, IReadOnlyList<SamplePlace>? Properties = null);
+
+    /// <summary>
+    /// One made-up place to stay of a stays set: as much of it as is needed here, which is what to call it.
+    /// The rest of the file's entry (its rooms, prices and photos) is the edge's to draw from the same file.
+    /// </summary>
+    public sealed record SamplePlace(string Slug, string Name);
 
     /// <param name="Name">As an owner reads it: "Weddings and couples"</param>
     /// <param name="Categories">The kinds of work a new site of this specialty shows, in order</param>
@@ -57,6 +65,9 @@ namespace Elysian.Application.Features.Samples
 
         private readonly SampleContentFile? content;
 
+        /// <summary>The sets other platforms' sites are filled from, by platform</summary>
+        private IReadOnlyDictionary<string, SampleContentCatalog> others = new Dictionary<string, SampleContentCatalog>();
+
         private SampleContentCatalog(SampleContentFile? content, IReadOnlyDictionary<string, SampleSpecialty> specialties, string defaultSpecialty,
             IReadOnlyDictionary<string, SamplePhoto> photos)
         {
@@ -72,6 +83,22 @@ namespace Elysian.Application.Features.Samples
         public IReadOnlyDictionary<string, SamplePhoto> Photos { get; }
         public bool HasContent => content != null;
         public string TestimonialDetail => content!.TestimonialDetail;
+
+        /// <summary>The made-up places a site of this set shows while it lists none of its own. Empty for a photographer's set.</summary>
+        public IReadOnlyList<SamplePlace> Places => content?.Properties ?? [];
+
+        /// <summary>This catalog, with the sites of another platform filled from a set of their own</summary>
+        public SampleContentCatalog With(string platform, SampleContentCatalog set) =>
+            new(content, Specialties, DefaultSpecialty, Photos) { others = new Dictionary<string, SampleContentCatalog>(others) { [platform.ToLowerInvariant()] = set } };
+
+        /// <summary>
+        /// What a site of a platform is filled from: this for a photographer's, which is also what a tenant
+        /// from before platforms were recorded is, and for any other platform the set it was given. A
+        /// platform given none gets nothing: a stays site is never filled with weddings.
+        /// </summary>
+        public SampleContentCatalog Of(string? platform) =>
+            platform == null || string.Equals(platform, PlatformNames.Photography, StringComparison.OrdinalIgnoreCase) ? this
+                : others.GetValueOrDefault(platform.ToLowerInvariant()) ?? Empty;
 
         /// <summary>Reads the three files and checks they hold together, so a mistake stops the host from starting and not a sign-up</summary>
         /// <exception cref="InvalidOperationException">With what is wrong</exception>
@@ -92,17 +119,43 @@ namespace Elysian.Application.Features.Samples
                 }
             }
             return new SampleContentCatalog(content, specialties.Specialties, specialties.Default, photos.Photos);
+        }
 
-            static T Read<T>(string json, string what)
+        /// <summary>
+        /// Reads a stays set: the same three files, where the content is wording and made-up places and
+        /// nothing else, and there is one kind of site to choose (templates/stays/shared/samples in the host).
+        /// </summary>
+        /// <exception cref="InvalidOperationException">With what is wrong</exception>
+        public static SampleContentCatalog FromPlacesJson(string contentJson, string specialtiesJson, string photosJson)
+        {
+            var content = Read<SampleContentFile>(contentJson, "content");
+            var specialties = Read<SpecialtiesFile>(specialtiesJson, "specialties");
+            var photos = Read<PhotosFile>(photosJson, "photos");
+            if (specialties.Specialties is not { Count: 1 } || !specialties.Specialties.ContainsKey(specialties.Default ?? string.Empty))
             {
-                try
-                {
-                    return JsonSerializer.Deserialize<T>(json, Json) ?? throw new InvalidOperationException($"The sample {what} is empty.");
-                }
-                catch (JsonException ex)
-                {
-                    throw new InvalidOperationException($"The sample {what} can't be read: {ex.Message}", ex);
-                }
+                throw new InvalidOperationException("The sample places: there is one kind of site to choose, and it is the default.");
+            }
+            if (content.Text == null || content.Properties is not { Count: > 0 } places
+                || places.Any(p => !Stays.StayProperties.IsSlug(p.Slug) || string.IsNullOrWhiteSpace(p.Name) || p.Name.Length > StayProperty.MaxNameLength)
+                || places.Select(p => p.Slug).Distinct(StringComparer.Ordinal).Count() != places.Count)
+            {
+                throw new InvalidOperationException("The sample places: each needs a name and an address of its own, and there must be wording.");
+            }
+            // Nothing but wording and places: every other part is there and empty, so the rest of this reads it as it does a photographer's
+            var none = new SampleSpecialtyContent(new Dictionary<string, JsonElement>(), [], [], []);
+            return new SampleContentCatalog(new SampleContentFile(content.Text, string.Empty, [], specialties.Specialties.ToDictionary(s => s.Key, _ => none), places),
+                specialties.Specialties, specialties.Default!, photos.Photos ?? []);
+        }
+
+        private static T Read<T>(string json, string what)
+        {
+            try
+            {
+                return JsonSerializer.Deserialize<T>(json, Json) ?? throw new InvalidOperationException($"The sample {what} is empty.");
+            }
+            catch (JsonException ex)
+            {
+                throw new InvalidOperationException($"The sample {what} can't be read: {ex.Message}", ex);
             }
         }
 
@@ -246,8 +299,13 @@ namespace Elysian.Application.Features.Samples
     /// <param name="Categories">Categories whose gallery has none of the owner's photos</param>
     /// <param name="Sessions">Some sessions are samples</param>
     /// <param name="Starter">What a site shows before its first publish: the last part of "content:{tenant}:starter-{this}"</param>
+    /// <param name="Places">
+    /// A stays site shows the made-up places, having none of its own for visitors to see. Left out when it
+    /// doesn't, so a photographer's entry says exactly what it did before there were any.
+    /// </param>
     public sealed record EdgeSamples(string Specialty, IReadOnlyList<string> Slots, IReadOnlyList<string> Categories, bool Sessions,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Starter = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Starter = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Places = false);
 
     /// <summary>The tenant row's note about samples (<see cref="ElysianTenantInfo.Samples"/>)</summary>
     /// <param name="Ask">To be filled with these once the site exists; null when nobody asked or it has been done</param>

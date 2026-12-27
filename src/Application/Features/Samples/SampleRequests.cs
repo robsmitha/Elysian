@@ -1,6 +1,8 @@
 using Elysian.Application.Behaviors;
 using Elysian.Application.Exceptions;
+using Elysian.Domain.Data;
 using Elysian.Domain.Security;
+using Finbuckle.MultiTenant.Abstractions;
 using FluentValidation;
 using MediatR;
 
@@ -25,9 +27,13 @@ namespace Elysian.Application.Features.Samples
 
     public class AddSampleContentCommandValidator : AbstractValidator<AddSampleContentCommand>
     {
-        public AddSampleContentCommandValidator(SampleContentCatalog catalog)
+        public AddSampleContentCommandValidator(SampleContentCatalog catalog, IMultiTenantContextAccessor<ElysianTenantInfo>? tenant = null)
         {
-            RuleFor(v => v.Specialty).Must(s => s != null && catalog.Specialties.ContainsKey(s)).WithMessage("Choose what you mostly photograph.");
+            // The set a site of this one's kind is filled from, looked up when asked: a validator may outlive a request
+            SampleContentCatalog Own() => catalog.Of(tenant?.MultiTenantContext?.TenantInfo?.Platform);
+            // A set with one kind of site has nothing to choose, so nothing need be said
+            RuleFor(v => v.Specialty).Must(s => string.IsNullOrEmpty(s) ? Own().Specialties.Count == 1 : Own().Specialties.ContainsKey(s))
+                .WithMessage("Choose what you mostly photograph.");
             RuleFor(v => v.FirstName).MaximumLength(30).WithMessage("Your first name must be 30 characters or fewer.");
             RuleFor(v => v.City).MaximumLength(40).WithMessage("The city must be 40 characters or fewer.");
         }
