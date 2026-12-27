@@ -34,17 +34,26 @@ namespace Elysian.Infrastructure.Settings
         public string Tenants { get; set; } = string.Empty;
 
         /// <summary>
-        /// The tenants, of those in <see cref="Tenants"/>, whose public site takes deposits; the same form.
-        /// A tenant in <see cref="Tenants"/> alone can connect its account and set its deposits up, and its
-        /// site goes on exactly as it was until it is listed here too.
+        /// A second key, of the platform's Stripe sandbox, for test payments on sites whose payments are in
+        /// sandbox. Secret: never log it. Used only when it is plainly a sandbox key
+        /// (<see cref="SandboxKeyIsSafe"/>). Empty means no site can make a test payment; nothing else changes.
         /// </summary>
         [PlatformOnly]
-        public string LiveTenants { get; set; } = string.Empty;
+        public string SandboxSecretKey { get; set; } = string.Empty;
 
         /// <summary>
-        /// A sandbox or test key: accounts and payments made with it are not real. Stripe marks such keys
-        /// in their name ("sk_test_...", "rk_test_...").
+        /// The signing secret of the endpoint the sandbox posts to ("whsec_..."). Secret: never log it. Empty
+        /// means its events are refused, and a test payment is settled by the page and the sweep alone.
         /// </summary>
+        [PlatformOnly]
+        public string SandboxWebhookSecret { get; set; } = string.Empty;
+
+        /// <summary>
+        /// The one practice account in the sandbox that every site's test payments are made on
+        /// ("acct_..."). It belongs to the platform, never to a site, and holds no real money.
+        /// </summary>
+        [PlatformOnly]
+        public string SandboxAccountId { get; set; } = string.Empty;
         /// <summary>
         /// The signing secret of the webhook endpoint Stripe posts to ("whsec_..."). Secret: never log it.
         /// Empty means events from Stripe are refused, and payments are settled by the client's own page
@@ -62,17 +71,39 @@ namespace Elysian.Infrastructure.Settings
         [PlatformOnly]
         public string BillingWebhookSecret { get; set; } = string.Empty;
 
+        /// <summary>
+        /// A sandbox or test key: accounts and payments made with it are not real. Stripe marks such keys
+        /// in their name ("sk_test_...", "rk_test_...").
+        /// </summary>
         public bool IsTestMode => SecretKey.Contains("_test_", StringComparison.Ordinal);
+
+        /// <summary>
+        /// Whether <see cref="SandboxSecretKey"/> is one Stripe itself marks as a sandbox key. A live key, or
+        /// anything that isn't a key at all, is not: it is then never used.
+        /// </summary>
+        public bool SandboxKeyIsSafe
+        {
+            get
+            {
+                var key = (SandboxSecretKey ?? string.Empty).Trim();
+                return key.StartsWith("sk_test_", StringComparison.Ordinal) || key.StartsWith("rk_test_", StringComparison.Ordinal);
+            }
+        }
+
+        /// <summary>The practice account's id, when it looks like one; null otherwise</summary>
+        public string? PracticeAccountId
+        {
+            get
+            {
+                var id = (SandboxAccountId ?? string.Empty).Trim();
+                return id.StartsWith("acct_", StringComparison.Ordinal) && id.Length > 5 ? id : null;
+            }
+        }
 
         public bool IsConfigured => !string.IsNullOrWhiteSpace(SecretKey) && Uri.TryCreate(AdminAppUrl, UriKind.Absolute, out var url)
             && (url.Scheme == Uri.UriSchemeHttps || url.IsLoopback);
 
         public bool Allows(string? tenantIdentifier) => Lists(Tenants, tenantIdentifier);
-
-        /// <summary>
-        /// Whether the tenant's public site takes deposits: it has to be offered payments as well
-        /// </summary>
-        public bool AllowsLive(string? tenantIdentifier) => Allows(tenantIdentifier) && Lists(LiveTenants, tenantIdentifier);
 
         private static bool Lists(string? list, string? tenantIdentifier)
         {

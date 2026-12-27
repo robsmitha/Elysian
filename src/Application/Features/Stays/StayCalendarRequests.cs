@@ -12,6 +12,7 @@ namespace Elysian.Application.Features.Stays
 {
     /// <param name="CheckOut">The day the guest leaves; another guest can arrive that day</param>
     /// <param name="Quote">The price as it was worked out, or null for a stay entered at a price of the owner's own</param>
+    /// <param name="IsTest">A test booking, made through the site's test link while its payments were in sandbox: no stay is booked and no money moved</param>
     public sealed record StayBookingModel(Guid Id, string Reference, Guid PropertyId, string PropertyName, DateOnly CheckIn, DateOnly CheckOut, int Nights, int Guests,
         string GuestName, string? GuestEmail, string? GuestPhone, string? GuestNote, string? OwnerNote, string Status, string Source, long TotalCents, string Currency,
         StayQuote? Quote, DateTimeOffset CreatedAt, DateTimeOffset? CancelledAt, string? CancelReason, DateTimeOffset? HoldEndsAt = null, long PaidCents = 0,
@@ -20,7 +21,7 @@ namespace Elysian.Application.Features.Stays
         DateTimeOffset? ApprovedAt = null, string? ConfirmMode = null, long SecurityDepositCents = 0, long DepositPaidCents = 0, DateOnly? DepositReturnOn = null,
         DateTimeOffset? DepositReturnedAt = null, long DepositKeptCents = 0, string? DepositKeptNote = null, string? CancelPolicy = null,
         IReadOnlyList<string>? CancelTerms = null, long? TermsRefundCents = null, string? CancelledBy = null, DateTimeOffset? DepositNeedsOwnerAt = null,
-        string? ConflictsWith = null)
+        string? ConflictsWith = null, bool IsTest = false)
     {
         // A guest's details stay out of logs
         public override string ToString() => $"{nameof(StayBookingModel)} {{ Reference = {Reference}, Status = {Status} }}";
@@ -41,7 +42,8 @@ namespace Elysian.Application.Features.Stays
         IReadOnlyList<StayBookingModel> Bookings, IReadOnlyList<StayBlockModel> Blocks);
 
     /// <param name="Range">"upcoming" or "past"</param>
-    public sealed record StayBookingListModel(string Range, IReadOnlyList<StayBookingModel> Items);
+    /// <param name="Tests">How many test bookings the site holds, in any range: the page offers to remove them while there are any</param>
+    public sealed record StayBookingListModel(string Range, IReadOnlyList<StayBookingModel> Items, int Tests = 0);
 
     public static class StayBookings
     {
@@ -79,7 +81,7 @@ namespace Elysian.Application.Features.Stays
             StayCancelTerms.Read(booking.CancelTermsJson) is { } tiers ? StayCancelTerms.Describe(tiers) : null,
             today is { } day && booking.Status == StayBookingStatuses.Confirmed && StayCancelTerms.Read(booking.CancelTermsJson) is { } terms
                 ? StayCancelTerms.RefundCents(terms, booking, day) : null,
-            booking.CancelledBy, booking.DepositNeedsOwnerAt);
+            booking.CancelledBy, booking.DepositNeedsOwnerAt, IsTest: booking.IsTest);
 
         /// <summary>What is still to pay, whatever the stay's state: the rest of its price, and a security deposit not yet taken</summary>
         public static long DueCents(this StayBooking booking) =>
@@ -462,7 +464,8 @@ namespace Elysian.Application.Features.Stays
                     .OrderByDescending(b => b.CheckIn).Take(StayBookings.MaxListed).ToListAsync(cancellationToken)
                 : await query.Where(b => b.CheckOut >= today && StayBookingStatuses.HasNights.Contains(b.Status))
                     .OrderBy(b => b.CheckIn).Take(StayBookings.MaxListed).ToListAsync(cancellationToken);
-            return new StayBookingListModel(past ? Past : Upcoming, await context.WithConflictsAsync([.. bookings.Select(b => b.ToModel())], cancellationToken));
+            return new StayBookingListModel(past ? Past : Upcoming, await context.WithConflictsAsync([.. bookings.Select(b => b.ToModel())], cancellationToken),
+                await context.StayBookings.CountAsync(b => b.IsTest, cancellationToken));
         }
     }
 

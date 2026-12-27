@@ -10,6 +10,17 @@ namespace Elysian.Tests.Payments
         public bool IsConfigured { get; set; } = true;
         public bool IsLive { get; set; }
 
+        /// <summary>What its checkouts' ids start with, so a test with two of these can tell whose a page is</summary>
+        public string Prefix { get; init; } = "cs_test_";
+
+        /// <summary>The platform's sandbox, as a test sees it: its pages are told apart from the site's own by their ids</summary>
+        public static FakePaymentGateway Sandbox() => new() { Prefix = SandboxPrefix };
+
+        public const string SandboxPrefix = "cs_sandbox_";
+
+        /// <summary>The account every site's test payments go into</summary>
+        public const string PracticeAccount = "acct_practice";
+
         /// <summary>What Stripe says about any account; null for "no such account"</summary>
         public PaymentAccountStatus? Status { get; set; } = new(false, true);
 
@@ -75,7 +86,7 @@ namespace Elysian.Tests.Payments
             }
 
             Checkouts.Add(checkout);
-            var id = $"cs_test_{Checkouts.Count}";
+            var id = $"{Prefix}{Checkouts.Count}";
             byKey[key] = id;
             CheckoutStates[id] = CheckoutStatus.Open;
             return new CheckoutPage(id, Url(id));
@@ -155,5 +166,16 @@ namespace Elysian.Tests.Payments
             CheckoutStatus.Expired => new CheckoutState(CheckoutStatus.Expired),
             _ => new CheckoutState(CheckoutStatus.Open, Url: Url(id)),
         };
+    }
+}
+
+namespace Elysian.Tests.Payments
+{
+    /// <summary>The two doors to Stripe, as a test hands them over: the site's own, and the platform's sandbox when it has one</summary>
+    public sealed class FakePaymentGateways(Elysian.Application.Interfaces.IPaymentGateway own, Elysian.Application.Interfaces.IPaymentGateway? sandbox)
+        : Elysian.Application.Interfaces.IPaymentGateways
+    {
+        public Elysian.Application.Interfaces.IPaymentGateway Own => own;
+        public Elysian.Application.Interfaces.IPaymentGateway? Sandbox => sandbox;
     }
 }

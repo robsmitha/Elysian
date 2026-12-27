@@ -90,7 +90,7 @@ namespace Elysian.Application.Features.Studio.Queries
             history.AddRange(inquiries.Select(i => new StudioContactHistoryItemModel("inquiry", i.InquiryId.ToString(), i.Subject, i.Status, i.ReceivedAt)));
 
             var bookings = await context.SessionBookings.AsNoTracking()
-                .Where(b => b.ClientEmail.ToLower() == email && !SessionBookingStatuses.Ended.Contains(b.Status))
+                .Where(b => b.ClientEmail.ToLower() == email && !b.IsTest && !SessionBookingStatuses.Ended.Contains(b.Status))
                 .OrderByDescending(b => b.Start).Take(MaxHistory)
                 .Select(b => new { b.SessionBookingId, b.SessionName, b.Status, b.Start })
                 .ToListAsync(cancellationToken);

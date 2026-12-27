@@ -36,8 +36,9 @@ namespace Elysian.Application.Features.Booking.Queries
             {
                 rows.RemoveAll(r => r.Session.IsSample);
             }
-            var deposit = await deposits.ActiveAsync(deposits.Opens(request.PreviewKey), cancellationToken);
-            return rows.Select(r => r.ToModel(photoStorage, tenantIdentifier, deposit, samples)).ToList();
+            var test = deposits.Tests(request.PreviewKey);
+            var deposit = await deposits.ActiveAsync(test, cancellationToken);
+            return rows.Select(r => r.ToModel(photoStorage, tenantIdentifier, deposit, samples) with { IsTest = test }).ToList();
         }
     }
 
@@ -63,7 +64,8 @@ namespace Elysian.Application.Features.Booking.Queries
             {
                 throw new NotFoundException();
             }
-            return row.ToModel(photoStorage, tenantIdentifier, await deposits.ActiveAsync(deposits.Opens(request.PreviewKey), cancellationToken), samples);
+            var test = deposits.Tests(request.PreviewKey);
+            return row.ToModel(photoStorage, tenantIdentifier, await deposits.ActiveAsync(test, cancellationToken), samples) with { IsTest = test };
         }
     }
 }

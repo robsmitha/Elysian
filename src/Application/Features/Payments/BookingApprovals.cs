@@ -193,7 +193,7 @@ namespace Elysian.Application.Features.Payments
                 .Where(s => s.ProductId == booking.ProductId)
                 .Select(s => s.DepositCents)
                 .FirstOrDefaultAsync(cancellationToken);
-            var plan = await deposits.PlanForApprovalAsync(BookingPayments.Dollars(booking.PriceCents), booking.IsPriceFrom, sessionDeposit, booking.IsPreview, cancellationToken)
+            var plan = await deposits.PlanForApprovalAsync(BookingPayments.Dollars(booking.PriceCents), booking.IsPriceFrom, sessionDeposit, booking.IsTest, cancellationToken)
                 ?? throw BookingApprovals.Invalid("A link to pay can't be sent: online deposits are switched off, or your Stripe account can't take payments right now. Look at Integrations > Payments.");
 
             var host = await context.TenantDomains.AsNoTracking()
@@ -219,7 +219,7 @@ namespace Elysian.Application.Features.Payments
             var told = await approvals.Mailer.TellClientAsync(booking.SessionSlug, booking.Start,
                 () => BookingEmails.ToClientApproved(details, amount, $"{page}?{BookingLinks.PayParameter}={token}",
                     approvals.Payments.EmailZone(booking), approvals.Mailer.Settings),
-                cancellationToken);
+                cancellationToken, BookingPayments.TestLine(booking));
 
             return new BookingActionResult(booking.Status, told);
         }
@@ -276,7 +276,7 @@ namespace Elysian.Application.Features.Payments
             var details = await approvals.Payments.DetailsAsync(booking, cancellationToken);
             var told = await approvals.Mailer.TellClientAsync(booking.SessionSlug, booking.Start,
                 () => BookingEmails.ToClientDeclined(details, request.Note, approvals.Payments.EmailZone(booking), approvals.Mailer.Settings),
-                cancellationToken);
+                cancellationToken, BookingPayments.TestLine(booking));
 
             return new BookingActionResult(booking.Status, told);
         }
@@ -319,7 +319,7 @@ namespace Elysian.Application.Features.Payments
             var details = await approvals.Payments.DetailsAsync(booking, cancellationToken);
             var told = await approvals.Mailer.TellClientAsync(booking.SessionSlug, booking.Start,
                 () => BookingEmails.ToClientConfirmed(details, approvals.Payments.EmailZone(booking), approvals.Mailer.Settings),
-                cancellationToken);
+                cancellationToken, BookingPayments.TestLine(booking));
 
             return new BookingActionResult(booking.Status, told);
         }
@@ -380,7 +380,7 @@ namespace Elysian.Application.Features.Payments
             var details = await approvals.Payments.DetailsAsync(booking, cancellationToken) with { Start = start };
             var told = await approvals.Mailer.TellClientAsync(booking.SessionSlug, start,
                 () => BookingEmails.ToClientCancelled(details, refunding ? left : null, request.Note, approvals.Payments.EmailZone(booking), approvals.Mailer.Settings),
-                cancellationToken);
+                cancellationToken, BookingPayments.TestLine(booking));
 
             return new BookingActionResult(booking.Status, told, CalendarUpdated: offCalendar, Refunded: refunding);
         }

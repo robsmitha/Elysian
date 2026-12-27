@@ -40,7 +40,14 @@ namespace Elysian.Tests.Payments
         private readonly MutableClock clock = new(DateTimeOffset.UtcNow);
         private readonly MemoryCache cache = new(new MemoryCacheOptions());
         private readonly BookingSettings booking = new() { DepositMode = BookingDepositModes.Required, DepositCents = 10000 };
-        private readonly StripeSettings stripe = new() { SecretKey = "sk_test_placeholder", AdminAppUrl = "https://manage.example.com", Tenants = "test", LiveTenants = "test" };
+        private readonly StripeSettings stripe = new() { SecretKey = "sk_test_placeholder", AdminAppUrl = "https://manage.example.com", Tenants = "test", SandboxAccountId = FakePaymentGateway.PracticeAccount };
+
+        /// <summary>The platform's sandbox, where test payments are made. Null: this platform has none set up.</summary>
+        private FakePaymentGateway? sandbox = FakePaymentGateway.Sandbox();
+
+        /// <summary>The site as the request sees it: live for payments unless a test puts it in sandbox</summary>
+        private Finbuckle.MultiTenant.Abstractions.IMultiTenantContextAccessor<ElysianTenantInfo>? asSite;
+        private Finbuckle.MultiTenant.Abstractions.IMultiTenantContextAccessor<ElysianTenantInfo> SiteNow => asSite ?? host.TenantAccessor;
 
         /// <summary>Ten days out at 8:00 in the morning, the photographer's time: a time the default rules offer</summary>
         private readonly DateTimeOffset start;
@@ -903,6 +910,19 @@ namespace Elysian.Tests.Payments
             Assert.Null(gatewayWithSecret.ReadEvent(body, null));
             Assert.Null(gatewayWithSecret.ReadEvent("not json", Sign(secret, "not json", stamp)));
 
+            // A setting that holds something other than a signing secret (a Key Vault reference nobody has
+            // filled in yet arrives as its own text) believes nothing, even signed with exactly that text
+            const string reference = "@Microsoft.KeyVault(SecretUri=https://vault.example/secrets/stripe-sandbox-webhook-secret/)";
+            var unresolved = new StripePaymentGateway(Options.Create(new StripeSettings { SecretKey = "sk_test_x", AdminAppUrl = "https://manage.example.com", WebhookSecret = reference }));
+            Assert.Null(unresolved.ReadEvent(body, Sign(reference, body, stamp)));
+
+            // The sandbox's door believes the sandbox's own secret and not the platform's
+            var both = new StripeSettings { SecretKey = "sk_live_x", AdminAppUrl = "https://manage.example.com", WebhookSecret = secret, SandboxSecretKey = "sk_test_y", SandboxWebhookSecret = "whsec_sandbox" };
+            var sandboxDoor = StripePaymentGateway.ForSandbox(both);
+            Assert.NotNull(sandboxDoor.ReadEvent(body, Sign("whsec_sandbox", body, stamp)));
+            Assert.Null(sandboxDoor.ReadEvent(body, Sign(secret, body, stamp)));
+            Assert.False(sandboxDoor.IsLive);
+
             // With no secret set up, nothing is believed
             var noSecret = new StripePaymentGateway(Options.Create(new StripeSettings { SecretKey = "sk_test_x", AdminAppUrl = "https://manage.example.com" }));
             Assert.Null(noSecret.ReadEvent(body, Sign(secret, body, stamp)));
@@ -918,7 +938,7 @@ namespace Elysian.Tests.Payments
         {
             var settings = new FixedTenantSettings<BookingSettings>(booking);
             var availability = new BookingAvailabilityService(calendar, settings, clock);
-            var connections = new PaymentConnections(context, gateway, Options.Create(stripe), host.TenantAccessor, clock);
+            var connections = new PaymentConnections(context, gateway, Options.Create(stripe), SiteNow, clock, new FakePaymentGateways(gateway, sandbox));
             var mailer = new BookingMailer(context, email.Object, settings,
                 new FixedTenantSettings<ResendSettings>(new ResendSettings { ToEmailAddress = "owner@example.com" }), NullLogger<BookingMailer>.Instance);
             var payments = new BookingPayments(context, gateway, connections, calendar, mailer, availability, clock, NullLogger<BookingPayments>.Instance);

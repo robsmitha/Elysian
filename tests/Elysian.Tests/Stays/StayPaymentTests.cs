@@ -37,7 +37,15 @@ namespace Elysian.Tests.Stays
         private readonly Mock<IEmailService> email = new();
         private readonly Mock<IHumanVerificationService> human = new();
         private readonly MutableClock clock = new(new DateTimeOffset(2026, 12, 24, 15, 0, 0, TimeSpan.Zero));
-        private readonly StripeSettings stripe = new() { SecretKey = "sk_test_placeholder", AdminAppUrl = "https://manage.example.com", Tenants = "test", LiveTenants = "test" };
+        private readonly StripeSettings stripe = new() { SecretKey = "sk_test_placeholder", AdminAppUrl = "https://manage.example.com", Tenants = "test", SandboxAccountId = FakePaymentGateway.PracticeAccount };
+        private readonly FakePaymentGateway sandbox = FakePaymentGateway.Sandbox();
+
+        /// <summary>The site as the request sees it: live for payments unless a test puts it in sandbox</summary>
+        private Finbuckle.MultiTenant.Abstractions.IMultiTenantContextAccessor<ElysianTenantInfo>? asSite;
+        private Finbuckle.MultiTenant.Abstractions.IMultiTenantContextAccessor<ElysianTenantInfo> SiteNow => asSite ?? host.TenantAccessor;
+
+        /// <summary>Puts the site's payments in sandbox, as a new site's are</summary>
+        private void InSandbox() => asSite = TestHost.InSandbox(Elysian.Domain.Platforms.PlatformNames.Stays);
         private readonly Guid propertyId = Guid.NewGuid();
         private readonly StaySettings stays = new();
         private bool isHuman = true;
@@ -361,9 +369,9 @@ namespace Elysian.Tests.Stays
             Assert.Equal(StayConfirmModes.Instant, (await Availability()).Mode);
 
             // Not switched on for the public
-            stripe.LiveTenants = "someone-else";
+            InSandbox();
             await AsksInstead();
-            stripe.LiveTenants = "test";
+            asSite = null;
 
             // An account Stripe hasn't cleared, or one that was disconnected
             var account = await host.Context.PaymentAccounts.SingleAsync();
@@ -719,23 +727,156 @@ namespace Elysian.Tests.Stays
             Assert.Equal(new TenantJobMessage("due", TenantJobCatalog.StayPaymentSettle), Assert.Single(queue.Messages));
         }
 
+        // ---- In sandbox
+
+        [Fact]
+        public async Task In_sandbox_the_public_asks_and_the_test_key_books_and_pays_in_the_sandbox_marked_as_a_test()
+        {
+            InSandbox();
+            var key = BookingLinkTokens.New();
+            bookingSettings.PaymentsPreviewKeyHash = BookingLinkTokens.Hash(key);
+
+            // The public, and anyone with a key that isn't the site's: a request, as on a site with no payments
+            foreach (var given in new string?[] { null, "", "not-a-key", BookingLinkTokens.New() })
+            {
+                var open = await Availability(given);
+                Assert.Equal((StayConfirmModes.Request, false), (open.Mode, open.IsTest));
+            }
+            var mine = await Availability(key);
+            Assert.Equal((StayConfirmModes.Instant, true), (mine.Mode, mine.IsTest));
+
+            var result = await Book(testKey: key);
+
+            Assert.Equal((StayBookingOutcomes.Pay, FakePaymentGateway.Url($"{FakePaymentGateway.SandboxPrefix}1")), (result.Outcome, result.PayUrl));
+            Assert.True(result.Booking!.IsTest);
+            // Never the site's own account
+            Assert.Empty(gateway.Checkouts);
+            var checkout = Assert.Single(sandbox.Checkouts);
+            Assert.Equal((FakePaymentGateway.PracticeAccount, true, "test"), (checkout.AccountId, checkout.Test, checkout.TenantIdentifier));
+            Assert.True((await host.OtherContext().StayBookings.SingleAsync()).IsTest);
+            var payment = await host.OtherContext().StayPayments.SingleAsync();
+            Assert.Equal((true, false, FakePaymentGateway.PracticeAccount), (payment.IsTest, payment.IsLive, payment.StripeAccountId));
+
+            sandbox.CheckoutStates[$"{FakePaymentGateway.SandboxPrefix}1"] = CheckoutStatus.Paid;
+            var status = await Status(result.Token);
+
+            Assert.Equal((StayBookingStatuses.Confirmed, true), (status.Status, status.IsTest));
+            Assert.Equal(2, sent.Count);
+            Assert.All(sent, m =>
+            {
+                Assert.StartsWith(TestMarks.SubjectPrefix, m.Subject);
+                Assert.StartsWith(TestMarks.StayLine, m.TextBody);
+            });
+            var list = await Bookings();
+            Assert.Equal(1, list.Tests);
+            Assert.True(Assert.Single(list.Items).IsTest);
+
+            // Made live in the meantime: it is still a test, still asked about in the sandbox, and nothing of it is the public's
+            asSite = null;
+            Assert.True((await Status(result.Token)).IsTest);
+            Assert.Empty(gateway.Checkouts);
+
+            // Removed, its nights open again
+            var removed = await new RemoveTestBookingsCommandHandler(new TestCleanup(host.Context, Connections(host.Context), NullLogger<TestCleanup>.Instance))
+                .Handle(new RemoveTestBookingsCommand(), default);
+            Assert.Equal((0, 1), (removed.Bookings, removed.Stays));
+            Assert.Empty(await host.OtherContext().StayBookings.ToListAsync());
+            Assert.Empty(await host.OtherContext().StayNights.ToListAsync());
+            Assert.Empty(await host.OtherContext().StayPayments.ToListAsync());
+            Assert.Empty(await host.OtherContext().StayBookingLinks.ToListAsync());
+            Assert.Empty((await Availability()).Taken);
+        }
+
+        [Fact]
+        public async Task In_sandbox_a_guest_without_the_key_is_never_sent_to_pay_and_their_request_is_real()
+        {
+            InSandbox();
+            bookingSettings.PaymentsPreviewKeyHash = BookingLinkTokens.Hash(BookingLinkTokens.New());
+
+            var result = await Book(testKey: BookingLinkTokens.New());
+
+            Assert.Equal((StayBookingOutcomes.Requested, (string?)null), (result.Outcome, result.PayUrl));
+            Assert.False(result.Booking!.IsTest);
+            Assert.False((await host.OtherContext().StayBookings.SingleAsync()).IsTest);
+            Assert.Empty(gateway.Checkouts);
+            Assert.Empty(sandbox.Checkouts);
+            Assert.Equal(0, (await Bookings()).Tests);
+            Assert.All(sent, m => Assert.DoesNotContain("[Test]", m.Subject));
+        }
+
+        [Fact]
+        public async Task A_live_sites_guest_pays_for_real_whatever_key_they_hold()
+        {
+            var key = BookingLinkTokens.New();
+            bookingSettings.PaymentsPreviewKeyHash = BookingLinkTokens.Hash(key);
+
+            Assert.False((await Availability(key)).IsTest);
+            var result = await Book(testKey: key);
+
+            Assert.False(result.Booking!.IsTest);
+            Assert.Equal("acct_1", Assert.Single(gateway.Checkouts).AccountId);
+            Assert.Empty(sandbox.Checkouts);
+        }
+
+        [Fact]
+        public async Task A_stays_sites_test_link_leads_to_a_place_that_can_be_booked()
+        {
+            InSandbox();
+            // Listed first, but with no price: nothing can be booked on its page, so a test link there would be a dead end
+            host.Context.StayProperties.Add(new StayProperty
+            {
+                StayPropertyId = Guid.NewGuid(), Slug = "a-barn", Name = "A Barn", MaxGuests = 2, TimeZone = "America/New_York", Status = StayPropertyStatuses.Listed, SortOrder = -1,
+            });
+            // Priced, but not on the site
+            host.Context.StayProperties.Add(new StayProperty
+            {
+                StayPropertyId = Guid.NewGuid(), Slug = "a-draft", Name = "A Draft", MaxGuests = 2, TimeZone = "America/New_York", Status = StayPropertyStatuses.Draft, NightlyRateCents = 9000, SortOrder = -2,
+            });
+            await host.Context.SaveChangesAsync();
+
+            var link = await TestLink();
+
+            Assert.Matches($@"^https://lake\.example\.com/stays/{Slug}\?paypreview=[A-Za-z0-9_-]{{43}}$", link.Url);
+        }
+
+        [Fact]
+        public async Task A_stays_site_with_no_place_listed_is_told_to_list_one_before_it_is_given_a_test_link()
+        {
+            InSandbox();
+            (await host.Context.StayProperties.SingleAsync()).Status = StayPropertyStatuses.Draft;
+            await host.Context.SaveChangesAsync();
+
+            var refused = await Assert.ThrowsAsync<CustomValidationException>(TestLink);
+
+            Assert.Contains(CreatePaymentsPreviewLinkCommandHandler.NoProperty, refused.Errors.SelectMany(e => e.Value));
+        }
+
         // ---- Helpers
+
+        private Task<PaymentsPreviewLinkModel> TestLink() =>
+            new CreatePaymentsPreviewLinkCommandHandler(host.Context, new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions()),
+                Connections(host.Context), SiteNow).Handle(new CreatePaymentsPreviewLinkCommand(), default);
+
+        private readonly BookingSettings bookingSettings = new();
+
+        private PaymentConnections Connections(ElysianContext context) =>
+            new(context, gateway, Options.Create(stripe), SiteNow, clock, new FakePaymentGateways(gateway, sandbox));
 
         private StayPayments Payments(ElysianContext context)
         {
-            var settings = new FixedTenantSettings<BookingSettings>(new BookingSettings());
-            var connections = new PaymentConnections(context, gateway, Options.Create(stripe), host.TenantAccessor, clock);
+            var settings = new FixedTenantSettings<BookingSettings>(bookingSettings);
+            var connections = Connections(context);
             var mailer = new BookingMailer(context, email.Object, settings,
                 new FixedTenantSettings<ResendSettings>(new ResendSettings { ToEmailAddress = "owner@example.com" }), NullLogger<BookingMailer>.Instance);
             return new StayPayments(context, gateway, connections, mailer, clock, NullLogger<StayPayments>.Instance);
         }
 
         private Task<StayBookingStartModel> Book(DateOnly? checkIn = null, DateOnly? checkOut = null, int guests = 2, string name = "Ana Reyes", string email = "ana@example.com",
-            string? message = "We arrive late.", string requestId = "first-request-00001", string? website = null, string slug = Slug) =>
+            string? message = "We arrive late.", string requestId = "first-request-00001", string? website = null, string slug = Slug, string? testKey = null) =>
             new CreateStayBookingCommandHandler(host.Context, Payments(host.Context), human.Object, new FixedTenantSettings<StaySettings>(stays), clock,
                     NullLogger<CreateStayBookingCommandHandler>.Instance)
                 .Handle(new CreateStayBookingCommand(checkIn ?? Jan(4), checkOut ?? Jan(8), guests, name, $" {email.ToUpperInvariant()} ", "850  555 0100", message, requestId,
-                    "turnstile-token", website) { Slug = slug, RemoteIp = "203.0.113.7" }, default);
+                    "turnstile-token", website) { Slug = slug, RemoteIp = "203.0.113.7", TestKey = testKey }, default);
 
         private void Pay() => gateway.CheckoutStates[$"cs_test_{gateway.Checkouts.Count}"] = CheckoutStatus.Paid;
 
@@ -760,9 +901,9 @@ namespace Elysian.Tests.Stays
 
         private StayRequests Requests(ElysianContext context) => new(context, Payments(context), clock, NullLogger<StayRequests>.Instance);
 
-        private Task<StayAvailabilityModel> Availability() =>
+        private Task<StayAvailabilityModel> Availability(string? testKey = null) =>
             new GetStayAvailabilityQueryHandler(host.Context, clock, Payments(host.Context), new FixedTenantSettings<StaySettings>(stays))
-                .Handle(new GetStayAvailabilityQuery(Slug), default);
+                .Handle(new GetStayAvailabilityQuery(Slug, testKey), default);
 
         private Task<StayBookingListModel> Bookings(string? range = null) =>
             new GetStayBookingsQueryHandler(host.OtherContext(), clock).Handle(new GetStayBookingsQuery(range), default);

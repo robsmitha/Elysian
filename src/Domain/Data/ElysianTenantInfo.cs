@@ -84,5 +84,21 @@ namespace Elysian.Domain.Data
         /// <see cref="StorageQuotaGb"/>: the photos on the site and the photos delivered to clients are sold apart.
         /// </summary>
         public int? DeliveryQuotaGb { get; set; }
+
+        /// <summary>
+        /// Whether the site's visitors can pay by card: one of <see cref="Platforms.PaymentsModes"/>. Null is
+        /// sandbox, which is where every site starts. Only the people who run the platform change it.
+        /// It says nothing about the site itself, which is public either way.
+        /// </summary>
+        public string? PaymentsMode { get; set; }
+
+        /// <summary>When <see cref="PaymentsMode"/> was last changed</summary>
+        public DateTimeOffset? PaymentsModeChangedAt { get; set; }
+
+        /// <summary>Who changed it: the platform admin's own id</summary>
+        public string? PaymentsModeChangedBy { get; set; }
+
+        /// <summary>When the site's owner last asked for payments to be switched on for their visitors. Cleared when they are.</summary>
+        public DateTimeOffset? PaymentsLiveRequestedAt { get; set; }
     }
 }

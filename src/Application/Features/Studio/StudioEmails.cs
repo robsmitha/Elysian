@@ -306,7 +306,7 @@ namespace Elysian.Application.Features.Studio
                 var longest = steps.Where(s => s.Trigger == EmailTriggers.SessionAfter).Select(s => s.Days).DefaultIfEmpty(0).Max();
                 var from = now.AddDays(-longest - 2);
                 var bookings = await context.SessionBookings.AsNoTracking()
-                    .Where(b => b.Status == SessionBookingStatuses.Confirmed && !b.IsPreview && b.End >= from)
+                    .Where(b => b.Status == SessionBookingStatuses.Confirmed && !b.IsPreview && !b.IsTest && b.End >= from)
                     .ToListAsync(cancellationToken);
                 foreach (var step in steps.Where(s => s.Trigger == EmailTriggers.SessionBefore))
                 {

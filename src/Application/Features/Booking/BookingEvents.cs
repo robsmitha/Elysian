@@ -18,9 +18,17 @@ namespace Elysian.Application.Features.Booking
         /// <summary>A request: the photographer collects the deposit themselves</summary>
         public const string RequestedStatus = "PENDING DEPOSIT. Once it's paid, mark this event as confirmed and remove \"PENDING\" from the title.";
 
-        public static string PendingTitle(string sessionName, string clientName) => $"{PendingPrefix}{sessionName} – {clientName}";
+        /// <summary>Starts the title of a test booking's event, before anything else, so it is never read as a real one</summary>
+        public const string TestPrefix = "TEST – ";
 
-        public static string ConfirmedTitle(string sessionName, string clientName) => $"{sessionName} – {clientName}";
+        /// <summary>The first line of a test booking's event</summary>
+        public const string TestLine = "TEST BOOKING, made through your site's test link. Nothing is booked and no money was taken. Remove it from Bookings in the admin app.";
+
+        public static string PendingTitle(string sessionName, string clientName, bool test = false) =>
+            $"{(test ? TestPrefix : string.Empty)}{PendingPrefix}{sessionName} – {clientName}";
+
+        public static string ConfirmedTitle(string sessionName, string clientName, bool test = false) =>
+            $"{(test ? TestPrefix : string.Empty)}{sessionName} – {clientName}";
 
         /// <summary>The client is on Stripe's page right now</summary>
         public static string HoldStatus(int depositCents, DateTimeOffset holdEndsAt, TimeZoneInfo timeZone) =>
@@ -48,9 +56,14 @@ namespace Elysian.Application.Features.Booking
         /// <param name="status">Where the booking stands, e.g. <see cref="RequestedStatus"/></param>
         /// <param name="clientLocalTime">The start in the client's own time zone, when it differs from the photographer's</param>
         public static string Description(string sessionName, int durationMinutes, decimal? price, bool isPriceFrom, string status,
-            string name, string email, string? phone, string? referral, string? message, string? clientLocalTime, string? socialHandle = null)
+            string name, string email, string? phone, string? referral, string? message, string? clientLocalTime, string? socialHandle = null, bool test = false)
         {
-            var builder = new StringBuilder()
+            var builder = new StringBuilder();
+            if (test)
+            {
+                builder.AppendLine(TestLine).AppendLine();
+            }
+            builder
                 .AppendLine($"Session: {sessionName} ({BookingEmails.FormatDuration(durationMinutes)})")
                 .AppendLine($"Price: {BookingEmails.FormatPrice(price, isPriceFrom)}")
                 .AppendLine($"Status: {status}")

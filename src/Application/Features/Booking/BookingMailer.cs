@@ -16,14 +16,15 @@ namespace Elysian.Application.Features.Booking
 
         /// <param name="toClient">Builds the client's email</param>
         /// <param name="toOwner">Builds the photographer's, given their address</param>
+        /// <param name="testLine">For a test booking: what both emails say before anything else. Their subjects are marked too.</param>
         public async Task SendAsync(string slug, DateTimeOffset start, Func<OutgoingEmail> toClient, Func<string, OutgoingEmail> toOwner,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken, string? testLine = null)
         {
             var confirmed = await ConfirmedAddressAsync(cancellationToken);
 
             try
             {
-                var email = toClient();
+                var email = Marked(toClient(), testLine);
                 await emailService.SendAsync(email with { ReplyTo = email.ReplyTo ?? confirmed }, cancellationToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -40,7 +41,7 @@ namespace Elysian.Application.Features.Booking
 
             try
             {
-                await emailService.SendAsync(toOwner(owner), cancellationToken);
+                await emailService.SendAsync(Marked(toOwner(owner), testLine), cancellationToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
@@ -52,13 +53,15 @@ namespace Elysian.Application.Features.Booking
         /// One email to the client alone, about something the photographer just did (approved, declined,
         /// marked as paid). False when it couldn't be sent, so the photographer can be told.
         /// </summary>
-        public async Task<bool> TellClientAsync(string slug, DateTimeOffset start, Func<OutgoingEmail> toClient, CancellationToken cancellationToken)
+        /// <param name="testLine">As on <see cref="SendAsync"/></param>
+        public async Task<bool> TellClientAsync(string slug, DateTimeOffset start, Func<OutgoingEmail> toClient, CancellationToken cancellationToken,
+            string? testLine = null)
         {
             var confirmed = await ConfirmedAddressAsync(cancellationToken);
 
             try
             {
-                var email = toClient();
+                var email = Marked(toClient(), testLine);
                 await emailService.SendAsync(email with { ReplyTo = email.ReplyTo ?? confirmed }, cancellationToken);
                 return true;
             }
@@ -73,7 +76,8 @@ namespace Elysian.Application.Features.Booking
         /// Something the photographer needs to know that isn't about one booking. Returns false when there is
         /// nowhere to send it, or it couldn't be sent.
         /// </summary>
-        public async Task<bool> TellOwnerAsync(Func<string, OutgoingEmail> email, CancellationToken cancellationToken)
+        /// <param name="testLine">As on <see cref="SendAsync"/>, when it is about a test booking after all</param>
+        public async Task<bool> TellOwnerAsync(Func<string, OutgoingEmail> email, CancellationToken cancellationToken, string? testLine = null)
         {
             var owner = OwnerAddress(await ConfirmedAddressAsync(cancellationToken));
             if (owner == null)
@@ -83,7 +87,7 @@ namespace Elysian.Application.Features.Booking
 
             try
             {
-                await emailService.SendAsync(email(owner), cancellationToken);
+                await emailService.SendAsync(Marked(email(owner), testLine), cancellationToken);
                 return true;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -92,6 +96,8 @@ namespace Elysian.Application.Features.Booking
                 return false;
             }
         }
+
+        private static OutgoingEmail Marked(OutgoingEmail email, string? testLine) => testLine == null ? email : Payments.TestMarks.Mark(email, testLine);
 
         // The rule for the photographer's address is SiteOwnerAddress's, shared with the client galleries' daily summary
 

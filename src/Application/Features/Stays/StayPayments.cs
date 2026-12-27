@@ -60,9 +60,27 @@ namespace Elysian.Application.Features.Stays
         /// <summary>Whether an amount is one a card payment can be made for</summary>
         public static bool Payable(long cents) => cents is >= MinCents and <= MaxCents;
 
-        /// <summary>The site's account, when its guests can pay online right now; null when they can't</summary>
-        public async Task<PaymentAccount?> AccountAsync(CancellationToken cancellationToken)
+        /// <summary>
+        /// Whether a visitor holding this key is the owner trying payments out: the site's payments are in
+        /// sandbox, the platform's sandbox is set up, and the key is the site's own test key. Asked when a
+        /// stay is quoted and booked; after that the stay's own mark says what it is, never the key.
+        /// </summary>
+        public bool Tests(string? testKey) => connections.CanTest && Deposits.KeyOpens(mailer.Settings.PaymentsPreviewKeyHash, testKey);
+
+        /// <summary>The door a stay's payments go through: the sandbox for a test stay, the platform's own key for every other</summary>
+        private IPaymentGateway Door(StayBooking booking) => booking.IsTest ? connections.Gateway(true) : gateway;
+
+        /// <summary>
+        /// The account a stay is paid into, when it can be paid for online right now; null when it can't.
+        /// A test pays into the platform's practice account, in the sandbox. Anything else pays into the
+        /// site's own, and only while its guests are asked for payments at all.
+        /// </summary>
+        public async Task<PaymentAccount?> AccountAsync(bool test, CancellationToken cancellationToken)
         {
+            if (test)
+            {
+                return connections.PracticeAccount();
+            }
             if (!connections.Live)
             {
                 return null;
@@ -73,11 +91,11 @@ namespace Elysian.Application.Features.Stays
         }
 
         /// <summary>Whether a guest can book and pay on the site right now. Anything that goes wrong finding out is "no", never an error.</summary>
-        public async Task<bool> CanBookAsync(CancellationToken cancellationToken)
+        public async Task<bool> CanBookAsync(bool test, CancellationToken cancellationToken)
         {
             try
             {
-                return await AccountAsync(cancellationToken) != null;
+                return await AccountAsync(test, cancellationToken) != null;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
@@ -92,7 +110,7 @@ namespace Elysian.Application.Features.Stays
         /// </summary>
         public async Task<StayGuestBookingModel> GuestModelAsync(StayBooking booking, string? payUrl, CancellationToken cancellationToken) =>
             await context.ToGuestModelAsync(booking, payUrl, timeProvider, cancellationToken,
-                online: booking.OwedCents() <= 0 || booking.Status == StayBookingStatuses.Held || await CanBookAsync(cancellationToken));
+                online: booking.OwedCents() <= 0 || booking.Status == StayBookingStatuses.Held || await CanBookAsync(booking.IsTest, cancellationToken));
 
         /// <summary>
         /// Makes the page a stay's next payment is made on, and records it: the first part, the rest, or
@@ -124,11 +142,11 @@ namespace Elysian.Application.Features.Stays
             try
             {
                 // The guest's token is in neither address: their browser keeps it for the tab while they are away
-                page = await gateway.CreateCheckoutAsync(new NewCheckout(account.StripeAccountId, booking.StayBookingId, connections.Tenant.Identifier!,
+                page = await Door(booking).CreateCheckoutAsync(new NewCheckout(account.StripeAccountId, booking.StayBookingId, connections.Tenant.Identifier!,
                     (int)due.Cents, $"{booking.PropertyName}: {StayEmails.Range(booking.CheckIn, booking.CheckOut)}",
                     $"{what}{StayEmails.Count(nights, "night", "nights")}, {StayEmails.Count(booking.Guests, "guest", "guests")}. Booking {booking.Reference} with {connections.Tenant.Name}.{withDeposit}",
                     booking.GuestEmail, $"{site}{StayLinks.BookingPath}?{StayLinks.PaidParameter}=1", $"{site}{StayLinks.BookingPath}?{StayLinks.CancelledParameter}=1",
-                    expires, attempt, NewCheckout.StayPurpose), cancellationToken);
+                    expires, attempt, NewCheckout.StayPurpose, booking.IsTest), cancellationToken);
             }
             catch (PaymentGatewayException ex)
             {
@@ -143,7 +161,8 @@ namespace Elysian.Application.Features.Stays
                 Kind = due.Kind,
                 AmountCents = due.Cents,
                 SecurityDepositCents = due.SecurityDepositCents,
-                IsLive = gateway.IsLive,
+                IsLive = Door(booking).IsLive,
+                IsTest = booking.IsTest,
                 StripeAccountId = account.StripeAccountId,
                 CheckoutSessionId = page.Id,
                 Status = StayPaymentStatuses.Open,
@@ -174,7 +193,7 @@ namespace Elysian.Application.Features.Stays
                 try
                 {
                     // Nothing here would know of a payment made on that page, so it must not be payable
-                    await gateway.ExpireCheckoutAsync(account.StripeAccountId, page.Id, cancellationToken);
+                    await Door(booking).ExpireCheckoutAsync(account.StripeAccountId, page.Id, cancellationToken);
                 }
                 catch (Exception closing) when (closing is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
@@ -194,7 +213,7 @@ namespace Elysian.Application.Features.Stays
         /// </summary>
         public async Task<string?> SettleAsync(StayBooking booking, CancellationToken cancellationToken)
         {
-            var open = await OpenAsync(booking.StayBookingId, cancellationToken);
+            var open = await OpenAsync(booking, cancellationToken);
             if (open.Count == 0)
             {
                 // Nothing to ask about. A held stay with no page yet is one being made this moment: left alone
@@ -207,7 +226,7 @@ namespace Elysian.Application.Features.Stays
             var paid = new List<StayPayment>();
             foreach (var payment in open)
             {
-                var state = await gateway.GetCheckoutAsync(payment.StripeAccountId, payment.CheckoutSessionId, cancellationToken);
+                var state = await Door(booking).GetCheckoutAsync(payment.StripeAccountId, payment.CheckoutSessionId, cancellationToken);
                 if (state.Status == CheckoutStatus.Paid)
                 {
                     Confirm(booking, payment, state);
@@ -253,7 +272,7 @@ namespace Elysian.Application.Features.Stays
         public async Task<bool> ClosePendingAsync(StayBooking booking, CancellationToken cancellationToken)
         {
             var was = booking.Status;
-            var open = await OpenAsync(booking.StayBookingId, cancellationToken);
+            var open = await OpenAsync(booking, cancellationToken);
             if (open.Count == 0)
             {
                 return false;
@@ -264,7 +283,7 @@ namespace Elysian.Application.Features.Stays
             {
                 foreach (var payment in open)
                 {
-                    var state = await gateway.ExpireCheckoutAsync(payment.StripeAccountId, payment.CheckoutSessionId, cancellationToken);
+                    var state = await Door(booking).ExpireCheckoutAsync(payment.StripeAccountId, payment.CheckoutSessionId, cancellationToken);
                     if (state.Status == CheckoutStatus.Paid)
                     {
                         Confirm(booking, payment, state);
@@ -321,7 +340,7 @@ namespace Elysian.Application.Features.Stays
         /// <param name="reason">One of <see cref="StayRefundReasons"/></param>
         public async Task<long> RefundAsync(StayBooking booking, long? cents, string reason, CancellationToken cancellationToken)
         {
-            var live = gateway.IsLive;
+            var live = Door(booking).IsLive;
             var payments = await context.StayPayments
                 .Where(p => p.StayBookingId == booking.StayBookingId && p.Status == StayPaymentStatuses.Paid && p.StripePaymentId != null && p.IsLive == live)
                 .OrderByDescending(p => p.Attempt)
@@ -344,7 +363,7 @@ namespace Elysian.Application.Features.Stays
                 {
                     // Named for the payment as it stands here: asked again before anything was written down (a
                     // save that failed, a press repeated), it is the same refund and nothing more goes back
-                    await gateway.RefundAmountAsync(payment.StripeAccountId, payment.StripePaymentId!, piece,
+                    await Door(booking).RefundAmountAsync(payment.StripeAccountId, payment.StripePaymentId!, piece,
                         $"stay-refund-{payment.StayPaymentId:N}-{before}-{piece}", cancellationToken);
                 }
                 catch (PaymentGatewayException ex)
@@ -395,7 +414,7 @@ namespace Elysian.Application.Features.Stays
             }
 
             var now = timeProvider.GetUtcNow();
-            var live = gateway.IsLive;
+            var live = Door(booking).IsLive;
             var payment = await context.StayPayments
                 .Where(p => p.StayBookingId == booking.StayBookingId && p.Status == StayPaymentStatuses.Paid && p.SecurityDepositCents > 0 && p.StripePaymentId != null && p.IsLive == live)
                 .OrderByDescending(p => p.Attempt)
@@ -424,7 +443,7 @@ namespace Elysian.Application.Features.Stays
                 long atStripe;
                 try
                 {
-                    atStripe = await gateway.GetRefundedCentsAsync(payment.StripeAccountId, payment.StripePaymentId!, cancellationToken);
+                    atStripe = await Door(booking).GetRefundedCentsAsync(payment.StripeAccountId, payment.StripePaymentId!, cancellationToken);
                 }
                 catch (PaymentGatewayException ex)
                 {
@@ -500,7 +519,7 @@ namespace Elysian.Application.Features.Stays
 
             try
             {
-                await gateway.RefundAmountAsync(payment.StripeAccountId, payment.StripePaymentId!, row.AmountCents, $"stay-deposit-{row.StayRefundId:N}-{row.Attempt}", cancellationToken);
+                await Door(booking).RefundAmountAsync(payment.StripeAccountId, payment.StripePaymentId!, row.AmountCents, $"stay-deposit-{row.StayRefundId:N}-{row.Attempt}", cancellationToken);
             }
             catch (PaymentGatewayException ex)
             {
@@ -586,8 +605,9 @@ namespace Elysian.Application.Features.Stays
             var now = timeProvider.GetUtcNow();
             var since = now.AddDays(-RefundWindowDays);
             var live = gateway.IsLive;
+            // A test payment is in the sandbox, where nobody refunds anything behind the site's back: only real ones are asked about
             var paid = await context.StayPayments
-                .Where(p => p.Status == StayPaymentStatuses.Paid && p.StripePaymentId != null && p.IsLive == live && p.PaidAt >= since)
+                .Where(p => p.Status == StayPaymentStatuses.Paid && p.StripePaymentId != null && p.IsLive == live && !p.IsTest && p.PaidAt >= since)
                 .OrderByDescending(p => p.PaidAt).Take(100).ToListAsync(cancellationToken);
 
             var (failed, changed) = (0, new HashSet<Guid>());
@@ -630,11 +650,13 @@ namespace Elysian.Application.Features.Stays
             return (paid.Count, changed.Count, failed);
         }
 
-        private Task<List<StayPayment>> OpenAsync(Guid bookingId, CancellationToken cancellationToken)
+        private Task<List<StayPayment>> OpenAsync(StayBooking booking, CancellationToken cancellationToken)
         {
-            var live = gateway.IsLive;
+            // Only pages made through the door that is there now: one made with the other kind of key is never asked about
+            var door = Door(booking);
+            var (bookingId, live, reachable) = (booking.StayBookingId, door.IsLive, door.IsConfigured);
             return context.StayPayments
-                .Where(p => p.StayBookingId == bookingId && p.Status == StayPaymentStatuses.Open && p.IsLive == live)
+                .Where(p => reachable && p.StayBookingId == bookingId && p.Status == StayPaymentStatuses.Open && p.IsLive == live)
                 .OrderBy(p => p.Attempt)
                 .ToListAsync(cancellationToken);
         }
@@ -735,21 +757,22 @@ namespace Elysian.Application.Features.Stays
                 var property = await context.StayProperties.AsNoTracking().FirstOrDefaultAsync(p => p.StayPropertyId == booking.StayPropertyId, cancellationToken);
                 var start = new DateTimeOffset(booking.CheckIn.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
                 // Asked only where the answer changes a word: a security deposit that hasn't been taken
-                var online = booking.SecurityDepositCents <= booking.DepositPaidCents || await CanBookAsync(cancellationToken);
+                var online = booking.SecurityDepositCents <= booking.DepositPaidCents || await CanBookAsync(booking.IsTest, cancellationToken);
+                var testLine = booking.IsTest ? TestMarks.StayLine : null;
                 var stay = StayEmails.Details.From(booking, property, connections.Tenant.Name ?? connections.Tenant.Identifier ?? string.Empty, online);
 
                 if (toGuest == null || booking.GuestEmail == null)
                 {
-                    return toOwner == null || await mailer.TellOwnerAsync(to => toOwner(stay, to), cancellationToken);
+                    return toOwner == null || await mailer.TellOwnerAsync(to => toOwner(stay, to), cancellationToken, testLine);
                 }
 
                 var link = await LinkAsync(booking, cancellationToken);
                 if (toOwner == null)
                 {
-                    return await mailer.TellClientAsync(booking.PropertySlug, start, () => toGuest(stay, link), cancellationToken);
+                    return await mailer.TellClientAsync(booking.PropertySlug, start, () => toGuest(stay, link), cancellationToken, testLine);
                 }
 
-                await mailer.SendAsync(booking.PropertySlug, start, () => toGuest(stay, link), to => toOwner(stay, to), cancellationToken);
+                await mailer.SendAsync(booking.PropertySlug, start, () => toGuest(stay, link), to => toOwner(stay, to), cancellationToken, testLine);
                 return true;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)

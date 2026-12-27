@@ -37,12 +37,13 @@ namespace Elysian.Application.Features.Stays
     /// <param name="CancelledBy">"guest" or "owner" on a cancelled stay</param>
     /// <param name="Address">Where the place is, a line each, once the stay is confirmed and until it is over. Null otherwise: the site's pages give the town, never the door.</param>
     /// <param name="ArrivalInstructions">The host's words on getting in (a door code, where the key is): only once nothing is owed, and only until check-out day</param>
+    /// <param name="IsTest">A test booking, made through the site's test link: no stay is booked and no money moves. The page says so.</param>
     public sealed record StayGuestBookingModel(string Status, string Reference, string PropertyName, string PropertySlug, DateOnly CheckIn, DateOnly CheckOut,
         int Nights, int Guests, long TotalCents, long PaidCents, long? RefundedCents, string Currency, string? PayUrl, DateTimeOffset? HoldEndsAt,
         string? CheckInTime, string? CheckOutTime, string GuestName, long OwedCents = 0, long DueNowCents = 0, DateOnly? BalanceDueOn = null, bool CanPay = false,
         long SecurityDepositCents = 0, long DepositPaidCents = 0, DateOnly? DepositReturnOn = null, DateTimeOffset? DepositReturnedAt = null, long DepositKeptCents = 0,
         string? DepositKeptNote = null, IReadOnlyList<string>? CancelTerms = null, bool CanCancel = false, long CancelRefundCents = 0, string? CancelledBy = null,
-        IReadOnlyList<string>? Address = null, string? ArrivalInstructions = null, bool PayOnline = true)
+        IReadOnlyList<string>? Address = null, string? ArrivalInstructions = null, bool PayOnline = true, bool IsTest = false)
     {
         // A guest's name and where they pay stay out of logs
         public override string ToString() => $"{nameof(StayGuestBookingModel)} {{ Reference = {Reference}, Status = {Status} }}";
@@ -157,7 +158,7 @@ namespace Elysian.Application.Features.Stays
                 hostArranges && booking.DepositPaidCents == 0 ? null : booking.DepositReturnOn, booking.DepositReturnedAt, booking.DepositReturnedAt != null ? booking.DepositKeptCents : 0,
                 booking.DepositReturnedAt != null ? booking.DepositKeptNote : null, terms == null ? null : StayCancelTerms.Describe(terms), canCancel,
                 canCancel ? StayCancelTerms.RefundCents(terms!, booking, today) : 0, booking.CancelledBy,
-                address is { Count: > 0 } ? address : null, arriving && owed == 0 ? property!.CheckInInstructions : null, !hostArranges);
+                address is { Count: > 0 } ? address : null, arriving && owed == 0 ? property!.CheckInInstructions : null, !hostArranges, booking.IsTest);
         }
 
         /// <summary>Stored as "US" (properties are in the United States for now); a guest is shown the words</summary>
@@ -196,10 +197,17 @@ namespace Elysian.Application.Features.Stays
         [JsonIgnore]
         public string? RemoteIp { get; init; }
 
+        /// <summary>
+        /// The key of the site's test link, when the visitor's browser holds one. Set by the host from a
+        /// header, never read from the request body. Never log it.
+        /// </summary>
+        [JsonIgnore]
+        public string? TestKey { get; init; }
+
         /// <summary>Honeypot: hidden from people, so anything filled in here came from a bot</summary>
         public bool IsBot => !string.IsNullOrWhiteSpace(Website);
 
-        // Keeps the guest's details and the single-use token out of request logging
+        // Keeps the guest's details, the test key and the single-use token out of request logging
         public override string ToString() => $"{nameof(CreateStayBookingCommand)} {{ Slug = {Slug}, CheckIn = {CheckIn:O}, CheckOut = {CheckOut:O}, IsBot = {IsBot} }}";
     }
 
@@ -283,7 +291,10 @@ namespace Elysian.Application.Features.Stays
             // A guest pays at once when the site is set that way and can take the payment. Otherwise they ask
             // and the owner answers: a site whose Stripe account isn't ready still takes bookings, as requests.
             var plan = StayPayPlan.For(settings.Value, quote.TotalCents, checkIn, today, property.SecurityDepositCents);
-            var account = StayConfirmModes.Normalize(settings.Value.ConfirmMode) == StayConfirmModes.Instant ? await AccountAsync(cancellationToken) : null;
+            // A site whose payments are in sandbox takes a card only from a visitor who opened its test link,
+            // and then in the sandbox: the stay is a test from here on, and says so everywhere. Decided once, here.
+            var test = payments.Tests(request.TestKey);
+            var account = StayConfirmModes.Normalize(settings.Value.ConfirmMode) == StayConfirmModes.Instant ? await AccountAsync(test, cancellationToken) : null;
             var instant = account != null && StayPayments.Payable(plan.DueNowCents);
             var now = timeProvider.GetUtcNow();
 
@@ -316,6 +327,7 @@ namespace Elysian.Application.Features.Stays
                 CancelPolicy = StayCancelPolicies.Normalize(settings.Value.CancelPolicy),
                 CancelTermsJson = StayCancelTerms.ToJson(StayCancelTerms.For(settings.Value.CancelPolicy)),
                 ClientRequestId = request.ClientRequestId,
+                IsTest = test,
             };
 
             context.StayBookings.Add(booking);
@@ -378,11 +390,11 @@ namespace Elysian.Application.Features.Stays
             }
         }
 
-        private async Task<PaymentAccount?> AccountAsync(CancellationToken cancellationToken)
+        private async Task<PaymentAccount?> AccountAsync(bool test, CancellationToken cancellationToken)
         {
             try
             {
-                return await payments.AccountAsync(cancellationToken);
+                return await payments.AccountAsync(test, cancellationToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {

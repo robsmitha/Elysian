@@ -176,14 +176,14 @@ namespace Elysian.Application.Features.ClientPortal
                 .Where(c => c.ContactId == contactId && (c.Status == ContractStatuses.Sent || c.Status == ContractStatuses.Viewed || c.Status == ContractStatuses.Signed))
                 .OrderByDescending(c => c.SentAt).Take(MaxEach).ToListAsync(cancellationToken);
             var invoices = await context.Invoices.AsNoTracking()
-                .Where(i => i.ContactId == contactId && (i.Status == InvoiceStatuses.Sent || i.Status == InvoiceStatuses.Paid))
+                .Where(i => i.ContactId == contactId && !i.IsTest && (i.Status == InvoiceStatuses.Sent || i.Status == InvoiceStatuses.Paid))
                 .OrderByDescending(i => i.SentAt).Take(MaxEach).ToListAsync(cancellationToken);
             var invoiceIds = invoices.Select(i => i.InvoiceId).ToList();
             var payments = (await context.InvoicePayments.AsNoTracking().Where(p => invoiceIds.Contains(p.InvoiceId)).ToListAsync(cancellationToken)).ToLookup(p => p.InvoiceId);
 
             var email = contact.Email;
             var sessions = await context.SessionBookings.AsNoTracking()
-                .Where(b => b.ClientEmail.ToLower() == email && (b.Status == SessionBookingStatuses.Requested || b.Status == SessionBookingStatuses.Confirmed))
+                .Where(b => b.ClientEmail.ToLower() == email && !b.IsTest && (b.Status == SessionBookingStatuses.Requested || b.Status == SessionBookingStatuses.Confirmed))
                 .OrderByDescending(b => b.Start).Take(MaxEach)
                 .Select(b => new ClientPortalSessionModel(b.SessionName, b.Start, b.Status == SessionBookingStatuses.Confirmed, b.SessionBookingId, b.Start > now))
                 .ToListAsync(cancellationToken);
@@ -260,7 +260,7 @@ namespace Elysian.Application.Features.ClientPortal
                 // Only a session of theirs that is still to come: the tenant filter leaves out every other site's
                 var email = contact.Email;
                 var session = await context.SessionBookings.AsNoTracking()
-                    .Where(b => b.SessionBookingId == bookingId && b.ClientEmail.ToLower() == email && b.Start > now
+                    .Where(b => b.SessionBookingId == bookingId && b.ClientEmail.ToLower() == email && !b.IsTest && b.Start > now
                         && (b.Status == SessionBookingStatuses.Requested || b.Status == SessionBookingStatuses.Confirmed))
                     .Select(b => new { b.SessionName, b.Start }).FirstOrDefaultAsync(cancellationToken)
                     ?? throw new ConflictException(ClientPortals.NoSession);

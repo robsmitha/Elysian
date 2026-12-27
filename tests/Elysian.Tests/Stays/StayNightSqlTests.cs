@@ -253,7 +253,7 @@ namespace Elysian.Tests.Stays
             email.Setup(e => e.SendAsync(It.IsAny<OutgoingEmail>(), It.IsAny<CancellationToken>()))
                 .Callback<OutgoingEmail, CancellationToken>((message, _) => sent.Add(message)).ReturnsAsync((string?)null);
             var settings = new FixedTenantSettings<BookingSettings>(new BookingSettings());
-            var stripe = new StripeSettings { SecretKey = "sk_test_placeholder", AdminAppUrl = "https://manage.example.com", Tenants = "a,b", LiveTenants = "a,b" };
+            var stripe = new StripeSettings { SecretKey = "sk_test_placeholder", AdminAppUrl = "https://manage.example.com", Tenants = "a,b" };
             var connections = new PaymentConnections(context, gateway, Options.Create(stripe), new FixedTenantAccessor(tenant), TimeProvider.System);
             var mailer = new BookingMailer(context, email.Object, settings,
                 new FixedTenantSettings<ResendSettings>(new ResendSettings { ToEmailAddress = "owner@example.com" }), NullLogger<BookingMailer>.Instance);

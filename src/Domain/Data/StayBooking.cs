@@ -109,6 +109,13 @@ namespace Elysian.Domain.Data
         /// </summary>
         public string? ClientRequestId { get; set; }
 
+        /// <summary>
+        /// A test stay: booked through the site's test link while its payments were in sandbox. Its nights are
+        /// held like any other's while it lasts, so the owner sees the whole of it, but it is paid with a test
+        /// card in Stripe's sandbox and never reaches another site's calendar.
+        /// </summary>
+        public bool IsTest { get; set; }
+
         /// <summary>What has been paid towards it so far, in cents, by card or as the owner recorded</summary>
         public long PaidCents { get; set; }
 

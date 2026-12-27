@@ -21,9 +21,10 @@ namespace Elysian.Application.Features.Stays
     /// <param name="LastCheckOut">The last day a stay booked now could end</param>
     /// <param name="CheckInDays">Days of the week (0 is Sunday) a stay may start on; empty for any</param>
     /// <param name="Taken">The nights that can't be booked, between today and the last check-out</param>
+    /// <param name="IsTest">The visitor holds the site's test link: a booking made now is a test booking, and the page says so</param>
     public sealed record StayAvailabilityModel(string Slug, bool Bookable, DateOnly Today, DateOnly FirstCheckIn, DateOnly LastCheckOut, int MinNights, int MaxNights,
         int MaxGuests, IReadOnlyList<int> CheckInDays, IReadOnlyList<DateOnly> Taken, long? FromCents, string Currency, bool CanBook = false,
-        string Mode = StayConfirmModes.Request);
+        string Mode = StayConfirmModes.Request, bool IsTest = false);
 
     /// <param name="Problem">One of <see cref="StayQuoteProblems"/> when there is no quote</param>
     /// <param name="Payment">
@@ -37,8 +38,9 @@ namespace Elysian.Application.Features.Stays
     /// payment themselves, and a security deposit with it: there is then no <paramref name="Payment"/>, and
     /// nothing is taken or given back by the site.
     /// </param>
+    /// <param name="IsTest">The visitor holds the site's test link: booking now makes a test booking, paid with a test card. The page says so.</param>
     public sealed record StayQuoteModel(bool Ok, StayQuote? Quote, string? Problem, string? Message, StayPayPlan? Payment = null, long SecurityDepositCents = 0,
-        int DepositReturnDays = 0, IReadOnlyList<string>? CancelTerms = null, bool PayOnline = true);
+        int DepositReturnDays = 0, IReadOnlyList<string>? CancelTerms = null, bool PayOnline = true, bool IsTest = false);
 
     public static class StayPublic
     {
@@ -55,7 +57,12 @@ namespace Elysian.Application.Features.Stays
     /// Public, anonymous: which nights of a listed property are taken, and the rules a stay has to follow.
     /// Read from the database alone, so it answers whether or not any calendar elsewhere can be reached.
     /// </summary>
-    public record GetStayAvailabilityQuery(string Slug) : IRequest<StayAvailabilityModel>;
+    /// <param name="TestKey">The key of the site's test link, when the visitor's browser holds one. Set by the host from a header.</param>
+    public record GetStayAvailabilityQuery(string Slug, string? TestKey = null) : IRequest<StayAvailabilityModel>
+    {
+        // Keeps the key out of logging
+        public override string ToString() => $"{nameof(GetStayAvailabilityQuery)} {{ Slug = {Slug} }}";
+    }
 
     /// <param name="payments">Left out on a host that takes no payments: every booking is then a request</param>
     public class GetStayAvailabilityQueryHandler(ElysianContext context, TimeProvider timeProvider, StayPayments? payments = null, ITenantSettings<StaySettings>? settings = null)
@@ -68,6 +75,7 @@ namespace Elysian.Application.Features.Stays
             var today = property.Today(timeProvider);
             var last = pricing.LastCheckOut(today);
 
+            var test = payments != null && payments.Tests(request.TestKey);
             var taken = await context.StayNights.AsNoTracking()
                 .Where(n => n.StayPropertyId == property.StayPropertyId && n.Night >= today && n.Night < last)
                 .OrderBy(n => n.Night)
@@ -79,7 +87,8 @@ namespace Elysian.Application.Features.Stays
                 StayQuoteCalculator.FromCents(pricing, await context.SeasonsAsync(property.StayPropertyId, cancellationToken), today), StayQuoteCalculator.Currency,
                 pricing.Bookable,
                 pricing.Bookable && payments != null && StayConfirmModes.Normalize(settings?.Value.ConfirmMode) == StayConfirmModes.Instant
-                    && await payments.CanBookAsync(cancellationToken) ? StayConfirmModes.Instant : StayConfirmModes.Request);
+                    && await payments.CanBookAsync(test, cancellationToken) ? StayConfirmModes.Instant : StayConfirmModes.Request,
+                test);
         }
     }
 
@@ -87,7 +96,12 @@ namespace Elysian.Application.Features.Stays
     /// Public, anonymous: what a stay would cost, or why those dates can't be booked. The answer is worked out
     /// here from the property's own rates; nothing a browser sends but the dates and the number of guests is used.
     /// </summary>
-    public record GetStayQuoteQuery(string Slug, DateOnly CheckIn, DateOnly CheckOut, int Guests) : IRequest<StayQuoteModel>;
+    /// <param name="TestKey">As on <see cref="GetStayAvailabilityQuery"/></param>
+    public record GetStayQuoteQuery(string Slug, DateOnly CheckIn, DateOnly CheckOut, int Guests, string? TestKey = null) : IRequest<StayQuoteModel>
+    {
+        // Keeps the key out of logging
+        public override string ToString() => $"{nameof(GetStayQuoteQuery)} {{ Slug = {Slug}, CheckIn = {CheckIn:O}, CheckOut = {CheckOut:O} }}";
+    }
 
     public class GetStayQuoteQueryValidator : AbstractValidator<GetStayQuoteQuery>
     {
@@ -120,11 +134,12 @@ namespace Elysian.Application.Features.Stays
             }
             var site = settings?.Value ?? new StaySettings();
             // What a card would be charged is only said where a card can be: the page must not promise an amount "to confirm" that nobody will take
-            var online = payments != null && await payments.CanBookAsync(cancellationToken);
+            var test = payments != null && payments.Tests(request.TestKey);
+            var online = payments != null && await payments.CanBookAsync(test, cancellationToken);
             return new StayQuoteModel(true, result.Quote, null, null,
                 online ? StayPayPlan.For(site, result.Quote!.TotalCents, request.CheckIn, today, property.SecurityDepositCents) : null, property.SecurityDepositCents,
                 Math.Clamp(site.DepositReturnDays, StaySettings.MinDepositReturnDays, StaySettings.MaxDepositReturnDays),
-                StayCancelTerms.Describe(StayCancelTerms.For(site.CancelPolicy)), online);
+                StayCancelTerms.Describe(StayCancelTerms.For(site.CancelPolicy)), online, test);
         }
     }
 }

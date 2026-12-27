@@ -26,9 +26,24 @@ namespace Elysian.Infrastructure.Services
         private readonly StripeSettings settings;
         private readonly Stripe.StripeClient? client;
 
-        public StripePaymentGateway(IOptions<StripeSettings> options)
+        public StripePaymentGateway(IOptions<StripeSettings> options) : this(options.Value)
         {
-            settings = options.Value;
+        }
+
+        /// <summary>
+        /// The platform's sandbox, beside its own key: the same platform, with the sandbox's key and the
+        /// signing secret of the sandbox's own endpoint. The caller has checked the key is a sandbox key.
+        /// </summary>
+        public static StripePaymentGateway ForSandbox(StripeSettings platform) => new(new StripeSettings
+        {
+            SecretKey = platform.SandboxSecretKey.Trim(),
+            WebhookSecret = platform.SandboxWebhookSecret,
+            AdminAppUrl = platform.AdminAppUrl,
+        });
+
+        private StripePaymentGateway(StripeSettings settings)
+        {
+            this.settings = settings;
             if (settings.IsConfigured)
             {
                 client = new Stripe.StripeClient(settings.SecretKey);
@@ -205,6 +220,10 @@ namespace Elysian.Infrastructure.Services
                 ["tenant"] = checkout.TenantIdentifier,
                 [checkout.Purpose == NewCheckout.InvoicePurpose ? "invoicePayment" : checkout.Purpose == NewCheckout.StayPurpose ? "stay" : "booking"] = checkout.BookingId.ToString(),
             };
+            if (checkout.Test)
+            {
+                metadata["test"] = "true";
+            }
 
             return new Stripe.Checkout.SessionCreateOptions
             {
@@ -223,8 +242,8 @@ namespace Elysian.Infrastructure.Services
                             UnitAmount = checkout.AmountCents,
                             ProductData = new Stripe.Checkout.SessionLineItemPriceDataProductDataOptions
                             {
-                                Name = checkout.Title,
-                                Description = checkout.Description,
+                                Name = checkout.ShownTitle,
+                                Description = checkout.ShownDescription,
                             },
                         },
                     },
@@ -238,7 +257,7 @@ namespace Elysian.Infrastructure.Services
                 // No application fee: the whole amount is the tenant's
                 PaymentIntentData = new Stripe.Checkout.SessionPaymentIntentDataOptions
                 {
-                    Description = checkout.Title,
+                    Description = checkout.ShownTitle,
                     Metadata = metadata,
                 },
             };
@@ -357,9 +376,15 @@ namespace Elysian.Infrastructure.Services
             _ => new CheckoutState(CheckoutStatus.Open, Url: status == "open" ? url : null),
         };
 
+        public const string SigningSecretPrefix = "whsec_";
+
         public PaymentEvent? ReadEvent(string payload, string? signature)
         {
-            if (string.IsNullOrWhiteSpace(settings.WebhookSecret) || string.IsNullOrWhiteSpace(signature) || string.IsNullOrEmpty(payload))
+            // Stripe's signing secrets all start "whsec_". Anything else in the setting is no secret: a Key
+            // Vault reference to a secret nobody has made yet arrives as its own text, which anyone who
+            // knows the vault's name could sign with.
+            if (settings.WebhookSecret?.Trim().StartsWith(SigningSecretPrefix, StringComparison.Ordinal) != true
+                || string.IsNullOrWhiteSpace(signature) || string.IsNullOrEmpty(payload))
             {
                 return null;
             }
@@ -368,10 +393,38 @@ namespace Elysian.Infrastructure.Services
             {
                 // Checks the signature and that the event is recent. The library's own version of the API
                 // may be newer or older than the endpoint's; only a few plain fields are read, so that is fine.
-                var stripeEvent = Stripe.EventUtility.ConstructEvent(payload, signature, settings.WebhookSecret, throwOnApiVersionMismatch: false);
-                return new PaymentEvent(stripeEvent.Id, stripeEvent.Type, stripeEvent.Account, stripeEvent.Livemode);
+                var stripeEvent = Stripe.EventUtility.ConstructEvent(payload, signature, settings.WebhookSecret.Trim(), throwOnApiVersionMismatch: false);
+                return new PaymentEvent(stripeEvent.Id, stripeEvent.Type, stripeEvent.Account, stripeEvent.Livemode, CheckoutTenant(stripeEvent.Type, payload));
             }
             catch (Exception ex) when (ex is Stripe.StripeException or Newtonsoft.Json.JsonException or System.Text.Json.JsonException or ArgumentException or FormatException)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// The site a checkout was made for, as this platform wrote it on the checkout when making it
+        /// (<see cref="CheckoutOptions"/>). Only for events about a checkout; null for anything else. Read
+        /// from the body as it arrived, which the caller has already checked was signed by Stripe.
+        /// </summary>
+        public static string? CheckoutTenant(string? type, string payload)
+        {
+            if (type == null || !type.StartsWith("checkout.session.", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            try
+            {
+                using var document = System.Text.Json.JsonDocument.Parse(payload);
+                return document.RootElement.TryGetProperty("data", out var data) && data.ValueKind == System.Text.Json.JsonValueKind.Object
+                    && data.TryGetProperty("object", out var item) && item.ValueKind == System.Text.Json.JsonValueKind.Object
+                    && item.TryGetProperty("metadata", out var metadata) && metadata.ValueKind == System.Text.Json.JsonValueKind.Object
+                    && metadata.TryGetProperty("tenant", out var tenant) && tenant.ValueKind == System.Text.Json.JsonValueKind.String
+                    ? tenant.GetString()
+                    : null;
+            }
+            catch (System.Text.Json.JsonException)
             {
                 return null;
             }

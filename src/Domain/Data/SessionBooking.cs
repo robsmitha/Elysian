@@ -119,6 +119,13 @@ namespace Elysian.Domain.Data
         /// </summary>
         public bool IsPreview { get; set; }
 
+        /// <summary>
+        /// A test booking: made through the site's test link while its payments were in sandbox. Nothing about
+        /// it is real. Any payment on it is made in Stripe's sandbox with a test card, and it is left out of
+        /// everything that counts or follows up real bookings.
+        /// </summary>
+        public bool IsTest { get; set; }
+
         public class Configuration : AuditableEntityConfiguration<SessionBooking>
         {
             public override void Configure(EntityTypeBuilder<SessionBooking> builder)

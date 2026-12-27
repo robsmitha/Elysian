@@ -33,6 +33,9 @@ namespace Elysian.Domain.Data
         /// <summary>False for a page made with a sandbox key: no money moves on it</summary>
         public bool IsLive { get; set; }
 
+        /// <summary>A test payment, on a test invoice: made with the platform's sandbox key on its practice account</summary>
+        public bool IsTest { get; set; }
+
         /// <summary>"acct_...": the account the page was made on, which is the one to ask about it</summary>
         public string StripeAccountId { get; set; }
 

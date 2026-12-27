@@ -977,6 +977,9 @@ namespace Elysian.Migrations
                     b.Property<bool>("IsLive")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("IsTest")
+                        .HasColumnType("bit");
+
                     b.Property<DateTimeOffset>("ModifiedAt")
                         .HasColumnType("datetimeoffset");
 
@@ -5591,6 +5594,9 @@ namespace Elysian.Migrations
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("IsTest")
+                        .HasColumnType("bit");
+
                     b.Property<string>("LinesJson")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
@@ -5647,12 +5653,12 @@ namespace Elysian.Migrations
                     b.HasIndex("TenantId", "ContactId")
                         .HasDatabaseName("IX_Invoice_Contact");
 
-                    b.HasIndex("TenantId", "Number")
-                        .IsUnique()
-                        .HasDatabaseName("AK_Invoice_Number");
-
                     b.HasIndex("TenantId", "Status")
                         .HasDatabaseName("IX_Invoice_Status");
+
+                    b.HasIndex("TenantId", "IsTest", "Number")
+                        .IsUnique()
+                        .HasDatabaseName("AK_Invoice_Number");
 
                     b.ToTable("Invoice", (string)null);
 
@@ -5692,6 +5698,9 @@ namespace Elysian.Migrations
                         .HasColumnType("bit");
 
                     b.Property<bool>("IsLive")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsTest")
                         .HasColumnType("bit");
 
                     b.Property<DateTimeOffset>("ModifiedAt")
@@ -8380,6 +8389,9 @@ namespace Elysian.Migrations
                     b.Property<bool>("IsPriceFrom")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("IsTest")
+                        .HasColumnType("bit");
+
                     b.Property<string>("LinkTokenHash")
                         .HasMaxLength(64)
                         .HasColumnType("nvarchar(64)");
@@ -9577,6 +9589,9 @@ namespace Elysian.Migrations
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("IsTest")
+                        .HasColumnType("bit");
+
                     b.Property<DateTimeOffset>("ModifiedAt")
                         .HasColumnType("datetimeoffset");
 
@@ -9851,6 +9866,9 @@ namespace Elysian.Migrations
                         .HasColumnType("bit");
 
                     b.Property<bool>("IsLive")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsTest")
                         .HasColumnType("bit");
 
                     b.Property<string>("Kind")

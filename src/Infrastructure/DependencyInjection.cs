@@ -833,10 +833,14 @@ namespace Elysian.Infrastructure
             services.TryAddSingleton(TimeProvider.System);
 
             services.TryAddSingleton<IPaymentGateway, StripePaymentGateway>();
+            // The platform's sandbox beside its own key, for test payments on sites whose payments are in sandbox
+            services.TryAddSingleton<IPaymentGateways, StripePaymentGateways>();
             services.TryAddScoped<PaymentConnections>();
             services.TryAddScoped<Deposits>();
             services.TryAddScoped<BookingPayments>();
             services.TryAddScoped<BookingApprovals>();
+            // Removing what was made through a site's test link
+            services.TryAddScoped<TestCleanup>();
             services.TryAddScoped<Elysian.Application.Features.Invoices.InvoicePayments>();
             // A guest paying for a stay on a stays site
             services.TryAddScoped<Elysian.Application.Features.Stays.StayPayments>();
