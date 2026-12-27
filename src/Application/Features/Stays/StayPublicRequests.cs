@@ -44,9 +44,9 @@ namespace Elysian.Application.Features.Stays
 
     public static class StayPublic
     {
-        /// <summary>A property a visitor can see: one that is on the site</summary>
+        /// <summary>A place a visitor can ask to stay at: one that is on the site, and not there only for its photos</summary>
         public static async Task<StayProperty> ListedStayAsync(this ElysianContext context, string? slug, CancellationToken cancellationToken) =>
-            await context.StayProperties.AsNoTracking().FirstOrDefaultAsync(p => p.Slug == slug && p.Status == StayPropertyStatuses.Listed, cancellationToken)
+            await context.StayProperties.AsNoTracking().FirstOrDefaultAsync(p => p.Slug == slug && p.Status == StayPropertyStatuses.Listed && !p.GalleryOnly, cancellationToken)
                 ?? throw new NotFoundException();
 
         public static async Task<List<StaySeason>> SeasonsAsync(this ElysianContext context, Guid propertyId, CancellationToken cancellationToken) =>

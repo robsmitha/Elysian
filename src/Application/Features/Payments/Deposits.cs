@@ -295,7 +295,7 @@ namespace Elysian.Application.Features.Payments
             if (connections.Tenant.Platform == Domain.Platforms.PlatformNames.Stays)
             {
                 var slug = await context.StayProperties.AsNoTracking()
-                    .Where(p => p.Status == StayPropertyStatuses.Listed)
+                    .Where(p => p.Status == StayPropertyStatuses.Listed && !p.GalleryOnly)
                     // A place with a price first: one without can't be booked online, and its page runs no script to read the key
                     .OrderBy(p => p.NightlyRateCents > 0 ? 0 : 1).ThenBy(p => p.SortOrder).ThenBy(p => p.Name)
                     .Select(p => p.Slug)

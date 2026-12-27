@@ -63,7 +63,7 @@ namespace Elysian.Application.Features.Stays
             var photos = await context.StayPhotosAsync(photoStorage, TenantIdentifier, [.. properties.Select(p => p.StayPropertyId)], cancellationToken);
             return new StayPropertiesModel(
                 [.. properties.Select(p => new StayPropertySummaryModel(p.StayPropertyId, p.Slug, p.Name, p.Status, p.City, p.Region, p.MaxGuests, p.Bedrooms,
-                    p.Bathrooms, photos[p.StayPropertyId].FirstOrDefault(), photos[p.StayPropertyId].Count(), p.ModifiedAt))],
+                    p.Bathrooms, photos[p.StayPropertyId].FirstOrDefault(), photos[p.StayPropertyId].Count(), p.ModifiedAt, p.GalleryOnly))],
                 StayProperty.MaxPerSite, onSite ?? await IsCurrentAsync(cancellationToken), await context.PrimaryUrlAsync(cancellationToken));
         }
     }
@@ -156,10 +156,14 @@ namespace Elysian.Application.Features.Stays
     /// </summary>
     /// <param name="Slug">The last part of its address; left out, it keeps the one it has</param>
     /// <param name="CheckInTime">On the property's own clock, as "15:00"</param>
+    /// <param name="GalleryOnly">
+    /// True makes it photos for the Gallery page and nothing else; false, a place to stay again. Left out, it
+    /// stays as it is. Stays already made are kept either way, as they are when a place is hidden.
+    /// </param>
     [Authorize(Policy = PolicyNames.ProductWrite)]
     public record UpdateStayPropertyCommand(Guid Id, string? Name, string? Slug, string? Summary, string? Description, string? PropertyType,
         int MaxGuests, int Bedrooms, int Beds, decimal Bathrooms, IReadOnlyList<string>? Amenities, string? HouseRules, StayAddressModel? Address,
-        string? TimeZone, string? CheckInTime, string? CheckOutTime, string? CheckInInstructions) : IRequest<StayPropertyModel>;
+        string? TimeZone, string? CheckInTime, string? CheckOutTime, string? CheckInInstructions, bool? GalleryOnly = null) : IRequest<StayPropertyModel>;
 
     public class UpdateStayPropertyCommandValidator : AbstractValidator<UpdateStayPropertyCommand>
     {
@@ -238,6 +242,7 @@ namespace Elysian.Application.Features.Stays
             property.CheckInTime = StayProperties.Clock(request.CheckInTime)!.Value;
             property.CheckOutTime = StayProperties.Clock(request.CheckOutTime)!.Value;
             property.CheckInInstructions = StayProperties.CleanText(request.CheckInInstructions);
+            property.GalleryOnly = request.GalleryOnly ?? property.GalleryOnly;
             await context.SaveChangesAsync(cancellationToken);
 
             var onSite = await reader.PublishAsync(property.Status == StayPropertyStatuses.Listed, cancellationToken);

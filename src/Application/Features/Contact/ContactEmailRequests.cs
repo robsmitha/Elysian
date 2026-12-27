@@ -1,7 +1,10 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Nodes;
 using Elysian.Application.Exceptions;
+using Elysian.Application.Features.SiteContent;
+using Elysian.Application.Features.Testimonials;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
 using Elysian.Domain.Security;
@@ -17,7 +20,10 @@ namespace Elysian.Application.Features.Contact
 {
     /// <param name="Email">The confirmed address contact form messages go to, or null</param>
     /// <param name="PendingEmail">An address waiting for its code</param>
-    public sealed record ContactEmailModel(string? Email, DateTimeOffset? VerifiedAt, string? PendingEmail, DateTimeOffset? CodeExpiresAt);
+    /// <param name="FormHidden">The Contact page shows the owner's words and social links, and no form</param>
+    /// <param name="OnSite">False when that choice is saved and the live site doesn't show it yet; left out when nothing was just changed</param>
+    public sealed record ContactEmailModel(string? Email, DateTimeOffset? VerifiedAt, string? PendingEmail, DateTimeOffset? CodeExpiresAt, bool FormHidden = false,
+        bool? OnSite = null);
 
     /// <summary>
     /// Where the current site's contact form messages go
@@ -94,6 +100,42 @@ namespace Elysian.Application.Features.Contact
     }
 
     /// <summary>
+    /// Shows or hides the form on the site's Contact page. Hidden, the page has the owner's words and their
+    /// social links only. Messages are still accepted while it is hidden: a visitor with an old copy of the
+    /// page open is never turned away. An owner's call, because it decides how the site's guests reach them.
+    /// </summary>
+    /// <param name="Hidden">Left out, nothing changes</param>
+    [Authorize(Policy = PolicyNames.SitePublish)]
+    public record SetContactFormCommand(bool? Hidden) : IRequest<ContactEmailModel>;
+
+    /// <param name="publisher">Left out on a host that draws no sites</param>
+    public class SetContactFormCommandHandler(ElysianContext context, TimeProvider timeProvider, SiteExtrasPublisher? publisher = null)
+        : IRequestHandler<SetContactFormCommand, ContactEmailModel>
+    {
+        public async Task<ContactEmailModel> Handle(SetContactFormCommand request, CancellationToken cancellationToken)
+        {
+            var hidden = request.Hidden
+                ?? throw new CustomValidationException([new ValidationFailure(nameof(request.Hidden), "Choose whether your Contact page has a form.")]);
+            var row = await context.TenantContactEmails.FirstOrDefaultAsync(cancellationToken);
+            if ((row?.FormHidden ?? false) == hidden)
+            {
+                return ContactEmails.Model(row, timeProvider.GetUtcNow());
+            }
+
+            if (row == null)
+            {
+                row = new TenantContactEmail();
+                context.TenantContactEmails.Add(row);
+            }
+            row.FormHidden = hidden;
+            await context.SaveChangesAsync(cancellationToken);
+
+            var onSite = publisher == null ? (bool?)null : await publisher.PublishAsync(cancellationToken);
+            return ContactEmails.Model(row, timeProvider.GetUtcNow()) with { OnSite = onSite };
+        }
+    }
+
+    /// <summary>
     /// Confirms the code sent by <see cref="RequestContactEmailCommand"/>. From then on the site's contact form
     /// messages go to that address.
     /// </summary>
@@ -153,7 +195,32 @@ namespace Elysian.Application.Features.Contact
         {
             // A code that has run out is not something still waiting to be confirmed
             var pending = row?.PendingEmail != null && row.CodeExpiresAt > now;
-            return new ContactEmailModel(row?.Email, row?.VerifiedAt, pending ? row!.PendingEmail : null, pending ? row!.CodeExpiresAt : null);
+            return new ContactEmailModel(row?.Email, row?.VerifiedAt, pending ? row!.PendingEmail : null, pending ? row!.CodeExpiresAt : null, row?.FormHidden ?? false);
+        }
+
+        /// <summary>The key the published content says "this site's Contact page has no form" under</summary>
+        public const string ContentKey = "contact";
+
+        public static async Task<bool> FormHiddenAsync(this ElysianContext context, CancellationToken cancellationToken) =>
+            await context.TenantContactEmails.AsNoTracking().AnyAsync(e => e.FormHidden, cancellationToken);
+
+        /// <summary>
+        /// Published content that says the Contact page has no form. With the form shown the key is left
+        /// out, so a site that never hid it publishes exactly what it did before.
+        /// </summary>
+        public static string WithContactForm(string contentJson, bool hidden)
+        {
+            if (!hidden && !contentJson.Contains($"\"{ContentKey}\"", StringComparison.Ordinal))
+            {
+                return contentJson;
+            }
+            var root = JsonNode.Parse(contentJson)!.AsObject();
+            root.Remove(ContentKey);
+            if (hidden)
+            {
+                root[ContentKey] = new JsonObject { ["form"] = false };
+            }
+            return root.ToJsonString(SiteTemplate.JsonOptions);
         }
 
         /// <summary>

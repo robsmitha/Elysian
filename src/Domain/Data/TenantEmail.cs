@@ -40,6 +40,12 @@ namespace Elysian.Domain.Data
         /// </summary>
         public int FailedAttempts { get; set; }
 
+        /// <summary>
+        /// The site's Contact page shows its owner's words and social links and no form. Only a template that
+        /// knows how draws it that way; a site whose template doesn't keeps its form.
+        /// </summary>
+        public bool FormHidden { get; set; }
+
         public class Configuration : AuditableEntityConfiguration<TenantContactEmail>
         {
             public override void Configure(EntityTypeBuilder<TenantContactEmail> builder)

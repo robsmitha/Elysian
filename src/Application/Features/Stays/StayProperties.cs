@@ -20,8 +20,9 @@ namespace Elysian.Application.Features.Stays
         string Status, string? Placeholder);
 
     /// <param name="Cover">Its first photo, or null when it has none</param>
+    /// <param name="GalleryOnly">It is photos for the Gallery page, not a place to stay</param>
     public sealed record StayPropertySummaryModel(Guid Id, string Slug, string Name, string Status, string? City, string? Region,
-        int MaxGuests, int Bedrooms, decimal Bathrooms, StayPhotoModel? Cover, int Photos, DateTimeOffset ModifiedAt);
+        int MaxGuests, int Bedrooms, decimal Bathrooms, StayPhotoModel? Cover, int Photos, DateTimeOffset ModifiedAt, bool GalleryOnly = false);
 
     /// <param name="Items">Every property, in the order the site lists them</param>
     /// <param name="Most">The most properties a site can have</param>
@@ -39,10 +40,11 @@ namespace Elysian.Application.Features.Stays
     /// <param name="CheckInTime">On the property's own clock, as "15:00"</param>
     /// <param name="OnSite">False when a change is saved and the live site doesn't show it yet</param>
     /// <param name="SiteAddress">The site's address, for a link to the property's page, or null for a site with none</param>
+    /// <param name="GalleryOnly">It is photos for the Gallery page, not a place to stay: it has no page of its own</param>
     public sealed record StayPropertyModel(Guid Id, string Slug, bool SlugLocked, string Name, string? Summary, string? Description, string? PropertyType,
         int MaxGuests, int Bedrooms, int Beds, decimal Bathrooms, IReadOnlyList<string> Amenities, string? HouseRules, StayAddressModel Address,
         string TimeZone, string CheckInTime, string CheckOutTime, string? CheckInInstructions, string Status, IReadOnlyList<StayPhotoModel> Photos,
-        DateTimeOffset ModifiedAt, bool OnSite, string? SiteAddress, StayOptionsModel Options);
+        DateTimeOffset ModifiedAt, bool OnSite, string? SiteAddress, StayOptionsModel Options, bool GalleryOnly = false);
 
     public static partial class StayProperties
     {
@@ -149,7 +151,7 @@ namespace Elysian.Application.Features.Stays
                 property.HouseRules,
                 new StayAddressModel(property.AddressLine1, property.AddressLine2, property.City, property.Region, property.PostalCode, property.Country),
                 property.TimeZone, PublishedStayProperties.Clock(property.CheckInTime), PublishedStayProperties.Clock(property.CheckOutTime),
-                property.CheckInInstructions, property.Status, [.. photos], property.ModifiedAt, onSite, siteAddress, Options);
+                property.CheckInInstructions, property.Status, [.. photos], property.ModifiedAt, onSite, siteAddress, Options, property.GalleryOnly);
 
         /// <summary>Whether a property has a photo a page could draw right now</summary>
         public static async Task<bool> HasReadyPhotoAsync(this ElysianContext context, Guid propertyId, CancellationToken cancellationToken)

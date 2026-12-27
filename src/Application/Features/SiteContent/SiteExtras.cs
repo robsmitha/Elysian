@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Elysian.Application.Features.Blog;
+using Elysian.Application.Features.Contact;
 using Elysian.Application.Features.MailingList;
 using Elysian.Application.Features.Samples;
 using Elysian.Application.Features.Stays;
@@ -45,6 +46,7 @@ namespace Elysian.Application.Features.SiteContent
             json = MailingLists.WithSignup(json, await context.SignupAsync(cancellationToken));
             json = Posts.WithBlog(json, await context.PublishedAsync(cancellationToken, samples));
             json = PublishedStayProperties.WithStays(json, await context.PublishedStaysAsync(cancellationToken));
+            json = ContactEmails.WithContactForm(json, await context.FormHiddenAsync(cancellationToken));
             return await context.WithSampleFieldsAsync(json, cancellationToken);
         }
 
