@@ -21,9 +21,10 @@ namespace Elysian.Application.Features.SiteContent
     /// <param name="Templates">The templates the site could be drawn with, the current one among them</param>
     /// <param name="TemplateChange">A change of template that is under way, or null</param>
     /// <param name="LogoUrl">Where the draft's logo can be looked at, or null when it has none</param>
+    /// <param name="IconUrl">Where the draft's icon can be looked at, in its largest size, or null when it has none</param>
     public sealed record SiteContentModel(SiteTemplate Template, SiteContentDocument Draft, int? PublishedVersion,
         DateTimeOffset? PublishedAt, bool HasUnpublishedChanges, IReadOnlyList<SiteTemplateOption>? Templates = null,
-        SiteTemplateChangeModel? TemplateChange = null, string? LogoUrl = null);
+        SiteTemplateChangeModel? TemplateChange = null, string? LogoUrl = null, string? IconUrl = null);
 
     public sealed record SiteContentPublishedModel(int Version, DateTimeOffset PublishedAt);
 
@@ -73,7 +74,10 @@ namespace Elysian.Application.Features.SiteContent
                 TemplateChange: changer == null ? null : await changer.PendingAsync(cancellationToken),
                 LogoUrl: draft.Logo == null || store == null
                     ? null
-                    : store.GetPublicUrl(SiteLogoPaths.File(reader.Tenant.Identifier!, draft.Logo.Version, draft.Logo.Height)));
+                    : store.GetPublicUrl(SiteLogoPaths.File(reader.Tenant.Identifier!, draft.Logo.Version, draft.Logo.Height)),
+                IconUrl: draft.Icon == null || store == null
+                    ? null
+                    : store.GetPublicUrl(SiteIconPaths.File(reader.Tenant.Identifier!, draft.Icon.Version, draft.Icon.Size)));
         }
     }
 
@@ -94,9 +98,9 @@ namespace Elysian.Application.Features.SiteContent
 
             var row = await context.SiteContentDrafts.FirstOrDefaultAsync(cancellationToken);
 
-            // The logo is not the editing screen's to send: whatever arrives, the stored one is kept
-            var content = SiteContentReader.Checked(
-                request.Content?.WithLogo(row == null ? null : SiteContentDocument.FromJson(row.Json).Logo), template);
+            // The logo and the icon are not the editing screen's to send: whatever arrives, the stored ones are kept
+            var kept = row == null ? null : SiteContentDocument.FromJson(row.Json);
+            var content = SiteContentReader.Checked(request.Content?.WithLogo(kept?.Logo).WithIcon(kept?.Icon), template);
 
             if (row == null)
             {

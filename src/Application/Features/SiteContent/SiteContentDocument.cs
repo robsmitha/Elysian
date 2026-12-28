@@ -24,6 +24,16 @@ namespace Elysian.Application.Features.SiteContent
     public sealed record SiteContentLogo(long Version, int Width, int Height);
 
     /// <summary>
+    /// The site's icon, the small picture a browser shows on its tab and beside a bookmark: which upload it is,
+    /// and the largest size it was made in. The files are <c>placements/{tenant}/icon-{version}-{size}.png</c>,
+    /// one for each of <see cref="SiteIconPaths.Sizes"/> up to that size. PNG, not WebP like every other image:
+    /// it is the one format every browser and phone takes for an icon. A new upload is a new version, as a
+    /// logo's is.
+    /// </summary>
+    /// <param name="Size">The side, in pixels, of the largest file made: never more than the upload had</param>
+    public sealed record SiteContentIcon(long Version, int Size);
+
+    /// <summary>
     /// What a site's owner chose within their template: colours and fonts, wording, links, and which categories
     /// show. JSON shape: <c>{ theme: { palette, accent, font }, text: { "home.heading": "…" },
     /// rich: { "about.body": { type: "doc", … } }, links: { instagram: "https://…" },
@@ -72,10 +82,24 @@ namespace Elysian.Application.Features.SiteContent
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public SiteContentLogo? Logo { get; init; }
 
+        /// <summary>
+        /// The icon a browser shows on the site's tab, or null for none. Set and kept as the logo is: only
+        /// <see cref="UploadSiteIconCommand"/> and <see cref="RemoveSiteIconCommand"/> change it, and it is
+        /// left out of the JSON when there is none, so content from before icons reads and compares unchanged.
+        /// </summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public SiteContentIcon? Icon { get; init; }
+
         /// <summary>The same content with another logo, or none</summary>
         public SiteContentDocument WithLogo(SiteContentLogo? logo) => new()
         {
-            Theme = Theme, Text = Text, Rich = Rich, Links = Links, Categories = Categories, Logo = logo,
+            Theme = Theme, Text = Text, Rich = Rich, Links = Links, Categories = Categories, Logo = logo, Icon = Icon,
+        };
+
+        /// <summary>The same content with another icon, or none</summary>
+        public SiteContentDocument WithIcon(SiteContentIcon? icon) => new()
+        {
+            Theme = Theme, Text = Text, Rich = Rich, Links = Links, Categories = Categories, Logo = Logo, Icon = icon,
         };
 
         /// <summary>
@@ -154,6 +178,7 @@ namespace Elysian.Application.Features.SiteContent
                 Categories = [.. (Categories ?? []).Select(c => new SiteContentCategory(
                     (c.Slug ?? string.Empty).Trim(), string.IsNullOrWhiteSpace(c.Name) ? null : c.Name.Trim(), c.Enabled))],
                 Logo = Logo,
+                Icon = Icon,
             };
         }
 
@@ -256,6 +281,10 @@ namespace Elysian.Application.Features.SiteContent
             if (Logo != null)
             {
                 Add("logo", SiteLogoPaths.IsWellFormed(Logo) ? null : "The logo isn't one that was uploaded here. Upload it again.");
+            }
+            if (Icon != null)
+            {
+                Add("icon", SiteIconPaths.IsWellFormed(Icon) ? null : "The icon isn't one that was uploaded here. Upload it again.");
             }
 
             // What the owner said, and for a category they never mentioned, what the template says

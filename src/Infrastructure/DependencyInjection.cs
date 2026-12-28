@@ -493,6 +493,7 @@ namespace Elysian.Infrastructure
             services.AddScoped<SiteContentReader>();
             services.AddScoped<SiteTemplateChanger>();
             services.TryAddSingleton<ISiteLogoRenderer, ImageSharpSiteLogoRenderer>();
+            services.TryAddSingleton<ISiteIconRenderer, ImageSharpSiteIconRenderer>();
 
             services.Configure<StoryPreviewSettings>(configuration.GetSection(StoryPreviewSettings.SectionName));
             services.TryAddSingleton(TimeProvider.System);

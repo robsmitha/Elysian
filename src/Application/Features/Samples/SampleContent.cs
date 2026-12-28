@@ -285,6 +285,7 @@ namespace Elysian.Application.Features.Samples
             Links = content.Links,
             Categories = content.Categories,
             Logo = content.Logo,
+            Icon = content.Icon,
         };
     }
 
