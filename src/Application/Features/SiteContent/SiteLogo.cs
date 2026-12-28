@@ -72,7 +72,7 @@ namespace Elysian.Application.Features.SiteContent
             await store.UploadAsync(SiteLogoPaths.File(tenant, logo.Version, files.Height / 2), files.Small, metadata, cancellationToken);
             await store.UploadAsync(SiteLogoPaths.File(tenant, logo.Version, files.Height), files.Large, metadata, cancellationToken);
 
-            return await SiteLogoDraft.SetAsync(context, reader, template, logo, cancellationToken);
+            return await SiteLogoDraft.SetAsync(context, reader, template, content => content.WithLogo(logo), cancellationToken);
         }
     }
 
@@ -86,15 +86,18 @@ namespace Elysian.Application.Features.SiteContent
     public class RemoveSiteLogoCommandHandler(ElysianContext context, SiteContentReader reader) : IRequestHandler<RemoveSiteLogoCommand, SiteContentDocument>
     {
         public Task<SiteContentDocument> Handle(RemoveSiteLogoCommand request, CancellationToken cancellationToken) =>
-            SiteLogoDraft.SetAsync(context, reader, reader.Template(), null, cancellationToken);
+            SiteLogoDraft.SetAsync(context, reader, reader.Template(), content => content.WithLogo(null), cancellationToken);
     }
 
+    /// <summary>
+    /// Changes the one thing about the draft that isn't the editing screen's to send: its logo or its icon
+    /// </summary>
     internal static class SiteLogoDraft
     {
         public static async Task<SiteContentDocument> SetAsync(ElysianContext context, SiteContentReader reader, SiteTemplate template,
-            SiteContentLogo? logo, CancellationToken cancellationToken)
+            Func<SiteContentDocument, SiteContentDocument> change, CancellationToken cancellationToken)
         {
-            var content = (await reader.DraftAsync(template, cancellationToken)).WithLogo(logo);
+            var content = change(await reader.DraftAsync(template, cancellationToken));
 
             var row = await context.SiteContentDrafts.FirstOrDefaultAsync(cancellationToken);
             if (row == null)

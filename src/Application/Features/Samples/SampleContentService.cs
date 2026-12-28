@@ -151,7 +151,7 @@ namespace Elysian.Application.Features.Samples
 
             var filled = SiteContentReader.Checked(new SiteContentDocument
             {
-                Theme = content.Theme, Text = text, Rich = content.Rich, Links = content.Links, Categories = categories, Logo = content.Logo,
+                Theme = content.Theme, Text = text, Rich = content.Rich, Links = content.Links, Categories = categories, Logo = content.Logo, Icon = content.Icon,
             }, template);
             if (draft == null)
             {

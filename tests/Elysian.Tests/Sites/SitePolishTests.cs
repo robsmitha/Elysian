@@ -22,7 +22,7 @@ using SixLabors.ImageSharp.PixelFormats;
 namespace Elysian.Tests.Sites
 {
     /// <summary>
-    /// A site's logo, going back to an earlier published version, and how much a site may upload
+    /// A site's logo and its icon, going back to an earlier published version, and how much a site may upload
     /// </summary>
     public sealed class SitePolishTests : IDisposable
     {
@@ -72,11 +72,12 @@ namespace Elysian.Tests.Sites
 
         private SiteContentReader Reader() => new(host.Context, catalog, Accessor());
 
-        private static SiteContentDocument Content(string heading, SiteContentLogo? logo = null) => new()
+        private static SiteContentDocument Content(string heading, SiteContentLogo? logo = null, SiteContentIcon? icon = null) => new()
         {
             Theme = new SiteContentTheme("paper", null, "sans"),
             Text = new Dictionary<string, string> { ["home.heading"] = heading },
             Logo = logo,
+            Icon = icon,
         };
 
         private Task<SiteContentDocument> SaveAsync(SiteContentDocument content) =>
@@ -315,6 +316,204 @@ namespace Elysian.Tests.Sites
         {
             var problems = Content("Hello", new SiteContentLogo(version, width, height)).Normalize().Validate(catalog.Find("classic", 1)!);
             Assert.Contains(problems, p => p.Field == "logo");
+        }
+
+        // ---- The icon
+
+        private Task<SiteContentDocument> UploadIconAsync(byte[]? upload, bool withStore = true) =>
+            new UploadSiteIconCommandHandler(host.Context, Reader(), new ImageSharpSiteIconRenderer(), clock, withStore ? Store() : null)
+                .Handle(new UploadSiteIconCommand(upload), default);
+
+        /// <summary>An .ico file holding these pictures, each as it is given (a PNG, or anything else to stand for an old bitmap)</summary>
+        private static byte[] Ico(params (int Side, byte[] Picture)[] pictures)
+        {
+            using var output = new MemoryStream();
+            using var writer = new BinaryWriter(output);
+            writer.Write((ushort)0);
+            writer.Write((ushort)1);
+            writer.Write((ushort)pictures.Length);
+            var offset = 6 + 16 * pictures.Length;
+            foreach (var (side, picture) in pictures)
+            {
+                writer.Write((byte)(side >= 256 ? 0 : side));
+                writer.Write((byte)(side >= 256 ? 0 : side));
+                writer.Write((byte)0);
+                writer.Write((byte)0);
+                writer.Write((ushort)1);
+                writer.Write((ushort)32);
+                writer.Write((uint)picture.Length);
+                writer.Write((uint)offset);
+                offset += picture.Length;
+            }
+            foreach (var (_, picture) in pictures)
+            {
+                writer.Write(picture);
+            }
+            writer.Flush();
+            return output.ToArray();
+        }
+
+        [Theory]
+        [InlineData(512, new[] { 32, 48, 180, 192 })]
+        [InlineData(192, new[] { 32, 48, 180, 192 })]
+        [InlineData(180, new[] { 32, 48, 180 })]
+        [InlineData(100, new[] { 32, 48 })]   // Never enlarged: nothing for a phone's home screen
+        [InlineData(48, new[] { 32, 48 })]
+        [InlineData(32, new[] { 32 })]
+        public async Task An_uploaded_picture_becomes_a_square_PNG_in_every_size_it_is_large_enough_for(int side, int[] sizes)
+        {
+            await SaveAsync(Content("Hello"));
+
+            var content = await UploadIconAsync(Png(side, side));
+
+            var version = clock.Now.ToUnixTimeSeconds();
+            Assert.Equal(new SiteContentIcon(version, sizes[^1]), content.Icon);
+            Assert.Equal(content.Icon, (await DraftAsync()).Icon);
+            Assert.Equal("Hello", (await DraftAsync()).Text["home.heading"]);
+            Assert.Equal(sizes.Select(size => $"test/icon-{version}-{size}.png").Order(), stored.Keys.Order());
+            foreach (var size in sizes)
+            {
+                var file = stored[$"test/icon-{version}-{size}.png"];
+                Assert.Equal("Png", Image.DetectFormat(file).Name, ignoreCase: true);
+                using var image = Image.Load<Rgba32>(file);
+                Assert.Equal((size, size), (image.Width, image.Height));
+                // What was drawn is still there, and what was see-through still is
+                Assert.Equal(255, image[size / 8, size / 2].A);
+                Assert.Equal(0, image[size - 1 - size / 8, size / 2].A);
+            }
+        }
+
+        [Fact]
+        public async Task A_picture_that_is_not_quite_square_keeps_its_shape_with_nothing_beside_it()
+        {
+            var content = await UploadIconAsync(Png(192, 144, transparent: false));
+
+            Assert.Equal(192, content.Icon!.Size);
+            using var image = Image.Load<Rgba32>(stored[$"test/icon-{content.Icon.Version}-192.png"]);
+            Assert.Equal((192, 192), (image.Width, image.Height));
+            // 24 pixels of nothing above and below, and the picture between
+            Assert.Equal(0, image[96, 4].A);
+            Assert.Equal(0, image[96, 187].A);
+            Assert.Equal(255, image[96, 96].A);
+        }
+
+        [Fact]
+        public async Task The_largest_picture_in_an_ico_file_is_used()
+        {
+            var content = await UploadIconAsync(Ico((16, Png(16, 16)), (48, Png(48, 48)), (32, Png(32, 32))));
+
+            Assert.Equal(48, content.Icon!.Size);
+            Assert.Equal([$"test/icon-{content.Icon.Version}-32.png", $"test/icon-{content.Icon.Version}-48.png"], stored.Keys.Order());
+        }
+
+        [Fact]
+        public async Task An_ico_file_with_no_PNG_in_it_or_that_lies_about_itself_is_refused()
+        {
+            var bitmap = new byte[400];
+            var lying = Ico((48, Png(48, 48)));
+            // Says its picture is longer than the file
+            BitConverter.GetBytes((uint)100_000).CopyTo(lying, 6 + 8);
+            var nowhere = Ico((48, Png(48, 48)));
+            BitConverter.GetBytes(uint.MaxValue).CopyTo(nowhere, 6 + 12);
+            var noPictures = Ico((48, Png(48, 48)));
+            noPictures[4] = 200;
+
+            foreach (var bad in new[] { Ico((32, bitmap)), lying, nowhere, noPictures, Ico((16, Png(16, 16))) })
+            {
+                await Assert.ThrowsAsync<CustomValidationException>(() => UploadIconAsync(bad));
+            }
+            Assert.Empty(stored);
+        }
+
+        [Fact]
+        public async Task What_is_not_a_usable_icon_is_refused_and_nothing_is_stored()
+        {
+            var svg = System.Text.Encoding.UTF8.GetBytes("<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>");
+            // Too small, a logo's shape, a photo's shape, and too heavy
+            foreach (var bad in new byte[]?[] { null, [], svg, [1, 2, 3, 4], Png(31, 31), Png(400, 100), Png(300, 190), new byte[SiteIconPaths.MaxUploadBytes + 1] })
+            {
+                await Assert.ThrowsAsync<CustomValidationException>(() => UploadIconAsync(bad));
+            }
+            Assert.Empty(stored);
+            Assert.Empty(host.Context.SiteContentDrafts);
+
+            await Assert.ThrowsAsync<ConflictException>(() => UploadIconAsync(Png(64, 64), withStore: false));
+        }
+
+        [Fact]
+        public async Task The_icon_and_the_logo_are_kept_apart_and_saving_the_draft_keeps_both_whatever_the_screen_sends()
+        {
+            var logo = (await UploadLogoAsync(Png(200, 100))).Logo!;
+            var icon = (await UploadIconAsync(Png(64, 64))).Icon!;
+
+            Assert.Equal(logo, (await DraftAsync()).Logo);
+            var saved = await SaveAsync(Content("Hello", new SiteContentLogo(1, 9999, 9999), new SiteContentIcon(1, 9999)));
+            Assert.Equal((logo, icon), (saved.Logo, saved.Icon));
+            saved = await SaveAsync(Content("Hello again"));
+            Assert.Equal((logo, icon), (saved.Logo, saved.Icon));
+
+            // A new logo leaves the icon, and taking the icon away leaves the logo and every file
+            clock.Now = clock.Now.AddMinutes(1);
+            var replaced = await UploadLogoAsync(Png(300, 100));
+            Assert.Equal(icon, replaced.Icon);
+            var files = stored.Count;
+            var removed = await new RemoveSiteIconCommandHandler(host.Context, Reader()).Handle(new RemoveSiteIconCommand(), default);
+            Assert.Null(removed.Icon);
+            Assert.Equal(replaced.Logo, removed.Logo);
+            Assert.Null((await DraftAsync()).Icon);
+            Assert.Equal("Hello again", (await DraftAsync()).Text["home.heading"]);
+            Assert.Equal(files, stored.Count);
+        }
+
+        [Fact]
+        public async Task A_new_icon_shows_in_the_draft_while_visitors_keep_the_published_one_and_going_back_restores_it()
+        {
+            var first = (await UploadIconAsync(Png(64, 64))).Icon!;
+            await PublishAsync();
+
+            clock.Now = clock.Now.AddMinutes(5);
+            var second = (await UploadIconAsync(Png(200, 200))).Icon!;
+
+            Assert.NotEqual(first.Version, second.Version);
+            // The published icon's two files were not touched
+            Assert.Equal(2 + 4, stored.Count);
+            var published = SiteContentDocument.FromJson((await host.Context.SiteContentVersions.AsNoTracking().SingleAsync()).Json);
+            Assert.Equal(first, published.Icon);
+
+            await PublishAsync();
+            Assert.Equal(first, (await RestoreAsync(1)).Icon);
+        }
+
+        [Fact]
+        public void Content_without_an_icon_is_written_exactly_as_it_was_before_there_were_icons()
+        {
+            var json = Content("Hello").Normalize().ToJson();
+            Assert.DoesNotContain("icon", json);
+            Assert.Null(SiteContentDocument.FromJson(json).Icon);
+
+            var withIcon = Content("Hello", icon: new SiteContentIcon(1764000000, 192)).Normalize();
+            Assert.Contains("\"icon\":{\"version\":1764000000,\"size\":192}", withIcon.ToJson());
+            Assert.Equal(withIcon.Icon, SiteContentDocument.FromJson(withIcon.ToJson()).Icon);
+            Assert.Empty(withIcon.Validate(catalog.Find("classic", 1)!));
+        }
+
+        [Theory]
+        [InlineData(0, 48)]
+        [InlineData(1764000000, 0)]
+        [InlineData(1764000000, 64)]
+        [InlineData(1764000000, 512)]
+        public void An_icon_that_could_not_have_been_made_here_is_not_stored(long version, int size)
+        {
+            var problems = Content("Hello", icon: new SiteContentIcon(version, size)).Normalize().Validate(catalog.Find("classic", 1)!);
+            Assert.Contains(problems, p => p.Field == "icon");
+        }
+
+        [Fact]
+        public void An_icon_is_stored_as_a_PNG_and_everything_else_as_WebP()
+        {
+            Assert.Equal("image/png", AzurePlacementStore.ContentTypeFor(SiteIconPaths.File("test", 1764000000, 32)));
+            Assert.Equal("image/webp", AzurePlacementStore.ContentTypeFor(SiteLogoPaths.File("test", 1764000000, 80)));
+            Assert.Equal("image/webp", AzurePlacementStore.ContentTypeFor("test/home-hero-1600.webp"));
         }
 
         // ---- How much a site may upload

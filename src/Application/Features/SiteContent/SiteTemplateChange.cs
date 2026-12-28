@@ -300,10 +300,11 @@ namespace Elysian.Application.Features.SiteContent
                 Links = content.Links,
                 Categories = content.Categories,
                 Logo = content.Logo,
+                Icon = content.Icon,
             };
 
             return fitted.Validate(target).Any(p => p.Field == "theme.accent")
-                ? new SiteContentDocument { Theme = fitted.Theme with { Accent = null }, Text = fitted.Text, Rich = fitted.Rich, Links = fitted.Links, Categories = fitted.Categories, Logo = fitted.Logo }
+                ? new SiteContentDocument { Theme = fitted.Theme with { Accent = null }, Text = fitted.Text, Rich = fitted.Rich, Links = fitted.Links, Categories = fitted.Categories, Logo = fitted.Logo, Icon = fitted.Icon }
                 : fitted;
         }
 

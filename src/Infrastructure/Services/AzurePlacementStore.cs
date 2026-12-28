@@ -67,7 +67,7 @@ namespace Elysian.Infrastructure.Services
             {
                 HttpHeaders = new BlobHttpHeaders
                 {
-                    ContentType = "image/webp",
+                    ContentType = ContentTypeFor(path),
                     CacheControl = _settings.CacheControl,
                 },
                 Metadata = new Dictionary<string, string>
@@ -82,6 +82,13 @@ namespace Elysian.Infrastructure.Services
 
             return response.Value.ETag.ToString();
         }
+
+        /// <summary>
+        /// Every file here is WebP but a site's icon, which is PNG (see SiteIconPaths). The images host sets
+        /// the type again from the address, so this is for whatever reads the container directly.
+        /// </summary>
+        public static string ContentTypeFor(string path) =>
+            path.EndsWith(".png", StringComparison.Ordinal) ? "image/png" : "image/webp";
 
         /// <summary>
         /// The lock blob is empty, so its anonymous readability doesn't matter
