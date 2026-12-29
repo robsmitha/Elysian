@@ -15,6 +15,7 @@ namespace Elysian.Application.Features.Payments
         public const string BookingLine = "This is a test booking. No money was taken and nothing is booked.";
         public const string StayLine = "This is a test booking. No money was taken and no stay is booked.";
         public const string InvoiceLine = "This is a test invoice. Nothing is owed, and no money is taken.";
+        public const string OrderLine = "This is a test order. No money was taken and nothing will be made or sent.";
 
         /// <summary>The email as it goes out for a test: marked in its subject, and saying so before anything else</summary>
         public static OutgoingEmail Mark(OutgoingEmail email, string line) => email with

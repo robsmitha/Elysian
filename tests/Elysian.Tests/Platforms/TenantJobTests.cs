@@ -182,7 +182,7 @@ namespace Elysian.Tests.Platforms
 
             Assert.Equal(new EnqueueTenantJobsResult(3, 0), result);
             Assert.Equal(["aspensmitha", "friend", "robsmitha"], queue.Messages.Select(m => m.Tenant).Order());
-            Assert.Equal([ModuleNames.Booking, ModuleNames.Stays], TenantJobCatalog.Find(TenantJobCatalog.PaymentAccountCheck)!.Modules);
+            Assert.Equal([ModuleNames.Booking, ModuleNames.Stays, ModuleNames.Shop], TenantJobCatalog.Find(TenantJobCatalog.PaymentAccountCheck)!.Modules);
             Assert.Equal([ModuleNames.Instagram], TenantJobCatalog.Find(TenantJobCatalog.InstagramSync)!.Modules);
             Assert.Empty(TenantJobCatalog.Find(TenantJobCatalog.DeleteSite)!.Modules);
         }

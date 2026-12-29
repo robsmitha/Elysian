@@ -58,14 +58,25 @@ namespace Elysian.Domain.Security
         public const string SiteWrite = "site.write";
         public const string SitePublish = "site.publish";
 
+        /// <summary>
+        /// A shop's orders: seeing them and the order desk, moving one along (and saying something has run out or
+        /// that a location has stopped taking orders), and giving money back. The first two are what someone
+        /// behind the counter needs and all they get; a refund is for whoever also looks after the site.
+        /// </summary>
+        public const string OrderRead = "order.read";
+        public const string OrderWrite = "order.write";
+        public const string OrderRefund = "order.refund";
+
         private static readonly Dictionary<string, (int Level, string[] Policies)> roleHierarchy = new(StringComparer.OrdinalIgnoreCase)
         {
             { RoleNames.Authenticated, (1,[CodeRead, CodeWrite, CodeDelete]) },
+            // Someone who works the order desk of a shop: its orders and nothing else of the site
+            { RoleNames.Staff, (10,[OrderRead, OrderWrite]) },
             { RoleNames.MerchantAdmin, (100,[ProductRead, ProductWrite, ProductDelete, PhotoRead, PhotoWrite, PhotoDelete, BudgetRead, BudgetWrite, BudgetDelete, IncomeRead, IncomeWrite, IncomeDelete, SitePublish]) },
             // Membership roles. An owner sits just above merchantAdmin, so it gets everything that role has
             // plus managing who else belongs to the site.
             // An editor can prepare a site's content; making it live is the owner's call
-            { RoleNames.Editor, (50,[ProductRead, ProductWrite, PhotoRead, PhotoWrite, PhotoDelete, SiteRead, SiteWrite, DeliveryRead, DeliveryWrite, DeliveryDelete, ClientRead, ClientWrite, ClientDelete]) },
+            { RoleNames.Editor, (50,[ProductRead, ProductWrite, PhotoRead, PhotoWrite, PhotoDelete, SiteRead, SiteWrite, DeliveryRead, DeliveryWrite, DeliveryDelete, ClientRead, ClientWrite, ClientDelete, OrderRefund]) },
             { RoleNames.Owner, (110,[MemberRead, MemberWrite]) },
             { RoleNames.SystemAdmin, (int.MaxValue,[UserRead, UserWrite, UserDelete]) }
         };

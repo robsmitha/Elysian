@@ -775,7 +775,7 @@ namespace Elysian.Tests.Payments
 
             Assert.Equal(WebhookResult.Accepted, result);
             Assert.Equal([new TenantJobMessage("test", TenantJobCatalog.PaymentSettle), new TenantJobMessage("test", TenantJobCatalog.InvoicePaymentSettle),
-                new TenantJobMessage("test", TenantJobCatalog.StayPaymentSettle)], queued);
+                new TenantJobMessage("test", TenantJobCatalog.StayPaymentSettle), new TenantJobMessage("test", TenantJobCatalog.ShopOrderSettle)], queued);
         }
 
         [Fact]

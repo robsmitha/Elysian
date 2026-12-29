@@ -153,7 +153,11 @@ namespace Elysian.Application.Features.Shop
         /// is left out, so a site that sells nothing publishes exactly what it would have before there was a
         /// catalogue.
         /// </summary>
-        public static string WithCatalog(string contentJson, PublishedCatalog catalog)
+        /// <param name="ordering">
+        /// Some way of ordering is switched on, so the site draws its cart. Left out of what is published when
+        /// it isn't; a site with nothing for sale says nothing about ordering either.
+        /// </param>
+        public static string WithCatalog(string contentJson, PublishedCatalog catalog, IReadOnlyList<string>? ways = null)
         {
             if (catalog.Items.Count == 0 && !contentJson.Contains($"\"{ContentKey}\"", StringComparison.Ordinal))
             {
@@ -163,7 +167,15 @@ namespace Elysian.Application.Features.Shop
             root.Remove(ContentKey);
             if (catalog.Items.Count > 0)
             {
-                root[ContentKey] = new JsonObject { ["items"] = catalog.Items.Count, ["rev"] = Mark(catalog.ToJson()) };
+                var key = new JsonObject { ["items"] = catalog.Items.Count, ["rev"] = Mark(catalog.ToJson()) };
+                // The ways an order can reach a customer, when there are any: the site draws its cart, and an
+                // item's page says only the ways that are both its own and the shop's
+                if (ways is { Count: > 0 })
+                {
+                    key["ordering"] = true;
+                    key["ways"] = new JsonArray([.. ways.Select(w => (JsonNode)w)]);
+                }
+                root[ContentKey] = key;
             }
             return root.ToJsonString(SiteTemplate.JsonOptions);
         }

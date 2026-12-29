@@ -42,7 +42,13 @@ namespace Elysian.Application.Features.SiteContent
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         EdgeSamples? Samples = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        Stays.PublishedStays? Stays = null);
+        Stays.PublishedStays? Stays = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        Business.PublishedBusiness? Business = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        Shop.PublishedCatalog? Catalog = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        IReadOnlyList<string>? OrderWays = null);
 
     /// <summary>
     /// The current tenant's site content for editing: its template's schema, the draft, and what is live
@@ -269,7 +275,12 @@ namespace Elysian.Application.Features.SiteContent
             return new SiteContentPreviewModel(template.Key, template.Version, await reader.DraftAsync(template, cancellationToken), shown.Count > 0 ? shown : null,
                 blog.Posts.Count > 0 ? blog : null,
                 samples != null && await reader.SampleStateAsync(cancellationToken) is { On: true } state ? await samples.StateAsync(state, template, cancellationToken) : null,
-                await reader.ListedStaysAsync(cancellationToken) is { Properties.Count: > 0 } stays ? stays : null);
+                await reader.ListedStaysAsync(cancellationToken) is { Properties.Count: > 0 } stays ? stays : null,
+                // A local business's locations and a shop's things for sale as they are now, saved or not yet published:
+                // none of them is part of the draft, and a preview without them would show the site as it last went live
+                await reader.ShownBusinessAsync(cancellationToken) is { Locations.Count: > 0 } business ? business : null,
+                await reader.ShownCatalogAsync(cancellationToken) is { Items.Count: > 0 } catalog ? catalog : null,
+                await reader.OrderWaysAsync(cancellationToken) is { Count: > 0 } ways ? ways : null);
         }
     }
 
@@ -303,6 +314,13 @@ namespace Elysian.Application.Features.SiteContent
             await Blog.Posts.PublishedAsync(context, cancellationToken, samples: true);
 
         public Task<SampleState?> SampleStateAsync(CancellationToken cancellationToken) => context.SampleStateAsync(cancellationToken);
+
+        /// <summary>A local business's shown locations, a shop's things for sale and the ways it takes orders: beside the draft, as the posts are</summary>
+        public Task<Business.PublishedBusiness> ShownBusinessAsync(CancellationToken cancellationToken) => Business.PublishedBusinesses.PublishedBusinessAsync(context, cancellationToken);
+
+        public async Task<Shop.PublishedCatalog> ShownCatalogAsync(CancellationToken cancellationToken) => (await Shop.PublishedCatalogs.PublishedShopAsync(context, cancellationToken)).Catalog;
+
+        public Task<IReadOnlyList<string>> OrderWaysAsync(CancellationToken cancellationToken) => Shop.ShopOrdering.OrderWaysAsync(context, cancellationToken);
 
         /// <summary>A stays site's listed properties, which ride beside the draft as the posts do</summary>
         public Task<Stays.PublishedStays> ListedStaysAsync(CancellationToken cancellationToken) =>

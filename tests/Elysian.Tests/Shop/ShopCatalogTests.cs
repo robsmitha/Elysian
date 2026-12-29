@@ -23,7 +23,7 @@ namespace Elysian.Tests.Shop
     /// A shop's catalogue: headings, items, what a customer chooses between and what that makes buyable, and
     /// the documents the edge draws its pages from. Each site's own and nobody else's.
     /// </summary>
-    public class ShopCatalogTests : IDisposable
+    public partial class ShopCatalogTests : IDisposable
     {
         private static readonly ElysianTenantInfo Site = TestHost.Tenant with { Platform = PlatformNames.Shop, Runtime = RuntimeNames.Cloud, TemplateKey = "counter", TemplateVersion = 1 };
         private const string LiveContent = """{"theme":{"palette":"paper","accent":null,"font":"sans"},"text":{"home.heading":"Hello"},"links":{},"categories":[]}""";
@@ -68,7 +68,15 @@ namespace Elysian.Tests.Shop
 
             Assert.NotEmpty(requests);
             Assert.All(requests, r => Assert.Equal(ModuleNames.Shop, RequestModules.For(r)));
-            Assert.All(requests, r => Assert.NotNull(r.GetCustomAttribute<AuthorizeAttribute>()?.Policy));
+            // What a visitor to the shop's site asks with no account at all, and what the platform's own jobs run: named here, so a
+            // new request that forgets its policy is not one of them by accident
+            Type[] open =
+            [
+                typeof(GetShopQuoteQuery), typeof(CreateShopOrderCommand), typeof(GetShopOrderQuery), typeof(CancelShopOrderCommand),
+                typeof(SettleShopOrdersCommand), typeof(CheckShopRefundsCommand), typeof(CheckShopDisputesCommand),
+            ];
+            Assert.All(open, r => Assert.Null(r.GetCustomAttribute<AuthorizeAttribute>()));
+            Assert.All(requests.Except(open), r => Assert.NotNull(r.GetCustomAttribute<AuthorizeAttribute>()?.Policy));
         }
 
         [Fact]

@@ -232,7 +232,7 @@ namespace Elysian.Tests.Payments
             var result = await Receive(sandboxAddress: true);
 
             Assert.Equal(WebhookResult.Accepted, result);
-            Assert.Equal([TenantJobCatalog.PaymentSettle, TenantJobCatalog.InvoicePaymentSettle, TenantJobCatalog.StayPaymentSettle], queue.Messages.Select(m => m.Job));
+            Assert.Equal([TenantJobCatalog.PaymentSettle, TenantJobCatalog.InvoicePaymentSettle, TenantJobCatalog.StayPaymentSettle, TenantJobCatalog.ShopOrderSettle], queue.Messages.Select(m => m.Job));
             Assert.All(queue.Messages, m => Assert.Equal("test", m.Tenant));
         }
 
@@ -285,7 +285,7 @@ namespace Elysian.Tests.Payments
             // On a developer's machine the Stripe CLI forwards everything to the one address: the platform's
             // own key is a sandbox key there, and a test checkout still finds its site
             Assert.Equal(WebhookResult.Accepted, await Receive(sandboxAddress: false));
-            Assert.Equal(3, queue.Messages.Count);
+            Assert.Equal(4, queue.Messages.Count);
         }
 
         [Theory]
@@ -377,7 +377,7 @@ namespace Elysian.Tests.Payments
 
             var said = await Finish(host.TenantAccessor);
 
-            Assert.Equal("1 test bookings, 0 test stays and 1 test invoices removed", said);
+            Assert.Equal("1 test bookings, 0 test stays, 1 test invoices and 0 test orders removed", said);
             Assert.Equal(realSession.SessionBookingId, (await host.OtherContext().SessionBookings.SingleAsync()).SessionBookingId);
             Assert.Equal(realInvoice.InvoiceId, (await host.OtherContext().Invoices.SingleAsync()).InvoiceId);
             Assert.Equal(realInvoice.InvoiceId, (await host.OtherContext().InvoicePayments.SingleAsync()).InvoiceId);

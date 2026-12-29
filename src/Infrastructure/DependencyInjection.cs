@@ -516,6 +516,7 @@ namespace Elysian.Infrastructure
             // A local business's locations and hours, the same way
             services.TryAddScoped<Elysian.Application.Features.Business.BusinessLocationReader>();
             services.TryAddScoped<Elysian.Application.Features.Shop.ShopCatalogReader>();
+            services.TryAddScoped<Elysian.Application.Features.Shop.ShopOrderingReader>();
             // The mailing list box on the contact and booking forms
             services.TryAddScoped<Elysian.Application.Features.MailingList.MailingListInvites>();
             services.TryAddScoped<IEdgeHostMap>(serviceProvider => serviceProvider.GetRequiredService<EdgeSites>());
@@ -855,6 +856,13 @@ namespace Elysian.Infrastructure
             services.AddHttpClient<IStayFeedFetcher, StayFeedFetcher>().ConfigurePrimaryHttpMessageHandler(StayFeedFetcher.NewHandler);
             services.TryAddScoped<Elysian.Application.Features.Stays.StayFeeds>();
             services.Configure<StaySettings>(configuration.GetSection(StaySettings.SectionName));
+
+            // A shop's orders: what a cart comes to, what an order holds while it is paid for, and the payment itself
+            services.Configure<ShopPlatformSettings>(configuration.GetSection(ShopPlatformSettings.SectionName));
+            services.TryAddScoped<Elysian.Application.Features.Shop.ShopHolds>();
+            services.TryAddScoped<Elysian.Application.Features.Shop.ShopPayments>();
+            services.TryAddScoped<Elysian.Application.Features.Shop.ShopCarts>();
+            services.TryAddScoped<Elysian.Application.Features.Shop.ShopOrderActions>();
 
             return services;
         }

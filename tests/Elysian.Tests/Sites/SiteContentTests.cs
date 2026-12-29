@@ -583,6 +583,37 @@ namespace Elysian.Tests.Sites
 
             // A site with no testimonials sends none, so its preview is drawn as it always was
             Assert.Null(preview.Testimonials);
+            // Nor anything of a shop's: the answer has no such keys at all
+            Assert.Equal((null, null, null), (preview.Business, preview.Catalog, preview.OrderWays));
+            var wire = System.Text.Json.JsonSerializer.Serialize(preview, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+            Assert.DoesNotContain("\"business\"", wire);
+            Assert.DoesNotContain("\"catalog\"", wire);
+            Assert.DoesNotContain("\"orderWays\"", wire);
+
+            // A local business's locations and a shop's things for sale are no part of the draft: they ride beside it as they
+            // are now, so a preview shows a location or an item that was saved a moment ago and has never been published
+            var place = Guid.NewGuid();
+            var item = Guid.NewGuid();
+            host.Context.BusinessLocations.Add(new Elysian.Domain.Data.BusinessLocation
+            {
+                BusinessLocationId = place, Slug = "mill-street", Name = "Mill Street", TimeZone = "America/New_York",
+                HoursJson = Elysian.Application.Features.Business.BusinessHours.WeekJson([new(1, "09:00", "17:00")]),
+            });
+            host.Context.ShopLocations.Add(new Elysian.Domain.Data.ShopLocation { ShopLocationId = Guid.NewGuid(), BusinessLocationId = place, PickupEnabled = true });
+            host.Context.ShopItems.Add(new Elysian.Domain.Data.ShopItem
+            {
+                ShopItemId = item, Slug = "loaf", Name = "Loaf", Status = Elysian.Domain.Data.ShopItemStatuses.Active, PriceCents = 800,
+                Variants = [new Elysian.Domain.Data.ShopVariant { ShopVariantId = Guid.NewGuid(), ShopItemId = item }],
+            });
+            await host.Context.SaveChangesAsync();
+            var shop = await PreviewAsync(tokens, link.Token);
+            Assert.Equal("Mill Street", Assert.Single(shop.Business!.Locations).Name);
+            Assert.Equal("loaf", Assert.Single(shop.Catalog!.Items).Slug);
+            Assert.Equal([Elysian.Domain.Data.ShopMethods.Pickup], shop.OrderWays);
+            host.Context.BusinessLocations.RemoveRange(host.Context.BusinessLocations);
+            host.Context.ShopItems.RemoveRange(host.Context.ShopItems);
+            host.Context.ShopLocations.RemoveRange(host.Context.ShopLocations);
+            await host.Context.SaveChangesAsync();
             host.Context.Testimonials.Add(new Elysian.Domain.Data.Testimonial { TestimonialId = Guid.NewGuid(), Quote = "Lovely.", Name = "Ana", Status = Elysian.Domain.Constants.TestimonialStatuses.Shown, Source = Elysian.Domain.Constants.TestimonialSources.Owner });
             host.Context.Testimonials.Add(new Elysian.Domain.Data.Testimonial { TestimonialId = Guid.NewGuid(), Quote = "Hidden.", Name = "Ben", Status = Elysian.Domain.Constants.TestimonialStatuses.Hidden, Source = Elysian.Domain.Constants.TestimonialSources.Owner });
             await host.Context.SaveChangesAsync();

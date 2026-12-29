@@ -702,8 +702,8 @@ namespace Elysian.Tests.Stays
                     .Handle(new HandlePaymentEventCommand("{}", "good"), default);
                 return [.. received.Messages.Select(m => m.Job)];
             }
-            Assert.Equal([TenantJobCatalog.PaymentSettle, TenantJobCatalog.InvoicePaymentSettle, TenantJobCatalog.StayPaymentSettle], await Queued("checkout.session.completed"));
-            Assert.Equal([TenantJobCatalog.PaymentRefundCheck, TenantJobCatalog.InvoiceRefundCheck, TenantJobCatalog.StayRefundCheck], await Queued("charge.refunded"));
+            Assert.Equal([TenantJobCatalog.PaymentSettle, TenantJobCatalog.InvoicePaymentSettle, TenantJobCatalog.StayPaymentSettle, TenantJobCatalog.ShopOrderSettle], await Queued("checkout.session.completed"));
+            Assert.Equal([TenantJobCatalog.PaymentRefundCheck, TenantJobCatalog.InvoiceRefundCheck, TenantJobCatalog.StayRefundCheck, TenantJobCatalog.ShopRefundCheck], await Queued("charge.refunded"));
             Assert.Equal([TenantJobCatalog.PaymentAccountCheck], await Queued("account.updated"));
 
             await using var platform = Platform();

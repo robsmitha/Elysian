@@ -209,6 +209,7 @@ namespace Elysian.Infrastructure.Services
         /// </summary>
         public static string IdempotencyKey(NewCheckout checkout) =>
             checkout.Purpose == NewCheckout.InvoicePurpose ? $"invoice-{checkout.BookingId:N}-{checkout.Attempt}"
+            : checkout.Purpose == NewCheckout.OrderPurpose ? $"order-{checkout.BookingId:N}-{checkout.Attempt}"
             : checkout.Purpose == NewCheckout.StayPurpose ? $"stay-{checkout.BookingId:N}-{checkout.Attempt}"
             : checkout.Attempt <= 0 ? $"deposit-{checkout.BookingId:N}" : $"deposit-{checkout.BookingId:N}-{checkout.Attempt}";
 
@@ -218,7 +219,8 @@ namespace Elysian.Infrastructure.Services
             var metadata = new Dictionary<string, string>
             {
                 ["tenant"] = checkout.TenantIdentifier,
-                [checkout.Purpose == NewCheckout.InvoicePurpose ? "invoicePayment" : checkout.Purpose == NewCheckout.StayPurpose ? "stay" : "booking"] = checkout.BookingId.ToString(),
+                [checkout.Purpose == NewCheckout.InvoicePurpose ? "invoicePayment" : checkout.Purpose == NewCheckout.StayPurpose ? "stay"
+                    : checkout.Purpose == NewCheckout.OrderPurpose ? "order" : "booking"] = checkout.BookingId.ToString(),
             };
             if (checkout.Test)
             {
@@ -254,11 +256,13 @@ namespace Elysian.Infrastructure.Services
                 CancelUrl = checkout.CancelUrl,
                 ExpiresAt = checkout.ExpiresAt.UtcDateTime,
                 Metadata = metadata,
-                // No application fee: the whole amount is the tenant's
+                // No application fee unless the checkout names one (a shop's order may; nothing else does):
+                // the whole amount is then the tenant's
                 PaymentIntentData = new Stripe.Checkout.SessionPaymentIntentDataOptions
                 {
                     Description = checkout.ShownTitle,
                     Metadata = metadata,
+                    ApplicationFeeAmount = checkout.ApplicationFeeCents > 0 ? checkout.ApplicationFeeCents : null,
                 },
             };
         }
@@ -359,6 +363,51 @@ namespace Elysian.Infrastructure.Services
             catch (Stripe.StripeException ex)
             {
                 throw Failed("give part of a payment back", ex);
+            }
+        }
+
+        public async Task RefundOrderAsync(string accountId, string paymentId, long amountCents, string idempotencyKey, bool withPlatformFee,
+            CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                var refund = await Client.V1.Refunds.CreateAsync(new Stripe.RefundCreateOptions
+                {
+                    PaymentIntent = paymentId,
+                    Amount = amountCents,
+                    Reason = "requested_by_customer",
+                    // The platform's share of what goes back, in the same proportion. Only named where there
+                    // was one: Stripe refuses it on a payment that had no fee.
+                    RefundApplicationFee = withPlatformFee ? true : null,
+                }, new Stripe.RequestOptions { StripeAccount = accountId, IdempotencyKey = idempotencyKey }, cancellationToken);
+
+                if (refund.Status is "failed" or "canceled")
+                {
+                    throw new PaymentGatewayException($"Stripe couldn't give part of an order's payment back ({refund.Status}, {refund.FailureReason ?? "no reason"}).");
+                }
+            }
+            catch (Stripe.StripeException ex)
+            {
+                throw Failed("give part of an order's payment back", ex);
+            }
+        }
+
+        public async Task<IReadOnlyList<PaymentDispute>> ListDisputesAsync(string accountId, DateTimeOffset since, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                var disputes = await Client.V1.Disputes.ListAsync(new Stripe.DisputeListOptions
+                {
+                    Created = new Stripe.DateRangeOptions { GreaterThanOrEqual = since.UtcDateTime },
+                    Limit = 100,
+                }, new Stripe.RequestOptions { StripeAccount = accountId }, cancellationToken);
+                return [.. disputes.Data.Select(d => new PaymentDispute(d.Id, d.PaymentIntentId, d.Amount, d.Reason, d.Status ?? "unknown",
+                    d.EvidenceDetails?.DueBy is { } due ? new DateTimeOffset(DateTime.SpecifyKind(due, DateTimeKind.Utc)) : null,
+                    new DateTimeOffset(DateTime.SpecifyKind(d.Created, DateTimeKind.Utc))))];
+            }
+            catch (Stripe.StripeException ex)
+            {
+                throw Failed("read an account's disputes", ex);
             }
         }
 

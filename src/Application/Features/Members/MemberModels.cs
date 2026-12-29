@@ -24,8 +24,19 @@ namespace Elysian.Application.Features.Members
         /// </summary>
         public static readonly IReadOnlyList<string> Assignable = [RoleNames.Owner, RoleNames.Editor];
 
+        /// <summary>
+        /// Roles only some sites can give, each with the module a site must have for it: someone who works a
+        /// shop's order desk is only ever invited to a shop that takes orders.
+        /// </summary>
+        public static readonly IReadOnlyDictionary<string, string> NeedsModule = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [RoleNames.Staff] = Elysian.Domain.Platforms.ModuleNames.Shop,
+        };
+
+        public const string StaffNeedsShop = "Order desk staff are for shops that take orders. Choose owner or editor.";
+
         public static string? Normalize(string? role) =>
-            Assignable.FirstOrDefault(r => string.Equals(r, role?.Trim(), StringComparison.OrdinalIgnoreCase));
+            Assignable.Concat(NeedsModule.Keys).FirstOrDefault(r => string.Equals(r, role?.Trim(), StringComparison.OrdinalIgnoreCase));
 
         public const string InvalidInviteMessage = "This invite code isn't valid or has expired.";
     }

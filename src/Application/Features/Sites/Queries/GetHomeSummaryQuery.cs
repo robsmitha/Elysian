@@ -23,7 +23,14 @@ namespace Elysian.Application.Features.Sites.Queries
     /// <param name="Checklist">The steps of getting the site ready that apply to it, in the order they are shown</param>
     public sealed record HomeSummaryModel(string? Template, HomeWebsiteModel? Website, HomeBookingsModel? Bookings, HomeGalleriesModel? Galleries,
         IReadOnlyList<HomeChecklistItemModel> Checklist,
-        HomeStaysModel? Stays = null);
+        HomeStaysModel? Stays = null,
+        HomeShopModel? Shop = null);
+
+    /// <summary>What is waiting at a shop's order desk. Each is a count the database makes.</summary>
+    /// <param name="New">Paid for and not yet started on</param>
+    /// <param name="Open">Paid for and not finished, the new ones among them</param>
+    /// <param name="NeedALook">Money was taken for an order that isn't going ahead, and hasn't gone back</param>
+    public sealed record HomeShopModel(int New, int Open, int NeedALook);
 
     /// <summary>What is waiting on the owner of a stays site. Each is a count the database makes.</summary>
     /// <param name="Requests">Guests who asked to book and are waiting for an answer</param>
@@ -91,7 +98,17 @@ namespace Elysian.Application.Features.Sites.Queries
         /// <summary>A local business has said where it is and when it is open: a shown location with an address and hours</summary>
         public const string BusinessDetails = "businessDetails";
 
-        public static readonly IReadOnlyList<string> All = [Template, HomePhotos, About, Calendar, Availability, FirstGallery, StayProperty, StayPayments, BusinessDetails];
+        /// <summary>A shop has something for sale that visitors can see</summary>
+        public const string ShopItems = "shopItems";
+
+        /// <summary>A shop has said how an order reaches its customer: pickup or delivery at a location, or shipping</summary>
+        public const string ShopOrdering = "shopOrdering";
+
+        /// <summary>A shop can take a customer's card: its Stripe account is connected and ready</summary>
+        public const string ShopPayments = "shopPayments";
+
+        public static readonly IReadOnlyList<string> All = [Template, HomePhotos, About, Calendar, Availability, FirstGallery, StayProperty, StayPayments, BusinessDetails,
+            ShopItems, ShopOrdering, ShopPayments];
     }
 
     /// <summary>
@@ -202,7 +219,22 @@ namespace Elysian.Application.Features.Sites.Queries
                     .AnyAsync(l => !l.IsHidden && l.AddressLine1 != null && l.City != null && l.HoursJson != null, cancellationToken)));
             }
 
-            return new HomeSummaryModel(template?.Name, website, bookings, galleries, checklist, stays);
+            HomeShopModel? shop = null;
+            if (Has(ModuleNames.Shop))
+            {
+                checklist.Add(new(HomeChecklistKeys.ShopItems, await context.ShopItems.AsNoTracking().AnyAsync(i => i.Status == ShopItemStatuses.Active, cancellationToken)));
+                checklist.Add(new(HomeChecklistKeys.ShopOrdering, await Shop.ShopOrdering.TakesOrdersAsync(context, cancellationToken)));
+                checklist.Add(new(HomeChecklistKeys.ShopPayments, await context.PaymentAccounts.AsNoTracking()
+                    .AnyAsync(account => account.CanTakePayments, cancellationToken)));
+                // Test orders are the owner trying things out: Home counts what is real
+                var orders = context.ShopOrders.AsNoTracking().Where(o => !o.IsTest);
+                shop = new HomeShopModel(
+                    await orders.CountAsync(o => o.Status == ShopOrderStatuses.New, cancellationToken),
+                    await orders.CountAsync(o => o.Status == ShopOrderStatuses.New || o.Status == ShopOrderStatuses.Preparing || o.Status == ShopOrderStatuses.Ready, cancellationToken),
+                    await orders.CountAsync(o => (o.Status == ShopOrderStatuses.Expired || o.Status == ShopOrderStatuses.Cancelled) && o.PaidCents > o.RefundedCents, cancellationToken));
+            }
+
+            return new HomeSummaryModel(template?.Name, website, bookings, galleries, checklist, stays, shop);
         }
 
         /// <summary>The site's manifest, or none when it can't be read: Home still draws, without what needs it</summary>

@@ -36,11 +36,18 @@ namespace Elysian.Application.Features.Members.Commands
         }
     }
 
-    public class CreateInviteCommandHandler(ElysianContext context, TimeProvider timeProvider, IOptions<AuthSettings> options)
+    /// <param name="modules">Left out on a host with no modules: only the roles every site can give are given</param>
+    public class CreateInviteCommandHandler(ElysianContext context, TimeProvider timeProvider, IOptions<AuthSettings> options, ITenantModuleService? modules = null)
         : IRequestHandler<CreateInviteCommand, CreatedInvite>
     {
         public async Task<CreatedInvite> Handle(CreateInviteCommand request, CancellationToken cancellationToken)
         {
+            if (MemberRoles.NeedsModule.TryGetValue(MemberRoles.Normalize(request.Role)!, out var needed)
+                && (modules == null || !(await modules.GetActiveModulesAsync(cancellationToken)).Contains(needed)))
+            {
+                throw new CustomValidationException([new FluentValidation.Results.ValidationFailure(nameof(request.Role), MemberRoles.StaffNeedsShop)]);
+            }
+
             var code = InviteCodes.Generate();
             var invite = new TenantInvite
             {

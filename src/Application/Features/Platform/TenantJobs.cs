@@ -202,6 +202,15 @@ namespace Elysian.Application.Features.Platform
         public const string StayFeeds = "stay-feeds";
 
         /// <summary>Fills a new site with the samples that were asked for: queued when the site is made</summary>
+        /// <summary>Brings a shop's unpaid orders level with Stripe, lets go of the ones whose time ran out, and reminds the shop of one nobody accepted</summary>
+        public const string ShopOrderSettle = "shop-order-settle";
+
+        /// <summary>Brings a shop's record of refunds level with Stripe</summary>
+        public const string ShopRefundCheck = "shop-refund-check";
+
+        /// <summary>Reads the disputes on a shop's Stripe account</summary>
+        public const string ShopDisputeCheck = "shop-dispute-check";
+
         public const string SampleContent = "sample-content";
 
         /// <summary>A site's payments were switched to live: removes what was made while testing and tells its owner. Queued by the switch.</summary>
@@ -227,7 +236,7 @@ namespace Elysian.Application.Features.Platform
             new(MarketScan, ModuleNames.Investments, () => new Scanners.RunMarketScanCommand()),
             new(DeleteSite, null, () => new Commands.PurgeSiteCommand(), OnRequest: true),
             new(PaymentSettle, ModuleNames.Booking, () => new SettleBookingPaymentsCommand(), OnRequest: true),
-            new(PaymentAccountCheck, ModuleNames.Booking, () => new CheckPaymentAccountCommand(), Also: [ModuleNames.Stays]),
+            new(PaymentAccountCheck, ModuleNames.Booking, () => new CheckPaymentAccountCommand(), Also: [ModuleNames.Stays, ModuleNames.Shop]),
             new(PaymentRefundCheck, ModuleNames.Booking, () => new CheckBookingRefundsCommand(), OnRequest: true),
             new(SiteOrderSettle, null, () => new Billing.SettleSiteOrdersCommand(), OnRequest: true),
             new(SiteBillingSync, null, () => new Billing.SyncSiteBillingCommand(), OnRequest: true),
@@ -250,6 +259,9 @@ namespace Elysian.Application.Features.Platform
             new(StayRefresh, ModuleNames.Stays, () => new Stays.RefreshStaySiteCommand()),
             new(StaySweep, ModuleNames.Stays, () => new Stays.RunStaySweepCommand()),
             new(StayFeeds, ModuleNames.Stays, () => new Stays.ReadStayFeedsCommand()),
+            new(ShopOrderSettle, ModuleNames.Shop, () => new Shop.SettleShopOrdersCommand(), OnRequest: true),
+            new(ShopRefundCheck, ModuleNames.Shop, () => new Shop.CheckShopRefundsCommand(), OnRequest: true),
+            new(ShopDisputeCheck, ModuleNames.Shop, () => new Shop.CheckShopDisputesCommand(), OnRequest: true),
         ];
 
         public static TenantJobDefinition? Find(string? key) =>

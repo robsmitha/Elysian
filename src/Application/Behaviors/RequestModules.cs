@@ -73,7 +73,7 @@ namespace Elysian.Application.Behaviors
         public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> AlsoOpenTo = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
         {
             ["GoogleCalendar"] = [ModuleNames.Stays],
-            ["Payments"] = [ModuleNames.Stays],
+            ["Payments"] = [ModuleNames.Stays, ModuleNames.Shop],
         };
 
         private static readonly ConcurrentDictionary<Type, IReadOnlyList<string>> cache = new();
