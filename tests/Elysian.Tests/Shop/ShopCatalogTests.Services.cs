@@ -113,7 +113,7 @@ namespace Elysian.Tests.Shop
             Assert.Equal((45, ShopServicePlaces.Either, (long?)1000, true), (saved.DurationMinutes, saved.ServicePlace, saved.DepositCents, saved.OnSite));
             var version = edge.Catalogs.Keys.Max();
             var card = JsonDocument.Parse(edge.Catalogs[version]).RootElement.GetProperty("items")[0];
-            Assert.Equal(ShopItemKinds.Service, card.GetProperty("kind").GetString());
+            Assert.Equal((ShopItemKinds.Service, 45), (card.GetProperty("kind").GetString(), card.GetProperty("durationMinutes").GetInt32()));
             var page = JsonDocument.Parse(edge.Items[(cut.Id, card.GetProperty("rev").GetString()!)]).RootElement;
             Assert.Equal((ShopItemKinds.Service, 45, ShopServicePlaces.Either, 1000L),
                 (page.GetProperty("kind").GetString(), page.GetProperty("durationMinutes").GetInt32(), page.GetProperty("servicePlace").GetString(), page.GetProperty("depositCents").GetInt64()));
@@ -131,6 +131,7 @@ namespace Elysian.Tests.Shop
 
             var card = JsonDocument.Parse(edge.Catalogs[2]).RootElement.GetProperty("items")[0];
             var json = edge.Items[(loaf.Id, card.GetProperty("rev").GetString()!)];
+            Assert.False(card.TryGetProperty("durationMinutes", out _));
 
             Assert.DoesNotContain("servicePlace", json);
             Assert.DoesNotContain("depositCents", json);

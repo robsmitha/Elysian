@@ -24,7 +24,11 @@ namespace Elysian.Application.Features.Shop
     /// <param name="Photo">Its first photo, drawn with no layout shift; left out for an item with none</param>
     /// <param name="Rev">Its page's document is kept at the edge under this mark (<c>EdgeKeys.ShopItem</c>)</param>
     public sealed record PublishedItemCard(Guid Id, string Slug, string Name, string? Summary, string? Category, long FromCents, bool? Varies, bool? SoldOut,
-        string? Kind, PublishedPhoto? Photo, string Rev);
+        string? Kind, PublishedPhoto? Photo, string Rev)
+    {
+        /// <summary>For a service: how long it takes, for its card to say. Left out for goods.</summary>
+        public int? DurationMinutes { get; init; }
+    }
 
     /// <summary>
     /// What a shop's lists are drawn from: its headings and a card for every item on the site, in its owner's
@@ -146,7 +150,7 @@ namespace Elysian.Application.Features.Shop
                 documents.Add(new PublishedItemDocument(item.ShopItemId, rev, json, item.EdgeRev));
                 cards.Add(new PublishedItemCard(item.ShopItemId, item.Slug, item.Name, item.Summary, category?.Slug, prices.Min(),
                     prices.Max() > prices.Min() ? true : null, soldOut ? true : null, item.Kind == ShopItemKinds.Service ? item.Kind : null,
-                    shown.FirstOrDefault(), rev));
+                    shown.FirstOrDefault(), rev) { DurationMinutes = item.Kind == ShopItemKinds.Service ? item.DurationMinutes : null });
             }
 
             // Only the headings with something under them have a page
