@@ -117,6 +117,37 @@ namespace Elysian.Application.Features.Shop
             return ways;
         }
 
+        /// <summary>
+        /// Which of those ways ask for a tip. The published site is told so a cart can leave room for the
+        /// question before the first quote answers; whether a tip is really asked is the quote's to say (a
+        /// booking with a deposit asks for none).
+        /// </summary>
+        public static async Task<IReadOnlyList<string>> TipWaysAsync(this ElysianContext context, IReadOnlyList<string> ways, CancellationToken cancellationToken)
+        {
+            if (ways.Count == 0)
+            {
+                return [];
+            }
+            var setting = await context.ShopSettingAsync(cancellationToken);
+            return [.. ways.Where(way => way switch
+            {
+                ShopMethods.Pickup => setting.TipsOnPickup,
+                ShopMethods.Delivery => setting.TipsOnDelivery,
+                ShopMethods.Service => setting.TipsOnServices,
+                _ => setting.TipsOnShipping,
+            })];
+        }
+
+        /// <summary>
+        /// Everything about ordering a published page is drawn from, as one list to compare before and after a
+        /// change: the ways, then the ways that ask for a tip
+        /// </summary>
+        public static async Task<IReadOnlyList<string>> OrderMarkAsync(this ElysianContext context, CancellationToken cancellationToken)
+        {
+            var ways = await context.OrderWaysAsync(cancellationToken);
+            return [.. ways, .. (await context.TipWaysAsync(ways, cancellationToken)).Select(way => $"tip:{way}")];
+        }
+
         /// <summary>Whether the site has any way of ordering: it draws its cart or it doesn't</summary>
         public static async Task<bool> TakesOrdersAsync(this ElysianContext context, CancellationToken cancellationToken) =>
             (await context.OrderWaysAsync(cancellationToken)).Count > 0;
@@ -218,10 +249,10 @@ namespace Elysian.Application.Features.Shop
         }
 
         /// <summary>
-        /// Saves, and puts the change on the site when it changed the ways the shop takes orders: that is the
-        /// one thing about ordering a published page is drawn from.
+        /// Saves, and puts the change on the site when it changed the ways the shop takes orders or which of
+        /// them ask for a tip: those are what a published page is drawn from.
         /// </summary>
-        /// <param name="before">The ways it took orders before the change (<see cref="ShopOrdering.OrderWaysAsync"/>)</param>
+        /// <param name="before">What the site was told before the change (<see cref="ShopOrdering.OrderMarkAsync"/>)</param>
         public async Task<ShopOrderingModel> SaveAsync(IReadOnlyList<string> before, CancellationToken cancellationToken)
         {
             await context.SaveChangesAsync(cancellationToken);
@@ -231,7 +262,7 @@ namespace Elysian.Application.Features.Shop
         /// <summary>The same, for a change that is already saved</summary>
         public async Task<ShopOrderingModel> SavedAsync(IReadOnlyList<string> before, CancellationToken cancellationToken)
         {
-            var now = await context.OrderWaysAsync(cancellationToken);
+            var now = await context.OrderMarkAsync(cancellationToken);
             var onSite = await catalog.PublishAsync(!before.SequenceEqual(now), cancellationToken);
             return await ModelAsync(onSite, cancellationToken);
         }
@@ -274,7 +305,7 @@ namespace Elysian.Application.Features.Shop
                 throw new CustomValidationException([new ValidationFailure(nameof(request.Pickup), ShopOrdering.NoHours)]);
             }
 
-            var took = await context.OrderWaysAsync(cancellationToken);
+            var took = await context.OrderMarkAsync(cancellationToken);
             var row = await context.ShopLocations.FirstOrDefaultAsync(l => l.BusinessLocationId == location.BusinessLocationId, cancellationToken);
             if (row == null)
             {
@@ -349,7 +380,7 @@ namespace Elysian.Application.Features.Shop
                 throw new CustomValidationException([new ValidationFailure(nameof(request.Zones), string.Format(ShopOrdering.ZipTaken, taken.Zip, other))]);
             }
 
-            var took = await context.OrderWaysAsync(cancellationToken);
+            var took = await context.OrderMarkAsync(cancellationToken);
             var mine = all.Where(z => z.BusinessLocationId == location.BusinessLocationId).ToList();
             context.ShopDeliveryZones.RemoveRange(mine.Where(z => !wanted.ContainsKey(z.Zip)));
             foreach (var (zip, zone) in wanted)
@@ -433,7 +464,7 @@ namespace Elysian.Application.Features.Shop
                 throw new CustomValidationException([new ValidationFailure(nameof(request.Enabled), ShopOrdering.NoHours)]);
             }
 
-            var took = await context.OrderWaysAsync(cancellationToken);
+            var took = await context.OrderMarkAsync(cancellationToken);
             var row = await context.ShopLocations.FirstOrDefaultAsync(l => l.BusinessLocationId == location.BusinessLocationId, cancellationToken);
             if (row == null)
             {
@@ -464,6 +495,7 @@ namespace Elysian.Application.Features.Shop
     {
         public async Task<ShopOrderingModel> Handle(SaveShopServiceSettingsCommand request, CancellationToken cancellationToken)
         {
+            var took = await context.OrderMarkAsync(cancellationToken);
             var row = await context.ShopSettings.FirstOrDefaultAsync(cancellationToken);
             // Following a calendar that isn't there would quietly follow nothing: said before it is saved
             if (request.FollowCalendar && row?.ServicesFollowCalendar != true && !await reader.CalendarConnectedAsync(cancellationToken))
@@ -476,8 +508,7 @@ namespace Elysian.Application.Features.Shop
                 context.ShopSettings.Add(row);
             }
             (row.TipsOnServices, row.ServiceCancelHours, row.ServicesFollowCalendar) = (request.Tips, request.CancelHours, request.FollowCalendar);
-            await context.SaveChangesAsync(cancellationToken);
-            return await reader.ModelAsync(null, cancellationToken);
+            return await reader.SaveAsync(took, cancellationToken);
         }
     }
 
@@ -512,7 +543,7 @@ namespace Elysian.Application.Features.Shop
                     locations.Count == 0 ? "Add a location first: orders are shipped from one." : NoShipFrom)]);
             }
 
-            var took = await context.OrderWaysAsync(cancellationToken);
+            var took = await context.OrderMarkAsync(cancellationToken);
             var row = await context.ShopSettings.FirstOrDefaultAsync(cancellationToken);
             if (row == null)
             {

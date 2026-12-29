@@ -50,7 +50,8 @@ namespace Elysian.Application.Features.SiteContent
             json = PublishedStayProperties.WithStays(json, await context.PublishedStaysAsync(cancellationToken));
             json = PublishedBusinesses.WithBusiness(json, await context.PublishedBusinessAsync(cancellationToken));
             var catalog = (await context.PublishedShopAsync(cancellationToken)).Catalog;
-            json = PublishedCatalogs.WithCatalog(json, catalog, catalog.Items.Count > 0 ? await context.OrderWaysAsync(cancellationToken) : null);
+            var ways = catalog.Items.Count > 0 ? await context.OrderWaysAsync(cancellationToken) : [];
+            json = PublishedCatalogs.WithCatalog(json, catalog, ways, await context.TipWaysAsync(ways, cancellationToken));
             json = ContactEmails.WithContactForm(json, await context.FormHiddenAsync(cancellationToken));
             return await context.WithSampleFieldsAsync(json, cancellationToken);
         }

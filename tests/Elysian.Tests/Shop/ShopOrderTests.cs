@@ -691,8 +691,8 @@ namespace Elysian.Tests.Shop
             platformShare.OrderFeeBps = 250;
             var key = BookingLinkTokens.New();
             bookingSettings.PaymentsPreviewKeyHash = BookingLinkTokens.Hash(key);
-            // The link the owner is given leads to what the shop sells
-            Assert.Matches(@"^https://petal\.example\.com/shop\?paypreview=[A-Za-z0-9_-]{43}$", (await TestLink()).Url);
+            // The link the owner is given leads to the cart, the page that keeps its key
+            Assert.Matches(@"^https://petal\.example\.com/cart\?paypreview=[A-Za-z0-9_-]{43}$", (await TestLink()).Url);
 
             Assert.Equal(ShopQuoteProblems.Closed, (await Quote(Cart())).ProblemCode);
             Assert.Equal(ShopOrderOutcomes.Unavailable, (await Place(Cart())).Outcome);
@@ -814,6 +814,19 @@ namespace Elysian.Tests.Shop
             string requestId = "refund-request-0001") =>
             await new RefundShopOrderCommandHandler(host.Context, Payments(host.Context), host.ClaimsPrincipalAccessor)
                 .Handle(new RefundShopOrderCommand(await OrderId(), amount, lines, restock, reason, requestId), default);
+
+        [Fact]
+        public async Task A_shop_that_takes_no_orders_yet_has_no_cart_for_a_test_link_to_lead_to()
+        {
+            InSandbox();
+            host.Context.ShopLocations.RemoveRange(await host.Context.ShopLocations.ToListAsync());
+            await host.Context.SaveChangesAsync();
+
+            var refused = await Assert.ThrowsAsync<CustomValidationException>(TestLink);
+
+            Assert.Equal(ShopLinks.NoCart, Assert.Single(refused.Errors).Value.Single());
+            Assert.Null(bookingSettings.PaymentsPreviewKeyHash);
+        }
 
         private Task<PaymentsPreviewLinkModel> TestLink() =>
             new CreatePaymentsPreviewLinkCommandHandler(host.Context, new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions()),

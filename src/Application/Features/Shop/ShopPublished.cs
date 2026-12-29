@@ -168,7 +168,8 @@ namespace Elysian.Application.Features.Shop
         /// Some way of ordering is switched on, so the site draws its cart. Left out of what is published when
         /// it isn't; a site with nothing for sale says nothing about ordering either.
         /// </param>
-        public static string WithCatalog(string contentJson, PublishedCatalog catalog, IReadOnlyList<string>? ways = null)
+        /// <param name="tips">Which of the ways ask for a tip, so a cart can leave room for the question. Left out when none does.</param>
+        public static string WithCatalog(string contentJson, PublishedCatalog catalog, IReadOnlyList<string>? ways = null, IReadOnlyList<string>? tips = null)
         {
             if (catalog.Items.Count == 0 && !contentJson.Contains($"\"{ContentKey}\"", StringComparison.Ordinal))
             {
@@ -185,6 +186,10 @@ namespace Elysian.Application.Features.Shop
                 {
                     key["ordering"] = true;
                     key["ways"] = new JsonArray([.. ways.Select(w => (JsonNode)w)]);
+                    if (tips is { Count: > 0 })
+                    {
+                        key["tips"] = new JsonArray([.. tips.Select(w => (JsonNode)w)]);
+                    }
                 }
                 root[ContentKey] = key;
             }

@@ -305,8 +305,13 @@ namespace Elysian.Application.Features.Payments
             }
             else if (connections.Tenant.Platform == Domain.Platforms.PlatformNames.Shop)
             {
-                // A shop's link leads to what it sells: the key is kept from there to the cart
-                path = Shop.ShopLinks.ShopPath;
+                // A shop's link leads to its cart, the one page of its site that can keep the key. A site that
+                // takes no orders yet has no cart, and is told what to switch on
+                if (!await Shop.ShopOrdering.TakesOrdersAsync(context, cancellationToken))
+                {
+                    throw new CustomValidationException([new ValidationFailure("Payments", Shop.ShopLinks.NoCart)]);
+                }
+                path = Shop.ShopLinks.CartPath;
             }
 
             var page = BookingLinks.SessionPage(host, path, string.Empty)

@@ -14,8 +14,13 @@ namespace Elysian.Application.Features.Shop
         /// <summary>Where a customer sees their order, comes back to after paying, and is led by the link in their email</summary>
         public const string OrderPath = "/order";
 
-        /// <summary>The public site's list of everything for sale: where a test link leads</summary>
+        /// <summary>The public site's list of everything for sale</summary>
         public const string ShopPath = "/shop";
+
+        /// <summary>The cart, which a site has while it takes orders some way: where a test link leads, and where its key is kept from</summary>
+        public const string CartPath = "/cart";
+
+        public const string NoCart = "Switch on a way of ordering first (pickup, delivery, shipping or bookings), so there is a cart for a test link to lead to.";
 
         public const string PaidParameter = "paid";
         public const string CancelledParameter = "cancelled";

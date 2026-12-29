@@ -93,6 +93,32 @@ namespace Elysian.Tests.Shop
         }
 
         [Fact]
+        public async Task The_site_is_told_which_ways_ask_for_a_tip_so_a_cart_can_leave_room_for_the_question()
+        {
+            var item = await CreateAsync("Sourdough loaf", priceCents: 800);
+            await StatusAsync(item.Id, ShopItemStatuses.Active);
+            var mill = await LocationAsync();
+            await SaveLocationAsync(mill, On);
+            string?[]? Tips(int version) => JsonDocument.Parse(edge.Written[version]).RootElement.GetProperty("catalog").TryGetProperty("tips", out var tips)
+                ? [.. tips.EnumerateArray().Select(w => w.GetString())] : null;
+            // Nobody is asked for a tip until the owner says so
+            Assert.Null(Tips(3));
+            edge.Calls.Clear();
+
+            // Tips on pickup and on delivery, and only pickup is a way to order here: one is said
+            await SaveSiteAsync(new SaveShopSiteSettingsCommand(false, true, true, false, false, false, 0, null, null, 5));
+            Assert.Equal(["catalog:4", "write:4", "point:4"], edge.Calls);
+            Assert.Equal([ShopMethods.Pickup], Tips(4));
+
+            // Saved again as it is, nothing is published; switched off, the site is told
+            edge.Calls.Clear();
+            await SaveSiteAsync(new SaveShopSiteSettingsCommand(true, true, true, false, false, false, 0, null, null, 5));
+            Assert.Empty(edge.Calls);
+            await SaveSiteAsync(new SaveShopSiteSettingsCommand(true, false, true, false, false, false, 0, null, null, 5));
+            Assert.Null(Tips(5));
+        }
+
+        [Fact]
         public async Task A_location_with_no_opening_hours_cant_offer_pickup_or_delivery()
         {
             var bare = await LocationAsync("Pop-up", hours: false);
