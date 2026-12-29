@@ -83,6 +83,20 @@ namespace Elysian.Infrastructure.Services
         public static string Business(string tenantIdentifier, int version) => $"business:{tenantIdentifier}:{version.ToString(CultureInfo.InvariantCulture)}";
 
         /// <summary>
+        /// "catalog:{tenant}:{version}": a shop's headings and a card for every item on the site, as they stood
+        /// at one version of its content. JSON: <c>{ currency, categories: [ { id, slug, name, description } ],
+        /// items: [ { id, slug, name, summary, category, fromCents, varies, soldOut, kind, photo, rev } ] }</c>
+        /// (PublishedCatalog). Written only for a version whose content says there are items.
+        /// </summary>
+        public static string Catalog(string tenantIdentifier, int version) => $"catalog:{tenantIdentifier}:{version.ToString(CultureInfo.InvariantCulture)}";
+
+        /// <summary>
+        /// "item:{tenant}:{item id}:{rev}": one item's own page (PublishedShopItem), under the mark its card in
+        /// the catalogue names. Never changed once written.
+        /// </summary>
+        public static string ShopItem(string tenantIdentifier, Guid itemId, string rev) => $"item:{tenantIdentifier}:{itemId:N}:{rev}";
+
+        /// <summary>
         /// "extras:{tenant}": for a site with its own code, what its own Worker draws besides the site's
         /// pages. Written over each time it changes. JSON: <c>{ tenant, version, features: { clients, blog,
         /// mailingList }, signup: { heading, text } | null, testimonials: [ { quote, name, detail, photo } ],
@@ -167,6 +181,12 @@ namespace Elysian.Infrastructure.Services
 
         public Task WriteBusinessAsync(string tenantIdentifier, int version, string json, CancellationToken cancellationToken) =>
             store.PutAsync(EdgeKeys.Business(tenantIdentifier, version), json, cancellationToken);
+
+        public Task WriteCatalogAsync(string tenantIdentifier, int version, string json, CancellationToken cancellationToken) =>
+            store.PutAsync(EdgeKeys.Catalog(tenantIdentifier, version), json, cancellationToken);
+
+        public Task WriteShopItemAsync(string tenantIdentifier, Guid itemId, string rev, string json, CancellationToken cancellationToken) =>
+            store.PutAsync(EdgeKeys.ShopItem(tenantIdentifier, itemId, rev), json, cancellationToken);
 
         public async Task WriteExtrasAsync(string tenantIdentifier, int version, string headJson, string? blogJson, CancellationToken cancellationToken)
         {

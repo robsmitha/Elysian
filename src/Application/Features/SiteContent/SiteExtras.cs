@@ -7,6 +7,7 @@ using Elysian.Application.Features.Business;
 using Elysian.Application.Features.Contact;
 using Elysian.Application.Features.MailingList;
 using Elysian.Application.Features.Samples;
+using Elysian.Application.Features.Shop;
 using Elysian.Application.Features.Stays;
 using Elysian.Application.Interfaces;
 using Elysian.Application.Features.Testimonials;
@@ -48,6 +49,7 @@ namespace Elysian.Application.Features.SiteContent
             json = Posts.WithBlog(json, await context.PublishedAsync(cancellationToken, samples));
             json = PublishedStayProperties.WithStays(json, await context.PublishedStaysAsync(cancellationToken));
             json = PublishedBusinesses.WithBusiness(json, await context.PublishedBusinessAsync(cancellationToken));
+            json = PublishedCatalogs.WithCatalog(json, (await context.PublishedShopAsync(cancellationToken)).Catalog);
             json = ContactEmails.WithContactForm(json, await context.FormHiddenAsync(cancellationToken));
             return await context.WithSampleFieldsAsync(json, cancellationToken);
         }
@@ -77,6 +79,8 @@ namespace Elysian.Application.Features.SiteContent
             {
                 await edge.WriteBusinessAsync(tenantIdentifier, version, business.ToJson(), cancellationToken);
             }
+            // And a shop's things for sale: each changed item's page, then the list that names them
+            await edge.WriteShopAsync(context, tenantIdentifier, version, cancellationToken);
             await edge.WriteVersionAsync(tenantIdentifier, version, templateKey, templateVersion, json, cancellationToken);
         }
 

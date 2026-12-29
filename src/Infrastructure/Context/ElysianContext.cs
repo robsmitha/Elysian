@@ -115,6 +115,10 @@ namespace Elysian.Infrastructure.Context
 
         // Local businesses (elysian-platform docs/plans/local-shops.md)
         public DbSet<BusinessLocation> BusinessLocations { get; set; }
+        public DbSet<ShopCategory> ShopCategories { get; set; }
+        public DbSet<ShopItem> ShopItems { get; set; }
+        public DbSet<ShopVariant> ShopVariants { get; set; }
+        public DbSet<ShopItemPhoto> ShopItemPhotos { get; set; }
         public DbSet<StudioContact> StudioContacts { get; set; }
         public DbSet<SavedReply> SavedReplies { get; set; }
         public DbSet<StudioInquiry> StudioInquiries { get; set; }

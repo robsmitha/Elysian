@@ -39,6 +39,19 @@ namespace Elysian.Application.Interfaces
         Task WriteBusinessAsync(string tenantIdentifier, int version, string json, CancellationToken cancellationToken) => Task.CompletedTask;
 
         /// <summary>
+        /// Writes a shop's list of things for sale as it stands at one version of its content. Written before
+        /// anything points at the version, and only for a version whose content says there are some.
+        /// </summary>
+        Task WriteCatalogAsync(string tenantIdentifier, int version, string json, CancellationToken cancellationToken) => Task.CompletedTask;
+
+        /// <summary>
+        /// Writes one item's own page, under a mark made from what it says: the same words are the same
+        /// document, so it is never changed once written, and every version of the site that lists the item
+        /// under that mark finds it.
+        /// </summary>
+        Task WriteShopItemAsync(string tenantIdentifier, Guid itemId, string rev, string json, CancellationToken cancellationToken) => Task.CompletedTask;
+
+        /// <summary>
         /// For a site with its own code, which has no published content to carry them: writes its extras
         /// where its own Worker reads them. The posts are written first, under this version, and then the
         /// one document that names the version, so a reader never finds a document whose posts aren't there.

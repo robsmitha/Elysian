@@ -102,7 +102,8 @@ namespace Elysian.Application.Features.Samples
                 // A stays set has no galleries: its photos are its places'
                 Places.Count > 0 ? [] : await CategoriesAsync(template, cancellationToken),
                 await context.LiveSessions().AnyAsync(s => s.IsSample, cancellationToken),
-                Places: await PlacesShownAsync(cancellationToken));
+                Places: await PlacesShownAsync(cancellationToken),
+                Items: await ItemsShownAsync(cancellationToken));
 
         /// <summary>
         /// Whether the site still has the made-up places in place of its owner's: it is a stays site and lists
@@ -118,6 +119,33 @@ namespace Elysian.Application.Features.Samples
         private bool IsShop => string.Equals(Tenant.Platform, PlatformNames.Shop, StringComparison.OrdinalIgnoreCase);
 
         /// <summary>
+        /// Whether visitors are shown the made-up things for sale: the site takes orders (a site that is only a
+        /// website has no catalogue to fill), and has nothing of its own on sale for them to see. Before its
+        /// first publish nothing of its owner's is on it, so they are shown; one item of its own on the site
+        /// from then on, and they are all gone.
+        /// </summary>
+        private async Task<bool> ItemsShownAsync(CancellationToken cancellationToken) =>
+            await TakesOrdersAsync(cancellationToken)
+            && (!await context.SiteContentVersions.AnyAsync(cancellationToken) || !await context.ShopItems.AsNoTracking().AnyAsync(i => i.Status == ShopItemStatuses.Active, cancellationToken));
+
+        /// <summary>
+        /// Whether the site still has the made-up things for sale in place of its owner's: it takes orders and
+        /// has put nothing of its own on sale. What its owner is told is still a sample.
+        /// </summary>
+        public async Task<bool> ItemsLeftAsync(CancellationToken cancellationToken) =>
+            await TakesOrdersAsync(cancellationToken) && !await context.ShopItems.AsNoTracking().AnyAsync(i => i.Status == ShopItemStatuses.Active, cancellationToken);
+
+        private async Task<bool> TakesOrdersAsync(CancellationToken cancellationToken)
+        {
+            if (!IsShop || (catalogs?.Of(Tenant.Platform).Items.Count ?? 0) == 0)
+            {
+                return false;
+            }
+            var id = Tenant.Id;
+            return await platform.TenantModules.AsNoTracking().AnyAsync(m => m.TenantId == id && m.ModuleKey == ModuleNames.Shop && m.Status != TenantModuleStatus.Suspended, cancellationToken);
+        }
+
+        /// <summary>
         /// Whether visitors are shown the made-up places. Before a site's first publish nothing of its owner's
         /// is on it, a place they have listed included, so the made-up ones are; from then on, only while it
         /// lists none.
@@ -127,7 +155,7 @@ namespace Elysian.Application.Features.Samples
 
         private static bool Same(EdgeSamples? a, EdgeSamples? b) =>
             a == null || b == null ? a == null && b == null
-                : a.Specialty == b.Specialty && a.Sessions == b.Sessions && a.Places == b.Places && a.Starter == b.Starter && a.Slots.SequenceEqual(b.Slots) && a.Categories.SequenceEqual(b.Categories);
+                : a.Specialty == b.Specialty && a.Sessions == b.Sessions && a.Places == b.Places && a.Items == b.Items && a.Starter == b.Starter && a.Slots.SequenceEqual(b.Slots) && a.Categories.SequenceEqual(b.Categories);
 
         /// <summary>The template's image slots that would otherwise show a plain frame, in its order</summary>
         public async Task<IReadOnlyList<string>> SlotsAsync(SiteTemplate template, CancellationToken cancellationToken)
@@ -172,6 +200,7 @@ namespace Elysian.Application.Features.Samples
             {
                 // The same for a local business: its own location goes out with its first publish
                 json = Business.PublishedBusinesses.WithBusiness(json, Business.PublishedBusiness.None);
+                json = Shop.PublishedCatalogs.WithCatalog(json, Shop.PublishedCatalog.None);
             }
             var blog = await context.PublishedAsync(cancellationToken, samples: true);
             var blogJson = blog.Posts.Count == 0 ? null : blog.ToJson();

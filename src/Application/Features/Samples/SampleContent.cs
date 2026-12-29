@@ -339,9 +339,14 @@ namespace Elysian.Application.Features.Samples
     /// A stays site shows the made-up places, having none of its own for visitors to see. Left out when it
     /// doesn't, so a photographer's entry says exactly what it did before there were any.
     /// </param>
+    /// <param name="Items">
+    /// A shop that takes orders shows the made-up things for sale, having none of its own on the site. Left out
+    /// when it doesn't, so every other entry says exactly what it did.
+    /// </param>
     public sealed record EdgeSamples(string Specialty, IReadOnlyList<string> Slots, IReadOnlyList<string> Categories, bool Sessions,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Starter = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Places = false);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Places = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Items = false);
 
     /// <summary>The tenant row's note about samples (<see cref="ElysianTenantInfo.Samples"/>)</summary>
     /// <param name="Ask">To be filled with these once the site exists; null when nobody asked or it has been done</param>

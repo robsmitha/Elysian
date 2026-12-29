@@ -1,0 +1,661 @@
+using Elysian.Application.Exceptions;
+using Elysian.Application.Features.Photos.Models;
+using Elysian.Application.Features.Sites;
+using Elysian.Application.Features.Stays;
+using Elysian.Application.Features.Testimonials;
+using Elysian.Application.Interfaces;
+using Elysian.Domain.Data;
+using Elysian.Domain.Security;
+using Elysian.Infrastructure.Context;
+using Finbuckle.MultiTenant.Abstractions;
+using FluentValidation;
+using MediatR;
+using Microsoft.EntityFrameworkCore;
+
+namespace Elysian.Application.Features.Shop
+{
+    /// <summary>
+    /// What the catalogue's requests share: reading the catalogue and an item back as the admin app shows
+    /// them, and putting a change on the live site
+    /// </summary>
+    public class ShopCatalogReader(ElysianContext context, IPhotoStorage photoStorage,
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, SiteExtrasPublisher? publisher = null,
+        Samples.SampleEdge? samples = null)
+    {
+        private string TenantIdentifier => multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
+
+        public async Task<bool> IsCurrentAsync(CancellationToken cancellationToken) =>
+            publisher == null || await publisher.IsCurrentAsync(cancellationToken);
+
+        /// <summary>
+        /// Puts what was just saved on the live site, when it changes what visitors see. A site that has never
+        /// been published shows nothing new until it is: that is "not on the site yet", and not an error.
+        /// </summary>
+        /// <param name="shown">Whether the change touched something that is, or was, on the site</param>
+        public async Task<bool?> PublishAsync(bool shown, CancellationToken cancellationToken)
+        {
+            if (!shown || publisher == null)
+            {
+                return null;
+            }
+            var onSite = await publisher.PublishAsync(cancellationToken);
+            // A shop that began with made-up items shows them only while it has none of its own on the site,
+            // and that may just have changed. (Before its first publish the publisher has seen to it already.)
+            if (onSite && samples != null)
+            {
+                await samples.RefreshQuietlyAsync(cancellationToken);
+            }
+            return onSite;
+        }
+
+        /// <summary>Each item's photos that are still in the library, in the item's own order</summary>
+        public async Task<ILookup<Guid, StayPhotoModel>> PhotosAsync(IReadOnlyCollection<Guid> itemIds, CancellationToken cancellationToken)
+        {
+            var links = await context.ShopItemPhotos.AsNoTracking()
+                .Where(l => itemIds.Contains(l.ShopItemId))
+                .OrderBy(l => l.SortOrder)
+                .Select(l => new { l.ShopItemId, l.PhotoId })
+                .ToListAsync(cancellationToken);
+            var photoIds = links.Select(l => l.PhotoId).Distinct().ToList();
+            // Only this site's photos: the tenant filter leaves out everyone else's
+            var photos = (await context.Photos.AsNoTracking().Where(p => photoIds.Contains(p.PhotoId)).ToListAsync(cancellationToken))
+                .ToDictionary(p => p.PhotoId, p => new StayPhotoModel(p.PhotoId, p.AltText, p.Width, p.Height, p.SrcBase(photoStorage, TenantIdentifier),
+                    [.. p.VariantWidths.Order()], p.Status.ToString(), p.Placeholder));
+            return links.Where(l => photos.ContainsKey(l.PhotoId)).ToLookup(l => l.ShopItemId, l => photos[l.PhotoId]);
+        }
+
+        public async Task<IReadOnlyList<ShopCategoryModel>> CategoriesAsync(CancellationToken cancellationToken)
+        {
+            var counts = (await context.ShopItems.AsNoTracking().Where(i => i.ShopCategoryId != null)
+                    .GroupBy(i => i.ShopCategoryId!.Value).Select(g => new { Id = g.Key, Count = g.Count() }).ToListAsync(cancellationToken))
+                .ToDictionary(c => c.Id, c => c.Count);
+            return [.. (await context.ShopCategories.AsNoTracking()
+                    .OrderBy(c => c.SortOrder).ThenBy(c => c.Name).ThenBy(c => c.ShopCategoryId).ToListAsync(cancellationToken))
+                .Select(c => new ShopCategoryModel(c.ShopCategoryId, c.Slug, c.Name, c.Description, c.IsHidden, counts.GetValueOrDefault(c.ShopCategoryId)))];
+        }
+
+        /// <param name="onSite">What is already known about the live site; left out, it is looked at</param>
+        public async Task<ShopCatalogModel> CatalogAsync(bool? onSite, CancellationToken cancellationToken)
+        {
+            var items = await context.ShopItems.AsNoTracking().Include(i => i.Variants)
+                .OrderBy(i => i.SortOrder).ThenBy(i => i.Name).ThenBy(i => i.ShopItemId)
+                .ToListAsync(cancellationToken);
+            var photos = await PhotosAsync([.. items.Select(i => i.ShopItemId)], cancellationToken);
+            return new ShopCatalogModel(await CategoriesAsync(cancellationToken), [.. items.Select(i => i.ToSummary(photos[i.ShopItemId]))],
+                onSite ?? await IsCurrentAsync(cancellationToken), await context.PrimaryUrlAsync(cancellationToken), ShopCatalogs.Limits);
+        }
+
+        /// <param name="onSite">What is already known about the live site; left out, it is looked at</param>
+        public async Task<ShopItemModel> ModelAsync(ShopItem item, bool? onSite, CancellationToken cancellationToken)
+        {
+            var photos = await PhotosAsync([item.ShopItemId], cancellationToken);
+            var groups = ShopOptions.Read(item.OptionsJson);
+            return new ShopItemModel(item.ShopItemId, item.Slug, item.Name, item.Summary, item.Description, item.ShopCategoryId, item.Kind, item.Status,
+                item.PriceCents, item.Taxable, item.TracksStock, item.NoteLabel, item.NoteRequired, item.Pickup, item.Delivery, item.Shipping, item.PrepMinutes,
+                item.DurationMinutes, groups,
+                [.. item.Variants.Where(v => !v.IsDeleted).OrderBy(v => v.SortOrder).ThenBy(v => v.ShopVariantId).Select(v => v.ToModel(groups))],
+                ShopOptions.ReadAddOns(item.AddOnsJson), [.. photos[item.ShopItemId]], item.ModifiedAt,
+                onSite ?? await IsCurrentAsync(cancellationToken), await context.PrimaryUrlAsync(cancellationToken),
+                await CategoriesAsync(cancellationToken), ShopCatalogs.Limits);
+        }
+    }
+
+    public static class ShopCatalogRules
+    {
+        public static void Name<T>(IRuleBuilderInitial<T, string?> rule, string what, int max) => rule
+            .Must(t => SiteTestimonials.CleanLine(t) != null).WithMessage($"Give the {what} a name.")
+            .Must(t => (SiteTestimonials.CleanLine(t)?.Length ?? 0) <= max).WithMessage($"A name must be {max} characters or fewer.")
+            .Must(t => !(t ?? string.Empty).Any(char.IsControl)).WithMessage("A name must be a single line.");
+
+        public static void Slug<T>(IRuleBuilderInitial<T, string?> rule, int max) => rule
+            .Must(s => s == null || ShopCatalogs.IsSlug(s.Trim().ToLowerInvariant(), max))
+            .WithMessage("An address is lowercase letters, numbers and hyphens, such as sourdough-loaf.");
+
+        public static void Lines<T>(IRuleBuilderInitial<T, string?> rule, string what, int max) => rule
+            .Must(t => (StayProperties.CleanText(t)?.Length ?? 0) <= max).WithMessage($"{what} must be {max} characters or fewer.");
+
+        public static void Line<T>(IRuleBuilderInitial<T, string?> rule, string what, int max) => rule
+            .Must(t => (SiteTestimonials.CleanLine(t)?.Length ?? 0) <= max).WithMessage($"{what} must be {max} characters or fewer.")
+            .Must(t => !(t ?? string.Empty).Any(char.IsControl)).WithMessage($"{what} must be a single line.");
+
+        public static void Price<T>(IRuleBuilderInitial<T, long> rule) => rule
+            .Must(p => p >= 0 && p <= ShopItem.MaxPriceCents).WithMessage($"A price is between nothing and {ShopMoney.Format(ShopItem.MaxPriceCents)}.");
+    }
+
+    // ---- The catalogue, and its headings
+
+    /// <summary>Every heading and item of the shop, hidden ones too, in the order the site lists them</summary>
+    [Authorize(Policy = PolicyNames.ProductRead)]
+    public record GetShopCatalogQuery : IRequest<ShopCatalogModel>;
+
+    public class GetShopCatalogQueryHandler(ShopCatalogReader reader) : IRequestHandler<GetShopCatalogQuery, ShopCatalogModel>
+    {
+        public Task<ShopCatalogModel> Handle(GetShopCatalogQuery request, CancellationToken cancellationToken) => reader.CatalogAsync(null, cancellationToken);
+    }
+
+    /// <summary>Adds a heading, or changes one. A new one goes last, and is shown unless <paramref name="Hidden"/>.</summary>
+    /// <param name="Id">Left out for a new one</param>
+    /// <param name="Slug">The last part of its page's address; left out, it is made from the name (or kept)</param>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record SaveShopCategoryCommand(Guid? Id, string? Name, string? Slug, string? Description, bool Hidden = false) : IRequest<ShopCatalogModel>;
+
+    public class SaveShopCategoryCommandValidator : AbstractValidator<SaveShopCategoryCommand>
+    {
+        public SaveShopCategoryCommandValidator()
+        {
+            ShopCatalogRules.Name(RuleFor(v => v.Name), "category", ShopCategory.MaxNameLength);
+            ShopCatalogRules.Slug(RuleFor(v => v.Slug), ShopCategory.MaxSlugLength);
+            ShopCatalogRules.Lines(RuleFor(v => v.Description), "A description", ShopCategory.MaxDescriptionLength);
+        }
+    }
+
+    public class SaveShopCategoryCommandHandler(ElysianContext context, ShopCatalogReader reader) : IRequestHandler<SaveShopCategoryCommand, ShopCatalogModel>
+    {
+        public async Task<ShopCatalogModel> Handle(SaveShopCategoryCommand request, CancellationToken cancellationToken)
+        {
+            var name = SiteTestimonials.CleanLine(request.Name)!;
+            var slug = request.Slug?.Trim().ToLowerInvariant();
+            ShopCategory category;
+            if (request.Id is { } id)
+            {
+                category = await context.ShopCategoryAsync(id, cancellationToken);
+                if (slug != null && slug != category.Slug && await context.ShopCategories.AnyAsync(c => c.Slug == slug && c.ShopCategoryId != id, cancellationToken))
+                {
+                    throw new ConflictException(ShopCatalogs.SlugTaken);
+                }
+                category.Slug = slug ?? category.Slug;
+            }
+            else
+            {
+                var order = await context.ShopCategories.AsNoTracking().Select(c => (int?)c.SortOrder).ToListAsync(cancellationToken);
+                if (order.Count >= ShopCategory.MaxPerSite)
+                {
+                    throw new ConflictException(ShopCatalogs.TooManyCategories);
+                }
+                if (slug != null && await context.ShopCategories.AnyAsync(c => c.Slug == slug, cancellationToken))
+                {
+                    throw new ConflictException(ShopCatalogs.SlugTaken);
+                }
+                category = new ShopCategory
+                {
+                    ShopCategoryId = Guid.NewGuid(),
+                    Slug = slug ?? await context.UniqueCategorySlugAsync(ShopCatalogs.SlugFrom(name, "category"), cancellationToken),
+                    SortOrder = (order.Max() ?? -1) + 1,
+                };
+                context.ShopCategories.Add(category);
+            }
+            category.Name = name;
+            category.Description = StayProperties.CleanText(request.Description);
+            category.IsHidden = request.Hidden;
+            await context.SaveChangesAsync(cancellationToken);
+
+            return await reader.CatalogAsync(await reader.PublishAsync(true, cancellationToken), cancellationToken);
+        }
+    }
+
+    /// <summary>Puts the headings in the order given. One that isn't named keeps its place after those that are.</summary>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record ReorderShopCategoriesCommand(IReadOnlyList<Guid>? Ids) : IRequest<ShopCatalogModel>;
+
+    public class ReorderShopCategoriesCommandHandler(ElysianContext context, ShopCatalogReader reader) : IRequestHandler<ReorderShopCategoriesCommand, ShopCatalogModel>
+    {
+        public async Task<ShopCatalogModel> Handle(ReorderShopCategoriesCommand request, CancellationToken cancellationToken)
+        {
+            var wanted = (request.Ids ?? []).Distinct().ToList();
+            var categories = await context.ShopCategories.OrderBy(c => c.SortOrder).ThenBy(c => c.Name).ToListAsync(cancellationToken);
+            var ordered = wanted.Select(id => categories.FirstOrDefault(c => c.ShopCategoryId == id)).Where(c => c != null)
+                .Concat(categories.Where(c => !wanted.Contains(c.ShopCategoryId))).ToList();
+            for (var i = 0; i < ordered.Count; i++)
+            {
+                ordered[i]!.SortOrder = i;
+            }
+            await context.SaveChangesAsync(cancellationToken);
+
+            return await reader.CatalogAsync(await reader.PublishAsync(true, cancellationToken), cancellationToken);
+        }
+    }
+
+    /// <summary>Removes a heading. Its items are kept, listed under no heading.</summary>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record DeleteShopCategoryCommand(Guid Id) : IRequest<ShopCatalogModel>;
+
+    public class DeleteShopCategoryCommandHandler(ElysianContext context, ShopCatalogReader reader) : IRequestHandler<DeleteShopCategoryCommand, ShopCatalogModel>
+    {
+        public async Task<ShopCatalogModel> Handle(DeleteShopCategoryCommand request, CancellationToken cancellationToken)
+        {
+            var category = await context.ShopCategoryAsync(request.Id, cancellationToken);
+            foreach (var item in await context.ShopItems.Where(i => i.ShopCategoryId == category.ShopCategoryId).ToListAsync(cancellationToken))
+            {
+                item.ShopCategoryId = null;
+            }
+            category.IsDeleted = true;
+            await context.SaveChangesAsync(cancellationToken);
+
+            return await reader.CatalogAsync(await reader.PublishAsync(true, cancellationToken), cancellationToken);
+        }
+    }
+
+    // ---- An item
+
+    [Authorize(Policy = PolicyNames.ProductRead)]
+    public record GetShopItemQuery(Guid Id) : IRequest<ShopItemModel>;
+
+    public class GetShopItemQueryHandler(ElysianContext context, ShopCatalogReader reader) : IRequestHandler<GetShopItemQuery, ShopItemModel>
+    {
+        public async Task<ShopItemModel> Handle(GetShopItemQuery request, CancellationToken cancellationToken) =>
+            await reader.ModelAsync(await context.ShopItemAsync(request.Id, cancellationToken), null, cancellationToken);
+    }
+
+    /// <summary>
+    /// Adds an item from its name. It starts hidden, last under its heading, with nothing to choose and the
+    /// price given (or none yet): its owner fills in the rest and then puts it on the site.
+    /// </summary>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record CreateShopItemCommand(string? Name, Guid? CategoryId = null, long PriceCents = 0) : IRequest<ShopItemModel>;
+
+    public class CreateShopItemCommandValidator : AbstractValidator<CreateShopItemCommand>
+    {
+        public CreateShopItemCommandValidator()
+        {
+            ShopCatalogRules.Name(RuleFor(v => v.Name), "item", ShopItem.MaxNameLength);
+            ShopCatalogRules.Price(RuleFor(v => v.PriceCents));
+        }
+    }
+
+    public class CreateShopItemCommandHandler(ElysianContext context, ShopCatalogReader reader) : IRequestHandler<CreateShopItemCommand, ShopItemModel>
+    {
+        public async Task<ShopItemModel> Handle(CreateShopItemCommand request, CancellationToken cancellationToken)
+        {
+            if (await context.ShopItems.CountAsync(cancellationToken) >= ShopItem.MaxPerSite)
+            {
+                throw new ConflictException(ShopCatalogs.TooManyItems);
+            }
+            // Only this site's headings: the tenant filter leaves out everyone else's
+            if (request.CategoryId is { } categoryId && !await context.ShopCategories.AnyAsync(c => c.ShopCategoryId == categoryId, cancellationToken))
+            {
+                throw new ConflictException(ShopCatalogs.NoSuchCategory);
+            }
+
+            var name = SiteTestimonials.CleanLine(request.Name)!;
+            var last = await context.ShopItems.AsNoTracking().Select(i => (int?)i.SortOrder).MaxAsync(cancellationToken);
+            var item = new ShopItem
+            {
+                ShopItemId = Guid.NewGuid(),
+                Name = name,
+                Slug = await context.UniqueItemSlugAsync(ShopCatalogs.SlugFrom(name, "item"), cancellationToken),
+                ShopCategoryId = request.CategoryId,
+                PriceCents = request.PriceCents,
+                SortOrder = (last ?? -1) + 1,
+            };
+            item.Reconcile([]);
+            context.ShopItems.Add(item);
+            await context.SaveChangesAsync(cancellationToken);
+
+            return await reader.ModelAsync(item, null, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Saves an item's words, price, heading and how it can reach a customer: everything but its choices,
+    /// extras, photos and whether it is on the site. An item on the site is there as saved when this returns.
+    /// </summary>
+    /// <param name="Slug">The last part of its page's address; left out, it keeps the one it has</param>
+    /// <param name="NoteLabel">What a customer is asked to write with it; left out, it asks nothing</param>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record UpdateShopItemCommand(Guid Id, string? Name, string? Slug, string? Summary, string? Description, Guid? CategoryId, long PriceCents,
+        bool Taxable = true, bool TracksStock = false, string? NoteLabel = null, bool NoteRequired = false, bool Pickup = true, bool Delivery = true,
+        bool Shipping = false, int? PrepMinutes = null) : IRequest<ShopItemModel>;
+
+    public class UpdateShopItemCommandValidator : AbstractValidator<UpdateShopItemCommand>
+    {
+        /// <summary>The longest an item can take to have ready: two weeks, for a cake made to order</summary>
+        public const int MaxPrepMinutes = 14 * 24 * 60;
+
+        public UpdateShopItemCommandValidator()
+        {
+            ShopCatalogRules.Name(RuleFor(v => v.Name), "item", ShopItem.MaxNameLength);
+            ShopCatalogRules.Slug(RuleFor(v => v.Slug), ShopItem.MaxSlugLength);
+            ShopCatalogRules.Line(RuleFor(v => v.Summary), "A summary", ShopItem.MaxSummaryLength);
+            ShopCatalogRules.Lines(RuleFor(v => v.Description), "A description", ShopItem.MaxDescriptionLength);
+            ShopCatalogRules.Line(RuleFor(v => v.NoteLabel), "What you ask the customer", ShopItem.MaxNoteLabelLength);
+            ShopCatalogRules.Price(RuleFor(v => v.PriceCents));
+            RuleFor(v => v.PrepMinutes).Must(m => m is null or (>= 0 and <= MaxPrepMinutes)).WithMessage("The time to have it ready is between nothing and 14 days.");
+            RuleFor(v => v).Must(v => v.Pickup || v.Delivery || v.Shipping).WithName("Pickup").WithMessage(ShopCatalogs.NeedsWay);
+            RuleFor(v => v.NoteRequired).Must((v, required) => !required || SiteTestimonials.CleanLine(v.NoteLabel) != null)
+                .WithMessage("Say what to ask the customer before making it required.");
+        }
+    }
+
+    public class UpdateShopItemCommandHandler(ElysianContext context, ShopCatalogReader reader) : IRequestHandler<UpdateShopItemCommand, ShopItemModel>
+    {
+        public async Task<ShopItemModel> Handle(UpdateShopItemCommand request, CancellationToken cancellationToken)
+        {
+            var item = await context.ShopItemAsync(request.Id, cancellationToken);
+            var slug = request.Slug?.Trim().ToLowerInvariant();
+            if (slug != null && slug != item.Slug && await context.ShopItems.AnyAsync(i => i.Slug == slug && i.ShopItemId != item.ShopItemId, cancellationToken))
+            {
+                throw new ConflictException(ShopCatalogs.SlugTaken);
+            }
+            if (request.CategoryId is { } categoryId && categoryId != item.ShopCategoryId
+                && !await context.ShopCategories.AnyAsync(c => c.ShopCategoryId == categoryId, cancellationToken))
+            {
+                throw new ConflictException(ShopCatalogs.NoSuchCategory);
+            }
+            var active = item.Status == ShopItemStatuses.Active;
+            if (active && request.PriceCents == 0 && item.Variants.Where(v => !v.IsDeleted && !v.IsHidden).All(v => (v.PriceCents ?? 0) == 0))
+            {
+                throw new ConflictException(ShopCatalogs.NeedsPrice);
+            }
+
+            item.Name = SiteTestimonials.CleanLine(request.Name)!;
+            item.Slug = slug ?? item.Slug;
+            item.Summary = SiteTestimonials.CleanLine(request.Summary);
+            item.Description = StayProperties.CleanText(request.Description);
+            item.ShopCategoryId = request.CategoryId;
+            item.PriceCents = request.PriceCents;
+            item.Taxable = request.Taxable;
+            item.TracksStock = request.TracksStock;
+            item.NoteLabel = SiteTestimonials.CleanLine(request.NoteLabel);
+            item.NoteRequired = request.NoteRequired && item.NoteLabel != null;
+            item.Pickup = request.Pickup;
+            item.Delivery = request.Delivery;
+            item.Shipping = request.Shipping;
+            item.PrepMinutes = request.PrepMinutes;
+            await context.SaveChangesAsync(cancellationToken);
+
+            var onSite = await reader.PublishAsync(active, cancellationToken);
+            return await reader.ModelAsync(item, onSite, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Saves what a customer chooses between on an item (a size, a colour), and makes its combinations match.
+    /// A combination that is still possible keeps its price; a new one costs what the item does.
+    /// </summary>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record SaveShopItemOptionsCommand(Guid Id, IReadOnlyList<ShopOptionGroupInput>? Groups) : IRequest<ShopItemModel>;
+
+    public class SaveShopItemOptionsCommandValidator : AbstractValidator<SaveShopItemOptionsCommand>
+    {
+        public SaveShopItemOptionsCommandValidator() =>
+            RuleFor(v => v.Groups).Custom((groups, context) =>
+            {
+                if (ShopOptions.Problem(groups) is { } problem)
+                {
+                    context.AddFailure("Groups", problem);
+                }
+            });
+    }
+
+    public class SaveShopItemOptionsCommandHandler(ElysianContext context, ShopCatalogReader reader) : IRequestHandler<SaveShopItemOptionsCommand, ShopItemModel>
+    {
+        public async Task<ShopItemModel> Handle(SaveShopItemOptionsCommand request, CancellationToken cancellationToken)
+        {
+            var item = await context.ShopItemAsync(request.Id, cancellationToken);
+            var groups = ShopOptions.Clean(request.Groups, ShopOptions.Read(item.OptionsJson));
+            item.OptionsJson = ShopOptions.ToJson(groups);
+            item.Reconcile(groups);
+            item.ModifiedAt = DateTimeOffset.UtcNow;
+            await context.SaveChangesAsync(cancellationToken);
+
+            var onSite = await reader.PublishAsync(item.Status == ShopItemStatuses.Active, cancellationToken);
+            return await reader.ModelAsync(item, onSite, cancellationToken);
+        }
+    }
+
+    /// <param name="PriceCents">A price of its own; left out, it costs what the item does</param>
+    public sealed record ShopVariantInput(Guid Id, long? PriceCents, string? Sku, bool Hidden = false, bool SoldOut = false);
+
+    /// <summary>Saves each combination's own price, code, and whether it is offered or sold out. One that isn't named is left as it is.</summary>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record SaveShopVariantsCommand(Guid Id, IReadOnlyList<ShopVariantInput>? Variants) : IRequest<ShopItemModel>;
+
+    public class SaveShopVariantsCommandValidator : AbstractValidator<SaveShopVariantsCommand>
+    {
+        public SaveShopVariantsCommandValidator()
+        {
+            RuleFor(v => v.Variants)
+                .Must(list => (list?.Count ?? 0) <= ShopItem.MaxVariants).WithMessage($"An item has up to {ShopItem.MaxVariants} combinations.")
+                .Must(list => list == null || list.Select(v => v.Id).Distinct().Count() == list.Count).WithMessage("A combination is listed twice.")
+                .Must(list => list == null || list.All(v => v.PriceCents is null or (>= 0 and <= ShopItem.MaxPriceCents)))
+                .WithMessage($"A price is between nothing and {ShopMoney.Format(ShopItem.MaxPriceCents)}.")
+                .Must(list => list == null || list.All(v => (SiteTestimonials.CleanLine(v.Sku)?.Length ?? 0) <= ShopVariant.MaxSkuLength))
+                .WithMessage($"A code must be {ShopVariant.MaxSkuLength} characters or fewer.");
+        }
+    }
+
+    public class SaveShopVariantsCommandHandler(ElysianContext context, ShopCatalogReader reader) : IRequestHandler<SaveShopVariantsCommand, ShopItemModel>
+    {
+        public async Task<ShopItemModel> Handle(SaveShopVariantsCommand request, CancellationToken cancellationToken)
+        {
+            var item = await context.ShopItemAsync(request.Id, cancellationToken);
+            var current = item.Variants.Where(v => !v.IsDeleted).ToDictionary(v => v.ShopVariantId);
+            var wanted = request.Variants ?? [];
+            // Only this item's own: an id from another item, or another site, is not one of them
+            if (wanted.Any(v => !current.ContainsKey(v.Id)))
+            {
+                throw new ConflictException(ShopCatalogs.NoSuchVariant);
+            }
+            // Checked against what it would become, before anything is changed: a refused save leaves nothing half done
+            var active = item.Status == ShopItemStatuses.Active;
+            var typed = wanted.ToDictionary(v => v.Id);
+            var offered = current.Values
+                .Select(v => typed.TryGetValue(v.ShopVariantId, out var input)
+                    ? (Hidden: input.Hidden, Price: input.PriceCents ?? item.PriceCents)
+                    : (Hidden: v.IsHidden, Price: v.Price(item)))
+                .Where(v => !v.Hidden).ToList();
+            if (active && offered.Count == 0)
+            {
+                throw new ConflictException(ShopCatalogs.AllHidden);
+            }
+            if (active && offered.All(v => v.Price == 0))
+            {
+                throw new ConflictException(ShopCatalogs.NeedsPrice);
+            }
+            foreach (var input in wanted)
+            {
+                var variant = current[input.Id];
+                variant.PriceCents = input.PriceCents;
+                variant.Sku = SiteTestimonials.CleanLine(input.Sku);
+                variant.IsHidden = input.Hidden;
+                variant.IsSoldOut = input.SoldOut;
+            }
+            item.ModifiedAt = DateTimeOffset.UtcNow;
+            await context.SaveChangesAsync(cancellationToken);
+
+            var onSite = await reader.PublishAsync(active, cancellationToken);
+            return await reader.ModelAsync(item, onSite, cancellationToken);
+        }
+    }
+
+    /// <summary>Saves an item's paid extras: sets a customer picks from, each with how few and how many</summary>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record SaveShopItemAddOnsCommand(Guid Id, IReadOnlyList<ShopAddOnGroupInput>? Groups) : IRequest<ShopItemModel>;
+
+    public class SaveShopItemAddOnsCommandValidator : AbstractValidator<SaveShopItemAddOnsCommand>
+    {
+        public SaveShopItemAddOnsCommandValidator() =>
+            RuleFor(v => v.Groups).Custom((groups, context) =>
+            {
+                if (ShopOptions.Problem(groups) is { } problem)
+                {
+                    context.AddFailure("Groups", problem);
+                }
+            });
+    }
+
+    public class SaveShopItemAddOnsCommandHandler(ElysianContext context, ShopCatalogReader reader) : IRequestHandler<SaveShopItemAddOnsCommand, ShopItemModel>
+    {
+        public async Task<ShopItemModel> Handle(SaveShopItemAddOnsCommand request, CancellationToken cancellationToken)
+        {
+            var item = await context.ShopItemAsync(request.Id, cancellationToken);
+            item.AddOnsJson = ShopOptions.ToJson(ShopOptions.Clean(request.Groups, ShopOptions.ReadAddOns(item.AddOnsJson)));
+            item.ModifiedAt = DateTimeOffset.UtcNow;
+            await context.SaveChangesAsync(cancellationToken);
+
+            var onSite = await reader.PublishAsync(item.Status == ShopItemStatuses.Active, cancellationToken);
+            return await reader.ModelAsync(item, onSite, cancellationToken);
+        }
+    }
+
+    /// <summary>Sets which of the site's photos an item shows, in order. The first is the one a list shows.</summary>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record SetShopItemPhotosCommand(Guid Id, IReadOnlyList<Guid>? PhotoIds) : IRequest<ShopItemModel>;
+
+    public class SetShopItemPhotosCommandValidator : AbstractValidator<SetShopItemPhotosCommand>
+    {
+        public SetShopItemPhotosCommandValidator()
+        {
+            RuleFor(v => v.PhotoIds)
+                .Must(ids => (ids?.Count ?? 0) <= ShopItem.MaxPhotos).WithMessage($"An item can show up to {ShopItem.MaxPhotos} photos.")
+                .Must(ids => ids == null || ids.Distinct().Count() == ids.Count).WithMessage("A photo can only be on an item once.");
+        }
+    }
+
+    public class SetShopItemPhotosCommandHandler(ElysianContext context, ShopCatalogReader reader) : IRequestHandler<SetShopItemPhotosCommand, ShopItemModel>
+    {
+        public async Task<ShopItemModel> Handle(SetShopItemPhotosCommand request, CancellationToken cancellationToken)
+        {
+            var item = await context.ShopItemAsync(request.Id, cancellationToken);
+            var wanted = request.PhotoIds ?? [];
+
+            // Only this site's photos: the tenant filter leaves out everyone else's
+            if (wanted.Count > 0 && await context.Photos.CountAsync(p => wanted.Contains(p.PhotoId), cancellationToken) != wanted.Count)
+            {
+                throw new ConflictException(ShopCatalogs.NoSuchPhoto);
+            }
+
+            var current = await context.ShopItemPhotos.Where(l => l.ShopItemId == item.ShopItemId).ToListAsync(cancellationToken);
+            var byPhoto = current.ToDictionary(l => l.PhotoId);
+            context.ShopItemPhotos.RemoveRange(current.Where(l => !wanted.Contains(l.PhotoId)));
+            for (var i = 0; i < wanted.Count; i++)
+            {
+                if (byPhoto.TryGetValue(wanted[i], out var link))
+                {
+                    link.SortOrder = i;
+                }
+                else
+                {
+                    context.ShopItemPhotos.Add(new ShopItemPhoto { ShopItemPhotoId = Guid.NewGuid(), ShopItemId = item.ShopItemId, PhotoId = wanted[i], SortOrder = i });
+                }
+            }
+            // So the list shows it as changed, and two people editing at once see each other's change
+            item.ModifiedAt = DateTimeOffset.UtcNow;
+            await context.SaveChangesAsync(cancellationToken);
+
+            var onSite = await reader.PublishAsync(item.Status == ShopItemStatuses.Active, cancellationToken);
+            return await reader.ModelAsync(item, onSite, cancellationToken);
+        }
+    }
+
+    /// <summary>Puts an item on the site, or takes it off. Its page is whatever was last saved. An item needs a price before it can be shown.</summary>
+    /// <param name="Status">One of <see cref="ShopItemStatuses"/></param>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record SetShopItemStatusCommand(Guid Id, string? Status) : IRequest<ShopItemModel>;
+
+    public class SetShopItemStatusCommandValidator : AbstractValidator<SetShopItemStatusCommand>
+    {
+        public SetShopItemStatusCommandValidator() =>
+            RuleFor(v => v.Status).Must(s => ShopItemStatuses.All.Contains(s)).WithMessage("Choose active or hidden.");
+    }
+
+    public class SetShopItemStatusCommandHandler(ElysianContext context, ShopCatalogReader reader) : IRequestHandler<SetShopItemStatusCommand, ShopItemModel>
+    {
+        public async Task<ShopItemModel> Handle(SetShopItemStatusCommand request, CancellationToken cancellationToken)
+        {
+            var item = await context.ShopItemAsync(request.Id, cancellationToken);
+            if (item.Status == request.Status)
+            {
+                return await reader.ModelAsync(item, null, cancellationToken);
+            }
+            if (request.Status == ShopItemStatuses.Active)
+            {
+                var offered = item.Offered();
+                if (offered.Count == 0)
+                {
+                    throw new ConflictException(ShopCatalogs.AllHidden);
+                }
+                if (offered.All(v => v.Price(item) == 0))
+                {
+                    throw new ConflictException(ShopCatalogs.NeedsPrice);
+                }
+            }
+            item.Status = request.Status!;
+            await context.SaveChangesAsync(cancellationToken);
+
+            var onSite = await reader.PublishAsync(true, cancellationToken);
+            return await reader.ModelAsync(item, onSite, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Marks an item sold out everywhere, or back on sale: every combination of it at once. The quick switch
+    /// on the list, for a shop that has run out of something for the day.
+    /// </summary>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record SetShopItemSoldOutCommand(Guid Id, bool SoldOut) : IRequest<ShopCatalogModel>;
+
+    public class SetShopItemSoldOutCommandHandler(ElysianContext context, ShopCatalogReader reader) : IRequestHandler<SetShopItemSoldOutCommand, ShopCatalogModel>
+    {
+        public async Task<ShopCatalogModel> Handle(SetShopItemSoldOutCommand request, CancellationToken cancellationToken)
+        {
+            var item = await context.ShopItemAsync(request.Id, cancellationToken);
+            foreach (var variant in item.Variants.Where(v => !v.IsDeleted))
+            {
+                variant.IsSoldOut = request.SoldOut;
+            }
+            item.ModifiedAt = DateTimeOffset.UtcNow;
+            await context.SaveChangesAsync(cancellationToken);
+
+            return await reader.CatalogAsync(await reader.PublishAsync(item.Status == ShopItemStatuses.Active, cancellationToken), cancellationToken);
+        }
+    }
+
+    /// <summary>Puts items in the order given. One that isn't named keeps its place after those that are.</summary>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record ReorderShopItemsCommand(IReadOnlyList<Guid>? Ids) : IRequest<ShopCatalogModel>;
+
+    public class ReorderShopItemsCommandHandler(ElysianContext context, ShopCatalogReader reader) : IRequestHandler<ReorderShopItemsCommand, ShopCatalogModel>
+    {
+        public async Task<ShopCatalogModel> Handle(ReorderShopItemsCommand request, CancellationToken cancellationToken)
+        {
+            var wanted = (request.Ids ?? []).Distinct().ToList();
+            var items = await context.ShopItems.OrderBy(i => i.SortOrder).ThenBy(i => i.Name).ToListAsync(cancellationToken);
+            var ordered = wanted.Select(id => items.FirstOrDefault(i => i.ShopItemId == id)).Where(i => i != null)
+                .Concat(items.Where(i => !wanted.Contains(i.ShopItemId))).ToList();
+            for (var i = 0; i < ordered.Count; i++)
+            {
+                ordered[i]!.SortOrder = i;
+            }
+            await context.SaveChangesAsync(cancellationToken);
+
+            return await reader.CatalogAsync(await reader.PublishAsync(items.Any(i => i.Status == ShopItemStatuses.Active), cancellationToken), cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Removes an item from the catalogue and the site. Orders that were made for it keep what they say: an
+    /// order holds its own copy of an item's name and price.
+    /// </summary>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record DeleteShopItemCommand(Guid Id) : IRequest<ShopCatalogModel>;
+
+    public class DeleteShopItemCommandHandler(ElysianContext context, ShopCatalogReader reader) : IRequestHandler<DeleteShopItemCommand, ShopCatalogModel>
+    {
+        public async Task<ShopCatalogModel> Handle(DeleteShopItemCommand request, CancellationToken cancellationToken)
+        {
+            var item = await context.ShopItemAsync(request.Id, cancellationToken);
+            var active = item.Status == ShopItemStatuses.Active;
+            item.IsDeleted = true;
+            foreach (var variant in item.Variants)
+            {
+                variant.IsDeleted = true;
+            }
+            // The library keeps the photos: only where they were used is forgotten
+            context.ShopItemPhotos.RemoveRange(await context.ShopItemPhotos.Where(l => l.ShopItemId == item.ShopItemId).ToListAsync(cancellationToken));
+            await context.SaveChangesAsync(cancellationToken);
+
+            return await reader.CatalogAsync(await reader.PublishAsync(active, cancellationToken), cancellationToken);
+        }
+    }
+}
