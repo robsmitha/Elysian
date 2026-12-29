@@ -257,7 +257,11 @@ namespace Elysian.Application.Features.Shop
     /// <param name="OnSite">False when a change is saved and the live site doesn't show it yet</param>
     /// <param name="Address">The site's address, for a link to its pages, or null for a site with none</param>
     public sealed record ShopCatalogModel(IReadOnlyList<ShopCategoryModel> Categories, IReadOnlyList<ShopItemSummaryModel> Items, bool OnSite, string? Address,
-        ShopCatalogLimits Limits);
+        ShopCatalogLimits Limits)
+    {
+        /// <summary>The site can book services: the catalogue offers to add one</summary>
+        public bool Services { get; init; }
+    }
 
     /// <param name="Label">The combination in words: "Large, Red"; empty for an item with nothing to choose</param>
     /// <param name="PriceCents">A price of its own; null when it costs what the item does</param>
@@ -268,11 +272,22 @@ namespace Elysian.Application.Features.Shop
         long PriceCents, bool Taxable, bool TracksStock, string? NoteLabel, bool NoteRequired, bool Pickup, bool Delivery, bool Shipping, int? PrepMinutes,
         int? DurationMinutes, IReadOnlyList<ShopOptionGroup> Options, IReadOnlyList<ShopVariantModel> Variants, IReadOnlyList<ShopAddOnGroup> AddOns,
         IReadOnlyList<StayPhotoModel> Photos, DateTimeOffset ModifiedAt, bool OnSite, string? SiteAddress,
-        IReadOnlyList<ShopCategoryModel> Categories, ShopCatalogLimits Limits);
+        IReadOnlyList<ShopCategoryModel> Categories, ShopCatalogLimits Limits)
+    {
+        /// <summary>For a service: where it is done, one of <see cref="ShopServicePlaces"/></summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? ServicePlace { get; init; }
+
+        /// <summary>For a service: what is paid online to book it, when that is less than its price. Null when it is paid for in full.</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public long? DepositCents { get; init; }
+    }
 
     public static partial class ShopCatalogs
     {
         public const string ItemNotFound = "That item isn't here any more.";
+        public const string NotAService = "That is something you sell, not a service you book.";
+        public const string NoServices = "Booking services isn't part of this site's plan.";
         public const string CategoryNotFound = "That category isn't here any more.";
         public const string TooManyItems = "Your shop has 500 items, which is the most it can hold. Delete one before adding another.";
         public const string TooManyCategories = "Your shop has 40 categories, which is the most it can hold. Delete one before adding another.";

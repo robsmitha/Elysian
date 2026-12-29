@@ -72,7 +72,8 @@ namespace Elysian.Application.Behaviors
         /// </summary>
         public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> AlsoOpenTo = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
         {
-            ["GoogleCalendar"] = [ModuleNames.Stays],
+            // A business that books services may follow its calendar too
+            ["GoogleCalendar"] = [ModuleNames.Stays, ModuleNames.Services],
             ["Payments"] = [ModuleNames.Stays, ModuleNames.Shop],
         };
 

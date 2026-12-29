@@ -59,6 +59,14 @@ namespace Elysian.Application.Features.Shop
         long RefundedCents, string? PayUrl, DateTimeOffset? HoldEndsAt, bool Waits, bool CanCancel, string? TrackingCarrier, string? TrackingNumber, string? TrackingUrl,
         bool Test, string Currency)
     {
+        /// <summary>For a service booked with a deposit: what was paid online. The rest of the total is paid to the business in person.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public long? DepositCents { get; init; }
+
+        /// <summary>For a service: where it is done, one of <see cref="ShopServicePlaces"/></summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? ServiceAt { get; init; }
+
         public override string ToString() => $"{nameof(ShopCustomerOrderModel)} {{ Number = {Number}, Status = {Status} }}";
     }
 
@@ -71,6 +79,16 @@ namespace Elysian.Application.Features.Shop
         public const string Over = "This order is already finished.";
         public const string ChangedMeanwhile = "Something else changed this order a moment ago. Look at it again.";
         public const string TotalChanged = "Something in your order changed while you were filling this in. Please look at the total again before you pay.";
+        public const string TooClose = "It's too close to your appointment to cancel it here. Please get in touch and we'll help.";
+
+        /// <summary>
+        /// Whether a customer may still call a paid order off themselves: goods until the shop starts on them, an
+        /// appointment until the hours before it the business asks for.
+        /// </summary>
+        public static bool CustomerMayCancel(ShopOrder order, ShopSetting setting, DateTimeOffset now) =>
+            order.Status == ShopOrderStatuses.New
+            && (order.Method != ShopMethods.Service || order.WindowStart is not { } start
+                || now <= start.AddHours(-Math.Clamp(setting.ServiceCancelHours, 0, ShopSetting.MaxServiceCancelHours)));
 
         /// <summary>The order a key opens. A key that is no key, or opens nothing on this site, finds nothing: the two are never told apart.</summary>
         public static async Task<ShopOrder> ShopOrderByTokenAsync(this ElysianContext context, string? token, CancellationToken cancellationToken)
@@ -105,10 +123,13 @@ namespace Elysian.Application.Features.Shop
             CreatedAt = timeProvider.GetUtcNow(),
         };
 
-        public static async Task<ShopCustomerOrderModel> ToCustomerModelAsync(this ElysianContext context, ShopOrder order, string? payUrl, CancellationToken cancellationToken)
+        public static async Task<ShopCustomerOrderModel> ToCustomerModelAsync(this ElysianContext context, ShopOrder order, string? payUrl, CancellationToken cancellationToken,
+            TimeProvider? timeProvider = null)
         {
+            var mayCancel = order.Status == ShopOrderStatuses.Pending
+                || CustomerMayCancel(order, await context.ShopSettingAsync(cancellationToken), (timeProvider ?? TimeProvider.System).GetUtcNow());
             var location = await context.BusinessLocations.AsNoTracking().FirstOrDefaultAsync(l => l.BusinessLocationId == order.BusinessLocationId, cancellationToken);
-            var address = location == null || order.Method != ShopMethods.Pickup ? null
+            var address = location == null || !(order.Method == ShopMethods.Pickup || (order.Method == ShopMethods.Service && order.ServiceAt != ShopServicePlaces.Customer)) ? null
                 : string.Join(", ", new[] { location.AddressLine1, location.AddressLine2, location.City, $"{location.Region} {location.PostalCode}".Trim() }.Where(s => !string.IsNullOrWhiteSpace(s)));
             return new ShopCustomerOrderModel(order.Number, order.Status, order.Method, order.LocationName, string.IsNullOrEmpty(address) ? null : address, location?.Phone,
                 order.WindowStart, order.WindowEnd, order.TimeZone, ShopEmails.When(order), order.CustomerName, ShopEmails.AddressOf(order), order.RecipientName,
@@ -116,8 +137,11 @@ namespace Elysian.Application.Features.Shop
                     l.NoteLabel, l.Note, l.RefundedQuantity))],
                 order.SubtotalCents, order.DiscountCents, order.DiscountCode, order.FeeCents, order.TaxCents, order.TipCents, order.TotalCents, order.RefundedCents,
                 order.Status == ShopOrderStatuses.Pending ? payUrl : null, order.Status == ShopOrderStatuses.Pending ? order.HoldEndsAt : null,
-                order.Status == ShopOrderStatuses.New && order.AcceptedAt == null, order.Status is ShopOrderStatuses.Pending or ShopOrderStatuses.New,
-                order.TrackingCarrier, order.TrackingNumber, ShopLinks.Tracking(order.TrackingCarrier, order.TrackingNumber), order.IsTest, order.Currency);
+                order.Status == ShopOrderStatuses.New && order.AcceptedAt == null, mayCancel,
+                order.TrackingCarrier, order.TrackingNumber, ShopLinks.Tracking(order.TrackingCarrier, order.TrackingNumber), order.IsTest, order.Currency)
+            {
+                DepositCents = order.DepositCents, ServiceAt = order.ServiceAt,
+            };
         }
     }
 
@@ -127,6 +151,8 @@ namespace Elysian.Application.Features.Shop
     /// </summary>
     public class ShopOrderActions(ElysianContext context, ShopPayments payments, ShopHolds holds, TimeProvider timeProvider)
     {
+        public TimeProvider Clock => timeProvider;
+
         /// <summary>
         /// Calls an order off. One still waiting to be paid for has its page closed and lets go of what it
         /// held. One that was paid is refunded whatever is left of it, its time is freed, and its things go
@@ -168,6 +194,10 @@ namespace Elysian.Application.Features.Shop
             var byCustomer = by == ShopActors.Customer;
             await payments.TellAsync(order, (o, _) => ShopEmails.CustomerCancelled(o, order.ShopOrderId, refunded, reason, byCustomer, settings),
                 byCustomer ? (o, to) => ShopEmails.OwnerCustomerCancelled(o, order.ShopOrderId, refunded, to, settings) : null, cancellationToken);
+            if (order.Method == ShopMethods.Service)
+            {
+                await payments.LevelCalendarAsync(cancellationToken);
+            }
             return refunded;
         }
 
@@ -181,7 +211,7 @@ namespace Elysian.Application.Features.Shop
             {
                 return;
             }
-            if (!ShopOrderStatuses.CanMove(order.Status, to))
+            if (!ShopOrderStatuses.CanMove(order.Status, to, order.Method))
             {
                 throw new ConflictException(ShopOrders.ChangedMeanwhile);
             }
@@ -202,7 +232,7 @@ namespace Elysian.Application.Features.Shop
             {
                 ShopOrderStatuses.Preparing => "Being prepared.",
                 ShopOrderStatuses.Ready => order.Method switch { ShopMethods.Pickup => "Ready to collect.", ShopMethods.Delivery => "Out for delivery.", _ => "Sent." },
-                ShopOrderStatuses.Completed => order.Method switch { ShopMethods.Pickup => "Collected.", ShopMethods.Delivery => "Delivered.", _ => "Completed." },
+                ShopOrderStatuses.Completed => order.Method switch { ShopMethods.Pickup => "Collected.", ShopMethods.Delivery => "Delivered.", ShopMethods.Service => "Done.", _ => "Completed." },
                 _ => "Moved back to new.",
             }, ShopActors.Shop, byName);
             if (!await holds.SaveAsync(cancellationToken))
@@ -257,7 +287,8 @@ namespace Elysian.Application.Features.Shop
             {
                 RuleFor(v => v.Lines).NotEmpty().WithMessage(ShopCarts.EmptyCart)
                     .Must(l => (l?.Count ?? 0) <= ShopOrder.MaxLines).WithMessage($"An order can have {ShopOrder.MaxLines} different things at most.");
-                RuleFor(v => v.Method).Must(m => ShopMethods.All.Contains(m)).WithMessage("Choose how you'd like to get your order.");
+                // A booking's way is worked out from what is in it; anything else has to say how it is wanted
+                RuleFor(v => v.Method).Must(m => m == null || ShopMethods.All.Contains(m)).WithMessage("Choose how you'd like to get your order.");
                 RuleFor(v => v.Name)
                     .Must(n => SiteTestimonials.CleanLine(n) != null).WithMessage("Please tell us your name.")
                     .Must(n => (SiteTestimonials.CleanLine(n)?.Length ?? 0) <= 120).WithMessage("A name must be 120 characters or fewer.");
@@ -328,6 +359,20 @@ namespace Elysian.Application.Features.Shop
                 return new ShopOrderStartModel(ShopOrderOutcomes.Problem, Message: ShopCarts.ChooseTime,
                     Quote: cart.Quote with { Ok = false, ProblemCode = ShopQuoteProblems.Window, Problem = ShopCarts.ChooseTime });
             }
+            // A service done at the customer's own address needs the address, and a number to ring on the way
+            if (cart.Service?.At == ShopServicePlaces.Customer)
+            {
+                var missing = new List<ValidationFailure>();
+                if (SiteTestimonials.CleanLine(request.AddressLine1) is not { Length: <= 120 }) { missing.Add(new(nameof(request.AddressLine1), "Please give the street address.")); }
+                if ((SiteTestimonials.CleanLine(request.AddressLine2)?.Length ?? 0) > 120) { missing.Add(new(nameof(request.AddressLine2), "That line of the address is too long.")); }
+                if (SiteTestimonials.CleanLine(request.City) is not { Length: <= 80 }) { missing.Add(new(nameof(request.City), "Please give the town or city.")); }
+                if (ShopOrdering.CleanZip(request.PostalCode) == null) { missing.Add(new(nameof(request.PostalCode), "Please give a five-digit ZIP code.")); }
+                if (!BusinessLocations.IsPhone(request.Phone)) { missing.Add(new(nameof(request.Phone), "Please give a phone number, in case we need to reach you on the way.")); }
+                if (missing.Count > 0)
+                {
+                    throw new CustomValidationException(missing);
+                }
+            }
             // Nobody is charged a total they weren't shown
             if (cart.Sums!.TotalCents != request.ExpectedTotalCents)
             {
@@ -342,7 +387,8 @@ namespace Elysian.Application.Features.Shop
 
             var now = timeProvider.GetUtcNow();
             var (location, sums, method) = (cart.Location!, cart.Sums, cart.Quote.Method!);
-            var away = method is ShopMethods.Delivery or ShopMethods.Shipping;
+            var away = method is ShopMethods.Delivery or ShopMethods.Shipping || cart.Service?.At == ShopServicePlaces.Customer;
+            var deposit = cart.Service?.DepositCents;
             var order = new ShopOrder
             {
                 ShopOrderId = Guid.NewGuid(),
@@ -377,7 +423,10 @@ namespace Elysian.Application.Features.Shop
                 FeeTaxed = cart.FeeTaxed,
                 TipCents = sums.TipCents,
                 TotalCents = sums.TotalCents,
-                PlatformFeeCents = sums.PlatformFeeCents,
+                DepositCents = deposit,
+                ServiceAt = cart.Service?.At,
+                // The platform's share is of what passes through the platform: of a deposit, the deposit's part of it
+                PlatformFeeCents = deposit is { } part && sums.TotalCents > 0 ? sums.PlatformFeeCents * part / sums.TotalCents : sums.PlatformFeeCents,
                 Currency = ShopMoney.Currency,
                 ClientRequestId = request.ClientRequestId,
                 HoldEndsAt = now.AddMinutes(ShopPayments.HoldMinutes),
@@ -405,7 +454,8 @@ namespace Elysian.Application.Features.Shop
             var token = BookingLinkTokens.New();
             var made = new ShopOrderEvent
             {
-                ShopOrderEventId = Guid.NewGuid(), ShopOrderId = order.ShopOrderId, At = now, Kind = ShopOrderEventKinds.Made, Detail = "Order placed on the site.",
+                ShopOrderEventId = Guid.NewGuid(), ShopOrderId = order.ShopOrderId, At = now, Kind = ShopOrderEventKinds.Made,
+                Detail = cart.Service == null ? "Order placed on the site." : "Booked on the site.",
                 By = ShopActors.Customer,
             };
             try
@@ -484,7 +534,7 @@ namespace Elysian.Application.Features.Shop
         public override string ToString() => nameof(GetShopOrderQuery);
     }
 
-    public class GetShopOrderQueryHandler(ElysianContext context, ShopPayments payments, ILogger<GetShopOrderQueryHandler> logger)
+    public class GetShopOrderQueryHandler(ElysianContext context, ShopPayments payments, ILogger<GetShopOrderQueryHandler> logger, TimeProvider? timeProvider = null)
         : IRequestHandler<GetShopOrderQuery, ShopCustomerOrderModel>
     {
         public async Task<ShopCustomerOrderModel> Handle(GetShopOrderQuery request, CancellationToken cancellationToken)
@@ -503,7 +553,7 @@ namespace Elysian.Application.Features.Shop
                     logger.LogWarning(ex, "Stripe couldn't be asked about order {Number}", order.Number);
                 }
             }
-            return await context.ToCustomerModelAsync(order, url, cancellationToken);
+            return await context.ToCustomerModelAsync(order, url, cancellationToken, timeProvider);
         }
     }
 
@@ -533,13 +583,17 @@ namespace Elysian.Application.Features.Shop
             }
             else if (order.Status == ShopOrderStatuses.New)
             {
+                if (!ShopOrders.CustomerMayCancel(order, await context.ShopSettingAsync(cancellationToken), actions.Clock.GetUtcNow()))
+                {
+                    throw new ConflictException(ShopOrders.TooClose);
+                }
                 await actions.CancelAsync(order, ShopActors.Customer, null, null, refund: true, restock: true, cancellationToken);
             }
             else if (ShopOrderStatuses.Open.Contains(order.Status))
             {
                 throw new ConflictException(ShopOrders.Started);
             }
-            return await context.ToCustomerModelAsync(order, null, cancellationToken);
+            return await context.ToCustomerModelAsync(order, null, cancellationToken, actions.Clock);
         }
     }
 }

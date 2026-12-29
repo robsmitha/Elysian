@@ -67,7 +67,9 @@ namespace Elysian.Tests.Shop
                 .ToList();
 
             Assert.NotEmpty(requests);
-            Assert.All(requests, r => Assert.Equal(ModuleNames.Shop, RequestModules.For(r)));
+            // How a site books services is the services module's; everything else is the shop's
+            Type[] services = [typeof(SaveShopLocationServicesCommand), typeof(SaveShopServiceSettingsCommand)];
+            Assert.All(requests, r => Assert.Equal(services.Contains(r) ? ModuleNames.Services : ModuleNames.Shop, RequestModules.For(r)));
             // What a visitor to the shop's site asks with no account at all, and what the platform's own jobs run: named here, so a
             // new request that forgets its policy is not one of them by accident
             Type[] open =
@@ -176,8 +178,7 @@ namespace Elysian.Tests.Shop
             Assert.False(validator.Validate(With(price: -1)).IsValid);
             Assert.False(validator.Validate(With(price: ShopItem.MaxPriceCents + 1)).IsValid);
             Assert.False(validator.Validate(With(prep: -5)).IsValid);
-            // Something nobody could get is not for sale
-            Assert.Equal(ShopCatalogs.NeedsWay, validator.Validate(With(pickup: false, delivery: false)).Errors.Single().ErrorMessage);
+            // Something nobody could get is not for sale: that is checked when it is saved, where it is known whether it is a service
             Assert.True(validator.Validate(With(pickup: false, delivery: false, shipping: true)).IsValid);
             // A required answer needs a question
             Assert.False(validator.Validate(With(required: true)).IsValid);

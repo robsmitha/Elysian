@@ -125,7 +125,8 @@ namespace Elysian.Tests.Platforms
             // Its own module is still the first, which is what a refusal names
             Assert.Equal(ModuleNames.Booking, RequestModules.For(payments));
             Assert.Equal([ModuleNames.Booking, ModuleNames.Stays, ModuleNames.Shop], RequestModules.AnyOf(payments));
-            Assert.Equal([ModuleNames.Booking, ModuleNames.Stays], RequestModules.AnyOf(calendar));
+            // A business that books services may follow its calendar too
+            Assert.Equal([ModuleNames.Booking, ModuleNames.Stays, ModuleNames.Services], RequestModules.AnyOf(calendar));
 
             // Sessions themselves stay a photographer's
             Assert.Equal([ModuleNames.Booking], RequestModules.AnyOf(typeof(GetBookingAvailabilityQuery)));

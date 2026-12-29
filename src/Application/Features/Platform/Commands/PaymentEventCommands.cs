@@ -168,9 +168,14 @@ namespace Elysian.Application.Features.Platform.Commands
 
             // A shop's order whose time to pay has run out, or that was paid and nobody has accepted
             var unaccepted = now.AddMinutes(-Elysian.Domain.Data.ShopSetting.AcceptMinutes);
+            var remindBy = now.AddHours(Elysian.Application.Features.Shop.ShopReminders.HoursBefore);
+            var bookedBefore = now.AddHours(-Elysian.Application.Features.Shop.ShopReminders.QuietHoursAfterBooking);
             var orders = await platform.ShopOrders.AsNoTracking()
                 .Where(o => (o.Status == Elysian.Domain.Data.ShopOrderStatuses.Pending && (o.HoldEndsAt == null || o.HoldEndsAt <= now))
-                    || (o.Status == Elysian.Domain.Data.ShopOrderStatuses.New && o.AcceptedAt == null && o.UnacceptedToldAt == null && o.PaidAt <= unaccepted))
+                    || (o.Status == Elysian.Domain.Data.ShopOrderStatuses.New && o.AcceptedAt == null && o.UnacceptedToldAt == null && o.PaidAt <= unaccepted)
+                    // Or an appointment in the next day whose customer hasn't been reminded of it
+                    || (o.Method == Elysian.Domain.Data.ShopMethods.Service && o.Status == Elysian.Domain.Data.ShopOrderStatuses.New && o.RemindedAt == null
+                        && o.WindowStart > now && o.WindowStart <= remindBy && o.PaidAt <= bookedBefore))
                 .Select(o => o.TenantId)
                 .Distinct()
                 .ToListAsync(cancellationToken);

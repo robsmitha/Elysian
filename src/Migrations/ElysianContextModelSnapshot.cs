@@ -8579,6 +8579,42 @@ namespace Elysian.Migrations
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.ShopAppointmentSlot", b =>
+                {
+                    b.Property<Guid>("ShopAppointmentSlotId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("BusinessLocationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Lane")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("ShopOrderId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("Start")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("ShopAppointmentSlotId");
+
+                    b.HasIndex("TenantId", "ShopOrderId")
+                        .HasDatabaseName("IX_ShopAppointmentSlot_Order");
+
+                    b.HasIndex("TenantId", "BusinessLocationId", "Start", "Lane")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ShopAppointmentSlot_Start");
+
+                    b.ToTable("ShopAppointmentSlot", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.ShopCategory", b =>
                 {
                     b.Property<Guid>("ShopCategoryId")
@@ -8827,6 +8863,9 @@ namespace Elysian.Migrations
                     b.Property<bool>("Delivery")
                         .HasColumnType("bit");
 
+                    b.Property<long?>("DepositCents")
+                        .HasColumnType("bigint");
+
                     b.Property<string>("Description")
                         .HasMaxLength(4000)
                         .HasColumnType("nvarchar(4000)");
@@ -8876,6 +8915,10 @@ namespace Elysian.Migrations
 
                     b.Property<long>("PriceCents")
                         .HasColumnType("bigint");
+
+                    b.Property<string>("ServicePlace")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
 
                     b.Property<bool>("Shipping")
                         .HasColumnType("bit");
@@ -9028,6 +9071,21 @@ namespace Elysian.Migrations
                     b.Property<int>("PickupSlotMinutes")
                         .HasColumnType("int");
 
+                    b.Property<int>("ServiceCapacity")
+                        .HasColumnType("int");
+
+                    b.Property<int>("ServiceDaysAhead")
+                        .HasColumnType("int");
+
+                    b.Property<int>("ServiceLeadMinutes")
+                        .HasColumnType("int");
+
+                    b.Property<int>("ServiceStepMinutes")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("ServicesEnabled")
+                        .HasColumnType("bit");
+
                     b.Property<decimal>("TaxRate")
                         .HasPrecision(6, 3)
                         .HasColumnType("decimal(6,3)");
@@ -9067,6 +9125,10 @@ namespace Elysian.Migrations
 
                     b.Property<Guid>("BusinessLocationId")
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("CalendarEventId")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
 
                     b.Property<string>("CancelReason")
                         .HasMaxLength(500)
@@ -9123,6 +9185,9 @@ namespace Elysian.Migrations
                     b.Property<string>("CustomerPhone")
                         .HasMaxLength(40)
                         .HasColumnType("nvarchar(40)");
+
+                    b.Property<long?>("DepositCents")
+                        .HasColumnType("bigint");
 
                     b.Property<long>("DiscountCents")
                         .HasColumnType("bigint");
@@ -9206,6 +9271,13 @@ namespace Elysian.Migrations
                     b.Property<string>("Region")
                         .HasMaxLength(80)
                         .HasColumnType("nvarchar(80)");
+
+                    b.Property<DateTimeOffset?>("RemindedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ServiceAt")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
 
                     b.Property<Guid?>("ShopDiscountId")
                         .HasColumnType("uniqueidentifier");
@@ -9627,6 +9699,12 @@ namespace Elysian.Migrations
                     b.Property<bool>("AcceptByHand")
                         .HasColumnType("bit");
 
+                    b.Property<int>("ServiceCancelHours")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("ServicesFollowCalendar")
+                        .HasColumnType("bit");
+
                     b.Property<Guid?>("ShipFromLocationId")
                         .HasColumnType("uniqueidentifier");
 
@@ -9654,6 +9732,9 @@ namespace Elysian.Migrations
                         .HasColumnType("bit");
 
                     b.Property<bool>("TipsOnPickup")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("TipsOnServices")
                         .HasColumnType("bit");
 
                     b.Property<bool>("TipsOnShipping")

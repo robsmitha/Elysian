@@ -409,7 +409,7 @@ namespace Elysian.Tests.Shop
             var allowed = guarded.Where(t => staff.Contains(t.Policy!)).Select(t => t.Type.Name).Order().ToList();
             Assert.Equal(new[]
             {
-                nameof(AddShopOrderNoteCommand), nameof(CancelShopOrderByShopCommand), nameof(GetShopOrderDetailQuery), nameof(GetShopOrdersQuery), nameof(GetShopStockQuery),
+                nameof(AddShopOrderNoteCommand), nameof(CancelShopOrderByShopCommand), nameof(GetShopCalendarQuery), nameof(GetShopOrderDetailQuery), nameof(GetShopOrdersQuery), nameof(GetShopStockQuery),
                 nameof(MoveShopOrderCommand), nameof(ResendShopOrderEmailCommand), nameof(SaveShopStockCommand), nameof(SetShopLocationPausedCommand),
                 nameof(SetShopOrderTrackingCommand),
             }.Order(), allowed);

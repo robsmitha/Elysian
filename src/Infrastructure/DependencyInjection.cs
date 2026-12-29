@@ -860,6 +860,8 @@ namespace Elysian.Infrastructure
             // A shop's orders: what a cart comes to, what an order holds while it is paid for, and the payment itself
             services.Configure<ShopPlatformSettings>(configuration.GetSection(ShopPlatformSettings.SectionName));
             services.TryAddScoped<Elysian.Application.Features.Shop.ShopHolds>();
+            services.TryAddScoped<Elysian.Application.Features.Shop.IShopCalendar, Elysian.Application.Features.Shop.GoogleShopCalendar>();
+            services.TryAddScoped<Elysian.Application.Features.Shop.ShopCalendarSync>();
             services.TryAddScoped<Elysian.Application.Features.Shop.ShopPayments>();
             services.TryAddScoped<Elysian.Application.Features.Shop.ShopCarts>();
             services.TryAddScoped<Elysian.Application.Features.Shop.ShopOrderActions>();

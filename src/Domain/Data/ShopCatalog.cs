@@ -69,6 +69,21 @@ namespace Elysian.Domain.Data
         public static readonly IReadOnlyList<string> All = [Hidden, Active];
     }
 
+    /// <summary>Where a service is done</summary>
+    public static class ShopServicePlaces
+    {
+        /// <summary>At the business's own location</summary>
+        public const string Shop = "shop";
+
+        /// <summary>At the customer's address, which the booking then asks for</summary>
+        public const string Customer = "customer";
+
+        /// <summary>Whichever the customer chooses</summary>
+        public const string Either = "either";
+
+        public static readonly IReadOnlyList<string> All = [Shop, Customer, Either];
+    }
+
     public static class ShopItemKinds
     {
         /// <summary>Something handed over, delivered or posted</summary>
@@ -170,6 +185,15 @@ namespace Elysian.Domain.Data
         /// <summary>For a service: how long it takes</summary>
         public int? DurationMinutes { get; set; }
 
+        /// <summary>For a service: one of <see cref="ShopServicePlaces"/>, where it is done. Null is at the business.</summary>
+        public string? ServicePlace { get; set; }
+
+        /// <summary>
+        /// For a service: what is paid when booking, when that is less than its price. The rest is paid to the
+        /// business in person. Null to pay in full when booking.
+        /// </summary>
+        public long? DepositCents { get; set; }
+
         /// <summary>What there is to choose between, as JSON (ShopOptions): null for an item with nothing to choose</summary>
         public string? OptionsJson { get; set; }
 
@@ -204,6 +228,7 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.Status).IsRequired().HasMaxLength(16);
                 builder.Property(e => e.NoteLabel).HasMaxLength(MaxNoteLabelLength);
                 builder.Property(e => e.EdgeRev).HasMaxLength(32);
+                builder.Property(e => e.ServicePlace).HasMaxLength(16);
 
                 builder.HasIndex(["TenantId", nameof(Slug)]).IsUnique().HasFilter("[IsDeleted] = 0").HasDatabaseName("AK_ShopItem_Slug");
                 builder.HasIndex(["TenantId", nameof(ShopCategoryId), nameof(SortOrder)]).HasDatabaseName("IX_ShopItem_Category");

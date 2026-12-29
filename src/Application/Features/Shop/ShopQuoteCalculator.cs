@@ -89,11 +89,11 @@ namespace Elysian.Application.Features.Shop
             start is { } wanted ? offered.FirstOrDefault(w => w.Start == wanted) : null;
 
         /// <summary>A clock time that a day skips (the hour lost in spring) is no time at all</summary>
-        private static bool Exists(DateOnly day, int minutes, TimeZoneInfo zone) => !zone.IsInvalidTime(Local(day, minutes));
+        internal static bool Exists(DateOnly day, int minutes, TimeZoneInfo zone) => !zone.IsInvalidTime(Local(day, minutes));
 
         private static DateTime Local(DateOnly day, int minutes) => day.ToDateTime(TimeOnly.MinValue).AddMinutes(minutes);
 
-        private static DateTimeOffset Utc(DateOnly day, int minutes, TimeZoneInfo zone)
+        internal static DateTimeOffset Utc(DateOnly day, int minutes, TimeZoneInfo zone)
         {
             var local = Local(day, minutes);
             // A time that ends in the hour a spring day skips ends when the clocks land: 2:00 is 3:00 that night

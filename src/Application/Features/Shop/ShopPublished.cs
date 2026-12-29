@@ -50,7 +50,14 @@ namespace Elysian.Application.Features.Shop
     public sealed record PublishedShopItem(Guid Id, string Slug, string Name, string? Summary, string? Description, string? Category, string? CategoryName,
         string Kind, long PriceCents, string Currency, IReadOnlyList<PublishedPhoto> Photos, IReadOnlyList<ShopOptionGroup> Options,
         IReadOnlyList<PublishedVariant> Variants, IReadOnlyList<ShopAddOnGroup> AddOns, PublishedItemNote? Note, bool Pickup, bool Delivery, bool Shipping,
-        bool? TracksStock, int? PrepMinutes, int? DurationMinutes);
+        bool? TracksStock, int? PrepMinutes, int? DurationMinutes)
+    {
+        /// <summary>For a service: where it is done, one of <see cref="ShopServicePlaces"/>. Left out for goods.</summary>
+        public string? ServicePlace { get; init; }
+
+        /// <summary>For a service booked with a deposit: what is paid online. Left out when it is paid for in full.</summary>
+        public long? DepositCents { get; init; }
+    }
 
     /// <summary>One item's page as the edge holds it: under which mark, and whether the edge already has it</summary>
     /// <param name="Written">The mark the edge was last given for this item; the document is written again only when it differs</param>
@@ -129,7 +136,11 @@ namespace Elysian.Application.Features.Shop
                     item.Kind, prices.Min(), ShopMoney.Currency, shown, ShopOptions.Read(item.OptionsJson),
                     [.. offered.Select(v => new PublishedVariant(v.ShopVariantId, v.Key, v.Price(item), v.IsSoldOut ? true : null))],
                     ShopOptions.ReadAddOns(item.AddOnsJson), note, item.Pickup, item.Delivery, item.Shipping, item.TracksStock ? true : null,
-                    item.PrepMinutes, item.DurationMinutes);
+                    item.PrepMinutes, item.DurationMinutes)
+                {
+                    ServicePlace = item.Kind == ShopItemKinds.Service ? item.ServicePlace ?? ShopServicePlaces.Shop : null,
+                    DepositCents = item.Kind == ShopItemKinds.Service && item.DepositCents is { } deposit && deposit < prices.Min() ? deposit : null,
+                };
                 var json = JsonSerializer.Serialize(document, Json);
                 var rev = Mark(json);
                 documents.Add(new PublishedItemDocument(item.ShopItemId, rev, json, item.EdgeRev));

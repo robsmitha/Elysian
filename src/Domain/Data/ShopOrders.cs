@@ -11,10 +11,16 @@ namespace Elysian.Domain.Data
         public const string Delivery = "delivery";
         public const string Shipping = "shipping";
 
-        public static readonly IReadOnlyList<string> All = [Pickup, Delivery, Shipping];
+        /// <summary>Not a way of getting goods: a service, done at a time the customer books</summary>
+        public const string Service = "service";
+
+        public static readonly IReadOnlyList<string> All = [Pickup, Delivery, Shipping, Service];
+
+        /// <summary>The ways goods reach a customer</summary>
+        public static readonly IReadOnlyList<string> Goods = [Pickup, Delivery, Shipping];
 
         /// <summary>The ways that happen at a time the customer chooses</summary>
-        public static readonly IReadOnlyList<string> Timed = [Pickup, Delivery];
+        public static readonly IReadOnlyList<string> Timed = [Pickup, Delivery, Service];
     }
 
     /// <summary>
@@ -68,6 +74,21 @@ namespace Elysian.Domain.Data
 
         /// <summary>Sales tax charged here on items marked taxable, as a percentage: 6.5 is 6.5%</summary>
         public decimal TaxRate { get; set; }
+
+        /// <summary>Services can be booked here, in its opening hours</summary>
+        public bool ServicesEnabled { get; set; }
+
+        /// <summary>How many customers can be served here at the same moment: people, chairs, bays</summary>
+        public int ServiceCapacity { get; set; } = 1;
+
+        /// <summary>How far apart the times on offer start, in minutes</summary>
+        public int ServiceStepMinutes { get; set; } = 30;
+
+        /// <summary>How much notice a booking needs, in minutes</summary>
+        public int ServiceLeadMinutes { get; set; } = 120;
+
+        /// <summary>How many days ahead a service can be booked</summary>
+        public int ServiceDaysAhead { get; set; } = 30;
 
         public class Configuration : AuditableEntityConfiguration<ShopLocation>
         {
@@ -134,6 +155,20 @@ namespace Elysian.Domain.Data
 
         /// <summary>How many working days an order takes to be sent, said beside the rate; 0 to say nothing</summary>
         public int ShippingDays { get; set; }
+
+        public const int MaxServiceCancelHours = 14 * 24;
+
+        /// <summary>A customer is offered a tip when booking a service</summary>
+        public bool TipsOnServices { get; set; }
+
+        /// <summary>A customer can call their own appointment off until this many hours before it; 0 for right up to its start</summary>
+        public int ServiceCancelHours { get; set; } = 24;
+
+        /// <summary>
+        /// The site's connected calendar, when it has one, takes times away while it shows the business busy,
+        /// and is given a copy of each appointment. Off, the calendar is never read or written.
+        /// </summary>
+        public bool ServicesFollowCalendar { get; set; }
 
         public class Configuration : IEntityTypeConfiguration<ShopSetting>
         {
@@ -298,6 +333,49 @@ namespace Elysian.Domain.Data
                 builder.HasIndex(["TenantId", nameof(ShopOrderId)]).HasDatabaseName("IX_ShopStockMove_Order");
 
                 builder.ToTable("ShopStockMove");
+                builder.IsMultiTenant();
+            }
+        }
+    }
+
+    /// <summary>
+    /// A quarter of an hour of one lane at one location, taken by an appointment. An appointment has a row
+    /// for each quarter hour it touches, all on one lane. The unique index is what makes a double booking
+    /// impossible whatever two customers do in the same moment, as <see cref="StayNight"/> does for a night.
+    /// Rows are deleted, not marked, when an appointment is called off: the time is free again at once.
+    /// </summary>
+    public class ShopAppointmentSlot
+    {
+        public const string UniqueIndex = "AK_ShopAppointmentSlot_Start";
+
+        public Guid ShopAppointmentSlotId { get; set; }
+
+        /// <summary>
+        /// Set by the tenant filter on save
+        /// </summary>
+        public string TenantId { get; set; }
+
+        public Guid BusinessLocationId { get; set; }
+
+        /// <summary>The quarter hour, in UTC</summary>
+        public DateTimeOffset Start { get; set; }
+
+        /// <summary>Which of the location's lanes: 0 for a location that serves one customer at a time</summary>
+        public int Lane { get; set; }
+
+        public Guid ShopOrderId { get; set; }
+
+        public class Configuration : IEntityTypeConfiguration<ShopAppointmentSlot>
+        {
+            public void Configure(EntityTypeBuilder<ShopAppointmentSlot> builder)
+            {
+                builder.HasKey(k => k.ShopAppointmentSlotId);
+                builder.Property(e => e.ShopAppointmentSlotId).ValueGeneratedNever();
+
+                builder.HasIndex(["TenantId", nameof(BusinessLocationId), nameof(Start), nameof(Lane)]).IsUnique().HasDatabaseName(UniqueIndex);
+                builder.HasIndex(["TenantId", nameof(ShopOrderId)]).HasDatabaseName("IX_ShopAppointmentSlot_Order");
+
+                builder.ToTable("ShopAppointmentSlot");
                 builder.IsMultiTenant();
             }
         }
@@ -474,8 +552,15 @@ namespace Elysian.Domain.Data
         /// <summary>Paid for, finished or not: what has stock and a time of its own</summary>
         public static readonly IReadOnlyList<string> Paid = [New, Preparing, Ready, Completed];
 
-        /// <summary>Where each status may go next, by the shop's hand</summary>
-        public static bool CanMove(string from, string to) => (from, to) switch
+        /// <summary>
+        /// Where each status may go next, by the shop's hand. An appointment is booked and then done: there is
+        /// nothing to prepare or to have ready.
+        /// </summary>
+        public static bool CanMove(string from, string to, string? method = null) => method == ShopMethods.Service
+            ? (from, to) is (New, Completed) or (Completed, New)
+            : CanMove(from, to);
+
+        private static bool CanMove(string from, string to) => (from, to) switch
         {
             (New, Preparing) or (New, Ready) or (New, Completed) => true,
             (Preparing, Ready) or (Preparing, Completed) or (Preparing, New) => true,
@@ -574,6 +659,24 @@ namespace Elysian.Domain.Data
         public long TipCents { get; set; }
         public long TotalCents { get; set; }
 
+        /// <summary>
+        /// For a service booked with a deposit: what is paid online, less than the total. The rest is paid to
+        /// the business in person. Null for everything paid in full, which is every order for goods.
+        /// </summary>
+        public long? DepositCents { get; set; }
+
+        /// <summary>What the customer's card is asked for: the deposit when there is one, and otherwise all of it</summary>
+        public long DueNowCents => DepositCents ?? TotalCents;
+
+        /// <summary>For a service: one of <see cref="ShopServicePlaces"/>, where it is done</summary>
+        public string? ServiceAt { get; set; }
+
+        /// <summary>For a service on a site that follows its calendar: the copy of the appointment there</summary>
+        public string? CalendarEventId { get; set; }
+
+        /// <summary>When the customer was reminded of their appointment</summary>
+        public DateTimeOffset? RemindedAt { get; set; }
+
         /// <summary>The platform's share, taken by Stripe as the order is paid; 0 while there is none</summary>
         public long PlatformFeeCents { get; set; }
 
@@ -657,6 +760,9 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.CancelledBy).HasMaxLength(16);
                 builder.Property(e => e.TrackingCarrier).HasMaxLength(16);
                 builder.Property(e => e.TrackingNumber).HasMaxLength(64);
+                builder.Property(e => e.ServiceAt).HasMaxLength(16);
+                builder.Property(e => e.CalendarEventId).HasMaxLength(200);
+                builder.Ignore(e => e.DueNowCents);
 
                 builder.HasIndex(["TenantId", nameof(Number)]).IsUnique().HasDatabaseName(NumberIndex);
                 // The order desk: what is open at a location, soonest first

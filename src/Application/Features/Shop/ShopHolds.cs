@@ -44,7 +44,9 @@ namespace Elysian.Application.Features.Shop
 
             // The rows the guarded updates work on have to be there first, and making one is never part of
             // the order's own transaction: two orders making the same row at once must not undo each other
-            var slot = cart.Window == null ? null : await EnsureSlotAsync(location, order.Method, cart.Window.Start, cancellationToken);
+            // A service's time is taken a different way: quarter hour by quarter hour on one lane (ShopAppointments)
+            var service = cart.Window == null ? null : cart.Service;
+            var slot = cart.Window == null || service != null ? null : await EnsureSlotAsync(location, order.Method, cart.Window.Start, cancellationToken);
             await EnsureSequenceAsync(cancellationToken);
             order.ShopSlotId = slot?.ShopSlotId;
             order.ShopDiscountId = cart.Discount?.ShopDiscountId;
@@ -88,68 +90,147 @@ namespace Elysian.Application.Features.Shop
                         row.Available -= take.Quantity;
                     }
                 }
+                var lane = service == null ? null : await FreeLaneAsync(location, cart.Window!.Start, service, cancellationToken);
+                if (service != null && lane == null)
+                {
+                    throw new ShopTakenException(ShopQuoteProblems.Window, ShopCarts.TimeGone);
+                }
+
                 if (slot != null) { slot.Taken++; }
                 if (discount != null) { discount.Uses++; }
                 order.Number = sequence.Next++;
                 Add();
+                if (service != null)
+                {
+                    context.ShopAppointmentSlots.AddRange(Marks(order, cart.Window!.Start, service, lane!.Value));
+                }
                 await context.SaveChangesAsync(cancellationToken);
                 return;
             }
 
             Add();
+            var marks = new List<ShopAppointmentSlot>();
+            void DropMarks()
+            {
+                foreach (var mark in marks)
+                {
+                    context.Entry(mark).State = EntityState.Detached;
+                }
+                marks.Clear();
+            }
+
+            // One go at taking everything, in a transaction of its own: all of it is saved, or none of it
+            async Task TakeOnceAsync()
+            {
+                DropMarks();
+                await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+                foreach (var take in counted)
+                {
+                    var (variant, quantity) = (take.VariantId, take.Quantity);
+                    var took = await context.ShopStock
+                        .Where(s => s.BusinessLocationId == location && s.ShopVariantId == variant && s.Available != null && s.Available >= quantity)
+                        .ExecuteUpdateAsync(set => set.SetProperty(s => s.Available, s => s.Available - quantity), cancellationToken);
+                    // Nothing changed: there weren't enough, unless the owner stopped counting it a moment ago
+                    if (took == 0 && await context.ShopStock.AnyAsync(s => s.BusinessLocationId == location && s.ShopVariantId == variant && s.Available != null, cancellationToken))
+                    {
+                        throw new ShopTakenException(ShopQuoteProblems.Lines, SoldOut);
+                    }
+                }
+
+                if (slot != null)
+                {
+                    var slotId = slot.ShopSlotId;
+                    if (await context.ShopSlots.Where(s => s.ShopSlotId == slotId && (limit <= 0 || s.Taken < limit))
+                            .ExecuteUpdateAsync(set => set.SetProperty(s => s.Taken, s => s.Taken + 1), cancellationToken) == 0)
+                    {
+                        throw new ShopTakenException(ShopQuoteProblems.Window, ShopCarts.TimeGone);
+                    }
+                }
+
+                if (cart.Discount != null)
+                {
+                    var discountId = cart.Discount.ShopDiscountId;
+                    if (await context.ShopDiscounts.Where(d => d.ShopDiscountId == discountId && d.IsActive && (d.MaxUses == null || d.Uses < d.MaxUses))
+                            .ExecuteUpdateAsync(set => set.SetProperty(d => d.Uses, d => d.Uses + 1), cancellationToken) == 0)
+                    {
+                        throw new ShopTakenException(ShopQuoteProblems.Amount, CodeUsedUp);
+                    }
+                }
+
+                // The update holds the row until this transaction ends, so the number read after it is this order's alone
+                await context.ShopSequences.Where(s => s.Name == ShopSequence.Orders)
+                    .ExecuteUpdateAsync(set => set.SetProperty(s => s.Next, s => s.Next + 1), cancellationToken);
+                order.Number = await context.ShopSequences.Where(s => s.Name == ShopSequence.Orders).Select(s => s.Next).SingleAsync(cancellationToken) - 1;
+
+                if (service != null)
+                {
+                    var lane = await FreeLaneAsync(location, cart.Window!.Start, service, cancellationToken)
+                        ?? throw new ShopTakenException(ShopQuoteProblems.Window, ShopCarts.TimeGone);
+                    marks.AddRange(Marks(order, cart.Window.Start, service, lane));
+                    context.ShopAppointmentSlots.AddRange(marks);
+                }
+
+                await context.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+            }
+
             try
             {
-                var strategy = context.Database.CreateExecutionStrategy();
-                await strategy.ExecuteAsync(async () =>
+                // Two customers choosing the same time read the same free lane. The index lets one of them have it;
+                // the other looks again, and takes the next lane if the location has one or is told the time has gone.
+                for (var attempt = 0; ; attempt++)
                 {
-                    await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
-                    foreach (var take in counted)
+                    try
                     {
-                        var (variant, quantity) = (take.VariantId, take.Quantity);
-                        var took = await context.ShopStock
-                            .Where(s => s.BusinessLocationId == location && s.ShopVariantId == variant && s.Available != null && s.Available >= quantity)
-                            .ExecuteUpdateAsync(set => set.SetProperty(s => s.Available, s => s.Available - quantity), cancellationToken);
-                        // Nothing changed: there weren't enough, unless the owner stopped counting it a moment ago
-                        if (took == 0 && await context.ShopStock.AnyAsync(s => s.BusinessLocationId == location && s.ShopVariantId == variant && s.Available != null, cancellationToken))
-                        {
-                            throw new ShopTakenException(ShopQuoteProblems.Lines, SoldOut);
-                        }
+                        await context.Database.CreateExecutionStrategy().ExecuteAsync(TakeOnceAsync);
+                        break;
                     }
-
-                    if (slot != null)
+                    catch (Exception ex) when (service != null && attempt < service.Capacity && (IsTimeTaken(ex) || Stays.StayNights.IsDeadlock(ex)))
                     {
-                        var slotId = slot.ShopSlotId;
-                        if (await context.ShopSlots.Where(s => s.ShopSlotId == slotId && (limit <= 0 || s.Taken < limit))
-                                .ExecuteUpdateAsync(set => set.SetProperty(s => s.Taken, s => s.Taken + 1), cancellationToken) == 0)
-                        {
-                            throw new ShopTakenException(ShopQuoteProblems.Window, ShopCarts.TimeGone);
-                        }
+                        // Nothing of this attempt was saved: the transaction it was in is gone with it
                     }
-
-                    if (cart.Discount != null)
-                    {
-                        var discountId = cart.Discount.ShopDiscountId;
-                        if (await context.ShopDiscounts.Where(d => d.ShopDiscountId == discountId && d.IsActive && (d.MaxUses == null || d.Uses < d.MaxUses))
-                                .ExecuteUpdateAsync(set => set.SetProperty(d => d.Uses, d => d.Uses + 1), cancellationToken) == 0)
-                        {
-                            throw new ShopTakenException(ShopQuoteProblems.Amount, CodeUsedUp);
-                        }
-                    }
-
-                    // The update holds the row until this transaction ends, so the number read after it is this order's alone
-                    await context.ShopSequences.Where(s => s.Name == ShopSequence.Orders)
-                        .ExecuteUpdateAsync(set => set.SetProperty(s => s.Next, s => s.Next + 1), cancellationToken);
-                    order.Number = await context.ShopSequences.Where(s => s.Name == ShopSequence.Orders).Select(s => s.Next).SingleAsync(cancellationToken) - 1;
-
-                    await context.SaveChangesAsync(cancellationToken);
-                    await transaction.CommitAsync(cancellationToken);
-                });
+                }
             }
-            catch
+            catch (Exception ex)
             {
                 Forget();
+                if (service != null && (IsTimeTaken(ex) || Stays.StayNights.IsDeadlock(ex)))
+                {
+                    throw new ShopTakenException(ShopQuoteProblems.Window, ShopCarts.TimeGone);
+                }
                 throw;
             }
+        }
+
+        /// <summary>The first lane free for the whole of an appointment, as the database has it now</summary>
+        private async Task<int?> FreeLaneAsync(Guid location, DateTimeOffset start, ShopServiceTake service, CancellationToken cancellationToken)
+        {
+            var wanted = ShopAppointments.MarksOf(start, service.DurationMinutes).ToList();
+            var (first, last) = (wanted[0], wanted[^1]);
+            var taken = (await context.ShopAppointmentSlots.AsNoTracking()
+                    .Where(s => s.BusinessLocationId == location && s.Start >= first && s.Start <= last).Select(s => new { s.Start, s.Lane }).ToListAsync(cancellationToken))
+                .Select(s => (s.Start.ToUniversalTime(), s.Lane)).ToHashSet();
+            return ShopAppointments.FreeLane(start, service.DurationMinutes, service.Capacity, taken);
+        }
+
+        private static IEnumerable<ShopAppointmentSlot> Marks(ShopOrder order, DateTimeOffset start, ShopServiceTake service, int lane) =>
+            ShopAppointments.MarksOf(start, service.DurationMinutes).Select(mark => new ShopAppointmentSlot
+            {
+                ShopAppointmentSlotId = Guid.NewGuid(), BusinessLocationId = order.BusinessLocationId, Start = mark, Lane = lane, ShopOrderId = order.ShopOrderId,
+            });
+
+        /// <summary>Whether a save failed because a quarter hour of a lane already had a row: SQL Server's duplicate-key errors, on that index</summary>
+        public static bool IsTimeTaken(Exception? ex)
+        {
+            for (var depth = 0; ex != null && depth < 5; ex = ex.InnerException, depth++)
+            {
+                if (ex is Microsoft.Data.SqlClient.SqlException { Number: 2601 or 2627 } sql
+                    && sql.Message.Contains(ShopAppointmentSlot.UniqueIndex, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /// <summary>
@@ -160,9 +241,11 @@ namespace Elysian.Application.Features.Shop
         /// <param name="returns">What goes back on the shelf at the order's location</param>
         /// <param name="slotId">The time to free, when there is one to free</param>
         /// <param name="discountId">The discount code whose use is given back, when the order never happened</param>
+        /// <param name="appointment">The order is over, and was for a service: its time on its lane is free again</param>
         public async Task<bool> SaveGivingBackAsync(ShopOrder order, IReadOnlyList<ShopReturn> returns, string reason, Guid? slotId, Guid? discountId, string? by,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken, bool appointment = false)
         {
+            var orderId = order.ShopOrderId;
             var location = order.BusinessLocationId;
             var now = timeProvider.GetUtcNow();
             context.ShopStockMoves.AddRange(returns.Select(r => new ShopStockMove
@@ -187,6 +270,10 @@ namespace Elysian.Application.Features.Shop
                     if (discountId != null && await context.ShopDiscounts.FirstOrDefaultAsync(d => d.ShopDiscountId == discountId && d.Uses > 0, cancellationToken) is { } discount)
                     {
                         discount.Uses--;
+                    }
+                    if (appointment)
+                    {
+                        context.ShopAppointmentSlots.RemoveRange(await context.ShopAppointmentSlots.Where(s => s.ShopOrderId == orderId).ToListAsync(cancellationToken));
                     }
                     await context.SaveChangesAsync(cancellationToken);
                     return true;
@@ -214,6 +301,10 @@ namespace Elysian.Application.Features.Shop
                     {
                         await context.ShopDiscounts.Where(d => d.ShopDiscountId == unused && d.Uses > 0)
                             .ExecuteUpdateAsync(set => set.SetProperty(d => d.Uses, d => d.Uses - 1), cancellationToken);
+                    }
+                    if (appointment)
+                    {
+                        await context.ShopAppointmentSlots.Where(s => s.ShopOrderId == orderId).ExecuteDeleteAsync(cancellationToken);
                     }
                     await transaction.CommitAsync(cancellationToken);
                 });

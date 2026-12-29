@@ -20,8 +20,12 @@ namespace Elysian.Application.Features.Shop
     /// </summary>
     public class ShopCatalogReader(ElysianContext context, IPhotoStorage photoStorage,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, SiteExtrasPublisher? publisher = null,
-        Samples.SampleEdge? samples = null)
+        Samples.SampleEdge? samples = null, ITenantModuleService? modules = null)
     {
+        /// <summary>Whether the site books services at all: it has the module for them</summary>
+        public async Task<bool> ServesAsync(CancellationToken cancellationToken) =>
+            modules == null || await modules.IsEnabledAsync(Domain.Platforms.ModuleNames.Services, cancellationToken);
+
         private string TenantIdentifier => multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
 
         public async Task<bool> IsCurrentAsync(CancellationToken cancellationToken) =>
@@ -82,7 +86,10 @@ namespace Elysian.Application.Features.Shop
                 .ToListAsync(cancellationToken);
             var photos = await PhotosAsync([.. items.Select(i => i.ShopItemId)], cancellationToken);
             return new ShopCatalogModel(await CategoriesAsync(cancellationToken), [.. items.Select(i => i.ToSummary(photos[i.ShopItemId]))],
-                onSite ?? await IsCurrentAsync(cancellationToken), await context.PrimaryUrlAsync(cancellationToken), ShopCatalogs.Limits);
+                onSite ?? await IsCurrentAsync(cancellationToken), await context.PrimaryUrlAsync(cancellationToken), ShopCatalogs.Limits)
+            {
+                Services = await ServesAsync(cancellationToken),
+            };
         }
 
         /// <param name="onSite">What is already known about the live site; left out, it is looked at</param>
@@ -96,7 +103,11 @@ namespace Elysian.Application.Features.Shop
                 [.. item.Variants.Where(v => !v.IsDeleted).OrderBy(v => v.SortOrder).ThenBy(v => v.ShopVariantId).Select(v => v.ToModel(groups))],
                 ShopOptions.ReadAddOns(item.AddOnsJson), [.. photos[item.ShopItemId]], item.ModifiedAt,
                 onSite ?? await IsCurrentAsync(cancellationToken), await context.PrimaryUrlAsync(cancellationToken),
-                await CategoriesAsync(cancellationToken), ShopCatalogs.Limits);
+                await CategoriesAsync(cancellationToken), ShopCatalogs.Limits)
+            {
+                ServicePlace = item.Kind == ShopItemKinds.Service ? item.ServicePlace ?? ShopServicePlaces.Shop : null,
+                DepositCents = item.Kind == ShopItemKinds.Service ? item.DepositCents : null,
+            };
         }
     }
 
@@ -251,7 +262,8 @@ namespace Elysian.Application.Features.Shop
     /// price given (or none yet): its owner fills in the rest and then puts it on the site.
     /// </summary>
     [Authorize(Policy = PolicyNames.ProductWrite)]
-    public record CreateShopItemCommand(string? Name, Guid? CategoryId = null, long PriceCents = 0) : IRequest<ShopItemModel>;
+    /// <param name="Kind">"service" for something booked for a time; left out, something sold</param>
+    public record CreateShopItemCommand(string? Name, Guid? CategoryId = null, long PriceCents = 0, string? Kind = null) : IRequest<ShopItemModel>;
 
     public class CreateShopItemCommandValidator : AbstractValidator<CreateShopItemCommand>
     {
@@ -259,6 +271,7 @@ namespace Elysian.Application.Features.Shop
         {
             ShopCatalogRules.Name(RuleFor(v => v.Name), "item", ShopItem.MaxNameLength);
             ShopCatalogRules.Price(RuleFor(v => v.PriceCents));
+            RuleFor(v => v.Kind).Must(k => k is null or ShopItemKinds.Good or ShopItemKinds.Service).WithMessage("Choose something you sell or a service you book.");
         }
     }
 
@@ -276,6 +289,12 @@ namespace Elysian.Application.Features.Shop
                 throw new ConflictException(ShopCatalogs.NoSuchCategory);
             }
 
+            var service = request.Kind == ShopItemKinds.Service;
+            if (service && !await reader.ServesAsync(cancellationToken))
+            {
+                throw new ConflictException(ShopCatalogs.NoServices);
+            }
+
             var name = SiteTestimonials.CleanLine(request.Name)!;
             var last = await context.ShopItems.AsNoTracking().Select(i => (int?)i.SortOrder).MaxAsync(cancellationToken);
             var item = new ShopItem
@@ -287,6 +306,12 @@ namespace Elysian.Application.Features.Shop
                 PriceCents = request.PriceCents,
                 SortOrder = (last ?? -1) + 1,
             };
+            if (service)
+            {
+                // An hour at the business's own place, paid in full, until its owner says otherwise
+                (item.Kind, item.DurationMinutes, item.ServicePlace) = (ShopItemKinds.Service, 60, ShopServicePlaces.Shop);
+                (item.Pickup, item.Delivery, item.Shipping) = (false, false, false);
+            }
             item.Reconcile([]);
             context.ShopItems.Add(item);
             await context.SaveChangesAsync(cancellationToken);
@@ -320,7 +345,7 @@ namespace Elysian.Application.Features.Shop
             ShopCatalogRules.Line(RuleFor(v => v.NoteLabel), "What you ask the customer", ShopItem.MaxNoteLabelLength);
             ShopCatalogRules.Price(RuleFor(v => v.PriceCents));
             RuleFor(v => v.PrepMinutes).Must(m => m is null or (>= 0 and <= MaxPrepMinutes)).WithMessage("The time to have it ready is between nothing and 14 days.");
-            RuleFor(v => v).Must(v => v.Pickup || v.Delivery || v.Shipping).WithName("Pickup").WithMessage(ShopCatalogs.NeedsWay);
+            // A service has no way of being handed over: its handler leaves these alone, and the check is made there for goods
             RuleFor(v => v.NoteRequired).Must((v, required) => !required || SiteTestimonials.CleanLine(v.NoteLabel) != null)
                 .WithMessage("Say what to ask the customer before making it required.");
         }
@@ -346,6 +371,11 @@ namespace Elysian.Application.Features.Shop
             {
                 throw new ConflictException(ShopCatalogs.NeedsPrice);
             }
+            var service = item.Kind == ShopItemKinds.Service;
+            if (!service && !(request.Pickup || request.Delivery || request.Shipping))
+            {
+                throw new CustomValidationException([new FluentValidation.Results.ValidationFailure(nameof(request.Pickup), ShopCatalogs.NeedsWay)]);
+            }
 
             item.Name = SiteTestimonials.CleanLine(request.Name)!;
             item.Slug = slug ?? item.Slug;
@@ -354,16 +384,68 @@ namespace Elysian.Application.Features.Shop
             item.ShopCategoryId = request.CategoryId;
             item.PriceCents = request.PriceCents;
             item.Taxable = request.Taxable;
-            item.TracksStock = request.TracksStock;
+            // Nothing of a service is counted, handed over or made ahead: its time is what is held
+            item.TracksStock = request.TracksStock && !service;
             item.NoteLabel = SiteTestimonials.CleanLine(request.NoteLabel);
             item.NoteRequired = request.NoteRequired && item.NoteLabel != null;
-            item.Pickup = request.Pickup;
-            item.Delivery = request.Delivery;
-            item.Shipping = request.Shipping;
-            item.PrepMinutes = request.PrepMinutes;
+            if (!service)
+            {
+                item.Pickup = request.Pickup;
+                item.Delivery = request.Delivery;
+                item.Shipping = request.Shipping;
+                item.PrepMinutes = request.PrepMinutes;
+            }
             await context.SaveChangesAsync(cancellationToken);
 
             var onSite = await reader.PublishAsync(active, cancellationToken);
+            return await reader.ModelAsync(item, onSite, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Saves what makes a service a service: how long it takes, where it is done, and what is paid online to
+    /// book it. A booking already made keeps the time and the deposit it was made with.
+    /// </summary>
+    /// <param name="DepositCents">What is paid online to book, the rest being paid in person; left out, it is paid for in full</param>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record SaveShopItemServiceCommand(Guid Id, int DurationMinutes, string? Place, long? DepositCents = null) : IRequest<ShopItemModel>;
+
+    public class SaveShopItemServiceCommandValidator : AbstractValidator<SaveShopItemServiceCommand>
+    {
+        public SaveShopItemServiceCommandValidator()
+        {
+            RuleFor(v => v.DurationMinutes).InclusiveBetween(ShopAppointments.MinDurationMinutes, ShopAppointments.MaxDurationMinutes)
+                .WithMessage($"A service takes between {ShopAppointments.MinDurationMinutes} minutes and {ShopAppointments.MaxDurationMinutes / 60} hours.")
+                .Must(m => m % ShopAppointments.MarkMinutes == 0).WithMessage($"Give its length to the nearest {ShopAppointments.MarkMinutes} minutes.");
+            RuleFor(v => v.Place).Must(p => ShopServicePlaces.All.Contains(p ?? string.Empty)).WithMessage("Choose where it is done.");
+            RuleFor(v => v.DepositCents).Must(c => c is null or (>= ShopPayments.MinCents and <= ShopItem.MaxPriceCents))
+                .WithMessage($"A deposit is {ShopMoney.Format(ShopPayments.MinCents)} or more. Leave it empty to take the whole price.");
+        }
+    }
+
+    public class SaveShopItemServiceCommandHandler(ElysianContext context, ShopCatalogReader reader) : IRequestHandler<SaveShopItemServiceCommand, ShopItemModel>
+    {
+        public const string DepositTooMuch = "The deposit is as much as the service costs. Leave it empty to take the whole price.";
+
+        public async Task<ShopItemModel> Handle(SaveShopItemServiceCommand request, CancellationToken cancellationToken)
+        {
+            var item = await context.ShopItemAsync(request.Id, cancellationToken);
+            if (item.Kind != ShopItemKinds.Service)
+            {
+                throw new ConflictException(ShopCatalogs.NotAService);
+            }
+            // Against the least it can be booked for: a deposit the cheapest choice doesn't cover would be the whole price there
+            var least = item.Offered().Select(v => v.Price(item)).DefaultIfEmpty(item.PriceCents).Min();
+            if (request.DepositCents is { } deposit && least > 0 && deposit >= least)
+            {
+                throw new CustomValidationException([new FluentValidation.Results.ValidationFailure(nameof(request.DepositCents), DepositTooMuch)]);
+            }
+
+            (item.DurationMinutes, item.ServicePlace, item.DepositCents) = (request.DurationMinutes, request.Place, request.DepositCents);
+            item.ModifiedAt = DateTimeOffset.UtcNow;
+            await context.SaveChangesAsync(cancellationToken);
+
+            var onSite = await reader.PublishAsync(item.Status == ShopItemStatuses.Active, cancellationToken);
             return await reader.ModelAsync(item, onSite, cancellationToken);
         }
     }

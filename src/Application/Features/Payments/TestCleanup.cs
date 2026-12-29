@@ -130,6 +130,8 @@ namespace Elysian.Application.Features.Payments
                 }
             }
 
+            // A test booking's time is free again
+            context.ShopAppointmentSlots.RemoveRange(await context.ShopAppointmentSlots.Where(s => ids.Contains(s.ShopOrderId)).ToListAsync(cancellationToken));
             context.ShopStockMoves.RemoveRange(await context.ShopStockMoves.Where(m => m.ShopOrderId != null && ids.Contains(m.ShopOrderId.Value)).ToListAsync(cancellationToken));
             context.ShopOrderEvents.RemoveRange(await context.ShopOrderEvents.Where(e => ids.Contains(e.ShopOrderId)).ToListAsync(cancellationToken));
             context.ShopOrderLinks.RemoveRange(await context.ShopOrderLinks.Where(l => ids.Contains(l.ShopOrderId)).ToListAsync(cancellationToken));

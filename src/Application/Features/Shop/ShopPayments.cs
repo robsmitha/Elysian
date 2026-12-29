@@ -26,8 +26,11 @@ namespace Elysian.Application.Features.Shop
     /// at Stripe first, and a page that turns out to have been paid in that moment makes the order real.
     /// </summary>
     public class ShopPayments(ElysianContext context, IPaymentGateway gateway, PaymentConnections connections, BookingMailer mailer, ShopHolds holds,
-        TimeProvider timeProvider, ILogger<ShopPayments> logger)
+        TimeProvider timeProvider, ILogger<ShopPayments> logger, ShopCalendarSync? calendar = null)
     {
+        /// <summary>Brings the business's calendar level with its appointments, when it follows one. Never throws.</summary>
+        public Task LevelCalendarAsync(CancellationToken cancellationToken) => calendar?.LevelAsync(cancellationToken) ?? Task.CompletedTask;
+
         /// <summary>
         /// How long an order's stock and time are held while its customer pays. Stripe won't make a checkout
         /// that lasts less than half an hour; the extra minute is for the two clocks not agreeing.
@@ -109,7 +112,7 @@ namespace Elysian.Application.Features.Shop
         /// </summary>
         public async Task<string?> StartAsync(ShopOrder order, PaymentAccount account, string site, CancellationToken cancellationToken)
         {
-            if (order.Status != ShopOrderStatuses.Pending || !Payable(order.TotalCents))
+            if (order.Status != ShopOrderStatuses.Pending || !Payable(order.DueNowCents))
             {
                 return null;
             }
@@ -125,13 +128,19 @@ namespace Elysian.Application.Features.Shop
                 _ => "to be shipped",
             };
             var when = ShopEmails.When(order) is { } time ? $", {time}" : "";
+            // A booking is named for the service; what is still to pay in person is said where the customer pays the deposit
+            var service = order.Method == ShopMethods.Service;
+            var title = service ? $"Booking {order.Number} with {SiteName}" : $"Order {order.Number} from {SiteName}";
+            var what = !service ? $"{(count == 1 ? "1 item" : $"{count} items")} {how}{when}."
+                : $"{order.Lines.OrderBy(l => l.SortOrder).Select(l => l.Name).FirstOrDefault()}{when}."
+                    + (order.DepositCents is { } deposit ? $" A deposit: {ShopEmails.Money(order.TotalCents - deposit)} more is paid at your appointment." : "");
 
             CheckoutPage page;
             try
             {
                 // The customer's key is in neither address: their browser keeps it for the tab while they are away
                 page = await Door(order).CreateCheckoutAsync(new NewCheckout(account.StripeAccountId, order.ShopOrderId, connections.Tenant.Identifier!,
-                    (int)order.TotalCents, $"Order {order.Number} from {SiteName}", $"{(count == 1 ? "1 item" : $"{count} items")} {how}{when}.",
+                    (int)order.DueNowCents, title, what,
                     order.CustomerEmail, $"{site}{ShopLinks.OrderPath}?{ShopLinks.PaidParameter}=1", $"{site}{ShopLinks.OrderPath}?{ShopLinks.CancelledParameter}=1",
                     expires, attempt, NewCheckout.OrderPurpose, order.IsTest, order.PlatformFeeCents), cancellationToken);
             }
@@ -145,7 +154,7 @@ namespace Elysian.Application.Features.Shop
             {
                 ShopPaymentId = Guid.NewGuid(),
                 ShopOrderId = order.ShopOrderId,
-                AmountCents = order.TotalCents,
+                AmountCents = order.DueNowCents,
                 ApplicationFeeCents = order.PlatformFeeCents,
                 IsLive = Door(order).IsLive,
                 IsTest = order.IsTest,
@@ -354,7 +363,7 @@ namespace Elysian.Application.Features.Shop
             {
                 order.ShopDiscountId = null;
             }
-            return await holds.SaveGivingBackAsync(order, returns, reason, slot, code, by, cancellationToken);
+            return await holds.SaveGivingBackAsync(order, returns, reason, slot, code, by, cancellationToken, appointment: order.Method == ShopMethods.Service);
         }
 
         public async Task<List<ShopOrderLine>> LinesAsync(ShopOrder order, CancellationToken cancellationToken)
@@ -681,8 +690,10 @@ namespace Elysian.Application.Features.Shop
             {
                 order.Status = ShopOrderStatuses.New;
                 order.HoldEndsAt = null;
-                order.AcceptedAt = byHand ? null : now;
-                Note(order, ShopOrderEventKinds.Paid, $"Paid by card: {ShopEmails.Money(payment.AmountCents)}.", ShopActors.Customer);
+                // An appointment is the customer's from the moment it is paid for: its time was taken for them, and there is nothing to accept
+                order.AcceptedAt = byHand && order.Method != ShopMethods.Service ? null : now;
+                Note(order, ShopOrderEventKinds.Paid, order.DepositCents != null ? $"Deposit paid by card: {ShopEmails.Money(payment.AmountCents)}."
+                    : $"Paid by card: {ShopEmails.Money(payment.AmountCents)}.", ShopActors.Customer);
             }
             else
             {
@@ -700,8 +711,13 @@ namespace Elysian.Application.Features.Shop
                 return;
             }
 
-            await TellAsync(order, (o, link) => ShopEmails.CustomerReceived(o, order.ShopOrderId, link, byHand, mailer.Settings),
-                (o, to) => ShopEmails.OwnerNew(o, order.ShopOrderId, to, byHand, mailer.Settings), cancellationToken);
+            var waits = byHand && order.Method != ShopMethods.Service;
+            await TellAsync(order, (o, link) => ShopEmails.CustomerReceived(o, order.ShopOrderId, link, waits, mailer.Settings),
+                (o, to) => ShopEmails.OwnerNew(o, order.ShopOrderId, to, waits, mailer.Settings), cancellationToken);
+            if (order.Method == ShopMethods.Service)
+            {
+                await LevelCalendarAsync(cancellationToken);
+            }
         }
 
         /// <summary>

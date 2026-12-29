@@ -64,13 +64,14 @@ namespace Elysian.Domain.Platforms
 
         /// <summary>
         /// The website with online ordering: a catalogue, a cart, checkout and orders, collected, delivered or
-        /// shipped as the business chooses. At Pro's amounts until others are set.
+        /// shipped as the business chooses, and services booked for a time. A business turns on the ways it
+        /// wants; none is on until it does. At Pro's amounts until others are set.
         /// </summary>
         public static readonly SitePlanDefinition ShopOrdering = new(
             "ordering",
             "Ordering",
             PlatformNames.Shop,
-            Modules: [ModuleNames.Photos, ModuleNames.Business, ModuleNames.Shop],
+            Modules: [ModuleNames.Photos, ModuleNames.Business, ModuleNames.Shop, ModuleNames.Services],
             SetupCents: 400_00,
             MonthlyCents: 20_00,
             YearlyCents: 200_00);

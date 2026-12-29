@@ -17,7 +17,16 @@ namespace Elysian.Application.Features.Shop
     /// <param name="NeedsALook">Money was taken for an order that isn't going ahead: paid as its time ran out, or disputed</param>
     public sealed record ShopOrderSummaryModel(Guid Id, int Number, string Status, string Method, Guid LocationId, string LocationName, string CustomerName,
         DateTimeOffset? WindowStart, DateTimeOffset? WindowEnd, string TimeZone, string? When, int Items, long TotalCents, long RefundedCents, DateTimeOffset? PaidAt,
-        bool NeedsAccepting, bool NeedsALook, bool Test);
+        bool NeedsAccepting, bool NeedsALook, bool Test)
+    {
+        /// <summary>For a booked service: its name, which is what the desk and the calendar call the row</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? What { get; init; }
+
+        /// <summary>For a booked service: where it is done, one of <see cref="ShopServicePlaces"/></summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? ServiceAt { get; init; }
+    }
 
     public sealed record ShopDeskLocation(Guid Id, string Name, bool Paused);
 
@@ -57,6 +66,10 @@ namespace Elysian.Application.Features.Shop
         string? CancelReason, string? CancelledBy, string? TrackingCarrier, string? TrackingNumber, string? TrackingUrl, IReadOnlyList<ShopOrderEventModel> Events,
         IReadOnlyList<ShopRefundModel> Refunds, IReadOnlyList<ShopDisputeModel> Disputes, IReadOnlyList<string> Carriers)
     {
+        /// <summary>For a service booked with a deposit: what is still to be paid to the business in person</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public long? DueLaterCents { get; init; }
+
         public override string ToString() => $"{nameof(ShopOrderModel)} {{ Number = {Summary.Number} }}";
     }
 
@@ -72,7 +85,11 @@ namespace Elysian.Application.Features.Shop
 
         public static ShopOrderSummaryModel ToSummary(this ShopOrder o, bool disputed = false) => new(o.ShopOrderId, o.Number, o.Status, o.Method, o.BusinessLocationId,
             o.LocationName, o.CustomerName, o.WindowStart, o.WindowEnd, o.TimeZone, ShopEmails.When(o), o.Lines.Sum(l => l.Quantity), o.TotalCents, o.RefundedCents,
-            o.PaidAt, o.Status == ShopOrderStatuses.New && o.AcceptedAt == null, o.NeedsALook(disputed), o.IsTest);
+            o.PaidAt, o.Status == ShopOrderStatuses.New && o.AcceptedAt == null, o.NeedsALook(disputed), o.IsTest)
+        {
+            What = o.Method == ShopMethods.Service ? o.Lines.OrderBy(l => l.SortOrder).Select(l => l.Name).FirstOrDefault() : null,
+            ServiceAt = o.ServiceAt,
+        };
 
         public static async Task<ShopOrderModel> ToModelAsync(this ElysianContext context, ShopOrder o, CancellationToken cancellationToken)
         {
@@ -85,12 +102,15 @@ namespace Elysian.Application.Features.Shop
                 [.. o.Lines.OrderBy(l => l.SortOrder).Select(l => new ShopOrderLineModel(l.ShopOrderLineId, l.Name, l.Options, ShopEmails.AddOns(l.AddOnsJson), l.UnitCents,
                     l.Quantity, l.TotalCents, l.NoteLabel, l.Note, l.Taxable, l.RefundedQuantity))],
                 o.SubtotalCents, o.DiscountCents, o.DiscountCode, o.FeeCents, o.TaxCents, o.TipCents, o.PaidCents, Math.Max(0, o.PaidCents - o.RefundedCents),
-                [.. ShopOrderStatuses.All.Where(s => ShopOrderStatuses.CanMove(o.Status, s))],
+                [.. ShopOrderStatuses.All.Where(s => ShopOrderStatuses.CanMove(o.Status, s, o.Method))],
                 o.Status == ShopOrderStatuses.Pending || ShopOrderStatuses.Open.Contains(o.Status), o.CancelReason, o.CancelledBy, o.TrackingCarrier, o.TrackingNumber,
                 ShopLinks.Tracking(o.TrackingCarrier, o.TrackingNumber),
                 [.. events.Select(e => new ShopOrderEventModel(e.At, e.Kind, e.Detail, e.By, e.ByName))],
                 [.. refunds.Select(r => new ShopRefundModel(r.ShopRefundId, r.AmountCents, r.Status, r.Reason, r.Restocked, r.RequestedAt, r.ByName))],
-                [.. disputes.Select(d => new ShopDisputeModel(d.AmountCents, d.Reason, d.Status, d.RespondBy, d.OpenedAt))], ShopSetting.Carriers);
+                [.. disputes.Select(d => new ShopDisputeModel(d.AmountCents, d.Reason, d.Status, d.RespondBy, d.OpenedAt))], ShopSetting.Carriers)
+            {
+                DueLaterCents = o.DepositCents is { } deposit && ShopOrderStatuses.Paid.Contains(o.Status) ? Math.Max(0, o.TotalCents - deposit) : null,
+            };
         }
     }
 
@@ -399,7 +419,96 @@ namespace Elysian.Application.Features.Shop
                     reminded++;
                 }
             }
+
+            // A customer with an appointment in the next day is reminded of it, once. Marked first, for the same reason.
+            var now = timeProvider.GetUtcNow();
+            var (soon, settledBefore) = (now.AddHours(ShopReminders.HoursBefore), now.AddHours(-ShopReminders.QuietHoursAfterBooking));
+            var coming = await context.ShopOrders.Include(o => o.Lines)
+                .Where(o => o.Method == ShopMethods.Service && o.Status == ShopOrderStatuses.New && o.RemindedAt == null && o.WindowStart > now && o.WindowStart <= soon
+                    && o.PaidAt <= settledBefore)
+                .OrderBy(o => o.WindowStart).Take(50).ToListAsync(cancellationToken);
+            foreach (var order in coming)
+            {
+                order.RemindedAt = now;
+                await context.SaveChangesAsync(cancellationToken);
+                if (await payments.TellAsync(order, (o, link) => ShopEmails.CustomerReminder(o, order.ShopOrderId, link, payments.MailSettings), null, cancellationToken))
+                {
+                    reminded++;
+                }
+            }
+
+            // And the business's own calendar, when it follows one: a copy that couldn't be written before is written now
+            await payments.LevelCalendarAsync(cancellationToken);
             return $"{settled} settled, {failed} to ask about again, {reminded} reminders";
+        }
+    }
+
+    public static class ShopReminders
+    {
+        /// <summary>A customer is reminded of an appointment this long before it</summary>
+        public const int HoursBefore = 24;
+
+        /// <summary>Nobody is reminded of what they booked a moment ago</summary>
+        public const int QuietHoursAfterBooking = 2;
+    }
+
+    /// <summary>One appointment on the shop's calendar</summary>
+    /// <param name="Held">Being paid for this minute: the time is taken, and is given back if it isn't paid</param>
+    /// <param name="DueLaterCents">What is still to be paid in person, for one booked with a deposit</param>
+    public sealed record ShopAppointmentModel(Guid Id, int Number, string Status, Guid LocationId, string LocationName, DateTimeOffset Start, DateTimeOffset End,
+        string TimeZone, string? What, string CustomerName, string? CustomerPhone, string? ServiceAt, string? Address, bool Held, long? DueLaterCents, bool Test)
+    {
+        public override string ToString() => $"{nameof(ShopAppointmentModel)} {{ Number = {Number} }}";
+    }
+
+    /// <param name="FollowsCalendar">The business's own calendar takes times away and is given a copy of each appointment</param>
+    public sealed record ShopCalendarModel(IReadOnlyList<ShopAppointmentModel> Appointments, IReadOnlyList<ShopDeskLocation> Locations, DateTimeOffset AsOf, bool FollowsCalendar);
+
+    /// <summary>
+    /// The appointments between two moments, soonest first, for the admin app's calendar: everything booked
+    /// and paid for, done or still to come, and anything being paid for right now. Cancelled ones are not
+    /// here; they are on the order desk's finished list.
+    /// </summary>
+    [Authorize(Policy = PolicyNames.OrderRead)]
+    public record GetShopCalendarQuery(DateTimeOffset From, DateTimeOffset To, Guid? LocationId = null) : IRequest<ShopCalendarModel>;
+
+    public class GetShopCalendarQueryValidator : AbstractValidator<GetShopCalendarQuery>
+    {
+        public const int MaxDays = 62;
+
+        public GetShopCalendarQueryValidator()
+        {
+            RuleFor(v => v.To).GreaterThan(v => v.From).WithMessage("Choose a range of days.")
+                .Must((v, to) => (to - v.From).TotalDays <= MaxDays).WithMessage($"A calendar shows {MaxDays} days at most.");
+        }
+    }
+
+    public class GetShopCalendarQueryHandler(ElysianContext context, TimeProvider timeProvider) : IRequestHandler<GetShopCalendarQuery, ShopCalendarModel>
+    {
+        public async Task<ShopCalendarModel> Handle(GetShopCalendarQuery request, CancellationToken cancellationToken)
+        {
+            var (from, to) = (request.From, request.To);
+            var orders = context.ShopOrders.AsNoTracking().Include(o => o.Lines)
+                .Where(o => o.Method == ShopMethods.Service && o.WindowStart < to && o.WindowEnd > from
+                    && (o.Status == ShopOrderStatuses.Pending || o.Status == ShopOrderStatuses.New || o.Status == ShopOrderStatuses.Preparing
+                        || o.Status == ShopOrderStatuses.Ready || o.Status == ShopOrderStatuses.Completed));
+            if (request.LocationId is { } location)
+            {
+                orders = orders.Where(o => o.BusinessLocationId == location);
+            }
+
+            var rows = await orders.OrderBy(o => o.WindowStart).ThenBy(o => o.Number).Take(2000).ToListAsync(cancellationToken);
+            var paused = (await context.ShopLocations.AsNoTracking().Where(l => l.IsPaused).Select(l => l.BusinessLocationId).ToListAsync(cancellationToken)).ToHashSet();
+            var serving = (await context.ShopLocations.AsNoTracking().Where(l => l.ServicesEnabled).Select(l => l.BusinessLocationId).ToListAsync(cancellationToken)).ToHashSet();
+            var locations = await context.BusinessLocations.AsNoTracking().OrderBy(l => l.SortOrder).ThenBy(l => l.Name)
+                .Select(l => new { l.BusinessLocationId, l.Name }).ToListAsync(cancellationToken);
+            return new ShopCalendarModel(
+                [.. rows.Select(o => new ShopAppointmentModel(o.ShopOrderId, o.Number, o.Status, o.BusinessLocationId, o.LocationName, o.WindowStart!.Value, o.WindowEnd!.Value,
+                    o.TimeZone, o.Lines.OrderBy(l => l.SortOrder).Select(l => l.Name).FirstOrDefault(), o.CustomerName, o.CustomerPhone, o.ServiceAt, ShopEmails.AddressOf(o),
+                    o.Status == ShopOrderStatuses.Pending, o.DepositCents is { } deposit && o.Status != ShopOrderStatuses.Pending ? Math.Max(0, o.TotalCents - deposit) : null,
+                    o.IsTest))],
+                [.. locations.Where(l => serving.Contains(l.BusinessLocationId)).Select(l => new ShopDeskLocation(l.BusinessLocationId, l.Name, paused.Contains(l.BusinessLocationId)))],
+                timeProvider.GetUtcNow(), (await context.ShopSettingAsync(cancellationToken)).ServicesFollowCalendar);
         }
     }
 

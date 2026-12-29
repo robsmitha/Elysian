@@ -39,7 +39,7 @@ namespace Elysian.Tests.Shop
         private static readonly string[] Tables =
         [
             "ShopSetting", "ShopLocation", "ShopDeliveryZone", "ShopStock", "ShopStockMove", "ShopSlot", "ShopDiscount", "ShopSequence", "ShopOrder", "ShopOrderLine",
-            "ShopOrderEvent", "ShopOrderLink", "ShopPayment", "ShopRefund", "ShopDispute",
+            "ShopOrderEvent", "ShopOrderLink", "ShopPayment", "ShopRefund", "ShopDispute", "ShopAppointmentSlot",
         ];
 
         private static readonly DateTimeOffset Now = new(2026, 12, 24, 15, 0, 0, TimeSpan.Zero);
@@ -165,6 +165,7 @@ namespace Elysian.Tests.Shop
             setup.ShopSettings.Add(new ShopSetting { ShopSettingId = Guid.NewGuid(), AcceptByHand = true });
             setup.ShopDeliveryZones.Add(new ShopDeliveryZone { ShopDeliveryZoneId = Guid.NewGuid(), BusinessLocationId = a.Location, Zip = "12534", FeeCents = 500 });
             setup.ShopDiscounts.Add(new ShopDiscount { ShopDiscountId = Guid.NewGuid(), Code = "HELLO", Kind = ShopDiscountKinds.Amount, Value = 100 });
+            setup.ShopAppointmentSlots.Add(new ShopAppointmentSlot { ShopAppointmentSlotId = Guid.NewGuid(), BusinessLocationId = a.Location, Start = First, ShopOrderId = Guid.NewGuid() });
             await setup.SaveChangesAsync();
             var mine = await Paid(a);
             var context = sql.Context(TenantA);
@@ -218,6 +219,9 @@ namespace Elysian.Tests.Shop
             Assert.Equal(0, sql.Scalar($"UPDATE [ShopPayment] SET [RefundedCents] = 0 WHERE [ShopOrderId] = '{mine.ShopOrderId}'; SELECT @@ROWCOUNT", "tenant-b"));
             Assert.Equal(0, sql.Scalar($"DELETE FROM [ShopOrderLine] WHERE [ShopOrderId] = '{mine.ShopOrderId}'; SELECT @@ROWCOUNT", "tenant-b"));
             Assert.Equal(0, sql.Scalar($"DELETE FROM [ShopOrderLink] WHERE [ShopOrderId] = '{mine.ShopOrderId}'; SELECT @@ROWCOUNT", "tenant-b"));
+            // Nor free a time another shop has booked
+            Assert.Equal(0, sql.Scalar($"DELETE FROM [ShopAppointmentSlot] WHERE [BusinessLocationId] = '{a.Location}'; SELECT @@ROWCOUNT", "tenant-b"));
+            Assert.Equal(1, sql.Scalar("SELECT COUNT(*) FROM [ShopAppointmentSlot]", "tenant-a"));
             // Nor write a row that claims to be the other's (a line, which no index of its own would refuse first)
             var refused = Assert.Throws<SqlException>(() => sql.Scalar(
                 $"UPDATE [ShopOrderLine] SET [TenantId] = N'tenant-a' WHERE [ShopOrderId] = '{theirs.ShopOrderId}'; SELECT @@ROWCOUNT", "tenant-b"));
@@ -517,6 +521,167 @@ namespace Elysian.Tests.Shop
                 Status = ShopPaymentStatuses.Open, Attempt = 7,
             });
             await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+        }
+
+        // ---- A time that is booked
+
+        private sealed record Service(Guid Item, Guid Variant);
+
+        /// <summary>The shop books an hour's consultation at $50, untaxed, every half hour with no notice</summary>
+        private async Task<Service> Serve(Shop shop, int capacity = 1)
+        {
+            var context = sql.Context(shop.Tenant);
+            var service = new Service(Guid.NewGuid(), Guid.NewGuid());
+            context.ShopItems.Add(new ShopItem
+            {
+                ShopItemId = service.Item, Slug = "consultation", Name = "Consultation", Status = ShopItemStatuses.Active, Kind = ShopItemKinds.Service, PriceCents = 5000,
+                Taxable = false, DurationMinutes = 60, ServicePlace = ShopServicePlaces.Shop, Pickup = false, Delivery = false,
+                Variants = [new ShopVariant { ShopVariantId = service.Variant, ShopItemId = service.Item }],
+            });
+            var row = await context.ShopLocations.SingleAsync(l => l.BusinessLocationId == shop.Location);
+            (row.ServicesEnabled, row.ServiceCapacity, row.ServiceStepMinutes, row.ServiceLeadMinutes, row.ServiceDaysAhead) = (true, capacity, 30, 0, 7);
+            await context.SaveChangesAsync();
+            return service;
+        }
+
+        /// <summary>One customer booking, on a connection of its own</summary>
+        private async Task<ShopOrderStartModel> Book(Shop shop, Service service, int buyer, DateTimeOffset at)
+        {
+            var context = sql.Context(shop.Tenant);
+            var payments = Payments(context, shop.Tenant);
+            var carts = new ShopCarts(context, payments, Options.Create(new ShopPlatformSettings()), clock);
+            return await new CreateShopOrderCommandHandler(context, carts, payments, new ShopHolds(context, clock), human.Object, clock, NullLogger<CreateShopOrderCommandHandler>.Instance)
+                .Handle(new CreateShopOrderCommand([new ShopCartLineInput(service.Item, service.Variant, null, 1, null)], null, null, null, null, null, null, null, at,
+                    $"Buyer {buyer}", $"buyer{buyer}@example.com", null, null, null, null, null, null, null, false, null, 5000, $"buyer-{buyer:D4}-booking-0001",
+                    "turnstile-token", null), default);
+        }
+
+        /// <summary>Two in the afternoon, New York</summary>
+        private static readonly DateTimeOffset Two = Now.AddHours(4);
+
+        [Fact]
+        public async Task Twelve_customers_booking_the_same_time_at_the_same_moment_make_one_appointment()
+        {
+            if (!SqlTestDatabase.Available) return;
+            var shop = await Open(TenantA, stock: null);
+            var service = await Serve(shop);
+
+            var results = await AtOnce(12, buyer => Book(shop, service, buyer, Two));
+
+            Assert.Single(results, r => r.Outcome == ShopOrderOutcomes.Pay);
+            var late = results.Where(r => r.Outcome != ShopOrderOutcomes.Pay).ToList();
+            Assert.All(late, r => Assert.Equal((ShopOrderOutcomes.Problem, ShopCarts.TimeGone), (r.Outcome, r.Message)));
+            // Each of the others is shown the time as taken, with the next hour open
+            Assert.All(late, r => Assert.True(r.Quote!.Windows.Single(w => w.Start == Two).Full));
+            Assert.All(late, r => Assert.False(r.Quote!.Windows.Single(w => w.Start == Two.AddHours(1)).Full));
+
+            var context = sql.Context(TenantA);
+            var order = await context.ShopOrders.SingleAsync();
+            Assert.Equal((ShopMethods.Service, Two, Two.AddHours(1)), (order.Method, order.WindowStart, order.WindowEnd));
+            var marks = await context.ShopAppointmentSlots.ToListAsync();
+            Assert.Equal(4, marks.Count);
+            Assert.All(marks, m => Assert.Equal((0, order.ShopOrderId), (m.Lane, m.ShopOrderId)));
+            Assert.Single(gateway.Checkouts);
+            // Eleven numbers were never used up by the ones that lost
+            Assert.Equal(ShopSequence.FirstOrderNumber, order.Number);
+        }
+
+        [Fact]
+        public async Task A_place_that_sees_three_at_once_takes_three_of_twelve_each_on_a_lane_of_its_own()
+        {
+            if (!SqlTestDatabase.Available) return;
+            var shop = await Open(TenantA, stock: null);
+            var service = await Serve(shop, capacity: 3);
+
+            var results = await AtOnce(12, buyer => Book(shop, service, buyer, Two));
+
+            Assert.Equal(3, results.Count(r => r.Outcome == ShopOrderOutcomes.Pay));
+            var context = sql.Context(TenantA);
+            Assert.Equal(3, await context.ShopOrders.CountAsync());
+            var marks = await context.ShopAppointmentSlots.ToListAsync();
+            Assert.Equal(12, marks.Count);
+            // Three orders, three lanes, four quarter hours on each and no quarter hour of a lane twice
+            Assert.Equal([4, 4, 4], marks.GroupBy(m => m.Lane).OrderBy(g => g.Key).Select(g => g.Count()));
+            Assert.Equal(3, marks.Select(m => (m.Lane, m.ShopOrderId)).Distinct().Count());
+            Assert.Equal(12, marks.Select(m => (m.Start, m.Lane)).Distinct().Count());
+        }
+
+        [Fact]
+        public async Task Appointments_that_would_overlap_booked_at_the_same_moment_never_do()
+        {
+            if (!SqlTestDatabase.Available) return;
+            var shop = await Open(TenantA, stock: null);
+            var service = await Serve(shop);
+
+            // Six ask for two o'clock and six for half past: an hour each, with one person to do them
+            var results = await AtOnce(12, buyer => Book(shop, service, buyer, buyer % 2 == 0 ? Two : Two.AddMinutes(30)));
+
+            Assert.Single(results, r => r.Outcome == ShopOrderOutcomes.Pay);
+            var context = sql.Context(TenantA);
+            var order = await context.ShopOrders.SingleAsync();
+            var marks = await context.ShopAppointmentSlots.OrderBy(m => m.Start).ToListAsync();
+            Assert.Equal(ShopAppointments.MarksOf(order.WindowStart!.Value, 60), marks.Select(m => m.Start.ToUniversalTime()));
+        }
+
+        [Fact]
+        public async Task A_booking_let_go_gives_its_time_back_once_and_another_shop_books_the_same_hour_untouched()
+        {
+            if (!SqlTestDatabase.Available) return;
+            var shop = await Open(TenantA, stock: null);
+            var service = await Serve(shop);
+            var other = await Open(TenantB, stock: null);
+            var theirs = await Serve(other);
+            Assert.Equal(ShopOrderOutcomes.Pay, (await Book(shop, service, 1, Two)).Outcome);
+            Assert.Equal(ShopOrderOutcomes.Pay, (await Book(other, theirs, 2, Two)).Outcome);
+
+            // Let go five times at once: by the sweep, and by Stripe saying its page closed
+            await AtOnce(5, async _ =>
+            {
+                var context = sql.Context(TenantA);
+                var order = await context.ShopOrders.Include(o => o.Lines).SingleAsync();
+                try
+                {
+                    await Payments(context, TenantA).ReleaseAsync(order, cancelled: false, null, default);
+                }
+                catch (Exception ex) when (ex is ConflictException or DbUpdateException)
+                {
+                    // Someone else let it go first
+                }
+                return 0;
+            });
+
+            Assert.Equal(ShopOrderStatuses.Expired, (await sql.Context(TenantA).ShopOrders.SingleAsync()).Status);
+            Assert.Equal(0, await sql.Context(TenantA).ShopAppointmentSlots.CountAsync());
+            Assert.Equal(4, await sql.Context(TenantB).ShopAppointmentSlots.CountAsync());
+            // And the hour can be booked again
+            Assert.Equal(ShopOrderOutcomes.Pay, (await Book(shop, service, 3, Two)).Outcome);
+            Assert.Equal(4, await sql.Context(TenantA).ShopAppointmentSlots.CountAsync());
+        }
+
+        [Fact]
+        public async Task The_database_itself_refuses_a_quarter_hour_of_a_lane_twice()
+        {
+            if (!SqlTestDatabase.Available) return;
+            var shop = await Open(TenantA, stock: null);
+            var context = sql.Context(TenantA);
+            context.ShopAppointmentSlots.Add(new ShopAppointmentSlot { ShopAppointmentSlotId = Guid.NewGuid(), BusinessLocationId = shop.Location, Start = Two, Lane = 0, ShopOrderId = Guid.NewGuid() });
+            await context.SaveChangesAsync();
+
+            context = sql.Context(TenantA);
+            context.ShopAppointmentSlots.Add(new ShopAppointmentSlot { ShopAppointmentSlotId = Guid.NewGuid(), BusinessLocationId = shop.Location, Start = Two, Lane = 0, ShopOrderId = Guid.NewGuid() });
+            var refused = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+
+            // This is the failure the holds read as "that time has gone", and no other is
+            Assert.True(ShopHolds.IsTimeTaken(refused));
+            Assert.False(ShopHolds.IsTimeTaken(new DbUpdateException("something else")));
+            // The next lane, the next quarter hour and another shop's are all free
+            context = sql.Context(TenantA);
+            context.ShopAppointmentSlots.Add(new ShopAppointmentSlot { ShopAppointmentSlotId = Guid.NewGuid(), BusinessLocationId = shop.Location, Start = Two, Lane = 1, ShopOrderId = Guid.NewGuid() });
+            context.ShopAppointmentSlots.Add(new ShopAppointmentSlot { ShopAppointmentSlotId = Guid.NewGuid(), BusinessLocationId = shop.Location, Start = Two.AddMinutes(15), Lane = 0, ShopOrderId = Guid.NewGuid() });
+            await context.SaveChangesAsync();
+            var b = sql.Context(TenantB);
+            b.ShopAppointmentSlots.Add(new ShopAppointmentSlot { ShopAppointmentSlotId = Guid.NewGuid(), BusinessLocationId = shop.Location, Start = Two, Lane = 0, ShopOrderId = Guid.NewGuid() });
+            await b.SaveChangesAsync();
         }
 
         private sealed class FixedClock(DateTimeOffset now) : TimeProvider

@@ -771,10 +771,11 @@ namespace Elysian.Tests.Shop
             var settings = new FixedTenantSettings<BookingSettings>(bookingSettings);
             var mailer = new BookingMailer(context, email.Object, settings,
                 new FixedTenantSettings<ResendSettings>(new ResendSettings { ToEmailAddress = "owner@example.com" }), NullLogger<BookingMailer>.Instance);
-            return new ShopPayments(context, gateway, Connections(context), mailer, Holds(context), clock, NullLogger<ShopPayments>.Instance);
+            return new ShopPayments(context, gateway, Connections(context), mailer, Holds(context), clock, NullLogger<ShopPayments>.Instance,
+                calendar == null ? null : new ShopCalendarSync(context, clock, NullLogger<ShopCalendarSync>.Instance, calendar));
         }
 
-        private ShopCarts Carts(ElysianContext context) => new(context, Payments(context), Options.Create(platformShare), clock);
+        private ShopCarts Carts(ElysianContext context) => new(context, Payments(context), Options.Create(platformShare), clock, modules?.Object, calendar);
 
         private ShopOrderActions Actions(ElysianContext context) => new(context, Payments(context), Holds(context), clock);
 
@@ -792,7 +793,7 @@ namespace Elysian.Tests.Shop
         private void Pay() => gateway.CheckoutStates[$"cs_test_{gateway.Checkouts.Count}"] = CheckoutStatus.Paid;
 
         private Task<ShopCustomerOrderModel> Mine(string? token) =>
-            new GetShopOrderQueryHandler(host.Context, Payments(host.Context), NullLogger<GetShopOrderQueryHandler>.Instance).Handle(new GetShopOrderQuery(token), default);
+            new GetShopOrderQueryHandler(host.Context, Payments(host.Context), NullLogger<GetShopOrderQueryHandler>.Instance, clock).Handle(new GetShopOrderQuery(token), default);
 
         private Task<ShopCustomerOrderModel> CancelMine(string? token) =>
             new CancelShopOrderCommandHandler(host.Context, Payments(host.Context), Actions(host.Context)).Handle(new CancelShopOrderCommand(token), default);

@@ -223,7 +223,7 @@ namespace Elysian.Application.Features.Platform
         [
             new(InstagramSync, ModuleNames.Instagram, () => new SyncInstagramPostsCommand()),
             new(InstagramTokenRefresh, ModuleNames.Instagram, () => new RefreshInstagramTokenCommand()),
-            new(CalendarHealth, ModuleNames.Booking, () => new CheckGoogleCalendarHealthCommand(), Also: [ModuleNames.Stays]),
+            new(CalendarHealth, ModuleNames.Booking, () => new CheckGoogleCalendarHealthCommand(), Also: [ModuleNames.Stays, ModuleNames.Services]),
             new(BankSync, ModuleNames.Finance, () => new QueueDueBankSyncsCommand()),
             new(AssistantCleanup, ModuleNames.Assistant, () => new CleanUpAssistantActionsCommand()),
             new(CongressRefresh, ModuleNames.Congress, () => new RefreshTrackedBillsCommand()),

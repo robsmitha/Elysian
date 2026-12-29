@@ -3,6 +3,7 @@ using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Business;
 using Elysian.Application.Features.Testimonials;
 using Elysian.Domain.Data;
+using Elysian.Domain.Platforms;
 using Elysian.Domain.Security;
 using Elysian.Infrastructure.Context;
 using FluentValidation;
@@ -21,7 +22,25 @@ namespace Elysian.Application.Features.Shop
 
     /// <param name="HasHours">The location has opening hours: without them no time can be offered, so nothing can be collected or delivered</param>
     public sealed record ShopLocationOrderingModel(Guid LocationId, string Name, bool Hidden, bool HasHours, bool Paused, ShopMethodSettings Pickup,
-        ShopMethodSettings Delivery, long? DeliveryFreeOverCents, decimal TaxRate, IReadOnlyList<ShopDeliveryZoneModel> Zones);
+        ShopMethodSettings Delivery, long? DeliveryFreeOverCents, decimal TaxRate, IReadOnlyList<ShopDeliveryZoneModel> Zones)
+    {
+        /// <summary>How services are booked here. Left out for a site that books none.</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public ShopServiceSettings? Services { get; init; }
+    }
+
+    /// <summary>How a location books services</summary>
+    /// <param name="Capacity">How many customers can be seen at the same moment: the people, chairs or rooms there are</param>
+    /// <param name="StepMinutes">How far apart the times offered start</param>
+    /// <param name="LeadMinutes">The least notice a booking needs</param>
+    public sealed record ShopServiceSettings(bool Enabled, int Capacity, int StepMinutes, int LeadMinutes, int DaysAhead);
+
+    /// <summary>What the owner chooses about services for the whole site</summary>
+    /// <param name="CancelHours">A customer can cancel a booking themselves until this many hours before it</param>
+    /// <param name="FollowCalendar">The business's Google Calendar takes times away, and is given a copy of each booking</param>
+    /// <param name="CalendarConnected">A Google Calendar is connected to the site: without one there is nothing to follow</param>
+    public sealed record ShopServiceSiteModel(bool Tips, int CancelHours, bool FollowCalendar, bool CalendarConnected, IReadOnlyList<int> Steps, int MaxCapacity,
+        int MaxLeadMinutes, int MaxDaysAhead, int MaxCancelHours);
 
     public sealed record ShopSiteSettingsModel(bool AcceptByHand, bool TipsOnPickup, bool TipsOnDelivery, bool TipsOnShipping, bool TaxDeliveryFee,
         bool ShippingEnabled, long ShippingRateCents, long? ShippingFreeOverCents, Guid? ShipFromLocationId, int ShippingDays);
@@ -32,7 +51,12 @@ namespace Elysian.Application.Features.Shop
     /// <param name="CanTakePayments">The site's Stripe account can take a card right now. Until it can, nothing can be ordered whatever is set here.</param>
     /// <param name="TakesOrders">Some way of ordering is switched on: the site shows its cart</param>
     public sealed record ShopOrderingModel(IReadOnlyList<ShopLocationOrderingModel> Locations, ShopSiteSettingsModel Site, bool CanTakePayments, bool TakesOrders,
-        ShopOrderingLimits Limits, bool OnSite);
+        ShopOrderingLimits Limits, bool OnSite)
+    {
+        /// <summary>The site's settings for services. Left out for a site that books none: the admin app shows nothing about them.</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public ShopServiceSiteModel? Services { get; init; }
+    }
 
     public static partial class ShopOrdering
     {
@@ -40,6 +64,8 @@ namespace Elysian.Application.Features.Shop
         public const decimal MaxTaxRate = 20m;
         public const string NoHours = "Give this location its opening hours first: the times a customer can choose come from them.";
         public const string ZipTaken = "{0} is already delivered to from {1}. A ZIP code can belong to one location.";
+        public const string NoCalendar = "Connect your Google Calendar first, under Calendar.";
+        public const string NoServices = "Booking services isn't part of this site's plan.";
 
         public static readonly ShopOrderingLimits Limits = new(ShopLocation.SlotLengths, ShopLocation.MaxPrepMinutes, ShopLocation.MaxPerSlot,
             ShopLocation.MaxDaysAhead, ShopDeliveryZone.MaxPerLocation, MaxFeeCents, ShopSetting.MaxShippingCents, ShopSetting.MaxShippingDays, MaxTaxRate,
@@ -78,7 +104,7 @@ namespace Elysian.Application.Features.Shop
                 return [];
             }
 
-            var rows = await context.ShopLocations.AsNoTracking().Where(l => l.PickupEnabled || l.DeliveryEnabled).ToListAsync(cancellationToken);
+            var rows = await context.ShopLocations.AsNoTracking().Where(l => l.PickupEnabled || l.DeliveryEnabled || l.ServicesEnabled).ToListAsync(cancellationToken);
             var timed = rows.Where(l => open.GetValueOrDefault(l.BusinessLocationId)).ToList();
             var zoned = (await context.ShopDeliveryZones.AsNoTracking().Select(z => z.BusinessLocationId).Distinct().ToListAsync(cancellationToken)).ToHashSet();
             var setting = await context.ShopSettingAsync(cancellationToken);
@@ -86,6 +112,8 @@ namespace Elysian.Application.Features.Shop
             if (timed.Any(l => l.PickupEnabled)) { ways.Add(ShopMethods.Pickup); }
             if (timed.Any(l => l.DeliveryEnabled && zoned.Contains(l.BusinessLocationId))) { ways.Add(ShopMethods.Delivery); }
             if (setting.ShippingEnabled && (open.Count == 1 || (setting.ShipFromLocationId is { } from && open.ContainsKey(from)))) { ways.Add(ShopMethods.Shipping); }
+            // A service is booked where a shown location with opening hours takes bookings
+            if (timed.Any(l => l.ServicesEnabled)) { ways.Add(ShopMethods.Service); }
             return ways;
         }
 
@@ -98,6 +126,9 @@ namespace Elysian.Application.Features.Shop
 
         public static ShopMethodSettings Delivery(this ShopLocation location) => new(location.DeliveryEnabled, location.DeliveryPrepMinutes, location.DeliverySlotMinutes,
             location.DeliveryPerSlot, location.DeliveryDaysAhead, location.DeliveryCutoff?.ToString("HH\\:mm"));
+
+        public static ShopServiceSettings Services(this ShopLocation location) => new(location.ServicesEnabled, location.ServiceCapacity, location.ServiceStepMinutes,
+            location.ServiceLeadMinutes, location.ServiceDaysAhead);
 
         public static ShopSiteSettingsModel ToModel(this ShopSetting s) => new(s.AcceptByHand, s.TipsOnPickup, s.TipsOnDelivery, s.TipsOnShipping, s.TaxDeliveryFee,
             s.ShippingEnabled, s.ShippingRateCents, s.ShippingFreeOverCents, s.ShipFromLocationId, s.ShippingDays);
@@ -139,24 +170,51 @@ namespace Elysian.Application.Features.Shop
     [Authorize(Policy = PolicyNames.ProductRead)]
     public record GetShopOrderingQuery : IRequest<ShopOrderingModel>;
 
-    public class ShopOrderingReader(ElysianContext context, ShopCatalogReader catalog, ShopPayments? payments = null)
+    public class ShopOrderingReader(ElysianContext context, ShopCatalogReader catalog, ShopPayments? payments = null, Interfaces.ITenantModuleService? modules = null,
+        Interfaces.IGoogleTokenStore? google = null)
     {
+        /// <summary>Whether the site books services at all: it has the module for them</summary>
+        public async Task<bool> ServesAsync(CancellationToken cancellationToken) =>
+            modules == null || await modules.IsEnabledAsync(Domain.Platforms.ModuleNames.Services, cancellationToken);
+
+        public async Task<bool> CalendarConnectedAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                return google != null && await google.GetAsync(cancellationToken) != null;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // A page of settings is drawn either way
+                return false;
+            }
+        }
+
         public async Task<ShopOrderingModel> ModelAsync(bool? onSite, CancellationToken cancellationToken)
         {
             var locations = await context.BusinessLocations.AsNoTracking().OrderBy(l => l.SortOrder).ThenBy(l => l.Name).ToListAsync(cancellationToken);
             var rows = (await context.ShopLocations.AsNoTracking().ToListAsync(cancellationToken)).ToDictionary(l => l.BusinessLocationId);
             var zones = (await context.ShopDeliveryZones.AsNoTracking().OrderBy(z => z.Zip).ToListAsync(cancellationToken)).ToLookup(z => z.BusinessLocationId);
             var setting = await context.ShopSettingAsync(cancellationToken);
+            var serves = await ServesAsync(cancellationToken);
             return new ShopOrderingModel(
                 [.. locations.Select(l =>
                 {
                     var row = rows.GetValueOrDefault(l.BusinessLocationId) ?? new ShopLocation();
                     return new ShopLocationOrderingModel(l.BusinessLocationId, l.Name, l.IsHidden, BusinessHours.ReadWeek(l.HoursJson).Count > 0, row.IsPaused,
                         row.Pickup(), row.Delivery(), row.DeliveryFreeOverCents, row.TaxRate,
-                        [.. zones[l.BusinessLocationId].Select(z => new ShopDeliveryZoneModel(z.Zip, z.FeeCents, z.MinimumCents, z.TaxRate))]);
+                        [.. zones[l.BusinessLocationId].Select(z => new ShopDeliveryZoneModel(z.Zip, z.FeeCents, z.MinimumCents, z.TaxRate))])
+                    {
+                        Services = serves ? row.Services() : null,
+                    };
                 })],
                 setting.ToModel(), payments != null && await payments.CanOrderAsync(test: false, cancellationToken),
-                await context.TakesOrdersAsync(cancellationToken), ShopOrdering.Limits, onSite ?? await catalog.IsCurrentAsync(cancellationToken));
+                await context.TakesOrdersAsync(cancellationToken), ShopOrdering.Limits, onSite ?? await catalog.IsCurrentAsync(cancellationToken))
+            {
+                Services = !serves ? null : new ShopServiceSiteModel(setting.TipsOnServices, setting.ServiceCancelHours, setting.ServicesFollowCalendar,
+                    await CalendarConnectedAsync(cancellationToken), ShopAppointments.Steps, ShopAppointments.MaxCapacity, ShopAppointments.MaxLeadMinutes,
+                    ShopAppointments.MaxDaysAhead, ShopSetting.MaxServiceCancelHours),
+            };
         }
 
         /// <summary>
@@ -339,6 +397,85 @@ namespace Elysian.Application.Features.Shop
                 context.ShopLocations.Add(row);
             }
             row.IsPaused = request.Paused;
+            await context.SaveChangesAsync(cancellationToken);
+            return await reader.ModelAsync(null, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// How one location books services: whether it does, how many customers at once, how far apart the times
+    /// start, how much notice a booking needs and how far ahead one can be made. The times themselves come
+    /// from the location's opening hours and each service's length.
+    /// </summary>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    [RequiresModule(ModuleNames.Services)]
+    public record SaveShopLocationServicesCommand(Guid LocationId, bool Enabled, int Capacity, int StepMinutes, int LeadMinutes, int DaysAhead) : IRequest<ShopOrderingModel>;
+
+    public class SaveShopLocationServicesCommandValidator : AbstractValidator<SaveShopLocationServicesCommand>
+    {
+        public SaveShopLocationServicesCommandValidator()
+        {
+            RuleFor(v => v.Capacity).InclusiveBetween(1, ShopAppointments.MaxCapacity).WithMessage($"Say how many customers can be seen at once, from 1 to {ShopAppointments.MaxCapacity}.");
+            RuleFor(v => v.StepMinutes).Must(m => ShopAppointments.Steps.Contains(m)).WithMessage("Choose how far apart the times start.");
+            RuleFor(v => v.LeadMinutes).InclusiveBetween(0, ShopAppointments.MaxLeadMinutes)
+                .WithMessage($"The notice a booking needs must be between nothing and {ShopAppointments.MaxLeadMinutes / (24 * 60)} days.");
+            RuleFor(v => v.DaysAhead).InclusiveBetween(1, ShopAppointments.MaxDaysAhead).WithMessage($"A booking can be made from 1 to {ShopAppointments.MaxDaysAhead} days ahead.");
+        }
+    }
+
+    public class SaveShopLocationServicesCommandHandler(ElysianContext context, ShopOrderingReader reader) : IRequestHandler<SaveShopLocationServicesCommand, ShopOrderingModel>
+    {
+        public async Task<ShopOrderingModel> Handle(SaveShopLocationServicesCommand request, CancellationToken cancellationToken)
+        {
+            var location = await context.BusinessLocationAsync(request.LocationId, cancellationToken);
+            if (request.Enabled && BusinessHours.ReadWeek(location.HoursJson).Count == 0)
+            {
+                throw new CustomValidationException([new ValidationFailure(nameof(request.Enabled), ShopOrdering.NoHours)]);
+            }
+
+            var took = await context.OrderWaysAsync(cancellationToken);
+            var row = await context.ShopLocations.FirstOrDefaultAsync(l => l.BusinessLocationId == location.BusinessLocationId, cancellationToken);
+            if (row == null)
+            {
+                row = new ShopLocation { ShopLocationId = Guid.NewGuid(), BusinessLocationId = location.BusinessLocationId };
+                context.ShopLocations.Add(row);
+            }
+
+            // Fewer at once than before leaves what is already booked as it is: the times offered from now on are worked out with the new number
+            (row.ServicesEnabled, row.ServiceCapacity, row.ServiceStepMinutes, row.ServiceLeadMinutes, row.ServiceDaysAhead) =
+                (request.Enabled, request.Capacity, request.StepMinutes, request.LeadMinutes, request.DaysAhead);
+            return await reader.SaveAsync(took, cancellationToken);
+        }
+    }
+
+    /// <summary>What the owner chooses about services for the whole site: tips, how late a customer may cancel, and whether the business's calendar is followed</summary>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    [RequiresModule(ModuleNames.Services)]
+    public record SaveShopServiceSettingsCommand(bool Tips, int CancelHours, bool FollowCalendar) : IRequest<ShopOrderingModel>;
+
+    public class SaveShopServiceSettingsCommandValidator : AbstractValidator<SaveShopServiceSettingsCommand>
+    {
+        public SaveShopServiceSettingsCommandValidator() =>
+            RuleFor(v => v.CancelHours).InclusiveBetween(0, ShopSetting.MaxServiceCancelHours)
+                .WithMessage($"Say how many hours before, up to {ShopSetting.MaxServiceCancelHours / 24} days. 0 lets a customer cancel right up to the time.");
+    }
+
+    public class SaveShopServiceSettingsCommandHandler(ElysianContext context, ShopOrderingReader reader) : IRequestHandler<SaveShopServiceSettingsCommand, ShopOrderingModel>
+    {
+        public async Task<ShopOrderingModel> Handle(SaveShopServiceSettingsCommand request, CancellationToken cancellationToken)
+        {
+            var row = await context.ShopSettings.FirstOrDefaultAsync(cancellationToken);
+            // Following a calendar that isn't there would quietly follow nothing: said before it is saved
+            if (request.FollowCalendar && row?.ServicesFollowCalendar != true && !await reader.CalendarConnectedAsync(cancellationToken))
+            {
+                throw new CustomValidationException([new ValidationFailure(nameof(request.FollowCalendar), ShopOrdering.NoCalendar)]);
+            }
+            if (row == null)
+            {
+                row = new ShopSetting { ShopSettingId = Guid.NewGuid() };
+                context.ShopSettings.Add(row);
+            }
+            (row.TipsOnServices, row.ServiceCancelHours, row.ServicesFollowCalendar) = (request.Tips, request.CancelHours, request.FollowCalendar);
             await context.SaveChangesAsync(cancellationToken);
             return await reader.ModelAsync(null, cancellationToken);
         }

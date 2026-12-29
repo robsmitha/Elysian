@@ -65,12 +65,26 @@ namespace Elysian.Application.Features.Shop
             long SubtotalCents, long DiscountCents, string? DiscountCode, long FeeCents, long TaxCents, long TipCents, long TotalCents, string? TrackingCarrier,
             string? TrackingNumber)
         {
+            /// <summary>For a service: where it is done (<see cref="ShopServicePlaces"/>)</summary>
+            public string? ServiceAt { get; init; }
+
+            /// <summary>For a service booked with a deposit: what was paid online. The rest is paid in person.</summary>
+            public long? DepositCents { get; init; }
+
+            public bool IsService => Method == ShopMethods.Service;
+
+            /// <summary>What it is called to the people it is for: an order, or a booking</summary>
+            public string Noun => IsService ? "booking" : "order";
+
             public static Details From(ShopOrder order, string siteName) => new(siteName, order.Number, order.Method, order.LocationName, ShopEmails.When(order),
                 order.CustomerName, order.CustomerEmail, order.CustomerPhone, AddressOf(order), order.RecipientName, order.RecipientPhone, order.CardMessage,
                 order.Instructions,
                 [.. order.Lines.OrderBy(l => l.SortOrder).Select(l => new Line(l.Name, l.Options, AddOns(l.AddOnsJson), l.Quantity, l.TotalCents, l.NoteLabel, l.Note))],
                 order.SubtotalCents, order.DiscountCents, order.DiscountCode, order.FeeCents, order.TaxCents, order.TipCents, order.TotalCents, order.TrackingCarrier,
-                order.TrackingNumber);
+                order.TrackingNumber)
+            {
+                ServiceAt = order.ServiceAt, DepositCents = order.DepositCents,
+            };
 
             // Keeps the customer's details out of logs
             public override string ToString() => $"{nameof(Details)} {{ Number = {Number} }}";
@@ -112,19 +126,20 @@ namespace Elysian.Application.Features.Shop
 
         public static string Money(long cents) => (cents / 100m).ToString("C2", Culture);
 
-        private static string Way(Details o) => o.Method switch
+        private static string Way(Details o, bool forShop = false) => o.Method switch
         {
             ShopMethods.Pickup => $"Pickup at {o.LocationName}",
             ShopMethods.Delivery => "Delivery",
+            ShopMethods.Service => o.ServiceAt == ShopServicePlaces.Customer ? forShop ? "At the customer's address" : "At your address" : $"At {o.LocationName}",
             _ => "Shipping",
         };
 
         private static IEnumerable<(string Label, string Value)> Rows(Details o, bool forShop)
         {
-            yield return ("Order", $"#{o.Number}");
-            yield return ("How", Way(o));
+            yield return (o.IsService ? "Booking" : "Order", $"#{o.Number}");
+            yield return (o.IsService ? "Where" : "How", Way(o, forShop));
             if (o.When != null) { yield return ("When", o.When); }
-            if (o.Address != null) { yield return (o.Method == ShopMethods.Shipping ? "Ship to" : "Deliver to", o.Address); }
+            if (o.Address != null) { yield return (o.IsService ? "Address" : o.Method == ShopMethods.Shipping ? "Ship to" : "Deliver to", o.Address); }
             if (o.RecipientName != null) { yield return ("For", o.RecipientPhone == null ? o.RecipientName : $"{o.RecipientName}, {o.RecipientPhone}"); }
             if (forShop && o.CardMessage != null) { yield return ("Card message", o.CardMessage); }
             if (forShop && o.Instructions != null) { yield return ("Instructions", o.Instructions); }
@@ -132,12 +147,17 @@ namespace Elysian.Application.Features.Shop
 
         private static IEnumerable<(string Label, string Value)> Sums(Details o)
         {
-            yield return ("Items", Money(o.SubtotalCents));
+            yield return (o.IsService ? "Price" : "Items", Money(o.SubtotalCents));
             if (o.DiscountCents > 0) { yield return (o.DiscountCode == null ? "Discount" : $"Discount ({o.DiscountCode})", $"-{Money(o.DiscountCents)}"); }
             if (o.FeeCents > 0) { yield return (o.Method == ShopMethods.Shipping ? "Shipping" : "Delivery", Money(o.FeeCents)); }
             if (o.TaxCents > 0) { yield return ("Tax", Money(o.TaxCents)); }
             if (o.TipCents > 0) { yield return ("Tip", Money(o.TipCents)); }
             yield return ("Total", Money(o.TotalCents));
+            if (o.DepositCents is { } deposit && deposit < o.TotalCents)
+            {
+                yield return ("Deposit paid", Money(deposit));
+                yield return ("To pay at the appointment", Money(o.TotalCents - deposit));
+            }
         }
 
         private static string LineText(Line l)
@@ -190,13 +210,21 @@ namespace Elysian.Application.Features.Shop
                 _ => "We'll email you when it has been sent.",
             };
             var lead = waits ? "Thank you. We have your order and your payment, and we'll confirm it shortly." : "Thank you. We have your order and your payment.";
+            if (o.IsService)
+            {
+                lead = "Thank you. Your appointment is booked.";
+                next = o.DepositCents is { } deposit && deposit < o.TotalCents
+                    ? $"Your deposit of {Money(deposit)} is paid, and the rest ({Money(o.TotalCents - deposit)}) is paid at your appointment."
+                    : "It is paid for in full.";
+            }
+            var see = o.IsService ? "See your booking" : "See your order";
             var text = $"""
                 Hi {o.CustomerName},
 
                 {lead} {next}
 
                 {Text(o, false)}
-                {LinkText(link, "See your order")}
+                {LinkText(link, see)}
                 If anything needs changing, just reply to this email.
 
                 {o.SiteName}
@@ -205,19 +233,22 @@ namespace Elysian.Application.Features.Shop
                 <h2 style="{H}">Thank you, {Encode(o.CustomerName)}</h2>
                 <p style="{P}">{lead} {next}</p>
                 {Html(o, false)}
-                {Link(link, "See your order")}
+                {Link(link, see)}
                 <p style="{P}">If anything needs changing, just reply to this email.</p>
                 <p style="{P}">{Encode(o.SiteName)}</p>
                 """;
-            return ToCustomer(o, $"Your order #{o.Number} from {o.SiteName}", html, text, settings, "received", orderId);
+            return ToCustomer(o, o.IsService ? $"Your booking #{o.Number} with {o.SiteName}" : $"Your order #{o.Number} from {o.SiteName}", html, text, settings,
+                "received", orderId);
         }
 
         public static OutgoingEmail OwnerNew(Details o, Guid orderId, string to, bool waits, BookingSettings settings)
         {
             var phone = string.IsNullOrWhiteSpace(o.CustomerPhone) ? "Not given" : o.CustomerPhone;
             var todo = waits ? "It is waiting for you to accept it in the admin app, under Orders." : "You can see it in the admin app, under Orders.";
+            var title = !o.IsService ? $"New order #{o.Number}, paid by card"
+                : o.DepositCents is { } deposit && deposit < o.TotalCents ? $"New booking #{o.Number}, deposit paid by card" : $"New booking #{o.Number}, paid by card";
             var text = $"""
-                New order #{o.Number}, paid by card
+                {title}
 
                 {Text(o, true)}
 
@@ -228,7 +259,7 @@ namespace Elysian.Application.Features.Shop
                 {todo}
                 """;
             var html = $"""
-                <h2 style="{H}">New order #{o.Number}, paid by card</h2>
+                <h2 style="{H}">{title}</h2>
                 {Html(o, true)}
                 <table cellpadding="6" style="{P}">
                     <tr><td><strong>Customer</strong></td><td>{Encode(o.CustomerName)}</td></tr>
@@ -237,7 +268,7 @@ namespace Elysian.Application.Features.Shop
                 </table>
                 <p style="{P}">{todo}</p>
                 """;
-            return ToShop(to, $"New order #{o.Number}: {Way(o)}{(o.When == null ? "" : $", {o.When}")}", html, text, settings, "new", orderId, o.CustomerEmail);
+            return ToShop(to, $"New {o.Noun} #{o.Number}: {Way(o, true)}{(o.When == null ? "" : $", {o.When}")}", html, text, settings, "new", orderId, o.CustomerEmail);
         }
 
         /// <summary>Ready to collect, on its way, or sent: whichever the order's way makes it</summary>
@@ -273,7 +304,7 @@ namespace Elysian.Application.Features.Shop
         /// <param name="reason">The shop's own words, when it gave any</param>
         public static OutgoingEmail CustomerCancelled(Details o, Guid orderId, long refundedCents, string? reason, bool byCustomer, BookingSettings settings)
         {
-            var lead = byCustomer ? $"Your order #{o.Number} is cancelled, as you asked." : $"We're sorry: your order #{o.Number} has been cancelled.";
+            var lead = byCustomer ? $"Your {o.Noun} #{o.Number} is cancelled, as you asked." : $"We're sorry: your {o.Noun} #{o.Number} has been cancelled.";
             var money = refundedCents > 0 ? $"{Money(refundedCents)} is going back to the card you paid with. It usually arrives within 5 to 10 working days." : "";
             var text = $"""
                 Hi {o.CustomerName},
@@ -285,31 +316,34 @@ namespace Elysian.Application.Features.Shop
                 {o.SiteName}
                 """;
             var html = $"""
-                <h2 style="{H}">Your order is cancelled</h2>
+                <h2 style="{H}">Your {o.Noun} is cancelled</h2>
                 <p style="{P}">{Encode(lead)} {Encode(money)}</p>
                 {(string.IsNullOrWhiteSpace(reason) || byCustomer ? "" : $"<p style=\"{P} white-space: pre-wrap;\">{Encode(reason)}</p>")}
                 <p style="{P}">If you have a question, just reply to this email.</p>
                 <p style="{P}">{Encode(o.SiteName)}</p>
                 """;
-            return ToCustomer(o, $"Your order #{o.Number} is cancelled", html, text, settings, "cancelled", orderId);
+            return ToCustomer(o, $"Your {o.Noun} #{o.Number} is cancelled", html, text, settings, "cancelled", orderId);
         }
 
         public static OutgoingEmail OwnerCustomerCancelled(Details o, Guid orderId, long refundedCents, string to, BookingSettings settings)
         {
-            var body = $"{o.CustomerName} cancelled order #{o.Number} before you started on it. {Money(refundedCents)} went back to their card, and what it held is back on sale.";
-            return ToShop(to, $"Order #{o.Number} was cancelled by the customer", $"<h2 style=\"{H}\">Order #{o.Number} was cancelled</h2><p style=\"{P}\">{Encode(body)}</p>",
+            var body = o.IsService
+                ? $"{o.CustomerName} cancelled booking #{o.Number}{(o.When == null ? "" : $" ({o.When})")}. {Money(refundedCents)} went back to their card, and the time is free again."
+                : $"{o.CustomerName} cancelled order #{o.Number} before you started on it. {Money(refundedCents)} went back to their card, and what it held is back on sale.";
+            var what = o.IsService ? "Booking" : "Order";
+            return ToShop(to, $"{what} #{o.Number} was cancelled by the customer", $"<h2 style=\"{H}\">{what} #{o.Number} was cancelled</h2><p style=\"{P}\">{Encode(body)}</p>",
                 body, settings, "customer-cancelled", orderId);
         }
 
         /// <param name="refundId">Each refund is its own email: an order can have several</param>
         public static OutgoingEmail CustomerRefunded(Details o, Guid orderId, Guid refundId, long cents, string? link, BookingSettings settings)
         {
-            var body = $"{Money(cents)} from your order #{o.Number} is going back to the card you paid with. It usually arrives within 5 to 10 working days.";
+            var body = $"{Money(cents)} from your {o.Noun} #{o.Number} is going back to the card you paid with. It usually arrives within 5 to 10 working days.";
             var text = $"""
                 Hi {o.CustomerName},
 
                 {body}
-                {LinkText(link, "See your order")}
+                {LinkText(link, $"See your {o.Noun}")}
                 If you have a question, just reply to this email.
 
                 {o.SiteName}
@@ -317,11 +351,37 @@ namespace Elysian.Application.Features.Shop
             var html = $"""
                 <h2 style="{H}">A refund is on its way</h2>
                 <p style="{P}">{Encode(body)}</p>
-                {Link(link, "See your order")}
+                {Link(link, $"See your {o.Noun}")}
                 <p style="{P}">If you have a question, just reply to this email.</p>
                 <p style="{P}">{Encode(o.SiteName)}</p>
                 """;
-            return ToCustomer(o, $"A refund for your order #{o.Number}", html, text, settings, $"refund-{refundId:N}", orderId);
+            return ToCustomer(o, $"A refund for your {o.Noun} #{o.Number}", html, text, settings, $"refund-{refundId:N}", orderId);
+        }
+
+        /// <summary>The day before an appointment: when, where, and what is still to pay</summary>
+        public static OutgoingEmail CustomerReminder(Details o, Guid orderId, string? link, BookingSettings settings)
+        {
+            var what = o.Lines.Count > 0 ? o.Lines[0].Name : "appointment";
+            var where = o.ServiceAt == ShopServicePlaces.Customer ? "at your address" : $"at {o.LocationName}";
+            var body = $"A reminder of your appointment: {what}, {o.When}, {where}.";
+            var due = o.DepositCents is { } deposit && deposit < o.TotalCents ? $"{Money(o.TotalCents - deposit)} is still to pay at your appointment." : "";
+            var text = $"""
+                Hi {o.CustomerName},
+
+                {body} {due}
+                {LinkText(link, "See your booking")}
+                If you can't make it, reply to this email as soon as you can.
+
+                {o.SiteName}
+                """;
+            var html = $"""
+                <h2 style="{H}">See you soon, {Encode(o.CustomerName)}</h2>
+                <p style="{P}">{Encode(body)} {Encode(due)}</p>
+                {Link(link, "See your booking")}
+                <p style="{P}">If you can't make it, reply to this email as soon as you can.</p>
+                <p style="{P}">{Encode(o.SiteName)}</p>
+                """;
+            return ToCustomer(o, $"A reminder of your appointment with {o.SiteName}", html, text, settings, "reminder", orderId);
         }
 
         /// <summary>A customer paid in the moment their order's time to pay ran out: the shop has their money and nothing held for them</summary>

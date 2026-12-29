@@ -25,7 +25,14 @@ namespace Elysian.Application.Features.Shop
     /// <param name="Region">The state it is shipped to, as two letters</param>
     /// <param name="WindowStart">The time chosen, as one of the times offered</param>
     public record ShopCartInput(IReadOnlyList<ShopCartLineInput>? Lines, string? Method, Guid? LocationId, string? PostalCode, string? Region, string? DiscountCode,
-        int? TipPercent, long? TipCents, DateTimeOffset? WindowStart);
+        int? TipPercent, long? TipCents, DateTimeOffset? WindowStart)
+    {
+        /// <summary>For a service that can be done in either place: one of <see cref="ShopServicePlaces"/>, the business's or the customer's</summary>
+        public string? ServiceAt { get; init; }
+
+        /// <summary>For a service: the day whose times are wanted, at the location. Left out, the first day with a time free.</summary>
+        public DateOnly? Day { get; init; }
+    }
 
     public sealed record ShopQuoteAddOn(string Name, long PriceCents);
 
@@ -36,7 +43,11 @@ namespace Elysian.Application.Features.Shop
 
     public sealed record ShopQuoteWindow(DateTimeOffset Start, DateTimeOffset End, bool Full);
 
-    public sealed record ShopQuoteLocation(Guid Id, string Name, string? Line1, string? City, string? Region, string? PostalCode, bool Pickup, bool Delivery, bool Paused);
+    public sealed record ShopQuoteLocation(Guid Id, string Name, string? Line1, string? City, string? Region, string? PostalCode, bool Pickup, bool Delivery, bool Paused)
+    {
+        /// <summary>Services can be booked here</summary>
+        public bool Service { get; init; }
+    }
 
     public static class ShopQuoteProblems
     {
@@ -52,6 +63,9 @@ namespace Elysian.Application.Features.Shop
         public const string Lines = "lines";
         public const string Window = "window";
         public const string Amount = "amount";
+
+        /// <summary>A service that can be done in either place, and the customer hasn't said which</summary>
+        public const string Place = "place";
     }
 
     /// <summary>
@@ -70,7 +84,38 @@ namespace Elysian.Application.Features.Shop
         IReadOnlyList<ShopQuoteLocation> Locations, Guid? LocationId, string? LocationName, string? TimeZone, IReadOnlyList<ShopQuoteLine> Lines, long SubtotalCents,
         long DiscountCents, string? DiscountCode, string? DiscountProblem, long FeeCents, long TaxCents, long TipCents, long TotalCents,
         IReadOnlyList<ShopQuoteWindow> Windows, DateTimeOffset? WindowStart, bool AsksTip, IReadOnlyList<int> TipPercents, long? MinimumCents, long? FreeOverCents,
-        int? ShippingDays, bool Test, string Currency);
+        int? ShippingDays, bool Test, string Currency)
+    {
+        /// <summary>For a service booked with a deposit: what is paid now. The rest of the total is paid to the business in person. Null when all of it is paid now.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public long? DepositCents { get; init; }
+
+        /// <summary>For a service: where it is done, one of <see cref="ShopServicePlaces"/> but never "either"</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? ServiceAt { get; init; }
+
+        /// <summary>For a service the customer chooses the place of: what there is to choose between</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<string>? ServicePlaces { get; init; }
+
+        /// <summary>For a service: how long it takes</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? DurationMinutes { get; init; }
+
+        /// <summary>For a service: the days with a time still free, at the location. <see cref="Windows"/> are the times of <see cref="Day"/> alone.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<DateOnly>? Days { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public DateOnly? Day { get; init; }
+
+        /// <summary>For a service: how many hours before it the customer can still call it off themselves</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? CancelHours { get; init; }
+    }
+
+    /// <summary>What booking a service takes: its length, where it is done, and how many the location serves at once</summary>
+    public sealed record ShopServiceTake(int DurationMinutes, int Capacity, string At, long? DepositCents);
 
     /// <summary>One line of a cart, found in the catalogue and priced</summary>
     public sealed record ShopCartLine(ShopItem Item, ShopVariant Variant, IReadOnlyList<ShopQuoteAddOn> AddOns, long UnitCents, int Quantity, string? Note, string? Options)
@@ -83,7 +128,7 @@ namespace Elysian.Application.Features.Shop
     /// A cart worked out in full: what the customer is shown (<see cref="Quote"/>) and, when nothing is wrong,
     /// everything an order is made from.
     /// </summary>
-    public sealed class ShopCart
+    public sealed record ShopCart
     {
         public required ShopQuoteModel Quote { get; init; }
         public IReadOnlyList<ShopCartLine> Lines { get; init; } = [];
@@ -95,6 +140,9 @@ namespace Elysian.Application.Features.Shop
         public decimal TaxRate { get; init; }
         public bool FeeTaxed { get; init; }
         public bool Test { get; init; }
+
+        /// <summary>Set for a service, and for nothing else</summary>
+        public ShopServiceTake? Service { get; init; }
 
         public bool Timed => Quote.Method != null && ShopMethods.Timed.Contains(Quote.Method);
     }
@@ -131,8 +179,13 @@ namespace Elysian.Application.Features.Shop
     /// to, what delivery costs, what tax is charged, and which times are open. Nothing a browser said about
     /// a price is ever used. Changes nothing.
     /// </summary>
-    public class ShopCarts(ElysianContext context, ShopPayments payments, IOptions<ShopPlatformSettings> platform, TimeProvider timeProvider)
+    public class ShopCarts(ElysianContext context, ShopPayments payments, IOptions<ShopPlatformSettings> platform, TimeProvider timeProvider,
+        Interfaces.ITenantModuleService? modules = null, IShopCalendar? calendar = null)
     {
+        public const string BookingNotOpen = "Online booking isn't open right now. Please get in touch and we'll find you a time.";
+        public const string ServiceAlone = "This is booked for a time of its own, not ordered with other things. Please take it out of your cart.";
+        public const string OneAtATime = "One appointment is booked at a time. Please take this out, and book it after the first.";
+
         public const string NotOpen = "Online ordering isn't open right now. Please get in touch and we'll sort your order out together.";
         public const string EmptyCart = "Your cart is empty.";
         public const string GoneLine = "This isn't for sale any more. Please take it out of your cart.";
@@ -155,19 +208,31 @@ namespace Elysian.Application.Features.Shop
 
             ShopLocation Row(BusinessLocation l) => rows.GetValueOrDefault(l.BusinessLocationId) ?? new ShopLocation();
             bool HasHours(BusinessLocation l) => BusinessHours.ReadWeek(l.HoursJson).Count > 0;
-            bool Picks(BusinessLocation l) => Row(l).PickupEnabled && HasHours(l);
-            bool Delivers(BusinessLocation l) => Row(l).DeliveryEnabled && HasHours(l) && zones.Any(z => z.BusinessLocationId == l.BusinessLocationId);
+            // What a site sells online is its modules' to say: goods with one, services with the other. Switches left
+            // on by a site that no longer has the module offer nothing.
+            var sells = modules == null || await modules.IsEnabledAsync(Domain.Platforms.ModuleNames.Shop, cancellationToken);
+            var serves = modules == null || await modules.IsEnabledAsync(Domain.Platforms.ModuleNames.Services, cancellationToken);
+            bool Picks(BusinessLocation l) => sells && Row(l).PickupEnabled && HasHours(l);
+            bool Delivers(BusinessLocation l) => sells && Row(l).DeliveryEnabled && HasHours(l) && zones.Any(z => z.BusinessLocationId == l.BusinessLocationId);
+            bool Serves(BusinessLocation l) => serves && Row(l).ServicesEnabled && HasHours(l);
 
-            var shipFrom = setting.ShippingEnabled ? locations.FirstOrDefault(l => l.BusinessLocationId == setting.ShipFromLocationId) ?? (locations.Count == 1 ? locations[0] : null) : null;
+            var shipFrom = sells && setting.ShippingEnabled ? locations.FirstOrDefault(l => l.BusinessLocationId == setting.ShipFromLocationId) ?? (locations.Count == 1 ? locations[0] : null) : null;
             var methods = new List<string>();
             if (locations.Any(Picks)) { methods.Add(ShopMethods.Pickup); }
             if (locations.Any(Delivers)) { methods.Add(ShopMethods.Delivery); }
             if (shipFrom != null) { methods.Add(ShopMethods.Shipping); }
-            var shown = locations.Where(l => Picks(l) || Delivers(l))
-                .Select(l => new ShopQuoteLocation(l.BusinessLocationId, l.Name, l.AddressLine1, l.City, l.Region, l.PostalCode, Picks(l), Delivers(l), Row(l).IsPaused)).ToList();
+            if (locations.Any(Serves)) { methods.Add(ShopMethods.Service); }
+            var shown = locations.Where(l => Picks(l) || Delivers(l) || Serves(l))
+                .Select(l => new ShopQuoteLocation(l.BusinessLocationId, l.Name, l.AddressLine1, l.City, l.Region, l.PostalCode, Picks(l), Delivers(l), Row(l).IsPaused) { Service = Serves(l) })
+                .ToList();
 
             var lines = await LinesAsync(input.Lines ?? [], cancellationToken);
-            var method = methods.Contains(input.Method ?? string.Empty) ? input.Method! : methods.Count == 1 ? methods[0] : null;
+            // A cart of nothing but a service is a booking, whatever the page said; goods go the one way there is, when there is one
+            var booking = lines.Count > 0 && lines.All(l => l.Line?.Item.Kind == ShopItemKinds.Service);
+            var ways = methods.Where(m => m != ShopMethods.Service).ToList();
+            var method = booking ? methods.Contains(ShopMethods.Service) ? ShopMethods.Service : null
+                : methods.Contains(input.Method ?? string.Empty) ? input.Method!
+                : ways.Count == 1 ? ways[0] : null;
 
             ShopCart Stop(string code, string message, BusinessLocation? location = null, IReadOnlyList<ShopQuoteLine>? shownLines = null, ShopSums? sums = null,
                 long? minimum = null, long? freeOver = null, string? discountCode = null, string? discountProblem = null, IReadOnlyList<ShopQuoteWindow>? windows = null) => new()
@@ -187,6 +252,10 @@ namespace Elysian.Application.Features.Shop
             if (lines.Count == 0)
             {
                 return Stop(ShopQuoteProblems.Empty, EmptyCart);
+            }
+            if (booking && method == null)
+            {
+                return Stop(ShopQuoteProblems.Closed, BookingNotOpen);
             }
             if (method == null)
             {
@@ -220,6 +289,15 @@ namespace Elysian.Application.Features.Shop
                     return Stop(ShopQuoteProblems.Zip, $"Sorry, we don't deliver to {zip}.");
                 }
             }
+            else if (method == ShopMethods.Service)
+            {
+                var places = locations.Where(Serves).ToList();
+                location = places.FirstOrDefault(l => l.BusinessLocationId == input.LocationId) ?? (places.Count == 1 ? places[0] : null);
+                if (location == null)
+                {
+                    return Stop(ShopQuoteProblems.Location, "Choose where you'd like to book.");
+                }
+            }
             else
             {
                 location = shipFrom!;
@@ -249,13 +327,23 @@ namespace Elysian.Application.Features.Shop
 
                 var here = stock.GetValueOrDefault(line.Variant.ShopVariantId);
                 var counted = line.Item.TracksStock && here?.Available != null;
-                var way = method switch { ShopMethods.Pickup => line.Item.Pickup, ShopMethods.Delivery => line.Item.Delivery, _ => line.Item.Shipping };
-                var problem = !way ? method switch
+                var isService = line.Item.Kind == ShopItemKinds.Service;
+                var way = method switch
+                {
+                    ShopMethods.Pickup => !isService && line.Item.Pickup,
+                    ShopMethods.Delivery => !isService && line.Item.Delivery,
+                    ShopMethods.Shipping => !isService && line.Item.Shipping,
+                    _ => isService,
+                };
+                var problem = !way ? isService ? ServiceAlone : method switch
                     {
                         ShopMethods.Pickup => "This can't be collected. Choose another way to get your order, or take it out of your cart.",
                         ShopMethods.Delivery => "This can't be delivered. Choose another way to get your order, or take it out of your cart.",
-                        _ => "This can't be shipped. Choose another way to get your order, or take it out of your cart.",
+                        ShopMethods.Shipping => "This can't be shipped. Choose another way to get your order, or take it out of your cart.",
+                        _ => "This is ordered, not booked for a time. Please take it out to book your appointment.",
                     }
+                    // An appointment is one service, once: its time is its own
+                    : method == ShopMethods.Service && (checkedLines.Count > 0 || line.Quantity != 1) ? OneAtATime
                     : here?.NotSold == true ? $"{location.Name} doesn't sell this."
                     : here?.IsSoldOut == true || (counted && here!.Available <= 0) ? "Sold out."
                     : counted && wanted[line.Variant.ShopVariantId] > here!.Available ? $"Only {here.Available} left."
@@ -286,15 +374,43 @@ namespace Elysian.Application.Features.Shop
                 ShopMethods.Shipping => region != null && string.Equals(region, ShopStates.Code(location.Region), StringComparison.Ordinal) ? row.TaxRate : 0m,
                 _ => row.TaxRate,
             };
-            var asks = Asks(setting, method);
+            // The service being booked, when that is what this is. A deposit is part of the price, so no tip is asked with one.
+            var booked = method == ShopMethods.Service && checkedLines[0].Line?.Item is { Kind: ShopItemKinds.Service } service ? service : null;
             var feeTaxed = setting.TaxDeliveryFee && fee > 0;
-            var sums = ShopQuoteCalculator.Sum(
+            ShopSums Sum(bool withTip) => ShopQuoteCalculator.Sum(
                 [.. checkedLines.Where(l => l.Line != null).Select(l => new ShopPricedLine(l.Line!.UnitCents, l.Line.Quantity, l.Line.Item.Taxable))],
                 new ShopSumTerms(taxRate, fee, feeTaxed, discount == null ? null : new ShopDiscountTerms(discount.Kind, discount.Value),
-                    asks && input.TipCents == null ? input.TipPercent : null, asks ? input.TipCents : null, test ? 0 : platform.Value.Fee));
+                    withTip && input.TipCents == null ? input.TipPercent : null, withTip ? input.TipCents : null, test ? 0 : platform.Value.Fee));
+
+            // ---- A service: where it is done, how long it takes and what is paid for it now
+            // A deposit is a deposit only when it is less than what the service comes to; otherwise the whole price is paid, as if none were set
+            long? deposit = booked?.DepositCents is { } part && part > 0 && part < Sum(false).TotalCents ? part : null;
+            var asks = Asks(setting, method) && deposit == null;
+            var sums = Sum(asks);
+            var duration = booked?.DurationMinutes ?? 60;
+            IReadOnlyList<string>? choices = null;
+            string? at = null;
+            if (booked != null)
+            {
+                var place = booked.ServicePlace ?? ShopServicePlaces.Shop;
+                choices = place == ShopServicePlaces.Either ? [ShopServicePlaces.Shop, ShopServicePlaces.Customer] : null;
+                at = choices == null ? place : choices.Contains(input.ServiceAt ?? string.Empty) ? input.ServiceAt : null;
+            }
+            IReadOnlyList<DateOnly>? days = null;
+            DateOnly? day = null;
+
+            // What a service's quote says beside the sums, whether or not it can be booked as it stands
+            ShopCart Dress(ShopCart cart) => booked == null ? cart : cart with
+            {
+                Quote = cart.Quote with
+                {
+                    DepositCents = deposit, ServiceAt = at, ServicePlaces = choices, DurationMinutes = duration, Days = days, Day = day,
+                    CancelHours = Math.Clamp(setting.ServiceCancelHours, 0, ShopSetting.MaxServiceCancelHours),
+                },
+            };
 
             ShopCart StopHere(string problemCode, string message, IReadOnlyList<ShopQuoteWindow>? windows = null) =>
-                Stop(problemCode, message, location, quoteLines, sums, zone?.MinimumCents > 0 ? zone.MinimumCents : null, freeOver, discount?.Code, discountProblem, windows);
+                Dress(Stop(problemCode, message, location, quoteLines, sums, zone?.MinimumCents > 0 ? zone.MinimumCents : null, freeOver, discount?.Code, discountProblem, windows));
 
             if (quoteLines.Any(l => l.Problem != null))
             {
@@ -308,9 +424,13 @@ namespace Elysian.Application.Features.Shop
             {
                 return StopHere(ShopQuoteProblems.Minimum, $"Delivery to {zone.Zip} needs an order of {ShopMoney.Format(zone.MinimumCents)} or more.");
             }
-            if (!ShopPayments.Payable(sums.TotalCents))
+            if (booked != null && at == null)
             {
-                return StopHere(ShopQuoteProblems.Amount, sums.TotalCents < ShopPayments.MinCents
+                return StopHere(ShopQuoteProblems.Place, "Choose where you'd like it done.");
+            }
+            if (!ShopPayments.Payable(deposit ?? sums.TotalCents))
+            {
+                return StopHere(ShopQuoteProblems.Amount, (deposit ?? sums.TotalCents) < ShopPayments.MinCents
                     ? $"An order has to come to at least {ShopMoney.Format(ShopPayments.MinCents)} to be paid for by card."
                     : "That is more than can be paid for in one order. Please get in touch.");
             }
@@ -319,7 +439,39 @@ namespace Elysian.Application.Features.Shop
             ShopWindowRules? rules = null;
             IReadOnlyList<ShopWindow> offered = [];
             ShopWindow? window = null;
-            if (ShopMethods.Timed.Contains(method))
+            ShopServiceRules? serving = null;
+            if (booked != null)
+            {
+                serving = ShopServiceRules.For(row);
+                var zoneInfo = location.Zone();
+                var since = now.AddMinutes(-ShopAppointments.MaxDurationMinutes);
+                var marks = (await context.ShopAppointmentSlots.AsNoTracking()
+                        .Where(s => s.BusinessLocationId == location.BusinessLocationId && s.Start >= since).Select(s => new { s.Start, s.Lane }).ToListAsync(cancellationToken))
+                    .Select(s => (s.Start.ToUniversalTime(), s.Lane)).ToHashSet();
+                // The business's own calendar takes times away when it is followed. One that can't be read takes none:
+                // a booking is never refused because Google is slow.
+                var busy = setting.ServicesFollowCalendar && calendar != null
+                    ? await calendar.BusyAsync(now, now.AddDays(Math.Clamp(serving.DaysAhead, 0, ShopAppointments.MaxDaysAhead) + 16), zoneInfo, cancellationToken)
+                    : [];
+                var all = ShopAppointments.Offer(BusinessHours.ReadWeek(location.HoursJson), BusinessHours.ReadSpecial(location.SpecialDaysJson), zoneInfo, serving, duration,
+                    now, marks, busy);
+                DateOnly DayOf(ShopWindow w) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(w.Start, zoneInfo).DateTime);
+                days = [.. all.Where(w => !w.Full).Select(DayOf).Distinct()];
+                if (days.Count == 0)
+                {
+                    return StopHere(ShopQuoteProblems.Window, $"{location.Name} has no times open for this just now. Please get in touch.");
+                }
+
+                // The page is sent one day's times: the day of the time chosen, the day asked for, or the first with one free
+                window = ShopWindows.Find(all, input.WindowStart);
+                day = window != null ? DayOf(window) : input.Day is { } asked && days.Contains(asked) ? asked : days[0];
+                offered = [.. all.Where(w => DayOf(w) == day)];
+                if (input.WindowStart != null && window is not { Full: false })
+                {
+                    return StopHere(ShopQuoteProblems.Window, TimeGone, [.. offered.Select(w => new ShopQuoteWindow(w.Start, w.End, w.Full))]);
+                }
+            }
+            else if (ShopMethods.Timed.Contains(method))
             {
                 rules = ShopWindowRules.For(row, method);
                 var taken = await context.ShopSlots.AsNoTracking()
@@ -342,8 +494,9 @@ namespace Elysian.Application.Features.Shop
                 }
             }
 
-            return new ShopCart
+            return Dress(new ShopCart
             {
+                Service = booked == null ? null : new ShopServiceTake(duration, Math.Clamp(serving!.Capacity, 1, ShopAppointments.MaxCapacity), at!, deposit),
                 Quote = new ShopQuoteModel(true, null, null, method, methods, shown, location.BusinessLocationId, location.Name, location.TimeZone, quoteLines,
                     sums.SubtotalCents, sums.DiscountCents, discount?.Code, discountProblem, sums.FeeCents, sums.TaxCents, sums.TipCents, sums.TotalCents,
                     [.. offered.Select(w => new ShopQuoteWindow(w.Start, w.End, w.Full))], window?.Start, asks, ShopQuoteCalculator.TipPercents,
@@ -358,13 +511,14 @@ namespace Elysian.Application.Features.Shop
                 TaxRate = taxRate,
                 FeeTaxed = feeTaxed,
                 Test = test,
-            };
+            });
         }
 
         private static bool Asks(ShopSetting setting, string method) => method switch
         {
             ShopMethods.Pickup => setting.TipsOnPickup,
             ShopMethods.Delivery => setting.TipsOnDelivery,
+            ShopMethods.Service => setting.TipsOnServices,
             _ => setting.TipsOnShipping,
         };
 
@@ -395,8 +549,7 @@ namespace Elysian.Application.Features.Shop
                 var groups = ShopOptions.ReadAddOns(item.AddOnsJson);
                 var chosen = (line.AddOns ?? []).Distinct(StringComparer.Ordinal).ToList();
                 var extras = new List<ShopQuoteAddOn>();
-                string? problem = item.Kind != ShopItemKinds.Good ? "This is booked for a time of its own, not ordered. Please take it out of your cart."
-                    : variant.IsSoldOut ? "Sold out."
+                string? problem = variant.IsSoldOut ? "Sold out."
                     : line.Quantity is < 1 or > ShopOrder.MaxQuantity ? $"Choose between 1 and {ShopOrder.MaxQuantity}."
                     : null;
                 foreach (var group in groups)
