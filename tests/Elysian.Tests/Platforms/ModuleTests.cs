@@ -87,6 +87,36 @@ namespace Elysian.Tests.Platforms
         }
 
         [Fact]
+        public void A_shop_includes_photos_and_its_own_details_and_sells_ordering_and_services()
+        {
+            var platform = PlatformCatalog.Find("shop")!;
+
+            // A business that wants only a website has only this
+            Assert.Equal([ModuleNames.Photos, ModuleNames.Business], platform.IncludedModules);
+            Assert.True(platform.HasCloudRuntime);
+            Assert.True(platform.Offers(ModuleNames.Shop));
+            Assert.True(platform.Offers(ModuleNames.Services));
+            Assert.True(platform.Offers(ModuleNames.Instagram));
+            Assert.True(platform.Offers(ModuleNames.Studio));
+            // Nothing of a photographer's or of a rental's
+            Assert.False(platform.Offers(ModuleNames.Booking));
+            Assert.False(platform.Offers(ModuleNames.Delivery));
+            Assert.False(platform.Offers(ModuleNames.Stays));
+            // And neither of those can be given a shop's
+            foreach (var other in new[] { PlatformCatalog.Photography, PlatformCatalog.Stays })
+            {
+                Assert.False(other.Offers(ModuleNames.Business));
+                Assert.False(other.Offers(ModuleNames.Shop));
+                Assert.False(other.Offers(ModuleNames.Services));
+            }
+            // What existing platforms include and sell is exactly what it was
+            Assert.Equal([ModuleNames.Photos], PlatformCatalog.Photography.IncludedModules);
+            Assert.Equal([ModuleNames.Booking, ModuleNames.Instagram, ModuleNames.Delivery, ModuleNames.Studio], PlatformCatalog.Photography.AddOnModules);
+            Assert.Equal([ModuleNames.Photos, ModuleNames.Stays], PlatformCatalog.Stays.IncludedModules);
+            Assert.Equal([ModuleNames.Instagram, ModuleNames.Studio], PlatformCatalog.Stays.AddOnModules);
+        }
+
+        [Fact]
         public void Payments_and_the_calendar_are_open_to_a_site_with_booking_or_with_stays()
         {
             var payments = typeof(Elysian.Application.Features.Payments.CheckPaymentAccountCommand);

@@ -7,6 +7,13 @@ namespace Elysian.Domain.Platforms
 
         /// <summary>Sites for owners who rent out short-term stays</summary>
         public const string Stays = "stays";
+
+        /// <summary>
+        /// Sites for local businesses: a website with its locations and hours, and, where the business wants
+        /// them, online ordering and services booked for a time. What the product is called and the domain its
+        /// sites are under are settings of the host, never written here.
+        /// </summary>
+        public const string Shop = "shop";
     }
 
     /// <summary>
@@ -92,7 +99,22 @@ namespace Elysian.Domain.Platforms
             MerchantType: "Store",
             DefaultTemplate: "haven");
 
-        public static readonly IReadOnlyList<PlatformDefinition> All = [Photography, Personal, Stays];
+        /// <summary>
+        /// Sites for local businesses (elysian-platform docs/plans/local-shops.md). Every one has its locations
+        /// and hours; ordering and services are add-ons, so a business that wants only a website has only that.
+        /// Photos are included because an item's pictures are kept and resized as any site's are. Sessions and
+        /// client galleries belong to photographers, and nights to stays: none of them is offered.
+        /// </summary>
+        public static readonly PlatformDefinition Shop = new(
+            PlatformNames.Shop,
+            "Shop",
+            HasCloudRuntime: true,
+            IncludedModules: [ModuleNames.Photos, ModuleNames.Business],
+            AddOnModules: [ModuleNames.Shop, ModuleNames.Services, ModuleNames.Instagram, ModuleNames.Studio],
+            MerchantType: "Store",
+            DefaultTemplate: "counter");
+
+        public static readonly IReadOnlyList<PlatformDefinition> All = [Photography, Personal, Stays, Shop];
 
         public static PlatformDefinition? Find(string? key) =>
             All.FirstOrDefault(p => string.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase));

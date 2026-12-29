@@ -32,7 +32,8 @@ namespace Elysian.Tests.Stays
     {
         private static readonly string? Server = Environment.GetEnvironmentVariable("ELYSIAN_TEST_SQL");
 
-        private static readonly ElysianTenantInfo TenantA = new() { Id = "tenant-a", Identifier = "a", Name = "A", Platform = PlatformNames.Stays, Runtime = RuntimeNames.Cloud };
+        // Its payments are live, as TestHost's site's are: a site in sandbox takes no visitor's card, and these are about visitors paying
+        private static readonly ElysianTenantInfo TenantA = new() { Id = "tenant-a", Identifier = "a", Name = "A", Platform = PlatformNames.Stays, Runtime = RuntimeNames.Cloud, PaymentsMode = PaymentsModes.Live };
         private static readonly ElysianTenantInfo TenantB = TenantA with { Id = "tenant-b", Identifier = "b", Name = "B" };
 
         private readonly string database = $"Elysian_StayTest_{Guid.NewGuid():N}";

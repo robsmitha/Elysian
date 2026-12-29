@@ -111,7 +111,12 @@ namespace Elysian.Tests.Platforms
         [InlineData("friend.photo", "Friend", "photography", "cloud", null, false)]
         [InlineData("xn--friend", "Friend", "photography", "cloud", null, false)]
         [InlineData("friend", "", "photography", "cloud", null, false)]
-        [InlineData("friend", "Friend", "shop", "cloud", null, false)]
+        [InlineData("friend", "Friend", "florist", "cloud", null, false)]
+        [InlineData("friend-bakes", "Friend", "shop", "cloud", null, true)]
+        [InlineData("friend-bakes", "Friend", "shop", "custom", null, true)]
+        [InlineData("shop", "Friend", "shop", "cloud", null, false)]
+        [InlineData("checkout", "Friend", "shop", "cloud", null, false)]
+        [InlineData("Orders", "Friend", "shop", "cloud", null, false)]
         [InlineData("friend", "Friend", "photography", "hosted", null, false)]
         [InlineData("friend", "Friend", "photography", "cloud", "not an email", false)]
         public void A_site_must_have_a_usable_name_a_real_platform_and_a_runtime_it_supports(

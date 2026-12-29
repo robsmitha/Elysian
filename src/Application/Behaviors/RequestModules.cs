@@ -21,6 +21,7 @@ namespace Elysian.Application.Behaviors
         {
             ["Assistant"] = ModuleNames.Assistant,
             ["Billing"] = null,
+            ["Business"] = ModuleNames.Business,
             ["Booking"] = ModuleNames.Booking,
             // Market briefings are made from the investments pages' own data, for the same people
             ["Briefings"] = ModuleNames.Investments,
@@ -48,6 +49,7 @@ namespace Elysian.Application.Behaviors
             ["SiteContent"] = null,
             ["Sites"] = null,
             ["Platform"] = null,
+            ["Shop"] = ModuleNames.Shop,
             ["Stays"] = ModuleNames.Stays,
             ["Stories"] = ModuleNames.Photos,
             ["Studio"] = ModuleNames.Studio,

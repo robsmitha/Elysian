@@ -47,9 +47,13 @@ namespace Elysian.Tests.Billing
             Assert.True(model.ProviderAvailable);
             Assert.True(model.TestMode);
             Assert.Null(model.ShownOnSite);
-            Assert.Equal(["basic", "pro", "stays"], model.Plans.Select(p => p.Key));
-            // Each says what kind of site it is for, so a page can keep the two apart
-            Assert.Equal([PlatformNames.Photography, PlatformNames.Photography, PlatformNames.Stays], model.Plans.Select(p => p.Platform));
+            Assert.Equal(["basic", "pro", "stays", "website", "ordering"], model.Plans.Select(p => p.Key));
+            // Each says what kind of site it is for, so a page can keep them apart
+            Assert.Equal([PlatformNames.Photography, PlatformNames.Photography, PlatformNames.Stays, PlatformNames.Shop, PlatformNames.Shop], model.Plans.Select(p => p.Platform));
+            // A local business's two plans: the website alone, and the website with ordering. Neither can be bought until it is saved.
+            Assert.Equal([ModuleNames.Photos, ModuleNames.Business], model.Plans[3].Modules);
+            Assert.Equal([ModuleNames.Photos, ModuleNames.Business, ModuleNames.Shop], model.Plans[4].Modules);
+            Assert.All(model.Plans.Skip(3), plan => Assert.Equal((false, false), (plan.IsSaved, plan.AtProvider)));
             Assert.Equal((400_00, 20_00, 200_00, false, false), (model.Plans[2].SetupCents, model.Plans[2].MonthlyCents, model.Plans[2].YearlyCents, model.Plans[2].IsSaved, model.Plans[2].AtProvider));
 
             var basic = model.Plans[0];

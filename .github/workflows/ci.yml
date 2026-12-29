@@ -5,11 +5,16 @@ on:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     environment: Production
     env:
       # Six Labors (ImageSharp 3.2+) refuses a Release build without it. Build time only; MSBuild reads it as a property.
       SixLaborsLicenseKey: ${{ secrets.SIXLABORS_LICENSE_KEY }}
+      # The tests that only a real SQL Server can prove (row-level security, two requests at the same moment) run
+      # against the runner's own LocalDB. Without this they pass without doing anything, which is how several went
+      # stale. ELYSIAN_TEST_SQL_REQUIRED makes a run with no database a failure instead of a quiet pass.
+      ELYSIAN_TEST_SQL: 'Server=(localdb)\MSSQLLocalDB;Integrated Security=true;TrustServerCertificate=true'
+      ELYSIAN_TEST_SQL_REQUIRED: '1'
     steps:
     - name: 'Checkout GitHub Action'
       uses: actions/checkout@v7
@@ -25,6 +30,9 @@ jobs:
 
     - name: Build
       run: dotnet build --configuration Release
+
+    - name: Start the test database
+      run: sqllocaldb start MSSQLLocalDB
 
     - name: Test
       run: dotnet test --configuration Release --no-build
