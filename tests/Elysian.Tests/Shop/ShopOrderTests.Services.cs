@@ -547,6 +547,28 @@ namespace Elysian.Tests.Shop
             Assert.Empty(calendar.Events);
         }
 
+        [Fact]
+        public async Task A_booking_called_off_after_the_business_stopped_following_its_calendar_is_still_taken_off_it()
+        {
+            await Serve(followCalendar: true, cancelHours: 0);
+            var token = await Booked();
+            Assert.Single(calendar!.Events);
+
+            var settings = await host.Context.ShopSettings.SingleAsync();
+            settings.ServicesFollowCalendar = false;
+            await host.Context.SaveChangesAsync();
+            clock.Now = clock.Now.AddMinutes(1);
+            await CancelMine(token);
+
+            Assert.Empty(calendar.Events);
+            Assert.Null((await host.OtherContext().ShopOrders.SingleAsync()).CalendarEventId);
+
+            // And the next booking gets no copy
+            await Booked(at: At(24, 16), requestId: "booking-request-0002");
+            await Sweep();
+            Assert.Empty(calendar.Events);
+        }
+
         // ---- The day before
 
         [Fact]

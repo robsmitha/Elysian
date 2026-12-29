@@ -16,7 +16,8 @@ namespace Elysian.Application.Features.Shop
     /// Brings the business's calendar level with its appointments, for a site that follows one: every booked
     /// appointment still to come has a copy there, and one that was called off has none. Run after anything
     /// that books or ends an appointment, and again by the jobs, so a copy that couldn't be written is
-    /// written the next time. Never throws, and does nothing for a site that follows no calendar.
+    /// written the next time. Never throws. A site that follows no calendar gets no new copies, and still has
+    /// the copy of a booking that was called off taken away: it may have stopped following since.
     /// </summary>
     public class ShopCalendarSync(Infrastructure.Context.ElysianContext context, TimeProvider timeProvider, ILogger<ShopCalendarSync> logger, IShopCalendar? calendar = null)
     {
@@ -28,14 +29,15 @@ namespace Elysian.Application.Features.Shop
         {
             try
             {
-                if (calendar == null || !(await context.ShopSettingAsync(cancellationToken)).ServicesFollowCalendar)
+                if (calendar == null)
                 {
                     return 0;
                 }
 
                 var now = timeProvider.GetUtcNow();
                 var changed = 0;
-                var missing = await context.ShopOrders.Include(o => o.Lines)
+                var follows = (await context.ShopSettingAsync(cancellationToken)).ServicesFollowCalendar;
+                var missing = !follows ? [] : await context.ShopOrders.Include(o => o.Lines)
                     // A test booking is its owner trying the site out: it takes its time here and is never put on their real calendar
                     .Where(o => o.Method == ShopMethods.Service && o.CalendarEventId == null && o.WindowEnd > now && !o.IsTest
                         && (o.Status == ShopOrderStatuses.New || o.Status == ShopOrderStatuses.Preparing || o.Status == ShopOrderStatuses.Ready))
