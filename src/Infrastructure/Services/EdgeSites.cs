@@ -73,6 +73,16 @@ namespace Elysian.Infrastructure.Services
         public static string Stays(string tenantIdentifier, int version) => $"stays:{tenantIdentifier}:{version.ToString(CultureInfo.InvariantCulture)}";
 
         /// <summary>
+        /// "business:{tenant}:{version}": every shown location of a local business as it stood at one version
+        /// of its content, which the Worker draws its hours, addresses and locations pages from. JSON:
+        /// <c>{ locations: [ { id, slug, name, line1, line2, city, region, postalCode, country, phone, email,
+        /// timeZone, hours: [ { day, open, close } ], specialDays: [ { date, closed, windows, note } ],
+        /// serviceArea, note } ] }</c> (PublishedBusiness). Written only for a version whose content says there
+        /// are locations.
+        /// </summary>
+        public static string Business(string tenantIdentifier, int version) => $"business:{tenantIdentifier}:{version.ToString(CultureInfo.InvariantCulture)}";
+
+        /// <summary>
         /// "extras:{tenant}": for a site with its own code, what its own Worker draws besides the site's
         /// pages. Written over each time it changes. JSON: <c>{ tenant, version, features: { clients, blog,
         /// mailingList }, signup: { heading, text } | null, testimonials: [ { quote, name, detail, photo } ],
@@ -154,6 +164,9 @@ namespace Elysian.Infrastructure.Services
 
         public Task WriteStaysAsync(string tenantIdentifier, int version, string json, CancellationToken cancellationToken) =>
             store.PutAsync(EdgeKeys.Stays(tenantIdentifier, version), json, cancellationToken);
+
+        public Task WriteBusinessAsync(string tenantIdentifier, int version, string json, CancellationToken cancellationToken) =>
+            store.PutAsync(EdgeKeys.Business(tenantIdentifier, version), json, cancellationToken);
 
         public async Task WriteExtrasAsync(string tenantIdentifier, int version, string headJson, string? blogJson, CancellationToken cancellationToken)
         {

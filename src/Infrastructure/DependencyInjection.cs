@@ -513,6 +513,8 @@ namespace Elysian.Infrastructure
             services.TryAddScoped<SiteExtrasPublisher>();
             // A stays site's properties are published the same way, beside the content
             services.TryAddScoped<Elysian.Application.Features.Stays.StayPropertyReader>();
+            // A local business's locations and hours, the same way
+            services.TryAddScoped<Elysian.Application.Features.Business.BusinessLocationReader>();
             // The mailing list box on the contact and booking forms
             services.TryAddScoped<Elysian.Application.Features.MailingList.MailingListInvites>();
             services.TryAddScoped<IEdgeHostMap>(serviceProvider => serviceProvider.GetRequiredService<EdgeSites>());

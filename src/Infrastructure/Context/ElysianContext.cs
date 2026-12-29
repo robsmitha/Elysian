@@ -112,6 +112,9 @@ namespace Elysian.Infrastructure.Context
         public DbSet<StayPayment> StayPayments { get; set; }
         public DbSet<StayRefund> StayRefunds { get; set; }
         public DbSet<StayFeed> StayFeeds { get; set; }
+
+        // Local businesses (elysian-platform docs/plans/local-shops.md)
+        public DbSet<BusinessLocation> BusinessLocations { get; set; }
         public DbSet<StudioContact> StudioContacts { get; set; }
         public DbSet<SavedReply> SavedReplies { get; set; }
         public DbSet<StudioInquiry> StudioInquiries { get; set; }

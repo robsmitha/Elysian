@@ -32,6 +32,13 @@ namespace Elysian.Application.Interfaces
         Task WriteStaysAsync(string tenantIdentifier, int version, string json, CancellationToken cancellationToken) => Task.CompletedTask;
 
         /// <summary>
+        /// Writes a local business's shown locations (addresses, phone numbers, hours) beside one version of the
+        /// content, before anything points at that version. Written once and never changed, as a version is.
+        /// An edge that holds none does nothing.
+        /// </summary>
+        Task WriteBusinessAsync(string tenantIdentifier, int version, string json, CancellationToken cancellationToken) => Task.CompletedTask;
+
+        /// <summary>
         /// For a site with its own code, which has no published content to carry them: writes its extras
         /// where its own Worker reads them. The posts are written first, under this version, and then the
         /// one document that names the version, so a reader never finds a document whose posts aren't there.

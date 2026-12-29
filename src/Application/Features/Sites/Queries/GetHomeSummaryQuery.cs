@@ -88,7 +88,10 @@ namespace Elysian.Application.Features.Sites.Queries
         /// <summary>A stays site can take a guest's card: its Stripe account is connected and ready</summary>
         public const string StayPayments = "stayPayments";
 
-        public static readonly IReadOnlyList<string> All = [Template, HomePhotos, About, Calendar, Availability, FirstGallery, StayProperty, StayPayments];
+        /// <summary>A local business has said where it is and when it is open: a shown location with an address and hours</summary>
+        public const string BusinessDetails = "businessDetails";
+
+        public static readonly IReadOnlyList<string> All = [Template, HomePhotos, About, Calendar, Availability, FirstGallery, StayProperty, StayPayments, BusinessDetails];
     }
 
     /// <summary>
@@ -191,6 +194,12 @@ namespace Elysian.Application.Features.Sites.Queries
                 checklist.Add(new(HomeChecklistKeys.StayPayments, await context.PaymentAccounts.AsNoTracking()
                     .AnyAsync(account => account.CanTakePayments, cancellationToken)));
                 stays = await StaysAsync(cancellationToken);
+            }
+
+            if (Has(ModuleNames.Business))
+            {
+                checklist.Add(new(HomeChecklistKeys.BusinessDetails, await context.BusinessLocations.AsNoTracking()
+                    .AnyAsync(l => !l.IsHidden && l.AddressLine1 != null && l.City != null && l.HoursJson != null, cancellationToken)));
             }
 
             return new HomeSummaryModel(template?.Name, website, bookings, galleries, checklist, stays);

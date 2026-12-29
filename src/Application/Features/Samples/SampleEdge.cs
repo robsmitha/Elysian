@@ -110,7 +110,12 @@ namespace Elysian.Application.Features.Samples
         /// places that don't exist.
         /// </summary>
         public async Task<bool> PlacesLeftAsync(CancellationToken cancellationToken) =>
-            Places.Count > 0 && !await context.StayProperties.AsNoTracking().AnyAsync(p => p.Status == StayPropertyStatuses.Listed, cancellationToken);
+            Places.Count > 0 && !(IsShop
+                // A local business's made-up location, the same way: gone as soon as it shows one of its own
+                ? await context.BusinessLocations.AsNoTracking().AnyAsync(l => !l.IsHidden, cancellationToken)
+                : await context.StayProperties.AsNoTracking().AnyAsync(p => p.Status == StayPropertyStatuses.Listed, cancellationToken));
+
+        private bool IsShop => string.Equals(Tenant.Platform, PlatformNames.Shop, StringComparison.OrdinalIgnoreCase);
 
         /// <summary>
         /// Whether visitors are shown the made-up places. Before a site's first publish nothing of its owner's
@@ -162,6 +167,11 @@ namespace Elysian.Application.Features.Samples
                 // Nothing of the owner's is on a site before its first publish, and a place is no exception: the
                 // places it lists go out with that publish, as its wording does. Until then it shows the made-up ones.
                 json = Stays.PublishedStayProperties.WithStays(json, Stays.PublishedStays.None);
+            }
+            if (string.Equals(tenant.Platform, PlatformNames.Shop, StringComparison.OrdinalIgnoreCase))
+            {
+                // The same for a local business: its own location goes out with its first publish
+                json = Business.PublishedBusinesses.WithBusiness(json, Business.PublishedBusiness.None);
             }
             var blog = await context.PublishedAsync(cancellationToken, samples: true);
             var blogJson = blog.Posts.Count == 0 ? null : blog.ToJson();

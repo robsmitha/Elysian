@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Elysian.Application.Features.Blog;
+using Elysian.Application.Features.Business;
 using Elysian.Application.Features.Contact;
 using Elysian.Application.Features.MailingList;
 using Elysian.Application.Features.Samples;
@@ -46,6 +47,7 @@ namespace Elysian.Application.Features.SiteContent
             json = MailingLists.WithSignup(json, await context.SignupAsync(cancellationToken));
             json = Posts.WithBlog(json, await context.PublishedAsync(cancellationToken, samples));
             json = PublishedStayProperties.WithStays(json, await context.PublishedStaysAsync(cancellationToken));
+            json = PublishedBusinesses.WithBusiness(json, await context.PublishedBusinessAsync(cancellationToken));
             json = ContactEmails.WithContactForm(json, await context.FormHiddenAsync(cancellationToken));
             return await context.WithSampleFieldsAsync(json, cancellationToken);
         }
@@ -68,6 +70,12 @@ namespace Elysian.Application.Features.SiteContent
             if (stays.Properties.Count > 0)
             {
                 await edge.WriteStaysAsync(tenantIdentifier, version, stays.ToJson(), cancellationToken);
+            }
+            // And a local business's locations
+            var business = await context.PublishedBusinessAsync(cancellationToken);
+            if (business.Locations.Count > 0)
+            {
+                await edge.WriteBusinessAsync(tenantIdentifier, version, business.ToJson(), cancellationToken);
             }
             await edge.WriteVersionAsync(tenantIdentifier, version, templateKey, templateVersion, json, cancellationToken);
         }
