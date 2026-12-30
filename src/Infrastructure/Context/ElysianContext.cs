@@ -147,6 +147,7 @@ namespace Elysian.Infrastructure.Context
         public DbSet<MailingRecipient> MailingRecipients { get; set; }
         public DbSet<Post> Posts { get; set; }
         public DbSet<EmailStep> EmailSteps { get; set; }
+        public DbSet<EmailNote> EmailNotes { get; set; }
         public DbSet<StudioEmail> StudioEmails { get; set; }
         public DbSet<ContractTemplate> ContractTemplates { get; set; }
         public DbSet<Contract> Contracts { get; set; }

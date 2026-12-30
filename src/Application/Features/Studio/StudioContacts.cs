@@ -102,6 +102,23 @@ namespace Elysian.Application.Features.Studio
             }
         }
 
+        /// <summary>
+        /// A guest, for the people list: as someone who asked, and once their stay is confirmed as a guest. A
+        /// test, and a stay entered with no address, is nobody. Never throws: the stay is already saved.
+        /// </summary>
+        public static Task TrySeeGuestAsync(this ElysianContext context, StayBooking booking, DateTimeOffset at, ILogger logger, CancellationToken cancellationToken = default) =>
+            booking.IsTest || string.IsNullOrWhiteSpace(booking.GuestEmail) || booking.Status is not (StayBookingStatuses.Requested or StayBookingStatuses.Confirmed)
+                ? Task.CompletedTask
+                : context.TrySeeContactAsync(new SeenContact(booking.GuestName, booking.GuestEmail, booking.GuestPhone, StudioContactSources.Stay,
+                    IsClient: booking.Status == StayBookingStatuses.Confirmed, at), logger, cancellationToken);
+
+        /// <summary>A customer whose order or appointment is paid for, for the people list. A test is nobody. Never throws.</summary>
+        public static Task TrySeeCustomerAsync(this ElysianContext context, ShopOrder order, DateTimeOffset at, ILogger logger, CancellationToken cancellationToken = default) =>
+            order.IsTest || string.IsNullOrWhiteSpace(order.CustomerEmail) || !ShopOrderStatuses.Paid.Contains(order.Status)
+                ? Task.CompletedTask
+                : context.TrySeeContactAsync(new SeenContact(order.CustomerName, order.CustomerEmail, order.CustomerPhone,
+                    order.Method == ShopMethods.Service ? StudioContactSources.Appointment : StudioContactSources.Order, IsClient: true, at), logger, cancellationToken);
+
         private static void Apply(StudioContact contact, SeenContact seen)
         {
             if (string.IsNullOrWhiteSpace(contact.Phone))

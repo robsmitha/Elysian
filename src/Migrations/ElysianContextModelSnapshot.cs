@@ -4884,6 +4884,58 @@ namespace Elysian.Migrations
                     b.ToTable("EdgeClient", (string)null);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.EmailNote", b =>
+                {
+                    b.Property<Guid>("EmailNoteId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Email")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset>("ModifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ModifiedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid?>("PlaceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.HasKey("EmailNoteId");
+
+                    b.HasIndex("TenantId", "Email", "PlaceId")
+                        .IsUnique()
+                        .HasDatabaseName("AK_EmailNote_Place")
+                        .HasFilter("[IsDeleted] = 0");
+
+                    b.ToTable("EmailNote", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.EmailStep", b =>
                 {
                     b.Property<Guid>("StepId")
@@ -4921,6 +4973,9 @@ namespace Elysian.Migrations
 
                     b.Property<int?>("SessionProductId")
                         .HasColumnType("int");
+
+                    b.Property<Guid?>("StayPropertyId")
+                        .HasColumnType("uniqueidentifier");
 
                     b.Property<string>("Subject")
                         .IsRequired()

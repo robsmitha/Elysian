@@ -3,6 +3,7 @@ using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Booking;
 using Elysian.Application.Features.Payments;
 using Elysian.Application.Features.Sites;
+using Elysian.Application.Features.Studio;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
 using Elysian.Infrastructure.Context;
@@ -711,6 +712,7 @@ namespace Elysian.Application.Features.Shop
                 return;
             }
 
+            await context.TrySeeCustomerAsync(order, timeProvider.GetUtcNow(), logger, cancellationToken);
             var waits = byHand && order.Method != ShopMethods.Service;
             await TellAsync(order, (o, link) => ShopEmails.CustomerReceived(o, order.ShopOrderId, link, waits, mailer.Settings),
                 (o, to) => ShopEmails.OwnerNew(o, order.ShopOrderId, to, waits, mailer.Settings), cancellationToken);
@@ -734,6 +736,10 @@ namespace Elysian.Application.Features.Shop
             {
                 await LinesAsync(order, cancellationToken);
                 var details = ShopEmails.Details.From(order, SiteName);
+                if (toCustomer != null)
+                {
+                    details = details with { Notes = await context.ForPlaceAsync(order.BusinessLocationId, logger, cancellationToken) };
+                }
                 var testLine = order.IsTest ? TestMarks.OrderLine : null;
                 var start = order.WindowStart ?? order.CreatedAt;
                 var slug = $"order-{order.Number}";

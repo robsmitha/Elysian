@@ -601,6 +601,8 @@ namespace Elysian.Infrastructure
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryVisitors>();
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryProofing>();
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryMailer>();
+            services.TryAddScoped<Elysian.Application.Features.Studio.StudioEmailSite>();
+            services.TryAddScoped<Elysian.Application.Features.Studio.Commands.EmailNoteSite>();
             services.TryAddScoped<Elysian.Application.Features.Studio.StudioEmailSweep>();
             services.TryAddScoped<IClientGalleryMailer>(provider => provider.GetRequiredService<Elysian.Application.Features.ClientGalleries.ClientGalleryMailer>());
             services.TryAddScoped<Elysian.Application.Features.ClientGalleries.ClientGalleryArchiveJobs>();

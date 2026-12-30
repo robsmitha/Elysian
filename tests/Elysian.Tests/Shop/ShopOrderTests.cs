@@ -4,6 +4,7 @@ using Elysian.Application.Features.Booking;
 using Elysian.Application.Features.Business;
 using Elysian.Application.Features.Payments;
 using Elysian.Application.Features.Shop;
+using Elysian.Application.Features.Studio;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
@@ -744,6 +745,29 @@ namespace Elysian.Tests.Shop
             Assert.Equal(4280, order.Summary.RefundedCents);
             Assert.True(Assert.Single(gateway.OrderRefunds).WithPlatformFee);
             Assert.Equal(100, (await host.OtherContext().ShopRefunds.SingleAsync()).PlatformFeeCents);
+        }
+
+        [Fact]
+        public async Task A_customer_joins_the_people_once_their_order_is_paid_for()
+        {
+            var placed = await Place(Cart());
+            Assert.Empty(await host.OtherContext().StudioContacts.ToListAsync());
+            Pay();
+            await Mine(placed.Token);
+            await Mine(placed.Token);
+
+            var person = await host.OtherContext().StudioContacts.SingleAsync();
+            Assert.Equal(("Ana Reyes", "ana@example.com", StudioContactSources.Order, StudioContactStatuses.Client), (person.Name, person.Email, person.Source, person.Status));
+        }
+
+        [Fact]
+        public async Task A_test_order_is_nobody()
+        {
+            await host.Context.TrySeeCustomerAsync(new ShopOrder { IsTest = true, CustomerName = "T", CustomerEmail = "t@example.com", Status = ShopOrderStatuses.New, Method = ShopMethods.Pickup },
+                clock.Now, NullLogger.Instance);
+            await host.Context.TrySeeCustomerAsync(new ShopOrder { CustomerName = "T", CustomerEmail = "t@example.com", Status = ShopOrderStatuses.Pending, Method = ShopMethods.Pickup },
+                clock.Now, NullLogger.Instance);
+            Assert.Empty(await host.OtherContext().StudioContacts.ToListAsync());
         }
 
         // ---- Helpers

@@ -75,6 +75,7 @@ namespace Elysian.Application.Features.Stays
             }
             else
             {
+                await payments.SeeGuestAsync(booking, cancellationToken);
                 await payments.TellAsync(booking, (stay, link) => StayEmails.GuestConfirmed(stay, link, payments.MailSettings), null, cancellationToken);
             }
         }

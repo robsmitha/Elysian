@@ -27,7 +27,7 @@ namespace Elysian.Application.Features.Studio
     /// layout for every kind. Nothing typed by anyone is ever markup: wording is filled as plain text and
     /// HTML-encoded whole. No I/O.
     /// </summary>
-    public static class StudioEmails
+    public static partial class StudioEmails
     {
         public const string ClientName = "client_name";
         public const string ClientFullName = "client_full_name";
@@ -41,6 +41,21 @@ namespace Elysian.Application.Features.Studio
         public const string GalleryName = "gallery_name";
         public const string ChooseBy = "choose_by";
 
+        // What a stay's or a shop's emails call the same person, and what those emails can fill in
+        public const string GuestName = "guest_name";
+        public const string GuestFullName = "guest_full_name";
+        public const string CustomerName = "customer_name";
+        public const string CustomerFullName = "customer_full_name";
+        public const string PropertyName = "property_name";
+        public const string CheckIn = "check_in";
+        public const string CheckOut = "check_out";
+        public const string Nights = "nights";
+        public const string OrderNumber = "order_number";
+        public const string LocationName = "location_name";
+        public const string ServiceName = "service_name";
+        public const string AppointmentDate = "appointment_date";
+        public const string AppointmentTime = "appointment_time";
+
         /// <summary>Automatic email goes out between these hours in the site's own time zone</summary>
         public const int FirstHour = 9;
         public const int LastHour = 20;
@@ -48,6 +63,7 @@ namespace Elysian.Application.Features.Studio
         private static readonly string[] Who = [ClientName, ClientFullName, SiteName];
         private static readonly string[] Session = [.. Who, SessionName, SessionDate, SessionTime];
 
+        /// <summary>What can start an email on a photographer's site. Another kind of site has its own list (<see cref="TriggersFor"/>).</summary>
         public static readonly IReadOnlyList<EmailTriggerInfo> Triggers =
         [
             new(EmailTriggers.InquiryReceived, "When someone writes through your contact form", false, "", Who),
@@ -59,44 +75,47 @@ namespace Elysian.Application.Features.Studio
             new(EmailTriggers.ChoicesDue, "A client hasn’t chosen their photos", true, "days before they must choose", [.. Who, GalleryName, ChooseBy]),
         ];
 
-        public static EmailTriggerInfo? Trigger(string? key) => Triggers.FirstOrDefault(t => t.Key == key);
+        /// <summary>A trigger as one kind of site has it, or null when that kind doesn't</summary>
+        /// <param name="platform">The site's platform; a photographer's when left out</param>
+        public static EmailTriggerInfo? Trigger(string? key, string? platform = null) => TriggersFor(platform).FirstOrDefault(t => t.Key == key);
 
         /// <summary>The steps a site starts with: sensible wording, every one off</summary>
-        public static readonly IReadOnlyList<(string Trigger, int Days, string Subject, string Message)> Defaults =
+        public static readonly IReadOnlyList<EmailStart> Defaults =
         [
-            (EmailTriggers.InquiryReceived, 0, "Thanks for getting in touch",
+            new(EmailTriggers.InquiryReceived, 0, "Thanks for getting in touch",
                 "Hi {{client_name}},\n\nThank you for your message. I have it and will write back soon, usually within a day or two.\n\n{{site_name}}"),
-            (EmailTriggers.SessionBefore, 7, "Your {{session_name}} is a week away",
+            new(EmailTriggers.SessionBefore, 7, "Your {{session_name}} is a week away",
                 "Hi {{client_name}},\n\nJust a note that your {{session_name}} is on {{session_date}} at {{session_time}}. If anything has changed, reply to this email and let me know.\n\n{{site_name}}"),
-            (EmailTriggers.SessionBefore, 1, "See you tomorrow",
+            new(EmailTriggers.SessionBefore, 1, "See you tomorrow",
                 "Hi {{client_name}},\n\nLooking forward to your {{session_name}} tomorrow, {{session_date}} at {{session_time}}.\n\n{{site_name}}"),
-            (EmailTriggers.SessionAfter, 2, "Thank you",
+            new(EmailTriggers.SessionAfter, 2, "Thank you",
                 "Hi {{client_name}},\n\nThank you for your {{session_name}}. It was a pleasure. I will be in touch when your photos are ready.\n\n{{site_name}}"),
-            (EmailTriggers.ContractUnsigned, 3, "A reminder to sign: {{document_name}}",
+            new(EmailTriggers.ContractUnsigned, 3, "A reminder to sign: {{document_name}}",
                 "Hi {{client_name}},\n\nYour contract, {{document_name}}, is waiting for your signature. The button below opens it.\n\n{{site_name}}"),
-            (EmailTriggers.PaymentDue, 3, "A payment of {{amount}} is due on {{due_date}}",
+            new(EmailTriggers.PaymentDue, 3, "A payment of {{amount}} is due on {{due_date}}",
                 "Hi {{client_name}},\n\nA payment of {{amount}} for {{document_name}} is due on {{due_date}}. The button below opens it.\n\n{{site_name}}"),
-            (EmailTriggers.PaymentLate, 3, "A payment of {{amount}} was due on {{due_date}}",
+            new(EmailTriggers.PaymentLate, 3, "A payment of {{amount}} was due on {{due_date}}",
                 "Hi {{client_name}},\n\nA payment of {{amount}} for {{document_name}} was due on {{due_date}} and hasn't arrived yet. The button below opens it. If it is already on its way, thank you.\n\n{{site_name}}"),
-            (EmailTriggers.ChoicesDue, 3, "A reminder to choose your photos by {{choose_by}}",
+            new(EmailTriggers.ChoicesDue, 3, "A reminder to choose your photos by {{choose_by}}",
                 "Hi {{client_name}},\n\nYour gallery, {{gallery_name}}, is waiting for your choices. Please mark your favorites and send me your list by {{choose_by}}. The button below opens it.\n\n{{site_name}}"),
         ];
 
         /// <summary>What is wrong with a step, by field, in plain words. Empty when it can be saved.</summary>
-        public static Dictionary<string, string> Problems(string? trigger, int days, string? subject, JsonElement? message)
+        /// <param name="platform">The site's platform: what may start its emails, and what they can fill in</param>
+        /// <param name="enabled">It is to be sent: a starting email's line left for its owner to write must have been written</param>
+        public static Dictionary<string, string> Problems(string? trigger, int days, string? subject, JsonElement? message, string? platform = null, bool enabled = false)
         {
             var problems = new Dictionary<string, string>();
-            var info = Trigger(trigger);
+            var info = Trigger(trigger, platform);
             if (info == null)
             {
                 problems["trigger"] = "Choose what starts this email.";
                 return problems;
             }
-            if (info.UsesDays && (days < (trigger is EmailTriggers.SessionBefore or EmailTriggers.PaymentDue or EmailTriggers.ChoicesDue ? 1 : 0) || days > EmailStep.MaxDays))
+            var least = LeastDays(info.Key);
+            if (info.UsesDays && (days < least || days > EmailStep.MaxDays))
             {
-                problems["days"] = trigger is EmailTriggers.SessionBefore or EmailTriggers.PaymentDue or EmailTriggers.ChoicesDue
-                    ? $"Choose from 1 to {EmailStep.MaxDays} days."
-                    : $"Choose from 0 to {EmailStep.MaxDays} days.";
+                problems["days"] = $"Choose from {least} to {EmailStep.MaxDays} days.";
             }
             Check("subject", subject, EmailStep.MaxSubjectLength, "Write a subject.", oneLine: true);
             var words = RichText.RichText.ParseTagged(message, RichTextPreset.Email, MessageOptions(info));
@@ -107,6 +126,10 @@ namespace Elysian.Application.Features.Studio
             else if (words.Doc == null)
             {
                 problems["message"] = "Write a message.";
+            }
+            else if (enabled && PromptIn(words.Doc) is { } prompt)
+            {
+                problems["message"] = $"Before you turn this on, replace the line “{prompt}” with your own words, or delete it.";
             }
             return problems;
 
@@ -132,14 +155,23 @@ namespace Elysian.Application.Features.Studio
             }
         }
 
+        /// <summary>The fewest days a trigger takes. Must match the admin app's leastDays.</summary>
+        public static int LeastDays(string trigger) => trigger switch
+        {
+            // The day before is the fixed reminder's
+            EmailTriggers.AppointmentBefore => 2,
+            EmailTriggers.SessionBefore or EmailTriggers.PaymentDue or EmailTriggers.ChoicesDue or EmailTriggers.StayBefore or EmailTriggers.StayCheckout => 1,
+            _ => 0,
+        };
+
         /// <summary>What a trigger's message may hold: an email's formatting and that trigger's tags</summary>
         public static RichTextOptions MessageOptions(EmailTriggerInfo info) => new(info.Tags, EmailStep.MaxMessageLength);
 
         /// <summary>A step's message as a document. One written before there was an editor is read as its paragraphs, its tags as tags.</summary>
-        public static RichDoc? MessageOf(EmailStep step) => RichText.RichText.Read(step.Message, RichTextPreset.Email, Trigger(step.Trigger)?.Tags ?? []);
+        public static RichDoc? MessageOf(EmailStep step) => RichText.RichText.Read(step.Message, RichTextPreset.Email, ReadableTags(step.Trigger));
 
         /// <summary>A starting step's message, which is written here as plain words, as the document that is kept</summary>
-        public static string DefaultMessage(string trigger, string words) => RichText.RichText.FromText(words, Trigger(trigger)!.Tags)!.Json;
+        public static string DefaultMessage(string trigger, string words, string? platform = null) => RichText.RichText.FromText(words, Trigger(trigger, platform)!.Tags)!.Json;
 
         public static string FirstName(string name) => name.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? name;
 
@@ -148,6 +180,11 @@ namespace Elysian.Application.Features.Studio
             [ClientName] = FirstName(clientName),
             [ClientFullName] = clientName,
             [SiteName] = siteName,
+            // The same person, as a stay's and a shop's emails name them
+            [GuestName] = FirstName(clientName),
+            [GuestFullName] = clientName,
+            [CustomerName] = FirstName(clientName),
+            [CustomerFullName] = clientName,
         };
 
         public static Dictionary<string, string> WithSession(this Dictionary<string, string> values, string sessionName, DateTimeOffset start, TimeZoneInfo zone)
@@ -172,6 +209,10 @@ namespace Elysian.Application.Features.Studio
             values[DueDate] = Day(DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now.AddDays(3), zone).Date));
             values[GalleryName] = "The Morgan family";
             values[ChooseBy] = values[DueDate];
+            var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, zone).Date);
+            values.WithStay("The Lake Cabin", today.AddDays(3), today.AddDays(7), new TimeOnly(15, 0), new TimeOnly(11, 0));
+            values[OrderNumber] = "1042";
+            values.WithAppointment("Haircut", "Main Street", now.AddDays(3), zone);
             return values;
         }
 
@@ -235,8 +276,10 @@ namespace Elysian.Application.Features.Studio
     /// </summary>
     public class StudioEmailSweep(ElysianContext context, IEmailService emailService, ITenantSettings<ResendSettings> resendSettings,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, TimeProvider timeProvider, ILogger<StudioEmailSweep> logger,
-        ITenantSettings<BookingSettings>? bookingSettings = null)
+        ITenantSettings<BookingSettings>? bookingSettings = null, StudioEmailSite? emailSite = null)
     {
+        private readonly StudioEmailSite site = emailSite ?? new StudioEmailSite(context, bookingSettings: bookingSettings);
+
         /// <summary>The most sent in one run; the rest wait for the next, a quarter of an hour on</summary>
         public const int BatchSize = 25;
 
@@ -250,8 +293,6 @@ namespace Elysian.Application.Features.Studio
         public const string GaveUp = "Today's email limit was reached three days running, so this was not sent.";
         public const string NotFinished = "Sending did not finish. It may or may not have gone.";
         public const string CouldNotSend = "The email could not be sent.";
-
-        private TimeZoneInfo Zone => StudioEmails.Zone(bookingSettings?.Value);
 
         private string SiteName
         {
@@ -267,6 +308,9 @@ namespace Elysian.Application.Features.Studio
         {
             var now = timeProvider.GetUtcNow();
             var steps = await context.EmailSteps.AsNoTracking().Where(s => s.Enabled && s.EnabledAt != null).ToListAsync(cancellationToken);
+            // Only what this kind of site is offered: a shop that gave up services sends nothing about appointments
+            var offered = (await site.TriggersAsync(cancellationToken)).Select(t => t.Key).ToHashSet();
+            steps = [.. steps.Where(s => offered.Contains(s.Trigger))];
             if (steps.Count == 0)
             {
                 return 0;
@@ -327,6 +371,8 @@ namespace Elysian.Application.Features.Studio
 
             wanted.AddRange(await StudioEmailReasons.DocumentRowsAsync(context, steps, now, Row, cancellationToken));
             wanted.AddRange(await StudioEmailReasons.ChoiceRowsAsync(context, steps, now, Row, cancellationToken));
+            wanted.AddRange(await StudioEmailReasons.StayRowsAsync(context, steps, now, Row, cancellationToken));
+            wanted.AddRange(await StudioEmailReasons.OrderRowsAsync(context, steps, now, Row, cancellationToken));
 
             if (wanted.Count == 0)
             {
@@ -366,7 +412,8 @@ namespace Elysian.Application.Features.Studio
         public async Task<string> SendDueAsync(CancellationToken cancellationToken)
         {
             var now = timeProvider.GetUtcNow();
-            var inHours = StudioEmails.InSendingHours(now, Zone);
+            var zone = await site.ZoneAsync(cancellationToken);
+            var inHours = StudioEmails.InSendingHours(now, zone);
             var due = await context.StudioEmails
                 .Where(e => e.Status == StudioEmailStatuses.Pending && e.DueAt <= now && (inHours || e.Trigger == EmailTriggers.InquiryReceived))
                 .OrderBy(e => e.DueAt)
@@ -381,18 +428,19 @@ namespace Elysian.Application.Features.Studio
             var steps = await context.EmailSteps.AsNoTracking().Where(s => stepIds.Contains(s.StepId)).ToDictionaryAsync(s => s.StepId, cancellationToken);
             var replyTo = await context.OwnerAddressAsync(resendSettings.Value, cancellationToken);
             var today = DateOnly.FromDateTime(now.UtcDateTime);
+            var offered = (await site.TriggersAsync(cancellationToken)).Select(t => t.Key).ToHashSet();
             var (sent, skipped, waiting, failed) = (0, 0, 0, 0);
 
             foreach (var row in due)
             {
-                if (!steps.TryGetValue(row.StepId, out var step) || !step.Enabled)
+                if (!steps.TryGetValue(row.StepId, out var step) || !step.Enabled || !offered.Contains(row.Trigger))
                 {
                     await CloseAsync(row, StudioEmailStatuses.Skipped, StepOff, cancellationToken);
                     skipped++;
                     continue;
                 }
 
-                var reason = await StudioEmailReasons.CheckAsync(context, row, step, now, SiteName, Zone, cancellationToken);
+                var reason = await StudioEmailReasons.CheckAsync(context, row, step, now, SiteName, zone, cancellationToken);
                 if (reason.MovedTo is { } later)
                 {
                     row.DueAt = later;
@@ -530,6 +578,10 @@ namespace Elysian.Application.Features.Studio
                     }
                     return new EmailReason(values.WithSession(booking.SessionName, booking.Start, zone));
                 }
+                case EmailTriggers.StayBefore or EmailTriggers.StayCheckout or EmailTriggers.StayAfter:
+                    return await CheckStayAsync(context, row, step, now, values, cancellationToken);
+                case EmailTriggers.OrderAfter or EmailTriggers.AppointmentBefore or EmailTriggers.AppointmentAfter:
+                    return await CheckOrderAsync(context, row, step, now, values, cancellationToken);
                 case EmailTriggers.ChoicesDue:
                     return await CheckChoiceAsync(context, row, now, values, cancellationToken);
                 default:

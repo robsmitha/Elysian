@@ -361,6 +361,7 @@ namespace Elysian.Application.Features.Stays
 
             if (!instant)
             {
+                await payments.SeeGuestAsync(booking, cancellationToken);
                 await payments.TellAsync(booking, (stay, link) => StayEmails.GuestRequested(stay, link, payments.MailSettings),
                     (stay, to) => StayEmails.OwnerRequested(stay, to, payments.MailSettings), cancellationToken);
                 return new StayBookingStartModel(StayBookingOutcomes.Requested, Token: token, Booking: await payments.GuestModelAsync(booking, null, cancellationToken));

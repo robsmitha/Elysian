@@ -38,6 +38,13 @@ namespace Elysian.Domain.Data
         /// </summary>
         public int? SessionProductId { get; set; }
 
+        /// <summary>
+        /// The one property an email about a stay is for. Null, the default, is every property. Where a
+        /// property has one of its own, guests there get that one and not the general one. Means nothing on
+        /// any other trigger.
+        /// </summary>
+        public Guid? StayPropertyId { get; set; }
+
         public bool Enabled { get; set; }
 
         /// <summary>When it was last turned on. Nothing that happened before this starts it.</summary>
@@ -105,7 +112,7 @@ namespace Elysian.Domain.Data
         public Guid? BookingId { get; set; }
         public Guid? InquiryId { get; set; }
 
-        /// <summary>A contract or an invoice payment, for the triggers about those</summary>
+        /// <summary>A contract, an invoice payment, a stay or a shop's order, for the triggers about those</summary>
         public Guid? RefId { get; set; }
 
         public string ToEmail { get; set; }
@@ -182,7 +189,34 @@ namespace Elysian.Domain.Constants
         /// <summary>Days before the day a gallery asks for choices by, to its contacts who have not sent a list</summary>
         public const string ChoicesDue = "choices-due";
 
-        public static readonly string[] All = [InquiryReceived, SessionBefore, SessionAfter, ContractUnsigned, PaymentDue, PaymentLate, ChoicesDue];
+        /// <summary>Days before a confirmed stay's check-in</summary>
+        public const string StayBefore = "stay-before";
+
+        /// <summary>Days before a confirmed stay's checkout, once the guest has arrived</summary>
+        public const string StayCheckout = "stay-checkout";
+
+        /// <summary>Days after a confirmed stay's checkout</summary>
+        public const string StayAfter = "stay-after";
+
+        /// <summary>Days after a shop marks an order completed</summary>
+        public const string OrderAfter = "order-after";
+
+        /// <summary>Days before a paid appointment starts: at least two, because a reminder always goes the day before</summary>
+        public const string AppointmentBefore = "appointment-before";
+
+        /// <summary>Days after a paid appointment ends</summary>
+        public const string AppointmentAfter = "appointment-after";
+
+        /// <summary>The ones about a stay, which can each be for one property</summary>
+        public static readonly string[] Stays = [StayBefore, StayCheckout, StayAfter];
+
+        /// <summary>The ones about a shop's order or appointment</summary>
+        public static readonly string[] Orders = [OrderAfter, AppointmentBefore, AppointmentAfter];
+
+        public static readonly string[] All =
+        [
+            InquiryReceived, SessionBefore, SessionAfter, ContractUnsigned, PaymentDue, PaymentLate, ChoicesDue, .. Stays, .. Orders,
+        ];
     }
 
     public static class StudioEmailStatuses

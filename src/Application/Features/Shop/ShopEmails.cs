@@ -2,7 +2,9 @@ using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using Elysian.Application.Features.Booking;
+using Elysian.Application.Features.Studio;
 using Elysian.Application.Interfaces;
+using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
 using Elysian.Infrastructure.Settings;
 
@@ -75,6 +77,9 @@ namespace Elysian.Application.Features.Shop
 
             /// <summary>For a service booked with a deposit: what was paid online. The rest is paid in person.</summary>
             public long? DepositCents { get; init; }
+
+            /// <summary>The owner's notes for this location, by email (<see cref="NotedEmails"/>)</summary>
+            public IReadOnlyDictionary<string, string> Notes { get; init; } = EmailNotes.None;
 
             public bool IsService => Method == ShopMethods.Service;
 
@@ -222,13 +227,14 @@ namespace Elysian.Application.Features.Shop
                     ? $"Your deposit of {Money(deposit)} is paid, and the rest ({Money(o.TotalCents - deposit)}) is paid at your appointment."
                     : "It is paid for in full.";
             }
+            var note = o.IsService ? NotedEmails.AppointmentBooked : NotedEmails.OrderReceived;
             var see = o.IsService ? "See your booking" : "See your order";
             var text = $"""
                 Hi {o.CustomerName},
 
                 {lead} {next}
 
-                {Text(o, false)}
+                {Text(o, false)}{o.Notes.Text(note, o.SiteName)}
                 {LinkText(link, see)}
                 If anything needs changing, just reply to this email.
 
@@ -237,7 +243,7 @@ namespace Elysian.Application.Features.Shop
             var html = $"""
                 <h2 style="{H}">Thank you, {Encode(o.CustomerName)}</h2>
                 <p style="{P}">{lead} {next}</p>
-                {Html(o, false)}
+                {Html(o, false)}{o.Notes.Html(note, o.SiteName)}
                 {Link(link, see)}
                 <p style="{P}">If anything needs changing, just reply to this email.</p>
                 <p style="{P}">{Encode(o.SiteName)}</p>
@@ -291,13 +297,13 @@ namespace Elysian.Application.Features.Shop
             var text = $"""
                 Hi {o.CustomerName},
 
-                {body}
+                {body}{o.Notes.Text(NotedEmails.OrderReady, o.SiteName)}
                 {LinkText(tracking, "Follow your parcel")}{LinkText(link, "See your order")}
                 {o.SiteName}
                 """;
             var html = $"""
                 <h2 style="{H}">{heading}, {Encode(o.CustomerName)}</h2>
-                <p style="{P}">{Encode(body)}</p>
+                <p style="{P}">{Encode(body)}</p>{o.Notes.Html(NotedEmails.OrderReady, o.SiteName)}
                 {Link(tracking, "Follow your parcel")}
                 {Link(link, "See your order")}
                 <p style="{P}">{Encode(o.SiteName)}</p>
@@ -373,7 +379,7 @@ namespace Elysian.Application.Features.Shop
             var text = $"""
                 Hi {o.CustomerName},
 
-                {body} {due}
+                {body} {due}{o.Notes.Text(NotedEmails.AppointmentReminder, o.SiteName)}
                 {LinkText(link, "See your booking")}
                 If you can't make it, reply to this email as soon as you can.
 
@@ -381,7 +387,7 @@ namespace Elysian.Application.Features.Shop
                 """;
             var html = $"""
                 <h2 style="{H}">See you soon, {Encode(o.CustomerName)}</h2>
-                <p style="{P}">{Encode(body)} {Encode(due)}</p>
+                <p style="{P}">{Encode(body)} {Encode(due)}</p>{o.Notes.Html(NotedEmails.AppointmentReminder, o.SiteName)}
                 {Link(link, "See your booking")}
                 <p style="{P}">If you can't make it, reply to this email as soon as you can.</p>
                 <p style="{P}">{Encode(o.SiteName)}</p>
