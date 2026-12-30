@@ -480,11 +480,17 @@ namespace Elysian.Application.Features.ClientGalleries.Commands
             if (context.Database.IsRelational())
             {
                 context.ChangeTracker.Clear();
-                await context.ClientGalleryMedia
+                var marked = await context.ClientGalleryMedia
                     .Where(m => m.MediaId == copy.MediaId && m.Status != ClientGalleryMediaStatus.Ready)
                     .ExecuteUpdateAsync(set => set
                         .SetProperty(m => m.Status, ClientGalleryMediaStatus.Failed)
                         .SetProperty(m => m.ProcessingError, reason), cancellationToken);
+                // Another run finished it between this one's reading the copy and its source: for a move, the
+                // source is gone because the move was made
+                if (marked == 0)
+                {
+                    return await context.ClientGalleryMedia.AnyAsync(m => m.MediaId == copy.MediaId, cancellationToken) ? AlreadyDone : Gone;
+                }
             }
             else if (copy.Status != ClientGalleryMediaStatus.Ready)
             {
