@@ -43,6 +43,18 @@ namespace Elysian.Tests.Studio
             }
         }
 
+        [Theory]
+        [InlineData(null, "Someone with that email is already in your contacts.")]
+        [InlineData(PlatformNames.Stays, "Someone with that email is already in your guest list.")]
+        [InlineData(PlatformNames.Shop, "Someone with that email is already in your customer list.")]
+        public async Task A_person_already_known_is_said_in_the_sites_own_words(string? platform, string says)
+        {
+            using var host = new TestHost();
+            var add = new CreateStudioContactCommandHandler(host.Context, TestHost.InSandbox(platform));
+            await add.Handle(new CreateStudioContactCommand("Ana", "ana@example.com"), default);
+            Assert.Equal(says, (await Assert.ThrowsAsync<ConflictException>(() => add.Handle(new CreateStudioContactCommand("Ana", "ana@example.com"), default))).Message);
+        }
+
         private static async Task<bool> Passes(Type request, string? platform)
         {
             var response = request.GetInterfaces().FirstOrDefault(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IRequest<>))?.GetGenericArguments()[0] ?? typeof(Unit);

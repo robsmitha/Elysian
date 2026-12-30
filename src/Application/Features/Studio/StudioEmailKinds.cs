@@ -54,7 +54,7 @@ namespace Elysian.Application.Features.Studio
             new(EmailTriggers.StayBefore, 3, "Your stay at {{property_name}} is coming up",
                 "Hi {{guest_name}},\n\nWe’re looking forward to having you at {{property_name}}. You can check in on {{check_in}}.\n\n" + ArrivalPrompt
                 + "\n\nIf you have any questions, reply to this email.\n\n{{site_name}}"),
-            new(EmailTriggers.StayCheckout, 1, "Checking out tomorrow",
+            new(EmailTriggers.StayCheckout, 1, "Your checkout from {{property_name}}",
                 "Hi {{guest_name}},\n\nWe hope you’ve enjoyed {{property_name}}. Checkout is on {{check_out}}.\n\n" + CheckoutPrompt + "\n\n{{site_name}}"),
             new(EmailTriggers.StayAfter, 1, "Thank you for staying at {{property_name}}",
                 "Hi {{guest_name}},\n\nThank you for staying at {{property_name}}. We hope you had a good trip home. If you left anything behind, or something wasn’t right, reply to this email and tell us.\n\n{{site_name}}"),

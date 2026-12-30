@@ -1,6 +1,7 @@
 using Elysian.Application.Features.ClientGalleries;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
+using Elysian.Domain.Platforms;
 using Elysian.Infrastructure.Context;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -24,6 +25,14 @@ namespace Elysian.Application.Features.Studio
         public const int MaxTags = 12;
         public const int MaxTagLength = 40;
         public const string DuplicateEmail = "Someone with that email is already in your contacts.";
+
+        /// <summary>The same, by this kind of site's name for its people</summary>
+        public static string DuplicateEmailOn(ElysianTenantInfo? tenant) => PlatformCatalog.Of(tenant?.Platform).Key switch
+        {
+            PlatformNames.Stays => "Someone with that email is already in your guest list.",
+            PlatformNames.Shop => "Someone with that email is already in your customer list.",
+            _ => DuplicateEmail,
+        };
 
         /// <summary>
         /// The form an address is stored and found in
