@@ -419,7 +419,7 @@ namespace Elysian.Tests.Contracts
             var words = stays.Agreements!.ToDictionary(a => a.Key);
             Assert.Equal(("Terms", "For The Loft"), (words["all"].Title, Docs.Text(words["loft"].Body)));
             var read = Docs.Text(words["all"].Body);
-            Assert.StartsWith("your name Lake Cabins the property", read);
+            Assert.StartsWith("your name Lake Cabins the place you book", read);
             Assert.DoesNotContain("{{", read);
             // The street address is a guest's to know once they have booked
             Assert.DoesNotContain("Shore Road", stays.ToJson());

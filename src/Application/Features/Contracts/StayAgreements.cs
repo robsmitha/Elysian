@@ -102,7 +102,7 @@ namespace Elysian.Application.Features.Contracts
             {
                 ["type"] = "doc",
                 ["content"] = new JsonArray(
-                    Heading(2, "Rental agreement"),
+                    // No heading of its own: its title is shown above it wherever it is read
                     Heading(3, "The property and the guest"),
                     Line("Property", StudioEmails.PropertyName), Line("Address", PropertyAddress), Line("Host", StudioEmails.SiteName), Line("Guest", StudioEmails.GuestFullName),
                     Line("Date", Contracts.Today),
@@ -184,8 +184,8 @@ namespace Elysian.Application.Features.Contracts
         {
             [StudioEmails.GuestFullName] = "your name",
             [StudioEmails.SiteName] = siteName,
-            [StudioEmails.PropertyName] = propertyName ?? "the property",
-            [PropertyAddress] = "the property’s address",
+            [StudioEmails.PropertyName] = propertyName ?? "the place you book",
+            [PropertyAddress] = "its full address",
             [StudioEmails.CheckIn] = "your check-in date",
             [StudioEmails.CheckOut] = "your checkout date",
             [StudioEmails.Nights] = "the number of nights",
