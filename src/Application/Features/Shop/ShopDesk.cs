@@ -2,6 +2,7 @@ using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Stays;
 using Elysian.Application.Features.Testimonials;
 using Elysian.Application.Interfaces;
+using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
 using Elysian.Domain.Security;
 using Elysian.Infrastructure.Context;
@@ -26,7 +27,15 @@ namespace Elysian.Application.Features.Shop
         /// <summary>For a booked service: where it is done, one of <see cref="ShopServicePlaces"/></summary>
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public string? ServiceAt { get; init; }
+
+        /// <summary>For an order that came from an invoice: which, and what is still owed on it</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public ShopOrderInvoice? Invoice { get; init; }
     }
+
+    /// <summary>The invoice an order is from, as the desk says it. What is owed and nothing more: the rest is for those who can open the invoice.</summary>
+    /// <param name="Withdrawn">The invoice was withdrawn and the shop kept the order</param>
+    public sealed record ShopOrderInvoice(Guid Id, int Number, bool Test, long OwedCents, bool Withdrawn);
 
     public sealed record ShopDeskLocation(Guid Id, string Name, bool Paused);
 
@@ -80,15 +89,32 @@ namespace Elysian.Application.Features.Shop
         public static async Task<ShopOrder> ShopOrderAsync(this ElysianContext context, Guid id, CancellationToken cancellationToken) =>
             await context.ShopOrders.Include(o => o.Lines).FirstOrDefaultAsync(o => o.ShopOrderId == id, cancellationToken) ?? throw new NotFoundException(NotFound);
 
+        /// <summary>The invoices these orders are from, by invoice</summary>
+        public static async Task<Dictionary<Guid, ShopOrderInvoice>> InvoicesOfAsync(this ElysianContext context, IEnumerable<ShopOrder> orders, CancellationToken cancellationToken)
+        {
+            var ids = orders.Where(o => o.InvoiceId != null).Select(o => o.InvoiceId!.Value).ToList();
+            if (ids.Count == 0)
+            {
+                return [];
+            }
+            var paid = await context.InvoicePayments.AsNoTracking().Where(p => ids.Contains(p.InvoiceId) && p.PaidAt != null)
+                .GroupBy(p => p.InvoiceId).Select(g => new { g.Key, Cents = g.Sum(p => p.Amount) }).ToDictionaryAsync(g => g.Key, g => g.Cents, cancellationToken);
+            return await context.Invoices.AsNoTracking().Where(i => ids.Contains(i.InvoiceId))
+                .Select(i => new { i.InvoiceId, i.Number, i.IsTest, i.Total, i.Status })
+                .ToDictionaryAsync(i => i.InvoiceId, i => new ShopOrderInvoice(i.InvoiceId, i.Number, i.IsTest,
+                    i.Status == InvoiceStatuses.Void ? 0 : Math.Max(0, i.Total - paid.GetValueOrDefault(i.InvoiceId)), i.Status == InvoiceStatuses.Void), cancellationToken);
+        }
+
         public static bool NeedsALook(this ShopOrder o, bool disputed = false) =>
             disputed || (o.Status is ShopOrderStatuses.Expired or ShopOrderStatuses.Cancelled && o.PaidCents > o.RefundedCents);
 
-        public static ShopOrderSummaryModel ToSummary(this ShopOrder o, bool disputed = false) => new(o.ShopOrderId, o.Number, o.Status, o.Method, o.BusinessLocationId,
+        public static ShopOrderSummaryModel ToSummary(this ShopOrder o, bool disputed = false, IReadOnlyDictionary<Guid, ShopOrderInvoice>? invoices = null) => new(o.ShopOrderId, o.Number, o.Status, o.Method, o.BusinessLocationId,
             o.LocationName, o.CustomerName, o.WindowStart, o.WindowEnd, o.TimeZone, ShopEmails.When(o), o.Lines.Sum(l => l.Quantity), o.TotalCents, o.RefundedCents,
             o.PaidAt, o.Status == ShopOrderStatuses.New && o.AcceptedAt == null, o.NeedsALook(disputed), o.IsTest)
         {
             What = o.Method == ShopMethods.Service ? o.Lines.OrderBy(l => l.SortOrder).Select(l => l.Name).FirstOrDefault() : null,
             ServiceAt = o.ServiceAt,
+            Invoice = o.InvoiceId is { } invoice ? invoices?.GetValueOrDefault(invoice) : null,
         };
 
         public static async Task<ShopOrderModel> ToModelAsync(this ElysianContext context, ShopOrder o, CancellationToken cancellationToken)
@@ -97,7 +123,7 @@ namespace Elysian.Application.Features.Shop
             var refunds = await context.ShopRefunds.AsNoTracking().Where(r => r.ShopOrderId == o.ShopOrderId).OrderBy(r => r.RequestedAt).ToListAsync(cancellationToken);
             var disputes = await context.ShopDisputes.AsNoTracking().Where(d => d.ShopOrderId == o.ShopOrderId).OrderBy(d => d.OpenedAt).ToListAsync(cancellationToken);
             var open = disputes.Any(d => d.Status is not ("won" or "lost" or "warning_closed"));
-            return new ShopOrderModel(o.ToSummary(open), o.CustomerEmail, o.CustomerPhone, ShopEmails.AddressOf(o), o.RecipientName, o.RecipientPhone, o.CardMessage,
+            return new ShopOrderModel(o.ToSummary(open, await context.InvoicesOfAsync([o], cancellationToken)), o.CustomerEmail, o.CustomerPhone, ShopEmails.AddressOf(o), o.RecipientName, o.RecipientPhone, o.CardMessage,
                 o.HidePrices, o.Instructions,
                 [.. o.Lines.OrderBy(l => l.SortOrder).Select(l => new ShopOrderLineModel(l.ShopOrderLineId, l.Name, l.Options, ShopEmails.AddOns(l.AddOnsJson), l.UnitCents,
                     l.Quantity, l.TotalCents, l.NoteLabel, l.Note, l.Taxable, l.RefundedQuantity))],
@@ -140,6 +166,8 @@ namespace Elysian.Application.Features.Shop
                 ? orders.Where(o => ShopOrderStatuses.Open.Contains(o.Status)
                     || ((o.Status == ShopOrderStatuses.Expired || o.Status == ShopOrderStatuses.Cancelled) && o.PaidCents > o.RefundedCents))
                 : orders.Where(o => o.Status == ShopOrderStatuses.Completed || (o.Status == ShopOrderStatuses.Cancelled && o.PaidCents > 0 && o.PaidCents <= o.RefundedCents)
+                    // An invoice's order never has money of its own
+                    || (o.Status == ShopOrderStatuses.Cancelled && o.InvoiceId != null)
                     || (o.Status == ShopOrderStatuses.Expired && o.PaidCents > 0 && o.PaidCents <= o.RefundedCents));
 
             var search = SiteTestimonials.CleanLine(request.Search);
@@ -162,7 +190,8 @@ namespace Elysian.Application.Features.Shop
             var paused = (await context.ShopLocations.AsNoTracking().Where(l => l.IsPaused).Select(l => l.BusinessLocationId).ToListAsync(cancellationToken)).ToHashSet();
             var locations = await context.BusinessLocations.AsNoTracking().OrderBy(l => l.SortOrder).ThenBy(l => l.Name)
                 .Select(l => new { l.BusinessLocationId, l.Name }).ToListAsync(cancellationToken);
-            return new ShopOrderListModel([.. rows.Select(o => o.ToSummary(disputed.Contains(o.ShopOrderId)))], total, open ? 1 : page, timeProvider.GetUtcNow(),
+            var invoices = await context.InvoicesOfAsync(rows, cancellationToken);
+            return new ShopOrderListModel([.. rows.Select(o => o.ToSummary(disputed.Contains(o.ShopOrderId), invoices))], total, open ? 1 : page, timeProvider.GetUtcNow(),
                 (await context.ShopSettingAsync(cancellationToken)).AcceptByHand,
                 [.. locations.Select(l => new ShopDeskLocation(l.BusinessLocationId, l.Name, paused.Contains(l.BusinessLocationId)))]);
         }
@@ -261,6 +290,10 @@ namespace Elysian.Application.Features.Shop
         public async Task<ShopOrderModel> Handle(RefundShopOrderCommand request, CancellationToken cancellationToken)
         {
             var order = await context.ShopOrderAsync(request.Id, cancellationToken);
+            if (order.InvoiceId != null)
+            {
+                throw new ConflictException(ShopOrders.MoneyOnInvoice);
+            }
             await payments.RefundAsync(order, request.AmountCents, request.Lines, request.Restock, StayProperties.CleanText(request.Reason), request.ClientRequestId,
                 SiteTestimonials.CleanLine(user.UserName), tell: true, cancellationToken);
             return await context.ToModelAsync(order, cancellationToken);
@@ -341,6 +374,10 @@ namespace Elysian.Application.Features.Shop
         public async Task<ShopOrderModel> Handle(ResendShopOrderEmailCommand request, CancellationToken cancellationToken)
         {
             var order = await context.ShopOrderAsync(request.Id, cancellationToken);
+            if (order.InvoiceId != null)
+            {
+                throw new ConflictException(ShopOrders.MoneyOnInvoice);
+            }
             if (order.PaidAt == null)
             {
                 throw new ConflictException(NotPaid);
@@ -527,12 +564,13 @@ namespace Elysian.Application.Features.Shop
     /// <summary>Reads the disputes on the site's Stripe account and tells the shop about a new one on an order</summary>
     public record CheckShopDisputesCommand : IRequest<string>;
 
-    public class CheckShopDisputesCommandHandler(ShopPayments payments) : IRequestHandler<CheckShopDisputesCommand, string>
+    public class CheckShopDisputesCommandHandler(ShopPayments payments, Invoices.InvoicePayments? invoices = null) : IRequestHandler<CheckShopDisputesCommand, string>
     {
         public async Task<string> Handle(CheckShopDisputesCommand request, CancellationToken cancellationToken)
         {
             var (seen, fresh) = await payments.CheckDisputesAsync(cancellationToken);
-            return $"{seen} disputes on orders, {fresh} new";
+            var (onInvoices, freshOnInvoices) = invoices == null ? (0, 0) : await invoices.CheckDisputesAsync(cancellationToken);
+            return $"{seen} disputes on orders, {fresh} new" + (onInvoices == 0 ? string.Empty : $"; {onInvoices} on invoices, {freshOnInvoices} new");
         }
     }
 }

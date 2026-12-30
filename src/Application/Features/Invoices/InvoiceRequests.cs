@@ -4,6 +4,7 @@ using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Contracts;
 using Elysian.Application.Features.Sites;
 using Elysian.Application.Features.Studio;
+using Elysian.Application.Features.Testimonials;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
@@ -26,7 +27,7 @@ namespace Elysian.Application.Features.Invoices
     public class GetInvoicesQueryHandler(ElysianContext context, InvoicePayments? online = null) : IRequestHandler<GetInvoicesQuery, InvoicesModel>
     {
         public async Task<InvoicesModel> Handle(GetInvoicesQuery request, CancellationToken cancellationToken) =>
-            await context.ToInvoicesModelAsync(cancellationToken) with { CanTest = online?.CanTest == true };
+            await context.ToInvoicesModelAsync(cancellationToken) with { CanTest = online != null && await online.CanTestAsync(cancellationToken) };
     }
 
     [Authorize(Policy = PolicyNames.ClientRead)]
@@ -103,7 +104,7 @@ namespace Elysian.Application.Features.Invoices
                 .GroupBy(c => c.PaymentId).ToDictionary(g => g.Key, g => g.Sum(c => c.RefundedCents ?? 0));
 
             var text = new System.Text.StringBuilder();
-            text.Append(string.Join(',', Columns)).Append("\r\n");
+            text.Append(string.Join(',', Columns.Select(c => context.InvoiceWords(c)))).Append("\r\n");
             foreach (var row in rows)
             {
                 text.Append(string.Join(',', new[]
@@ -164,6 +165,7 @@ namespace Elysian.Application.Features.Invoices
                 LinesJson = "[]",
                 Status = InvoiceStatuses.Draft,
             };
+            await ShopInvoices.StartAsync(context, invoice, cancellationToken);
             context.Invoices.Add(invoice);
             await context.SaveChangesAsync(cancellationToken);
             return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value)).WithOnlineAsync(online, cancellationToken);
@@ -175,7 +177,7 @@ namespace Elysian.Application.Features.Invoices
         /// </summary>
         private async Task<InvoiceModel> TestAsync(CreateInvoiceCommand request, CancellationToken cancellationToken)
         {
-            if (online?.CanTest != true)
+            if (online == null || !await online.CanTestAsync(cancellationToken))
             {
                 throw new ConflictException(InvoicePayments.NotInSandbox);
             }
@@ -186,21 +188,62 @@ namespace Elysian.Application.Features.Invoices
                 Number = (await context.Invoices.Where(i => i.IsTest).MaxAsync(i => (int?)i.Number, cancellationToken) ?? 0) + 1,
                 IsTest = true,
                 ContactId = Guid.Empty,
-                ClientName = InvoicePayments.TestClientName,
+                ClientName = context.InvoiceWords(InvoicePayments.TestClientName),
                 Title = ContractParts.Line(request.Title)!,
                 LinesJson = "[]",
                 Status = InvoiceStatuses.Draft,
             };
+            await ShopInvoices.StartAsync(context, invoice, cancellationToken);
             context.Invoices.Add(invoice);
             await context.SaveChangesAsync(cancellationToken);
             return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value)).WithOnlineAsync(online, cancellationToken);
         }
     }
 
+    /// <summary>
+    /// A new draft that says what another invoice does: for the same client, with its lines and its plan and
+    /// nothing paid. How an invoice that was sent is put right: it is withdrawn, and its copy changed and sent.
+    /// </summary>
+    [Authorize(Policy = PolicyNames.ClientWrite)]
+    public record CopyInvoiceCommand(Guid InvoiceId) : IRequest<InvoiceModel>;
+
+    public class CopyInvoiceCommandHandler(ElysianContext context,
+        ITenantSettings<BookingSettings>? bookingSettings = null, InvoicePayments? online = null) : IRequestHandler<CopyInvoiceCommand, InvoiceModel>
+    {
+        public async Task<InvoiceModel> Handle(CopyInvoiceCommand request, CancellationToken cancellationToken)
+        {
+            var from = await context.InvoiceAsync(request.InvoiceId, cancellationToken);
+            if (from.IsTest ? online == null || !await online.CanTestAsync(cancellationToken) : !await context.StudioContacts.AnyAsync(c => c.ContactId == from.ContactId, cancellationToken))
+            {
+                throw new ConflictException(from.IsTest ? InvoicePayments.NotInSandbox : CreateContractCommandHandler.NoContact);
+            }
+            var test = from.IsTest;
+            var copy = new Invoice
+            {
+                InvoiceId = Guid.NewGuid(),
+                Number = (await context.Invoices.Where(i => i.IsTest == test).MaxAsync(i => (int?)i.Number, cancellationToken) ?? 0) + 1,
+                IsTest = test, ContactId = from.ContactId, BookingId = from.BookingId, ClientName = test ? from.ClientName : null,
+                Title = from.Title, Notes = from.Notes, LinesJson = from.LinesJson, Total = from.Total, TaxBasisPoints = from.TaxBasisPoints, Status = InvoiceStatuses.Draft,
+                TaxRate = from.TaxRate, DiscountCents = from.DiscountCents, DeliveryCents = from.DeliveryCents, DeliveryTaxed = from.DeliveryTaxed,
+                BusinessLocationId = from.BusinessLocationId, LocationName = from.LocationName, TimeZone = from.TimeZone, Method = from.Method, ReadyFrom = from.ReadyFrom, ReadyTo = from.ReadyTo,
+                AddressLine1 = from.AddressLine1, AddressLine2 = from.AddressLine2, City = from.City, Region = from.Region, PostalCode = from.PostalCode,
+            };
+            context.Invoices.Add(copy);
+            // A deposit paid at booking is the booking's: the copy is offered it afresh, if no other invoice counts it
+            foreach (var payment in (await context.PaymentsAsync(from.InvoiceId, cancellationToken)).Where(p => p.Method != InvoicePaymentMethods.Deposit))
+            {
+                context.InvoicePayments.Add(new InvoicePayment { PaymentId = Guid.NewGuid(), InvoiceId = copy.InvoiceId, Position = payment.Position, DueOn = payment.DueOn, Amount = payment.Amount });
+            }
+            await context.SaveChangesAsync(cancellationToken);
+            return await context.ToInvoiceModelAsync(copy, cancellationToken, StudioEmails.Zone(bookingSettings?.Value)).WithOnlineAsync(online, cancellationToken);
+        }
+    }
+
     /// <summary>Changes a draft: its title, its lines and when it is to be paid. An invoice that has been sent can't be changed.</summary>
+    /// <param name="Shop">The rest of what a shop's invoice says. Looked at only on a shop's; left out, what was saved before stands.</param>
     [Authorize(Policy = PolicyNames.ClientWrite)]
     public record UpdateInvoiceCommand(Guid InvoiceId, string? Title, string? Notes, IReadOnlyList<InvoiceLineInput>? Lines, IReadOnlyList<InvoicePaymentInput>? Payments,
-        int TaxBasisPoints = 0) : IRequest<InvoiceModel>;
+        int TaxBasisPoints = 0, ShopInvoiceTerms? Shop = null) : IRequest<InvoiceModel>;
 
     public class UpdateInvoiceCommandValidator : AbstractValidator<UpdateInvoiceCommand>
     {
@@ -221,6 +264,13 @@ namespace Elysian.Application.Features.Invoices
                 if (Invoices.PaymentsProblem(payments) is { } problem)
                 {
                     validation.AddFailure(nameof(UpdateInvoiceCommand.Payments), problem);
+                }
+            });
+            RuleFor(v => v.Shop).Custom((shop, validation) =>
+            {
+                if (ShopInvoices.Problem(shop) is { } problem)
+                {
+                    validation.AddFailure(problem.Field, problem.Message);
                 }
             });
         }
@@ -303,12 +353,16 @@ namespace Elysian.Application.Features.Invoices
             {
                 throw new ConflictException(Frozen);
             }
-            var lines = (request.Lines ?? []).Select(l => new InvoiceLineModel(l.Description!.Trim(), l.Quantity, l.UnitAmount)).ToList();
+            var lines = (request.Lines ?? []).Select(l => new InvoiceLineModel(l.Description!.Trim(), l.Quantity, l.UnitAmount, invoice.IsShops() ? l.Taxed != false : null)).ToList();
             invoice.Title = ContractParts.Line(request.Title)!;
             invoice.Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.ReplaceLineEndings("\n").Trim();
             invoice.LinesJson = JsonSerializer.Serialize(lines);
-            invoice.TaxBasisPoints = request.TaxBasisPoints;
-            invoice.Total = Invoices.TotalOf(lines) + Invoices.TaxOf(Invoices.TotalOf(lines), request.TaxBasisPoints);
+            invoice.TaxBasisPoints = invoice.IsShops() ? 0 : request.TaxBasisPoints;
+            if (invoice.IsShops() && request.Shop is { } shop)
+            {
+                await ShopInvoices.ApplyAsync(context, invoice, shop, lines, cancellationToken);
+            }
+            invoice.Total = ShopInvoices.SumsOf(lines, invoice).Total;
 
             // The deposit paid at booking is read from the booking each time: what a browser says it was is never used
             var inputs = request.Payments ?? [];
@@ -360,7 +414,8 @@ namespace Elysian.Application.Features.Invoices
 
     public class SendInvoiceCommandHandler(ElysianContext context, IEmailService emailService, ITenantSettings<ResendSettings> resendSettings,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, TimeProvider timeProvider,
-        ITenantSettings<BookingSettings>? bookingSettings = null, InvoicePayments? online = null) : IRequestHandler<SendInvoiceCommand, InvoiceModel>
+        ITenantSettings<BookingSettings>? bookingSettings = null, InvoicePayments? online = null, Microsoft.Extensions.Options.IOptions<ShopPlatformSettings>? platform = null)
+        : IRequestHandler<SendInvoiceCommand, InvoiceModel>
     {
         public const string Withdrawn = "This invoice was withdrawn. Make a new one to send.";
 
@@ -385,7 +440,7 @@ namespace Elysian.Application.Features.Invoices
                 if (invoice.IsTest)
                 {
                     // A test invoice goes to the site's own owner and to nobody else, whatever was typed anywhere
-                    invoice.ClientName = InvoicePayments.TestClientName;
+                    invoice.ClientName = context.InvoiceWords(InvoicePayments.TestClientName);
                     invoice.ClientEmail = await context.OwnerAddressAsync(resendSettings.Value, cancellationToken) ?? throw new ConflictException(InvoicePayments.NoOwnerAddress);
                 }
                 else
@@ -396,6 +451,8 @@ namespace Elysian.Application.Features.Invoices
                     invoice.ClientEmail = contact.Email;
                 }
                 invoice.SentAt = now;
+                // An order's own fee, kept as it is today: what the platform asks later changes nothing already sent
+                invoice.PlatformFeeBps = invoice.IsShops() && !invoice.IsTest ? platform?.Value.Fee ?? 0 : 0;
                 // A deposit that covers all of it leaves nothing to pay
                 var covered = payments.All(p => p.PaidAt != null);
                 invoice.Status = covered ? InvoiceStatuses.Paid : InvoiceStatuses.Sent;
@@ -409,8 +466,8 @@ namespace Elysian.Application.Features.Invoices
                 : payments.Count == 1 ? $"{StudioEmails.Money(next.Amount)} is due on {StudioEmails.Day(next.DueOn)}."
                 : $"{StudioEmails.Money(owed)} is still to pay. The next payment, {StudioEmails.Money(next.Amount)}, is due on {StudioEmails.Day(next.DueOn)}.";
             var email = StudioEmails.Build(invoice.ClientEmail!, $"Invoice {invoice.Number} from {siteName}",
-                $"Hi {StudioEmails.FirstName(invoice.ClientName!)},\n\nHere is your invoice from {siteName}: {invoice.Title}, for {StudioEmails.Money(invoice.Total)}.\n\n{due}",
-                new EmailButton("See the invoice", $"{site}{Invoices.PagePath}#{token}"), await context.OwnerAddressAsync(resendSettings.Value, cancellationToken),
+                $"Hi {StudioEmails.FirstName(invoice.ClientName!)},\n\nHere is your invoice from {siteName}: {invoice.Title}, for {StudioEmails.Money(invoice.Total)}.{ShopInvoices.WhenLine(invoice)}\n\n{due}",
+                new EmailButton("See the invoice", $"{site}{context.PagePath(StudioPartNames.Invoices)}#{token}"), await context.OwnerAddressAsync(resendSettings.Value, cancellationToken),
                 "The link is only for you. Please don't forward it.");
             // Sent before anything is saved: an invoice whose email never left is still a draft
             await emailService.SendAsync(invoice.IsTest ? Payments.TestMarks.Mark(email, Payments.TestMarks.InvoiceLine) : email, cancellationToken);
@@ -493,16 +550,21 @@ namespace Elysian.Application.Features.Invoices
             invoice.Status = allPaid ? InvoiceStatuses.Paid : InvoiceStatuses.Sent;
             invoice.PaidAt = allPaid ? invoice.PaidAt ?? now : null;
             await context.SaveChangesAsync(cancellationToken);
+            if (request.Paid && online != null)
+            {
+                await online.PutOnDeskAsync(invoice, cancellationToken);
+            }
             return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value)).WithOnlineAsync(online, cancellationToken);
         }
     }
 
     /// <summary>Withdraws an invoice that is out and not fully paid. Its link stops working and its reminders stop.</summary>
+    /// <param name="Order">What becomes of its order when that has been started, one of <see cref="WithdrawnOrders"/>. One nobody has started is always called off with it.</param>
     [Authorize(Policy = PolicyNames.ClientWrite)]
-    public record VoidInvoiceCommand(Guid InvoiceId) : IRequest<InvoiceModel>;
+    public record VoidInvoiceCommand(Guid InvoiceId, string? Order = null) : IRequest<InvoiceModel>;
 
     public class VoidInvoiceCommandHandler(ElysianContext context, TimeProvider timeProvider,
-        ITenantSettings<BookingSettings>? bookingSettings = null, InvoicePayments? online = null) : IRequestHandler<VoidInvoiceCommand, InvoiceModel>
+        ITenantSettings<BookingSettings>? bookingSettings = null, InvoicePayments? online = null, InvoiceOrders? orders = null, IClaimsPrincipalAccessor? user = null) : IRequestHandler<VoidInvoiceCommand, InvoiceModel>
     {
         public const string NotOut = "Only an invoice that has been sent and isn't fully paid can be withdrawn.";
 
@@ -523,9 +585,21 @@ namespace Elysian.Application.Features.Invoices
                     throw new ConflictException(NotOut);
                 }
             }
+            if (orders != null)
+            {
+                await orders.WithdrawAsync(invoice, request.Order, SiteTestimonials.CleanLine(user?.UserName), cancellationToken);
+            }
             invoice.Status = InvoiceStatuses.Void;
             invoice.VoidedAt = timeProvider.GetUtcNow();
-            await context.SaveChangesAsync(cancellationToken);
+            try
+            {
+                await context.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                // Someone started on the order, or finished it, in this moment
+                throw new ConflictException(Shop.ShopOrders.ChangedMeanwhile);
+            }
             return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value)).WithOnlineAsync(online, cancellationToken);
         }
     }
@@ -537,6 +611,7 @@ namespace Elysian.Application.Features.Invoices
     public class DeleteInvoiceCommandHandler(ElysianContext context) : IRequestHandler<DeleteInvoiceCommand, bool>
     {
         public const string Kept = "An invoice that is out, paid, or has a payment recorded is kept.";
+        public const string HasOrder = "This invoice has an order on the order desk, so it is kept with it.";
 
         public async Task<bool> Handle(DeleteInvoiceCommand request, CancellationToken cancellationToken)
         {
@@ -546,6 +621,10 @@ namespace Elysian.Application.Features.Invoices
             if (invoice.Status is not (InvoiceStatuses.Draft or InvoiceStatuses.Void) || payments.Any(p => p.PaidAt != null && p.Method != InvoicePaymentMethods.Deposit))
             {
                 throw new ConflictException(Kept);
+            }
+            if (await context.ShopOrders.AnyAsync(o => o.InvoiceId == invoice.InvoiceId, cancellationToken))
+            {
+                throw new ConflictException(HasOrder);
             }
             context.ClientLinks.RemoveRange(await context.ClientLinks.Where(l => l.Kind == ClientLinkKinds.Invoice && l.RefId == invoice.InvoiceId).ToListAsync(cancellationToken));
             context.InvoicePayments.RemoveRange(payments);
@@ -614,11 +693,11 @@ namespace Elysian.Application.Features.Invoices
         {
             var payments = await context.PaymentsAsync(invoice.InvoiceId, cancellationToken);
             var refunds = await context.RefundsAsync(invoice.InvoiceId, cancellationToken);
+            var sums = invoice.SumsOf();
             return new ClientInvoiceModel(siteName, invoice.Number, invoice.Title, invoice.Status, invoice.ClientName!, invoice.Notes, Invoices.LinesOf(invoice),
                 [.. payments.Select(p => new ClientInvoicePaymentModel(Invoices.Day(p.DueOn), p.Amount, p.PaidAt != null, refunds.GetValueOrDefault(p.PaymentId),
                     p.Method == InvoicePaymentMethods.Deposit))], invoice.Total, Invoices.PaidOf(payments), invoice.SentAt,
-                invoice.Total - Invoices.TaxOf(Invoices.TotalOf(Invoices.LinesOf(invoice)), invoice.TaxBasisPoints), invoice.TaxBasisPoints,
-                Invoices.TaxOf(Invoices.TotalOf(Invoices.LinesOf(invoice)), invoice.TaxBasisPoints), IsTest: invoice.IsTest);
+                sums.Subtotal, invoice.TaxBasisPoints, sums.Tax, IsTest: invoice.IsTest, Shop: invoice.ToClientShopModel());
         }
     }
 }

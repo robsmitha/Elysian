@@ -79,6 +79,8 @@ namespace Elysian.Application.Features.Shop
         public const string Over = "This order is already finished.";
         public const string ChangedMeanwhile = "Something else changed this order a moment ago. Look at it again.";
         public const string TotalChanged = "Something in your order changed while you were filling this in. Please look at the total again before you pay.";
+        public const string FromInvoice = "This order was arranged with us directly, so it can't be cancelled here. Please get in touch and we'll help.";
+        public const string MoneyOnInvoice = "This order's money is on its invoice. Payments, receipts and refunds are all there.";
         public const string TooClose = "It's too close to your appointment to cancel it here. Please get in touch and we'll help.";
 
         /// <summary>
@@ -86,7 +88,7 @@ namespace Elysian.Application.Features.Shop
         /// appointment until the hours before it the business asks for.
         /// </summary>
         public static bool CustomerMayCancel(ShopOrder order, ShopSetting setting, DateTimeOffset now) =>
-            order.Status == ShopOrderStatuses.New
+            order.Status == ShopOrderStatuses.New && order.InvoiceId == null
             && (order.Method != ShopMethods.Service || order.WindowStart is not { } start
                 || now <= start.AddHours(-Math.Clamp(setting.ServiceCancelHours, 0, ShopSetting.MaxServiceCancelHours)));
 
@@ -188,6 +190,12 @@ namespace Elysian.Application.Features.Shop
             if (!await payments.GiveBackAsync(order, ShopStockReasons.Returned, restock, discount: false, byName, cancellationToken))
             {
                 throw new ConflictException(ShopOrders.ChangedMeanwhile);
+            }
+
+            if (order.InvoiceId != null)
+            {
+                // Its invoice still stands and nothing went back to anyone, so there is nothing this email could truly say
+                return 0;
             }
 
             var settings = payments.MailSettings;
@@ -585,7 +593,7 @@ namespace Elysian.Application.Features.Shop
             {
                 if (!ShopOrders.CustomerMayCancel(order, await context.ShopSettingAsync(cancellationToken), actions.Clock.GetUtcNow()))
                 {
-                    throw new ConflictException(ShopOrders.TooClose);
+                    throw new ConflictException(order.InvoiceId != null ? ShopOrders.FromInvoice : ShopOrders.TooClose);
                 }
                 await actions.CancelAsync(order, ShopActors.Customer, null, null, refund: true, restock: true, cancellationToken);
             }

@@ -1,5 +1,6 @@
 using Elysian.Application.Features.Contracts;
 using Elysian.Application.Features.Sites;
+using Elysian.Domain.Platforms;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
 using Elysian.Infrastructure.Context;
@@ -18,7 +19,7 @@ namespace Elysian.Application.Features.Studio
             if (unsigned.Count > 0)
             {
                 var contracts = await context.Contracts.AsNoTracking()
-                    .Where(c => (c.Status == ContractStatuses.Sent || c.Status == ContractStatuses.Viewed) && c.SentAt != null)
+                    .Where(c => !c.IsTest && (c.Status == ContractStatuses.Sent || c.Status == ContractStatuses.Viewed) && c.SentAt != null)
                     .ToListAsync(cancellationToken);
                 foreach (var step in unsigned)
                 {
@@ -52,13 +53,23 @@ namespace Elysian.Application.Features.Studio
             {
                 return new EmailReason(Skip: StudioEmailSweep.TooLate);
             }
+            if (contract.StayBookingId is { } stayId)
+            {
+                var stay = await context.StayBookings.AsNoTracking().FirstOrDefaultAsync(b => b.StayBookingId == stayId, cancellationToken);
+                if (stay == null || stay.Status != StayBookingStatuses.Confirmed || stay.CheckOut < DateOnly.FromDateTime(now.UtcDateTime))
+                {
+                    return new EmailReason(Skip: StudioEmailSweep.ReasonGone);
+                }
+                var place = await context.StayProperties.AsNoTracking().FirstOrDefaultAsync(p => p.StayPropertyId == stay.StayPropertyId, cancellationToken);
+                values.WithStay(stay.PropertyName, stay.CheckIn, stay.CheckOut, place?.CheckInTime, place?.CheckOutTime);
+            }
             values[StudioEmails.DocumentName] = contract.Title;
             return new EmailReason(values, Button: async ct =>
             {
                 // A link can't be rebuilt from what is kept, so a reminder carries a new one
                 var site = await context.PrimaryUrlAsync(ct);
                 return site == null ? null
-                    : new EmailButton("Read and sign", $"{site}{Contracts.Contracts.PagePath}#{context.NewLink(ClientLinkKinds.Contract, contract.ContractId, now.AddDays(Contract.DaysToSign))}");
+                    : new EmailButton("Read and sign", $"{site}{context.PagePath(StudioPartNames.Contracts)}#{context.NewLink(ClientLinkKinds.Contract, contract.ContractId, now.AddDays(Contract.DaysToSign))}");
             });
         }
     }

@@ -39,6 +39,8 @@
     <None Include="ClientGalleries\watermark-layout-cases.json" CopyToOutputDirectory="PreserveNewest" />
     <!-- The platform reader's case file for formatted words (packages/ui/test), copied unchanged -->
     <None Include="RichText\richtext-cases.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The same file is in elysian-platform (admin/test/fixtures), so the form and the invoice add up alike -->
+    <None Include="Invoices\shop-invoice-sums.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

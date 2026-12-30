@@ -86,5 +86,8 @@ namespace Elysian.Infrastructure.Settings
 
         /// <summary>How many days after check-out a security deposit goes back by itself</summary>
         public int DepositReturnDays { get; set; } = 7;
+
+        /// <summary>The email before check-in waits until the guest has signed their agreement. It holds nothing else: not the confirmation, nor anything about money.</summary>
+        public bool HoldArrivalUntilSigned { get; set; }
     }
 }

@@ -43,8 +43,6 @@ namespace Elysian.Application.Features.ClientPortal
     /// </summary>
     public static class ClientPortals
     {
-        public const string PagePath = "/client";
-
         /// <summary>Hours an emailed link to the page works</summary>
         public const int HoursLinkWorks = 24;
 
@@ -140,7 +138,7 @@ namespace Elysian.Application.Features.ClientPortal
             {
                 await emailService.SendAsync(StudioEmails.Build(contact.Email, $"Your link to {siteName}",
                     $"Hi {StudioEmails.FirstName(contact.Name)},\n\nHere is the link to your page with {siteName}: your contracts, invoices, sessions and galleries in one place.",
-                    new EmailButton("Open your page", $"{site}{ClientPortals.PagePath}#{token}"), await context.OwnerAddressAsync(resendSettings.Value, cancellationToken),
+                    new EmailButton("Open your page", $"{site}{context.PagePath(StudioPartNames.ClientPortal)}#{token}"), await context.OwnerAddressAsync(resendSettings.Value, cancellationToken),
                     $"The link works for {ClientPortals.HoursLinkWorks} hours and is only for you. If you didn't ask for it, you can ignore this email."), cancellationToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)

@@ -17,10 +17,11 @@ namespace Elysian.Application.Features.Contracts
 {
     /// <param name="SendOnBooking">A contract from this template goes to whoever books a session, signed for the photographer as <paramref name="SignAs"/></param>
     /// <param name="Body">The words as a document (the "contract" kind of formatted words), tags and all</param>
-    public sealed record ContractTemplateModel(Guid TemplateId, string Name, JsonElement? Body, bool SendOnBooking = false, string? SignAs = null);
+    /// <param name="StayPropertyId">On a stays site, the one property it is for; null for every property</param>
+    public sealed record ContractTemplateModel(Guid TemplateId, string Name, JsonElement? Body, bool SendOnBooking = false, string? SignAs = null, Guid? StayPropertyId = null);
 
     public sealed record ContractSummaryModel(Guid ContractId, string Title, string Status, Guid ContactId, string ClientName, string ClientEmail,
-        DateTimeOffset? SentAt, DateTimeOffset? SignedAt, DateTimeOffset ModifiedAt);
+        DateTimeOffset? SentAt, DateTimeOffset? SignedAt, DateTimeOffset ModifiedAt, ContractStayModel? Stay = null, bool IsTest = false);
 
     /// <summary>What was recorded when the client signed</summary>
     /// <param name="Drawing">The signature as drawn, when one was: strokes of x, y, x, y on a 600 by 200 canvas</param>
@@ -30,15 +31,19 @@ namespace Elysian.Application.Features.Contracts
     /// <param name="Body">The words as a document, or null while there are none</param>
     public sealed record ContractModel(Guid ContractId, string Title, JsonElement? Body, string Status, Guid ContactId, string ClientName, string ClientEmail, Guid? BookingId,
         string? OwnerName, DateTimeOffset? SentAt, DateTimeOffset? ViewedAt, DateTimeOffset? SignedAt, DateTimeOffset? VoidedAt, string? BodyHash,
-        ContractSignatureModel? Signature, bool CanSend);
+        ContractSignatureModel? Signature, bool CanSend, ContractStayModel? Stay = null, bool IsTest = false);
 
     /// <param name="Tags">The {{tags}} a template may use; each is filled when a contract is made from it</param>
-    public sealed record ContractsModel(IReadOnlyList<ContractSummaryModel> Items, IReadOnlyList<ContractTemplateModel> Templates, IReadOnlyList<string> Tags, bool CanSend);
+    /// <param name="Properties">On a stays site, the properties a wording can be kept to; null on any other</param>
+    /// <param name="HoldArrival">On a stays site, whether the email before check-in waits for the signature; null on any other</param>
+    public sealed record ContractsModel(IReadOnlyList<ContractSummaryModel> Items, IReadOnlyList<ContractTemplateModel> Templates, IReadOnlyList<string> Tags, bool CanSend,
+        IReadOnlyList<ContractPropertyModel>? Properties = null, bool? HoldArrival = null);
 
     /// <summary>A contract as the client's page shows it. Nothing here but what the client is party to.</summary>
     /// <param name="Body">The words as a document, exactly as they were sent</param>
+    /// <param name="IsTest">For a test stay: the page says so, and nobody has agreed to anything</param>
     public sealed record ClientContractModel(string SiteName, string Title, JsonElement? Body, string Status, string ClientName, string? OwnerName,
-        DateTimeOffset? SentAt, string? SignedName, DateTimeOffset? SignedAt, string Consent, IReadOnlyList<IReadOnlyList<int>>? SignedDrawing = null);
+        DateTimeOffset? SentAt, string? SignedName, DateTimeOffset? SignedAt, string Consent, IReadOnlyList<IReadOnlyList<int>>? SignedDrawing = null, bool IsTest = false);
 
     /// <summary>
     /// A signature drawn with a finger or a mouse: strokes, each a run of x, y pairs on a canvas of
@@ -82,7 +87,6 @@ namespace Elysian.Application.Features.Contracts
     {
         public const string NotFound = "That contract isn't here any more.";
         public const string TemplateNotFound = "That template isn't here any more.";
-        public const string PagePath = "/client/contract";
 
         /// <summary>The sentence a client agrees to when they tick the box. Kept with their signature as they saw it.</summary>
         public const string Consent = "I agree to sign this contract electronically, and that my typed name is my signature.";
@@ -94,6 +98,17 @@ namespace Elysian.Application.Features.Contracts
         public const string Today = "today";
 
         public static readonly string[] Tags = [ClientFullName, SiteName, SessionName, SessionDate, Today];
+
+        /// <summary>The tags one kind of site's words may use: a stay's are its own</summary>
+        public static string[] TagsOn(string? platform) => PlatformCatalog.Of(platform).Key == PlatformNames.Stays ? StayAgreements.Tags : Tags;
+
+        public static RichTextOptions OptionsOn(string? platform) => PlatformCatalog.Of(platform).Key == PlatformNames.Stays ? StayAgreements.TemplateOptions : TemplateOptions;
+
+        /// <summary>The sentence agreed to on one kind of site. What was signed keeps the one it was signed with.</summary>
+        public static string ConsentOn(string? platform) => StudioPages.ContractWords(Consent, platform);
+
+        /// <summary>The tags kept words are read with: every kind of site's. Saving is strict about which; reading is not.</summary>
+        private static readonly string[] ReadTags = [.. Tags.Concat(StayAgreements.Tags).Distinct()];
 
         /// <summary>What a contract's words may hold: a document's formatting, no links, and the tags a contract can fill</summary>
         public static readonly RichTextOptions TemplateOptions = new(Tags, ContractTemplate.MaxBodyLength);
@@ -149,7 +164,7 @@ namespace Elysian.Application.Features.Contracts
         public static string Hash(string body) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body))).ToLowerInvariant();
 
         /// <summary>Stored words as a document: canonical JSON, or, from before there was an editor, plain text read as paragraphs. Null when there are none.</summary>
-        public static RichDoc? BodyOf(string? stored) => RichText.RichText.Read(stored, RichTextPreset.Contract, Tags);
+        public static RichDoc? BodyOf(string? stored) => RichText.RichText.Read(stored, RichTextPreset.Contract, ReadTags);
 
         public static string StillThere(string tag) => $"{{{{{tag}}}}} is still in the words and would be sent as it is. Replace it with what it should say.";
 
@@ -157,16 +172,22 @@ namespace Elysian.Application.Features.Contracts
         /// What is wrong with stored words, or null. A template may hold the tags a contract can fill; a
         /// contract about to go out may hold none at all, as a tag or typed as words.
         /// </summary>
-        public static string? BodyProblem(string? stored, bool forTemplate)
+        /// <param name="platform">The site's platform: which tags a template of it may hold</param>
+        public static string? BodyProblem(string? stored, bool forTemplate, string? platform = null)
         {
             var doc = BodyOf(stored);
             if (doc == null)
             {
                 return NoWords;
             }
+            // A line of the starting agreement its owner was to replace
+            if (RichText.RichText.PlainText(doc).Contains(StayAgreements.Prompt.Trim('[', ']'), StringComparison.OrdinalIgnoreCase))
+            {
+                return StayAgreements.StillToWrite;
+            }
             if (forTemplate)
             {
-                return RichText.RichText.TagProblem(doc, Tags);
+                return RichText.RichText.TagProblem(doc, TagsOn(platform));
             }
             return RichText.RichText.Tags(doc).Concat(RichText.RichText.TypedTags(doc)).FirstOrDefault() is { } left ? StillThere(left) : null;
         }
@@ -198,18 +219,21 @@ namespace Elysian.Application.Features.Contracts
         }
 
         public static ContractTemplateModel ToModel(this ContractTemplate template) =>
-            new(template.TemplateId, template.Name, RichText.RichText.ElementOf(BodyOf(template.Body)), template.SendOnBooking, template.SendOnBooking ? template.SignAs : null);
+            new(template.TemplateId, template.Name, RichText.RichText.ElementOf(BodyOf(template.Body)), template.SendOnBooking, template.SendOnBooking ? template.SignAs : null, template.StayPropertyId);
 
-        public static ContractSummaryModel ToSummary(this Contract contract, StudioContact? contact) =>
+        public static ContractStayModel ToStay(this StayBooking booking) =>
+            new(booking.StayBookingId, booking.Reference, booking.PropertyName, booking.CheckIn, booking.CheckOut, booking.GuestName);
+
+        public static ContractSummaryModel ToSummary(this Contract contract, StudioContact? contact, StayBooking? stay = null) =>
             new(contract.ContractId, contract.Title, contract.Status, contract.ContactId, contract.ClientName ?? contact?.Name ?? string.Empty,
-                contract.ClientEmail ?? contact?.Email ?? string.Empty, contract.SentAt, contract.SignedAt, contract.ModifiedAt);
+                contract.ClientEmail ?? contact?.Email ?? string.Empty, contract.SentAt, contract.SignedAt, contract.ModifiedAt, stay?.ToStay(), contract.IsTest);
 
         public static ContractSignatureModel ToModel(this ContractSignature signature) =>
             new(signature.Name, signature.Email, signature.SignedAt, signature.IpAddress, signature.UserAgent, signature.Consent, signature.BodyHash,
                 ContractDrawings.Unpack(signature.Drawing));
 
         public static async Task<Contract> ContractAsync(this ElysianContext context, Guid contractId, CancellationToken cancellationToken) =>
-            await context.Contracts.FirstOrDefaultAsync(c => c.ContractId == contractId, cancellationToken) ?? throw new Exceptions.NotFoundException(NotFound);
+            await context.Contracts.FirstOrDefaultAsync(c => c.ContractId == contractId, cancellationToken) ?? throw new Exceptions.NotFoundException(context.ContractWords(NotFound));
 
         public static async Task<ContractModel> ToContractModelAsync(this ElysianContext context, Contract contract, CancellationToken cancellationToken)
         {
@@ -217,9 +241,10 @@ namespace Elysian.Application.Features.Contracts
             var signature = contract.Status == ContractStatuses.Signed
                 ? await context.ContractSignatures.AsNoTracking().FirstOrDefaultAsync(s => s.ContractId == contract.ContractId, cancellationToken)
                 : null;
+            var stay = contract.StayBookingId is { } stayId ? await context.StayBookings.AsNoTracking().FirstOrDefaultAsync(b => b.StayBookingId == stayId, cancellationToken) : null;
             return new ContractModel(contract.ContractId, contract.Title, RichText.RichText.ElementOf(BodyOf(contract.Body)), contract.Status, contract.ContactId, contract.ClientName ?? contact?.Name ?? string.Empty,
                 contract.ClientEmail ?? contact?.Email ?? string.Empty, contract.BookingId, contract.OwnerName, contract.SentAt, contract.ViewedAt, contract.SignedAt,
-                contract.VoidedAt, contract.BodyHash, signature?.ToModel(), await context.TenantDomains.AnyAsync(d => d.Status == TenantDomainStatuses.Active, cancellationToken));
+                contract.VoidedAt, contract.BodyHash, signature?.ToModel(), await context.TenantDomains.AnyAsync(d => d.Status == TenantDomainStatuses.Active, cancellationToken), stay?.ToStay(), contract.IsTest);
         }
 
         /// <summary>A new link to one thing. The token is returned once and only its hash is kept.</summary>

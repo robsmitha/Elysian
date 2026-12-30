@@ -39,11 +39,12 @@ namespace Elysian.Domain.Platforms
     }
 
     /// <summary>
-    /// The parts of the studio (the Clients area) that only some kinds of site have. Each works through pages
-    /// on the public site, which only a photographer's templates and packages draw.
+    /// The parts of the studio (the Clients area) that only some kinds of site have. Each works through a page
+    /// on the public site, which that kind's templates draw.
     /// </summary>
     public static class StudioPartNames
     {
+        /// <summary>A photographer's contracts, and a stay's rental agreements</summary>
         public const string Contracts = "contracts";
         public const string Invoices = "invoices";
 
@@ -121,7 +122,9 @@ namespace Elysian.Domain.Platforms
             IncludedModules: [ModuleNames.Photos, ModuleNames.Stays],
             AddOnModules: [ModuleNames.Instagram, ModuleNames.Studio],
             MerchantType: "Store",
-            DefaultTemplate: "haven");
+            DefaultTemplate: "haven",
+            // Agreements a guest signs. A stay is paid for through its booking, so it has no invoices.
+            StudioParts: [StudioPartNames.Contracts]);
 
         /// <summary>
         /// Sites for local businesses (elysian-platform docs/plans/local-shops.md). Every one has its locations
@@ -136,7 +139,9 @@ namespace Elysian.Domain.Platforms
             IncludedModules: [ModuleNames.Photos, ModuleNames.Business],
             AddOnModules: [ModuleNames.Shop, ModuleNames.Services, ModuleNames.Instagram, ModuleNames.Studio],
             MerchantType: "Store",
-            DefaultTemplate: "counter");
+            DefaultTemplate: "counter",
+            // Invoices for work agreed by phone or by message. A shop has no contracts and no page for its customers' things.
+            StudioParts: [StudioPartNames.Invoices]);
 
         public static readonly IReadOnlyList<PlatformDefinition> All = [Photography, Personal, Stays, Shop];
 

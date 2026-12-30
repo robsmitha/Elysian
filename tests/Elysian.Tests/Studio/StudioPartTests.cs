@@ -8,7 +8,7 @@ using Moq;
 
 namespace Elysian.Tests.Studio
 {
-    /// <summary>Contracts, invoices and the client page: a photographer's site has them, and a stay's or a shop's is refused every request about them</summary>
+    /// <summary>Contracts, invoices and the client page: a photographer's site has them all, a stay's has contracts (its agreements), a shop's has invoices, and each is refused every request about the others</summary>
     public class StudioPartTests
     {
         private static readonly Type[] Requests = [.. typeof(RequestModules).Assembly.GetTypes()
@@ -20,13 +20,18 @@ namespace Elysian.Tests.Studio
         [MemberData(nameof(Platforms))]
         public async Task Every_request_of_a_part_is_open_or_refused_by_the_kind_of_site(string platform)
         {
-            var has = platform is not (PlatformNames.Stays or PlatformNames.Shop);
+            string[] has = platform switch
+            {
+                PlatformNames.Stays => [StudioPartNames.Contracts],
+                PlatformNames.Shop => [StudioPartNames.Invoices],
+                _ => [.. StudioPartNames.All],
+            };
             var parts = Requests.Where(t => RequestModules.StudioPartOf(t) != null).ToList();
             Assert.Equal(StudioPartNames.All.Order(), parts.Select(t => RequestModules.StudioPartOf(t)!).Distinct().Order());
 
             foreach (var type in parts)
             {
-                Assert.True(await Passes(type, platform) == has, $"{type.Name} on {platform}");
+                Assert.True(await Passes(type, platform) == has.Contains(RequestModules.StudioPartOf(type)!), $"{type.Name} on {platform}");
             }
         }
 

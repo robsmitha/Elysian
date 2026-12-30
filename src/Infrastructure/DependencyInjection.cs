@@ -849,6 +849,8 @@ namespace Elysian.Infrastructure
             // Removing what was made through a site's test link
             services.TryAddScoped<TestCleanup>();
             services.TryAddScoped<Elysian.Application.Features.Invoices.InvoicePayments>();
+            // A shop's invoice on its order desk
+            services.TryAddScoped<Elysian.Application.Features.Invoices.InvoiceOrders>();
             // A guest paying for a stay on a stays site
             services.TryAddScoped<Elysian.Application.Features.Stays.StayPayments>();
             // A guest asking first and the owner answering, and the rest of a stay paid in two parts

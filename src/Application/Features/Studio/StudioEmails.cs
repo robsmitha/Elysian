@@ -276,7 +276,7 @@ namespace Elysian.Application.Features.Studio
     /// </summary>
     public class StudioEmailSweep(ElysianContext context, IEmailService emailService, ITenantSettings<ResendSettings> resendSettings,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, TimeProvider timeProvider, ILogger<StudioEmailSweep> logger,
-        ITenantSettings<BookingSettings>? bookingSettings = null, StudioEmailSite? emailSite = null)
+        ITenantSettings<BookingSettings>? bookingSettings = null, StudioEmailSite? emailSite = null, ITenantSettings<StaySettings>? staySettings = null)
     {
         private readonly StudioEmailSite site = emailSite ?? new StudioEmailSite(context, bookingSettings: bookingSettings);
 
@@ -429,6 +429,7 @@ namespace Elysian.Application.Features.Studio
             var replyTo = await context.OwnerAddressAsync(resendSettings.Value, cancellationToken);
             var today = DateOnly.FromDateTime(now.UtcDateTime);
             var offered = (await site.TriggersAsync(cancellationToken)).Select(t => t.Key).ToHashSet();
+            var holdArrival = site.Platform == PlatformNames.Stays && staySettings?.Value.HoldArrivalUntilSigned == true;
             var (sent, skipped, waiting, failed) = (0, 0, 0, 0);
 
             foreach (var row in due)
@@ -440,10 +441,11 @@ namespace Elysian.Application.Features.Studio
                     continue;
                 }
 
-                var reason = await StudioEmailReasons.CheckAsync(context, row, step, now, SiteName, zone, cancellationToken);
+                var reason = await StudioEmailReasons.CheckAsync(context, row, step, now, SiteName, zone, cancellationToken, holdArrival);
                 if (reason.MovedTo is { } later)
                 {
                     row.DueAt = later;
+                    row.Note = reason.HeldStay is { } held && await TellHeldAsync(held, replyTo, cancellationToken) ? StudioEmailReasons.HeldAndTold : reason.Note;
                     await context.SaveChangesAsync(cancellationToken);
                     waiting++;
                     continue;
@@ -494,6 +496,27 @@ namespace Elysian.Application.Features.Studio
             return $"sent {sent}, skipped {skipped}, waiting {waiting}, failed {failed}";
         }
 
+        /// <summary>Tells the owner a guest's arrival email is waiting for a signature with their stay nearly here. False when it couldn't be, so it is tried again.</summary>
+        private async Task<bool> TellHeldAsync(StayBooking stay, string? owner, CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(owner))
+            {
+                return false;
+            }
+            try
+            {
+                await emailService.SendAsync(StudioEmails.Build(owner, $"{stay.GuestName} hasn't signed their agreement",
+                    $"{stay.GuestName} arrives at {stay.PropertyName} on {StudioEmails.Day(stay.CheckIn)} and hasn't signed their agreement, so the email you send before check-in is being held.\n\nIt goes by itself soon after they sign. If you would rather they had it now, turn off “Hold the arrival email until it's signed” under Guests, Agreements, or withdraw the agreement. You can also send them the agreement again from Reservations.",
+                    null, stay.GuestEmail), cancellationToken);
+                return true;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogError(ex, "The owner couldn't be told that an arrival email is held");
+                return false;
+            }
+        }
+
         /// <summary>Takes a row for sending. It reads as failed until the send finishes, so a crash can't send it twice.</summary>
         private async Task<bool> ClaimAsync(StudioEmail row, CancellationToken cancellationToken)
         {
@@ -529,8 +552,10 @@ namespace Elysian.Application.Features.Studio
     }
 
     /// <summary>What a due email needs to go: the values for its tags and a button, or why it should not go</summary>
+    /// <param name="Note">Why it is waiting, when it was moved for a reason worth saying</param>
+    /// <param name="HeldStay">The stay it is held for, when its owner is to be told now</param>
     public sealed record EmailReason(Dictionary<string, string>? Values = null, string? Skip = null, DateTimeOffset? MovedTo = null,
-        Func<CancellationToken, Task<EmailButton?>>? Button = null);
+        Func<CancellationToken, Task<EmailButton?>>? Button = null, string? Note = null, StayBooking? HeldStay = null);
 
     /// <summary>
     /// Whether the reason for a due email still holds, checked at the moment it would be sent: the booking is
@@ -540,7 +565,7 @@ namespace Elysian.Application.Features.Studio
     public static partial class StudioEmailReasons
     {
         public static async Task<EmailReason> CheckAsync(ElysianContext context, StudioEmail row, EmailStep step, DateTimeOffset now, string siteName, TimeZoneInfo zone,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken, bool holdArrival = false)
         {
             var values = StudioEmails.Values(siteName, row.ToName);
             switch (row.Trigger)
@@ -579,7 +604,7 @@ namespace Elysian.Application.Features.Studio
                     return new EmailReason(values.WithSession(booking.SessionName, booking.Start, zone));
                 }
                 case EmailTriggers.StayBefore or EmailTriggers.StayCheckout or EmailTriggers.StayAfter:
-                    return await CheckStayAsync(context, row, step, now, values, cancellationToken);
+                    return await CheckStayAsync(context, row, step, now, values, holdArrival, cancellationToken);
                 case EmailTriggers.OrderAfter or EmailTriggers.AppointmentBefore or EmailTriggers.AppointmentAfter:
                     return await CheckOrderAsync(context, row, step, now, values, cancellationToken);
                 case EmailTriggers.ChoicesDue:
