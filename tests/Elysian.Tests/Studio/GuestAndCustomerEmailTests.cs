@@ -75,17 +75,17 @@ namespace Elysian.Tests.Studio
         public async Task A_shop_is_offered_what_it_sells()
         {
             platform = PlatformNames.Shop;
-            Assert.Equal(["inquiry-received", "order-after", "appointment-before", "appointment-after"], (await Steps()).Steps.Select(s => s.Trigger));
+            Assert.Equal(["inquiry-received", "order-after", "appointment-before", "appointment-after", "payment-due", "payment-late"], (await Steps()).Steps.Select(s => s.Trigger));
 
             active.Remove(ModuleNames.Services);
             var orders = await Steps();
-            Assert.Equal(["inquiry-received", "order-after"], orders.Triggers.Select(t => t.Key));
-            Assert.Equal(["inquiry-received", "order-after"], orders.Steps.Select(s => s.Trigger));
+            Assert.Equal(["inquiry-received", "order-after", "payment-due", "payment-late"], orders.Triggers.Select(t => t.Key));
+            Assert.Equal(["inquiry-received", "order-after", "payment-due", "payment-late"], orders.Steps.Select(s => s.Trigger));
             Assert.Equal(EmailStepReads.NotOffered, (await Assert.ThrowsAsync<ConflictException>(() => Save(EmailTriggers.AppointmentBefore, 2))).Message);
 
-            // Only a website: the contact form is all there is
+            // Only a website: the contact form, and the invoices it can still send
             active.Remove(ModuleNames.Shop);
-            Assert.Equal(["inquiry-received"], (await Steps()).Triggers.Select(t => t.Key));
+            Assert.Equal(["inquiry-received", "payment-due", "payment-late"], (await Steps()).Triggers.Select(t => t.Key));
         }
 
         [Fact]
@@ -128,7 +128,7 @@ namespace Elysian.Tests.Studio
             platform = PlatformNames.Shop;
             var model = await Steps();
 
-            Assert.Equal(["inquiry-received", "order-after", "appointment-before", "appointment-after"], model.Steps.Select(s => s.Trigger));
+            Assert.Equal(["inquiry-received", "order-after", "appointment-before", "appointment-after", "payment-due", "payment-late"], model.Steps.Select(s => s.Trigger));
             var kept = model.Steps[0];
             Assert.Equal((reply.StepId, "Hello {{customer_name}}", true), (kept.StepId, kept.Subject, kept.Enabled));
             Assert.DoesNotContain("client_name", kept.Message!.Value.GetRawText());
@@ -136,7 +136,7 @@ namespace Elysian.Tests.Studio
 
             // Once: an email the owner then deletes stays deleted
             await new DeleteEmailStepCommandHandler(host.Context, Resend(), emailSite: Site()).Handle(new DeleteEmailStepCommand(model.Steps[1].StepId), default);
-            Assert.Equal(3, (await Steps()).Steps.Count);
+            Assert.Equal(5, (await Steps()).Steps.Count);
         }
 
         // ---- A stay

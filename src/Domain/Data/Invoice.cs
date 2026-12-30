@@ -65,6 +65,39 @@ namespace Elysian.Domain.Data
         /// </summary>
         public int TaxBasisPoints { get; set; }
 
+        // ---- A shop's invoice only. It has a TaxRate, and is added up as the shop's cart is.
+
+        /// <summary>
+        /// The tax a shop charges, as a percentage: 6.5 is 6.5%. Null on a photographer's invoice, which uses
+        /// <see cref="TaxBasisPoints"/>. Whether this is set is the only thing that decides which sum is used.
+        /// </summary>
+        public decimal? TaxRate { get; set; }
+
+        /// <summary>Taken off the goods before tax, in cents</summary>
+        public long DiscountCents { get; set; }
+
+        /// <summary>The charge for delivering it, in cents, and whether the shop taxes that</summary>
+        public long DeliveryCents { get; set; }
+        public bool DeliveryTaxed { get; set; }
+
+        /// <summary>The platform's share of the goods it was sent with, in hundredths of a percent; 0 while there is none</summary>
+        public int PlatformFeeBps { get; set; }
+
+        /// <summary>The location it is from, with its name and time zone as they were, so it still reads right if that is renamed or removed</summary>
+        public Guid? BusinessLocationId { get; set; }
+        public string? LocationName { get; set; }
+        public string? TimeZone { get; set; }
+
+        /// <summary>When it is for a day: "pickup" or "delivery", from when to when, and where to</summary>
+        public string? Method { get; set; }
+        public DateTimeOffset? ReadyFrom { get; set; }
+        public DateTimeOffset? ReadyTo { get; set; }
+        public string? AddressLine1 { get; set; }
+        public string? AddressLine2 { get; set; }
+        public string? City { get; set; }
+        public string? Region { get; set; }
+        public string? PostalCode { get; set; }
+
         /// <summary>One of <see cref="Constants.InvoiceStatuses"/></summary>
         public string Status { get; set; }
 
@@ -92,6 +125,15 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.Status).IsRequired().HasMaxLength(16);
                 builder.Property(e => e.ClientName).HasMaxLength(100);
                 builder.Property(e => e.ClientEmail).HasMaxLength(254);
+                builder.Property(e => e.TaxRate).HasPrecision(6, 3);
+                builder.Property(e => e.LocationName).HasMaxLength(BusinessLocation.MaxNameLength);
+                builder.Property(e => e.TimeZone).HasMaxLength(64);
+                builder.Property(e => e.Method).HasMaxLength(16);
+                builder.Property(e => e.AddressLine1).HasMaxLength(120);
+                builder.Property(e => e.AddressLine2).HasMaxLength(120);
+                builder.Property(e => e.City).HasMaxLength(80);
+                builder.Property(e => e.Region).HasMaxLength(80);
+                builder.Property(e => e.PostalCode).HasMaxLength(16);
 
                 // Two invoices of one site can never share a number; test invoices are counted on their own
                 builder.HasIndex(["TenantId", nameof(IsTest), nameof(Number)]).IsUnique().HasDatabaseName("AK_Invoice_Number");

@@ -88,6 +88,12 @@ namespace Elysian.Application.Interfaces
             RefundAmountAsync(accountId, paymentId, amountCents, idempotencyKey, cancellationToken);
 
         /// <summary>
+        /// Gives back the platform's share of a payment whose owner refunded some of it in their own dashboard,
+        /// so that this much of the share has gone back in all. Asked twice, the second changes nothing.
+        /// </summary>
+        Task ReturnFeeAsync(string accountId, string paymentId, long returnedInAllCents, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        /// <summary>
         /// The disputes opened on an account's payments since a moment: a customer's bank questioning a charge.
         /// Asked of the provider each time; nothing here is told what a dispute says.
         /// </summary>
@@ -121,7 +127,7 @@ namespace Elysian.Application.Interfaces
     /// <param name="Test">A test payment, in the sandbox: the page the payer sees says so, in what it is for</param>
     /// <param name="ApplicationFeeCents">
     /// The platform's share, which the provider takes out of the payment as it is made. 0, which is what every
-    /// deposit, invoice and stay is made with, takes nothing: the whole amount is the tenant's.
+    /// deposit, stay and photographer's invoice is made with, takes nothing: the whole amount is the tenant's.
     /// </param>
     public record NewCheckout(string AccountId, Guid BookingId, string TenantIdentifier, int AmountCents, string Title, string Description,
         string? CustomerEmail, string SuccessUrl, string CancelUrl, DateTimeOffset ExpiresAt, int Attempt = 0, string? Purpose = null, bool Test = false,

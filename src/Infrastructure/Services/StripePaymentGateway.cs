@@ -256,7 +256,7 @@ namespace Elysian.Infrastructure.Services
                 CancelUrl = checkout.CancelUrl,
                 ExpiresAt = checkout.ExpiresAt.UtcDateTime,
                 Metadata = metadata,
-                // No application fee unless the checkout names one (a shop's order may; nothing else does):
+                // No application fee unless the checkout names one (a shop's order or invoice may; nothing else does):
                 // the whole amount is then the tenant's
                 PaymentIntentData = new Stripe.Checkout.SessionPaymentIntentDataOptions
                 {
@@ -389,6 +389,31 @@ namespace Elysian.Infrastructure.Services
             catch (Stripe.StripeException ex)
             {
                 throw Failed("give part of an order's payment back", ex);
+            }
+        }
+
+        public async Task ReturnFeeAsync(string accountId, string paymentId, long returnedInAllCents, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                var intent = await Client.V1.PaymentIntents.GetAsync(paymentId, new Stripe.PaymentIntentGetOptions { Expand = ["latest_charge"] },
+                    new Stripe.RequestOptions { StripeAccount = accountId }, cancellationToken);
+                if (intent.LatestCharge?.ApplicationFeeId is not { } feeId)
+                {
+                    return;
+                }
+                // The fee is the platform's own, so it is asked about and given back without naming the account
+                var fee = await Client.V1.ApplicationFees.GetAsync(feeId, null, null, cancellationToken);
+                var more = Math.Min(returnedInAllCents, fee.Amount) - fee.AmountRefunded;
+                if (more > 0)
+                {
+                    await Client.V1.ApplicationFees.Refunds.CreateAsync(feeId, new Stripe.ApplicationFeeRefundCreateOptions { Amount = more },
+                        new Stripe.RequestOptions { IdempotencyKey = $"fee-return-{feeId}-{fee.AmountRefunded + more}" }, cancellationToken);
+                }
+            }
+            catch (Stripe.StripeException ex)
+            {
+                throw Failed("give the platform's share of a payment back", ex);
             }
         }
 

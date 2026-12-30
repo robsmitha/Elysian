@@ -527,12 +527,13 @@ namespace Elysian.Application.Features.Shop
     /// <summary>Reads the disputes on the site's Stripe account and tells the shop about a new one on an order</summary>
     public record CheckShopDisputesCommand : IRequest<string>;
 
-    public class CheckShopDisputesCommandHandler(ShopPayments payments) : IRequestHandler<CheckShopDisputesCommand, string>
+    public class CheckShopDisputesCommandHandler(ShopPayments payments, Invoices.InvoicePayments? invoices = null) : IRequestHandler<CheckShopDisputesCommand, string>
     {
         public async Task<string> Handle(CheckShopDisputesCommand request, CancellationToken cancellationToken)
         {
             var (seen, fresh) = await payments.CheckDisputesAsync(cancellationToken);
-            return $"{seen} disputes on orders, {fresh} new";
+            var (onInvoices, freshOnInvoices) = invoices == null ? (0, 0) : await invoices.CheckDisputesAsync(cancellationToken);
+            return $"{seen} disputes on orders, {fresh} new" + (onInvoices == 0 ? string.Empty : $"; {onInvoices} on invoices, {freshOnInvoices} new");
         }
     }
 }

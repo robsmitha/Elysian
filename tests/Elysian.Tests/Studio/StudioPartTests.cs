@@ -8,7 +8,7 @@ using Moq;
 
 namespace Elysian.Tests.Studio
 {
-    /// <summary>Contracts, invoices and the client page: a photographer's site has them all, a stay's has contracts (its agreements), and each is refused every request about the others</summary>
+    /// <summary>Contracts, invoices and the client page: a photographer's site has them all, a stay's has contracts (its agreements), a shop's has invoices, and each is refused every request about the others</summary>
     public class StudioPartTests
     {
         private static readonly Type[] Requests = [.. typeof(RequestModules).Assembly.GetTypes()
@@ -23,7 +23,7 @@ namespace Elysian.Tests.Studio
             string[] has = platform switch
             {
                 PlatformNames.Stays => [StudioPartNames.Contracts],
-                PlatformNames.Shop => [],
+                PlatformNames.Shop => [StudioPartNames.Invoices],
                 _ => [.. StudioPartNames.All],
             };
             var parts = Requests.Where(t => RequestModules.StudioPartOf(t) != null).ToList();

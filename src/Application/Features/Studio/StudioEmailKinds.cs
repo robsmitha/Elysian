@@ -41,6 +41,8 @@ namespace Elysian.Application.Features.Studio
             new(EmailTriggers.OrderAfter, "After an order is completed", true, "days after it is completed", [.. Customer, OrderNumber, LocationName]),
             new(EmailTriggers.AppointmentBefore, "Before an appointment", true, "days before it starts", Appointment),
             new(EmailTriggers.AppointmentAfter, "After an appointment", true, "days after it ends", Appointment),
+            new(EmailTriggers.PaymentDue, "A payment is coming due", true, "days before it is due", [.. Customer, DocumentName, Amount, DueDate]),
+            new(EmailTriggers.PaymentLate, "A payment is late", true, "days after it was due", [.. Customer, DocumentName, Amount, DueDate]),
         ];
 
         // Lines only the owner can write. An email that still holds one can be kept and can't be turned on.
@@ -73,6 +75,10 @@ namespace Elysian.Application.Features.Studio
                 "Hi {{customer_name}},\n\nA note that your {{service_name}} is on {{appointment_date}} at {{appointment_time}}, at {{location_name}}. If you can’t make it, reply to this email as soon as you can.\n\n{{site_name}}"),
             new(EmailTriggers.AppointmentAfter, 1, "Thank you",
                 "Hi {{customer_name}},\n\nThank you for coming in for your {{service_name}}. If you have any questions, reply to this email.\n\n{{site_name}}"),
+            new(EmailTriggers.PaymentDue, 3, "A payment of {{amount}} is due on {{due_date}}",
+                "Hi {{customer_name}},\n\nA payment of {{amount}} for {{document_name}} is due on {{due_date}}. The button below opens the invoice.\n\nIf you have any questions, reply to this email.\n\n{{site_name}}"),
+            new(EmailTriggers.PaymentLate, 3, "A payment of {{amount}} was due on {{due_date}}",
+                "Hi {{customer_name}},\n\nA payment of {{amount}} for {{document_name}} was due on {{due_date}} and hasn’t arrived yet. The button below opens the invoice. If it is already on its way, thank you.\n\n{{site_name}}"),
         ];
 
         /// <summary>Everything that can start an email on a kind of site, whichever modules it has</summary>

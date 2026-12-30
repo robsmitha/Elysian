@@ -139,7 +139,9 @@ namespace Elysian.Domain.Platforms
             IncludedModules: [ModuleNames.Photos, ModuleNames.Business],
             AddOnModules: [ModuleNames.Shop, ModuleNames.Services, ModuleNames.Instagram, ModuleNames.Studio],
             MerchantType: "Store",
-            DefaultTemplate: "counter");
+            DefaultTemplate: "counter",
+            // Invoices for work agreed by phone or by message. A shop has no contracts and no page for its customers' things.
+            StudioParts: [StudioPartNames.Invoices]);
 
         public static readonly IReadOnlyList<PlatformDefinition> All = [Photography, Personal, Stays, Shop];
 

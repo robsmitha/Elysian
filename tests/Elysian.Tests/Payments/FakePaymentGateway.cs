@@ -180,6 +180,17 @@ namespace Elysian.Tests.Payments
             if (RefundThenFail) throw new PaymentGatewayException("secret detail from Stripe");
         }
 
+        /// <summary>How much of the platform's share went back in all, each time it was asked to</summary>
+        public List<(string PaymentId, long Cents)> FeeReturns { get; } = [];
+        public bool FailFeeReturns { get; set; }
+
+        public Task ReturnFeeAsync(string accountId, string paymentId, long returnedInAllCents, CancellationToken cancellationToken = default)
+        {
+            if (FailFeeReturns) throw new PaymentGatewayException("secret detail from Stripe");
+            FeeReturns.Add((paymentId, returnedInAllCents));
+            return Task.CompletedTask;
+        }
+
         /// <summary>What Stripe says is disputed on any account</summary>
         public List<PaymentDispute> Disputes { get; } = [];
 

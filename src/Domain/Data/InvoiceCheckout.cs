@@ -30,6 +30,9 @@ namespace Elysian.Domain.Data
         /// <summary>In cents. What the page asks for: the payment's amount when it was made.</summary>
         public long AmountCents { get; set; }
 
+        /// <summary>The platform's share of it, taken by Stripe as it is paid and given back in proportion with a refund; 0 while there is none</summary>
+        public long ApplicationFeeCents { get; set; }
+
         /// <summary>False for a page made with a sandbox key: no money moves on it</summary>
         public bool IsLive { get; set; }
 
@@ -45,7 +48,7 @@ namespace Elysian.Domain.Data
         /// <summary>"pi_...", once paid: what the photographer finds the payment by in their Stripe dashboard</summary>
         public string? StripePaymentId { get; set; }
 
-        /// <summary>One of <see cref="Constants.InvoiceCheckoutStatuses"/></summary>
+        /// <summary>One of <see cref="Constants.InvoiceCheckoutStatuses"/>. Checked as it is saved, so two things settling a page at once record one payment.</summary>
         public string Status { get; set; }
 
         /// <summary>Which page this is for its payment, from 0. A new number makes a new page at Stripe.</summary>
@@ -62,6 +65,10 @@ namespace Elysian.Domain.Data
         /// <summary>When a refund was first seen here</summary>
         public DateTimeOffset? RefundedAt { get; set; }
 
+        /// <summary>"dp_...", when the payer's bank questioned it, and Stripe's word for where that stands. Its owner was told once.</summary>
+        public string? StripeDisputeId { get; set; }
+        public string? DisputeStatus { get; set; }
+
         public class Configuration : AuditableEntityConfiguration<InvoiceCheckout>
         {
             public override void Configure(EntityTypeBuilder<InvoiceCheckout> builder)
@@ -72,7 +79,9 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.StripeAccountId).IsRequired().HasMaxLength(64);
                 builder.Property(e => e.CheckoutSessionId).IsRequired().HasMaxLength(255);
                 builder.Property(e => e.StripePaymentId).HasMaxLength(255);
-                builder.Property(e => e.Status).IsRequired().HasMaxLength(16);
+                builder.Property(e => e.Status).IsRequired().HasMaxLength(16).IsConcurrencyToken();
+                builder.Property(e => e.StripeDisputeId).HasMaxLength(255);
+                builder.Property(e => e.DisputeStatus).HasMaxLength(32);
 
                 // One row per page at Stripe, however many times it is asked for
                 builder.HasIndex(e => e.CheckoutSessionId).IsUnique().HasDatabaseName("AK_InvoiceCheckout_Session");
