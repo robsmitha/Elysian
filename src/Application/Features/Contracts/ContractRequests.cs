@@ -262,7 +262,7 @@ namespace Elysian.Application.Features.Contracts
             // Sent before anything is saved: a contract whose email never left is still a draft
             await emailService.SendAsync(StudioEmails.Build(contract.ClientEmail!, $"{siteName} sent you a contract to sign",
                 $"Hi {first},\n\n{siteName} has sent you a contract to read and sign: {contract.Title}.\n\nIt takes a couple of minutes. You will be emailed a copy once it is signed.",
-                new EmailButton("Read and sign", $"{site}{Contracts.PagePath}#{token}"), await context.OwnerAddressAsync(resendSettings.Value, cancellationToken),
+                new EmailButton("Read and sign", $"{site}{context.PagePath(StudioPartNames.Contracts)}#{token}"), await context.OwnerAddressAsync(resendSettings.Value, cancellationToken),
                 $"The link works for {Contract.DaysToSign} days and is only for you. Please don't forward it."), cancellationToken);
             await context.SaveChangesAsync(cancellationToken);
             return await context.ToContractModelAsync(contract, cancellationToken);
@@ -574,7 +574,7 @@ namespace Elysian.Application.Features.Contracts
                     // Sent before anything is saved: a contract whose email never left isn't recorded, and is tried again
                     await emailService.SendAsync(StudioEmails.Build(contract.ClientEmail, $"{siteName} sent you a contract to sign",
                         $"Hi {StudioEmails.FirstName(contract.ClientName)},\n\nThank you for booking {booking.SessionName}. {siteName} has sent you a contract to read and sign: {contract.Title}.\n\nIt takes a couple of minutes. You will be emailed a copy once it is signed.",
-                        new EmailButton("Read and sign", $"{site}{Contracts.PagePath}#{token}"), replyTo,
+                        new EmailButton("Read and sign", $"{site}{context.PagePath(StudioPartNames.Contracts)}#{token}"), replyTo,
                         $"The link works for {Contract.DaysToSign} days and is only for you. Please don't forward it."), cancellationToken);
                     context.Contracts.Add(contract);
                     context.ClientLinks.Add(new ClientLink

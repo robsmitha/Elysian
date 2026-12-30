@@ -1,5 +1,6 @@
 using Elysian.Application.Features.Contracts;
 using Elysian.Application.Features.Sites;
+using Elysian.Domain.Platforms;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
 using Elysian.Infrastructure.Context;
@@ -58,7 +59,7 @@ namespace Elysian.Application.Features.Studio
                 // A link can't be rebuilt from what is kept, so a reminder carries a new one
                 var site = await context.PrimaryUrlAsync(ct);
                 return site == null ? null
-                    : new EmailButton("Read and sign", $"{site}{Contracts.Contracts.PagePath}#{context.NewLink(ClientLinkKinds.Contract, contract.ContractId, now.AddDays(Contract.DaysToSign))}");
+                    : new EmailButton("Read and sign", $"{site}{context.PagePath(StudioPartNames.Contracts)}#{context.NewLink(ClientLinkKinds.Contract, contract.ContractId, now.AddDays(Contract.DaysToSign))}");
             });
         }
     }

@@ -410,7 +410,7 @@ namespace Elysian.Application.Features.Invoices
                 : $"{StudioEmails.Money(owed)} is still to pay. The next payment, {StudioEmails.Money(next.Amount)}, is due on {StudioEmails.Day(next.DueOn)}.";
             var email = StudioEmails.Build(invoice.ClientEmail!, $"Invoice {invoice.Number} from {siteName}",
                 $"Hi {StudioEmails.FirstName(invoice.ClientName!)},\n\nHere is your invoice from {siteName}: {invoice.Title}, for {StudioEmails.Money(invoice.Total)}.\n\n{due}",
-                new EmailButton("See the invoice", $"{site}{Invoices.PagePath}#{token}"), await context.OwnerAddressAsync(resendSettings.Value, cancellationToken),
+                new EmailButton("See the invoice", $"{site}{context.PagePath(StudioPartNames.Invoices)}#{token}"), await context.OwnerAddressAsync(resendSettings.Value, cancellationToken),
                 "The link is only for you. Please don't forward it.");
             // Sent before anything is saved: an invoice whose email never left is still a draft
             await emailService.SendAsync(invoice.IsTest ? Payments.TestMarks.Mark(email, Payments.TestMarks.InvoiceLine) : email, cancellationToken);

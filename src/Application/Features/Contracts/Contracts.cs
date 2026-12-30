@@ -82,7 +82,6 @@ namespace Elysian.Application.Features.Contracts
     {
         public const string NotFound = "That contract isn't here any more.";
         public const string TemplateNotFound = "That template isn't here any more.";
-        public const string PagePath = "/client/contract";
 
         /// <summary>The sentence a client agrees to when they tick the box. Kept with their signature as they saw it.</summary>
         public const string Consent = "I agree to sign this contract electronically, and that my typed name is my signature.";

@@ -66,7 +66,6 @@ namespace Elysian.Application.Features.Invoices
     /// </summary>
     public static class Invoices
     {
-        public const string PagePath = "/client/invoice";
         public const string NotFound = "This invoice isn't here any more.";
         public const string DayFormat = "yyyy-MM-dd";
 

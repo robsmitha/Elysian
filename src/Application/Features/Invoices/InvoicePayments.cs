@@ -326,7 +326,7 @@ namespace Elysian.Application.Features.Invoices
                     {
                         var token = context.NewLink(ClientLinkKinds.Invoice, invoice.InvoiceId, timeProvider.GetUtcNow().AddDays(Invoice.DaysLinkWorks));
                         await context.SaveChangesAsync(cancellationToken);
-                        button = new EmailButton("See the invoice", $"{site}{Invoices.PagePath}#{token}");
+                        button = new EmailButton("See the invoice", $"{site}{context.PagePath(StudioPartNames.Invoices)}#{token}");
                     }
                     await emailService.SendAsync(Marked(StudioEmails.Build(invoice.ClientEmail, $"Receipt for invoice {invoice.Number} from {siteName}",
                         $"Hi {StudioEmails.FirstName(invoice.ClientName ?? string.Empty)},\n\nThank you. Your payment of {amount} for {invoice.Title} has been received.\n\n{remaining}{test}",
@@ -445,7 +445,7 @@ namespace Elysian.Application.Features.Invoices
                 // The link's token is in neither address: the page keeps it for the tab while the client is away
                 page = await door.CreateCheckoutAsync(new NewCheckout(account.StripeAccountId, next.PaymentId, connections.Tenant.Identifier!,
                     (int)next.Amount, $"Invoice {invoice.Number}: {invoice.Title}", $"{which}, to {siteName}", invoice.ClientEmail,
-                    $"{site}{Invoices.PagePath}?{PaidParameter}=1", $"{site}{Invoices.PagePath}", expires, attempt, NewCheckout.InvoicePurpose, invoice.IsTest), cancellationToken);
+                    $"{site}{context.PagePath(StudioPartNames.Invoices)}?{PaidParameter}=1", $"{site}{context.PagePath(StudioPartNames.Invoices)}", expires, attempt, NewCheckout.InvoicePurpose, invoice.IsTest), cancellationToken);
             }
             catch (PaymentGatewayException ex)
             {
