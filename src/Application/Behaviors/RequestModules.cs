@@ -77,6 +77,21 @@ namespace Elysian.Application.Behaviors
             ["Payments"] = [ModuleNames.Stays, ModuleNames.Shop],
         };
 
+        /// <summary>
+        /// Features of the studio that only some kinds of site have (<see cref="PlatformDefinition.StudioParts"/>):
+        /// a site of another kind is refused them though it has the module.
+        /// </summary>
+        public static readonly IReadOnlyDictionary<string, string> FeatureStudioParts = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Contracts"] = StudioPartNames.Contracts,
+            ["Invoices"] = StudioPartNames.Invoices,
+            ["ClientPortal"] = StudioPartNames.ClientPortal,
+        };
+
+        /// <summary>The part of the studio a request belongs to, or null when it belongs to none that some sites lack</summary>
+        public static string? StudioPartOf(Type requestType) =>
+            FeatureOf(requestType) is { } feature && FeatureStudioParts.TryGetValue(feature, out var part) ? part : null;
+
         private static readonly ConcurrentDictionary<Type, IReadOnlyList<string>> cache = new();
 
         /// <summary>
