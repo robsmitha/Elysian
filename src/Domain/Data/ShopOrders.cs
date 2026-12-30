@@ -583,6 +583,7 @@ namespace Elysian.Domain.Data
         public const int MaxQuantity = 99;
         public const string RequestIndex = "AK_ShopOrder_Request";
         public const string NumberIndex = "AK_ShopOrder_Number";
+        public const string InvoiceIndex = "AK_ShopOrder_Invoice";
 
         public Guid ShopOrderId { get; set; }
 
@@ -713,6 +714,13 @@ namespace Elysian.Domain.Data
         /// <summary>Made by the owner trying payments out, in the sandbox: it says so everywhere, and is removed when the site goes live</summary>
         public bool IsTest { get; set; }
 
+        /// <summary>
+        /// The invoice it is for, when it came from one and not from a cart. Its money is then the invoice's:
+        /// <see cref="PaidCents"/> stays 0 and <see cref="PaidAt"/> null, it holds no stock and no time, and
+        /// nothing is refunded on it.
+        /// </summary>
+        public Guid? InvoiceId { get; set; }
+
         public ICollection<ShopOrderLine> Lines { get; set; } = [];
 
         public class Configuration : AuditableEntityConfiguration<ShopOrder>
@@ -770,6 +778,8 @@ namespace Elysian.Domain.Data
                 builder.HasIndex(["TenantId", nameof(BusinessLocationId), nameof(CreatedAt)]).HasDatabaseName("IX_ShopOrder_Location");
                 // One order per press of the button, however many times the request arrives
                 builder.HasIndex(["TenantId", nameof(ClientRequestId)]).IsUnique().HasFilter("[ClientRequestId] IS NOT NULL").HasDatabaseName(RequestIndex);
+                // One order for one invoice, however many things tell of its payment at once
+                builder.HasIndex(["TenantId", nameof(InvoiceId)]).IsUnique().HasFilter("[InvoiceId] IS NOT NULL").HasDatabaseName(InvoiceIndex);
                 // The sweep, outside any tenant: which sites have an order whose time to pay has run out
                 builder.HasIndex(e => new { e.Status, e.HoldEndsAt }).HasDatabaseName("IX_ShopOrder_Hold");
 
@@ -827,7 +837,8 @@ namespace Elysian.Domain.Data
             {
                 builder.HasKey(k => k.ShopOrderLineId);
                 builder.Property(e => e.ShopOrderLineId).ValueGeneratedNever();
-                builder.Property(e => e.Name).IsRequired().HasMaxLength(ShopItem.MaxNameLength);
+                // An invoice's line can say more than an item's name does
+                builder.Property(e => e.Name).IsRequired().HasMaxLength(Invoice.MaxLineLength);
                 builder.Property(e => e.Options).HasMaxLength(400);
                 builder.Property(e => e.Note).HasMaxLength(ShopOrder.MaxNoteLength);
                 builder.Property(e => e.NoteLabel).HasMaxLength(ShopItem.MaxNoteLabelLength);

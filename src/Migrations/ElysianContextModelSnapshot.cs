@@ -9351,6 +9351,9 @@ namespace Elysian.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
 
+                    b.Property<Guid?>("InvoiceId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("bit");
 
@@ -9483,6 +9486,11 @@ namespace Elysian.Migrations
                         .HasDatabaseName("AK_ShopOrder_Request")
                         .HasFilter("[ClientRequestId] IS NOT NULL");
 
+                    b.HasIndex("TenantId", "InvoiceId")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ShopOrder_Invoice")
+                        .HasFilter("[InvoiceId] IS NOT NULL");
+
                     b.HasIndex("TenantId", "Number")
                         .IsUnique()
                         .HasDatabaseName("AK_ShopOrder_Number");
@@ -9552,8 +9560,8 @@ namespace Elysian.Migrations
 
                     b.Property<string>("Name")
                         .IsRequired()
-                        .HasMaxLength(120)
-                        .HasColumnType("nvarchar(120)");
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
 
                     b.Property<string>("Note")
                         .HasMaxLength(500)

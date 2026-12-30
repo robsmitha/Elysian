@@ -100,9 +100,13 @@ namespace Elysian.Application.Features.Payments
         /// A shop's test orders, with their history, payments and refunds. What one still held goes back
         /// first: its things on the shelf, its place in a time, its use of a discount code.
         /// </summary>
-        public async Task<int> RemoveOrdersAsync(CancellationToken cancellationToken)
+        public Task<int> RemoveOrdersAsync(CancellationToken cancellationToken) => RemoveOrdersAsync(null, cancellationToken);
+
+        /// <param name="invoices">Only the ones these invoices put on the desk; null for every test order</param>
+        private async Task<int> RemoveOrdersAsync(IReadOnlyList<Guid>? invoices, CancellationToken cancellationToken)
         {
-            var orders = await context.ShopOrders.Include(o => o.Lines).Where(o => o.IsTest).ToListAsync(cancellationToken);
+            var orders = await context.ShopOrders.Include(o => o.Lines)
+                .Where(o => o.IsTest && (invoices == null || (o.InvoiceId != null && invoices.Contains(o.InvoiceId.Value)))).ToListAsync(cancellationToken);
             if (orders.Count == 0)
             {
                 return 0;
@@ -160,6 +164,7 @@ namespace Elysian.Application.Features.Payments
             }
 
             var ids = invoices.Select(i => i.InvoiceId).ToList();
+            await RemoveOrdersAsync(ids, cancellationToken);
             var checkouts = await context.InvoiceCheckouts.Where(c => ids.Contains(c.InvoiceId)).ToListAsync(cancellationToken);
             foreach (var checkout in checkouts.Where(c => c.IsTest && c.Status == InvoiceCheckoutStatuses.Open))
             {

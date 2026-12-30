@@ -4,6 +4,7 @@ using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Contracts;
 using Elysian.Application.Features.Sites;
 using Elysian.Application.Features.Studio;
+using Elysian.Application.Features.Testimonials;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
@@ -549,16 +550,21 @@ namespace Elysian.Application.Features.Invoices
             invoice.Status = allPaid ? InvoiceStatuses.Paid : InvoiceStatuses.Sent;
             invoice.PaidAt = allPaid ? invoice.PaidAt ?? now : null;
             await context.SaveChangesAsync(cancellationToken);
+            if (request.Paid && online != null)
+            {
+                await online.PutOnDeskAsync(invoice, cancellationToken);
+            }
             return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value)).WithOnlineAsync(online, cancellationToken);
         }
     }
 
     /// <summary>Withdraws an invoice that is out and not fully paid. Its link stops working and its reminders stop.</summary>
+    /// <param name="Order">What becomes of its order when that has been started, one of <see cref="WithdrawnOrders"/>. One nobody has started is always called off with it.</param>
     [Authorize(Policy = PolicyNames.ClientWrite)]
-    public record VoidInvoiceCommand(Guid InvoiceId) : IRequest<InvoiceModel>;
+    public record VoidInvoiceCommand(Guid InvoiceId, string? Order = null) : IRequest<InvoiceModel>;
 
     public class VoidInvoiceCommandHandler(ElysianContext context, TimeProvider timeProvider,
-        ITenantSettings<BookingSettings>? bookingSettings = null, InvoicePayments? online = null) : IRequestHandler<VoidInvoiceCommand, InvoiceModel>
+        ITenantSettings<BookingSettings>? bookingSettings = null, InvoicePayments? online = null, InvoiceOrders? orders = null, IClaimsPrincipalAccessor? user = null) : IRequestHandler<VoidInvoiceCommand, InvoiceModel>
     {
         public const string NotOut = "Only an invoice that has been sent and isn't fully paid can be withdrawn.";
 
@@ -579,9 +585,21 @@ namespace Elysian.Application.Features.Invoices
                     throw new ConflictException(NotOut);
                 }
             }
+            if (orders != null)
+            {
+                await orders.WithdrawAsync(invoice, request.Order, SiteTestimonials.CleanLine(user?.UserName), cancellationToken);
+            }
             invoice.Status = InvoiceStatuses.Void;
             invoice.VoidedAt = timeProvider.GetUtcNow();
-            await context.SaveChangesAsync(cancellationToken);
+            try
+            {
+                await context.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                // Someone started on the order, or finished it, in this moment
+                throw new ConflictException(Shop.ShopOrders.ChangedMeanwhile);
+            }
             return await context.ToInvoiceModelAsync(invoice, cancellationToken, StudioEmails.Zone(bookingSettings?.Value)).WithOnlineAsync(online, cancellationToken);
         }
     }
@@ -593,6 +611,7 @@ namespace Elysian.Application.Features.Invoices
     public class DeleteInvoiceCommandHandler(ElysianContext context) : IRequestHandler<DeleteInvoiceCommand, bool>
     {
         public const string Kept = "An invoice that is out, paid, or has a payment recorded is kept.";
+        public const string HasOrder = "This invoice has an order on the order desk, so it is kept with it.";
 
         public async Task<bool> Handle(DeleteInvoiceCommand request, CancellationToken cancellationToken)
         {
@@ -602,6 +621,10 @@ namespace Elysian.Application.Features.Invoices
             if (invoice.Status is not (InvoiceStatuses.Draft or InvoiceStatuses.Void) || payments.Any(p => p.PaidAt != null && p.Method != InvoicePaymentMethods.Deposit))
             {
                 throw new ConflictException(Kept);
+            }
+            if (await context.ShopOrders.AnyAsync(o => o.InvoiceId == invoice.InvoiceId, cancellationToken))
+            {
+                throw new ConflictException(HasOrder);
             }
             context.ClientLinks.RemoveRange(await context.ClientLinks.Where(l => l.Kind == ClientLinkKinds.Invoice && l.RefId == invoice.InvoiceId).ToListAsync(cancellationToken));
             context.InvoicePayments.RemoveRange(payments);

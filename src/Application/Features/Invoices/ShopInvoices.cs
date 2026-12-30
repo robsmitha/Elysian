@@ -41,7 +41,14 @@ namespace Elysian.Application.Features.Invoices
     /// <param name="Locations">While it is a draft: the locations it can be from</param>
     /// <param name="HasOrdering">The site has Ordering, which taking a card needs</param>
     public sealed record ShopInvoiceModel(decimal TaxRate, long DiscountCents, long DeliveryCents, bool DeliveryTaxed, Guid? LocationId, string? LocationName, ShopInvoiceWhen? When,
-        string? WhenText, IReadOnlyList<ShopInvoiceLocation>? Locations, bool HasOrdering);
+        string? WhenText, IReadOnlyList<ShopInvoiceLocation>? Locations, bool HasOrdering)
+    {
+        /// <summary>Its order on the desk, a cancelled one too; null while it has none</summary>
+        public InvoiceOrderModel? Order { get; init; }
+
+        /// <summary>It can be put on the order desk now: it is out, is for a day, the site has a desk, and it isn't there already</summary>
+        public bool CanPutOnDesk { get; init; }
+    }
 
     /// <summary>The shop's half of an invoice, as its customer sees it</summary>
     /// <param name="Method">"pickup" or "delivery", when it is for a day</param>
@@ -240,8 +247,14 @@ namespace Elysian.Application.Features.Invoices
                 when = new ShopInvoiceWhen(invoice.Method, Invoices.Day(DateOnly.FromDateTime(start.DateTime)), start.ToString("HH:mm", CultureInfo.InvariantCulture),
                     end.ToString("HH:mm", CultureInfo.InvariantCulture), invoice.AddressLine1, invoice.AddressLine2, invoice.City, invoice.Region, invoice.PostalCode);
             }
+            var ordering = await HasOrderingAsync(context, cancellationToken);
+            var order = await context.ShopOrders.AsNoTracking().Where(o => o.InvoiceId == invoice.InvoiceId)
+                .Select(o => new InvoiceOrderModel(o.ShopOrderId, o.Number, o.Status)).FirstOrDefaultAsync(cancellationToken);
             return new ShopInvoiceModel(rate, invoice.DiscountCents, invoice.DeliveryCents, invoice.DeliveryTaxed, invoice.BusinessLocationId, invoice.LocationName, when, WhenOf(invoice),
-                invoice.Status == InvoiceStatuses.Draft ? await LocationsAsync(context, cancellationToken) : null, await HasOrderingAsync(context, cancellationToken));
+                invoice.Status == InvoiceStatuses.Draft ? await LocationsAsync(context, cancellationToken) : null, ordering)
+            {
+                Order = order, CanPutOnDesk = ordering && InvoiceOrders.CanBeOrdered(invoice) && order is null or { Status: ShopOrderStatuses.Cancelled },
+            };
         }
 
         internal static ClientShopInvoiceModel? ToClientShopModel(this Invoice invoice) => invoice.TaxRate is not { } rate ? null

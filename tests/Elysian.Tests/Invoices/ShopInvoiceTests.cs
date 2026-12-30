@@ -25,7 +25,7 @@ namespace Elysian.Tests.Invoices
     /// taken, that the platform's share adds up and goes back, that everything told of a payment at once
     /// records it once, and that nobody on a shop's site reads "client".
     /// </summary>
-    public sealed class ShopInvoiceTests : IDisposable
+    public sealed partial class ShopInvoiceTests : IDisposable
     {
         private static readonly ElysianTenantInfo Petal = new() { Id = "tenant-1", Identifier = "petal", Name = "Petal Bakery", Platform = PlatformNames.Shop, PaymentsMode = PaymentsModes.Live };
         private static readonly ElysianTenantInfo Other = new() { Id = "tenant-2", Identifier = "other", Name = "Other Bakery", Platform = PlatformNames.Shop };
@@ -348,7 +348,7 @@ namespace Elysian.Tests.Invoices
             new(context, gateway, Options.Create(new StripeSettings { SecretKey = "sk_test_placeholder", AdminAppUrl = "https://manage.example.com", Tenants = "*" }), accessor, Clock());
 
         private InvoicePayments Online(ElysianContext context) =>
-            new(context, gateway, Connections(context), Emails(), Resend(), accessor, Clock(), NullLogger<InvoicePayments>.Instance);
+            new(context, gateway, Connections(context), Emails(), Resend(), accessor, Clock(), NullLogger<InvoicePayments>.Instance, Orders(context));
 
         private static ITenantSettings<ResendSettings> Resend() => new FixedTenantSettings<ResendSettings>(new ResendSettings { ToEmailAddress = "owner@example.com" });
 

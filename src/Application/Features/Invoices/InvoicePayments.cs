@@ -46,7 +46,7 @@ namespace Elysian.Application.Features.Invoices
     /// </summary>
     public class InvoicePayments(ElysianContext context, IPaymentGateway gateway, PaymentConnections connections, IEmailService emailService,
         ITenantSettings<ResendSettings> resendSettings, IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor,
-        TimeProvider timeProvider, ILogger<InvoicePayments> logger)
+        TimeProvider timeProvider, ILogger<InvoicePayments> logger, InvoiceOrders? orders = null)
     {
         /// <summary>How long a page to pay on takes payment. Stripe allows 30 minutes to 24 hours.</summary>
         public const int PayMinutes = 60;
@@ -158,6 +158,10 @@ namespace Elysian.Application.Features.Invoices
             {
                 return stillOpen;
             }
+            if (paid.Count > 0)
+            {
+                await PutOnDeskAsync(invoice, cancellationToken);
+            }
             foreach (var checkout in paid)
             {
                 await SendPaidEmailsAsync(invoice, payments, checkout, cancellationToken);
@@ -209,12 +213,22 @@ namespace Elysian.Application.Features.Invoices
                 // Something else settled it in the same moment: whether it was paid is what that wrote down
                 return open.Any(c => c.Status == InvoiceCheckoutStatuses.Paid);
             }
+            if (paid.Count > 0)
+            {
+                await PutOnDeskAsync(invoice, cancellationToken);
+            }
             foreach (var checkout in paid)
             {
                 await SendPaidEmailsAsync(invoice, payments, checkout, cancellationToken);
             }
             return paid.Count > 0;
         }
+
+        /// <summary>Once a payment is recorded: a shop's invoice for a day goes on its order desk, if it isn't there</summary>
+        internal Task PutOnDeskAsync(Invoice invoice, CancellationToken cancellationToken) => orders?.AfterPaymentAsync(invoice, cancellationToken) ?? Task.CompletedTask;
+
+        /// <summary>Puts on the desk any that a failure kept off it</summary>
+        internal Task CatchUpDeskAsync(CancellationToken cancellationToken) => orders?.CatchUpAsync(cancellationToken) ?? Task.CompletedTask;
 
         /// <summary>
         /// Saves what Stripe said. The client coming back, Stripe's event and the sweep can all ask in the same
@@ -672,6 +686,7 @@ namespace Elysian.Application.Features.Invoices
                     logger.LogWarning(ex, "An invoice's payments couldn't be settled with Stripe");
                 }
             }
+            await online.CatchUpDeskAsync(cancellationToken);
             return $"Asked about {settled} invoices, {failed} failed";
         }
     }

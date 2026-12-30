@@ -202,6 +202,48 @@ namespace Elysian.Application.Features.Shop
             }
         }
 
+        /// <summary>
+        /// Writes an order that holds nothing, with the next number: one from an invoice. False when that
+        /// invoice's order was made in the same moment by something else, and nothing is written.
+        /// </summary>
+        public async Task<bool> TakeNumberAsync(ShopOrder order, IReadOnlyList<object> extras, CancellationToken cancellationToken)
+        {
+            await EnsureSequenceAsync(cancellationToken);
+            if (!context.Database.IsRelational())
+            {
+                order.Number = (await context.ShopSequences.FirstAsync(s => s.Name == ShopSequence.Orders, cancellationToken)).Next++;
+                context.ShopOrders.Add(order);
+                context.AddRange(extras);
+                await context.SaveChangesAsync(cancellationToken);
+                return true;
+            }
+
+            context.ShopOrders.Add(order);
+            context.AddRange(extras);
+            try
+            {
+                await context.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+                {
+                    await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+                    await context.ShopSequences.Where(s => s.Name == ShopSequence.Orders)
+                        .ExecuteUpdateAsync(set => set.SetProperty(s => s.Next, s => s.Next + 1), cancellationToken);
+                    order.Number = await context.ShopSequences.Where(s => s.Name == ShopSequence.Orders).Select(s => s.Next).SingleAsync(cancellationToken) - 1;
+                    await context.SaveChangesAsync(cancellationToken);
+                    await transaction.CommitAsync(cancellationToken);
+                });
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Forget();
+                if (ex is DbUpdateException { InnerException: Microsoft.Data.SqlClient.SqlException { Number: 2601 or 2627 } sql } && sql.Message.Contains(ShopOrder.InvoiceIndex, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+                throw;
+            }
+        }
+
         /// <summary>The first lane free for the whole of an appointment, as the database has it now</summary>
         private async Task<int?> FreeLaneAsync(Guid location, DateTimeOffset start, ShopServiceTake service, CancellationToken cancellationToken)
         {
