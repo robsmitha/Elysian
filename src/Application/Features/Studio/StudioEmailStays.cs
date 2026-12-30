@@ -1,3 +1,4 @@
+using Elysian.Application.Features.Contracts;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
 using Elysian.Infrastructure.Context;
@@ -15,6 +16,13 @@ namespace Elysian.Application.Features.Studio
     public static partial class StudioEmailReasons
     {
         public const string PropertyHasItsOwn = "This property has an email of its own for this.";
+
+        /// <summary>Shown beside an email that is waiting; the second also says its owner has been told, so they are told once</summary>
+        public const string Held = "Waiting for their agreement to be signed.";
+        public const string HeldAndTold = "Waiting for their agreement to be signed. You have been told.";
+
+        /// <summary>How long an email held for a signature waits before it is looked at again: the next sweep</summary>
+        private static readonly TimeSpan LookAgain = TimeSpan.FromMinutes(10);
 
         /// <summary>When one step's email about one stay goes, or null when that stay gets none from it</summary>
         /// <param name="Late">Its ordinary day had gone by the time the stay was booked (or, for checkout, before the guest arrived)</param>
@@ -112,7 +120,7 @@ namespace Elysian.Application.Features.Studio
         }
 
         private static async Task<EmailReason> CheckStayAsync(ElysianContext context, StudioEmail row, EmailStep step, DateTimeOffset now, Dictionary<string, string> values,
-            CancellationToken cancellationToken)
+            bool holdArrival, CancellationToken cancellationToken)
         {
             var booking = await context.StayBookings.AsNoTracking().FirstOrDefaultAsync(b => b.StayBookingId == row.RefId, cancellationToken);
             if (booking == null || !Stands(booking) || (step.StayPropertyId != null && step.StayPropertyId != booking.StayPropertyId))
@@ -147,9 +155,17 @@ namespace Elysian.Application.Features.Studio
                 EmailTriggers.StayCheckout => StudioEmailTimes.Moment(booking.CheckOut, property?.CheckOutTime ?? new TimeOnly(11, 0), zone),
                 _ => time.Due.AddDays(3),
             };
-            return now >= over
-                ? new EmailReason(Skip: StudioEmailSweep.TooLate)
-                : new EmailReason(values.WithStay(booking.PropertyName, booking.CheckIn, booking.CheckOut, property?.CheckInTime, property?.CheckOutTime));
+            if (now >= over)
+            {
+                return new EmailReason(Skip: StudioEmailSweep.TooLate);
+            }
+            if (holdArrival && row.Trigger == EmailTriggers.StayBefore && await context.AwaitsSignatureAsync(booking, cancellationToken))
+            {
+                // Two days before they arrive, or as soon as it is held when that is nearer, the owner hears of it
+                return new EmailReason(MovedTo: now + LookAgain, Note: row.Note == HeldAndTold ? HeldAndTold : Held,
+                    HeldStay: row.Note != HeldAndTold && now >= over.AddDays(-2) ? booking : null);
+            }
+            return new EmailReason(values.WithStay(booking.PropertyName, booking.CheckIn, booking.CheckOut, property?.CheckInTime, property?.CheckOutTime));
         }
     }
 }

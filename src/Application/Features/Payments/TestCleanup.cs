@@ -79,6 +79,13 @@ namespace Elysian.Application.Features.Payments
                 await CloseAsync(payment.StripeAccountId, payment.CheckoutSessionId, cancellationToken);
             }
 
+            // Their agreements, which nobody agreed to, with their signatures and links
+            var agreements = await context.Contracts.Where(c => c.IsTest && c.StayBookingId != null && ids.Contains(c.StayBookingId.Value)).ToListAsync(cancellationToken);
+            var agreementIds = agreements.Select(c => c.ContractId).ToList();
+            context.ContractSignatures.RemoveRange(await context.ContractSignatures.Where(s => agreementIds.Contains(s.ContractId)).ToListAsync(cancellationToken));
+            context.ClientLinks.RemoveRange(await context.ClientLinks.Where(l => l.Kind == ClientLinkKinds.Contract && agreementIds.Contains(l.RefId)).ToListAsync(cancellationToken));
+            context.Contracts.RemoveRange(agreements);
+
             // Their nights open again for real guests
             context.StayNights.RemoveRange(await context.StayNights.Where(n => n.StayBookingId != null && ids.Contains(n.StayBookingId.Value)).ToListAsync(cancellationToken));
             context.StayRefunds.RemoveRange(await context.StayRefunds.Where(r => ids.Contains(r.StayBookingId)).ToListAsync(cancellationToken));

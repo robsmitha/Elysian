@@ -19,7 +19,7 @@ namespace Elysian.Application.Features.Studio
             if (unsigned.Count > 0)
             {
                 var contracts = await context.Contracts.AsNoTracking()
-                    .Where(c => (c.Status == ContractStatuses.Sent || c.Status == ContractStatuses.Viewed) && c.SentAt != null)
+                    .Where(c => !c.IsTest && (c.Status == ContractStatuses.Sent || c.Status == ContractStatuses.Viewed) && c.SentAt != null)
                     .ToListAsync(cancellationToken);
                 foreach (var step in unsigned)
                 {
@@ -52,6 +52,16 @@ namespace Elysian.Application.Features.Studio
             if (now - row.DueAt > TimeSpan.FromDays(3))
             {
                 return new EmailReason(Skip: StudioEmailSweep.TooLate);
+            }
+            if (contract.StayBookingId is { } stayId)
+            {
+                var stay = await context.StayBookings.AsNoTracking().FirstOrDefaultAsync(b => b.StayBookingId == stayId, cancellationToken);
+                if (stay == null || stay.Status != StayBookingStatuses.Confirmed || stay.CheckOut < DateOnly.FromDateTime(now.UtcDateTime))
+                {
+                    return new EmailReason(Skip: StudioEmailSweep.ReasonGone);
+                }
+                var place = await context.StayProperties.AsNoTracking().FirstOrDefaultAsync(p => p.StayPropertyId == stay.StayPropertyId, cancellationToken);
+                values.WithStay(stay.PropertyName, stay.CheckIn, stay.CheckOut, place?.CheckInTime, place?.CheckOutTime);
             }
             values[StudioEmails.DocumentName] = contract.Title;
             return new EmailReason(values, Button: async ct =>

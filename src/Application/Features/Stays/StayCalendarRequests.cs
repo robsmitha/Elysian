@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Elysian.Application.Exceptions;
+using Elysian.Application.Features.Contracts;
 using Elysian.Application.Features.Studio;
 using Elysian.Application.Features.Testimonials;
 using Elysian.Domain.Data;
@@ -16,6 +17,7 @@ namespace Elysian.Application.Features.Stays
     /// <param name="CheckOut">The day the guest leaves; another guest can arrive that day</param>
     /// <param name="Quote">The price as it was worked out, or null for a stay entered at a price of the owner's own</param>
     /// <param name="IsTest">A test booking, made through the site's test link while its payments were in sandbox: no stay is booked and no money moved</param>
+    /// <param name="Agreement">Where its rental agreement stands; null where the site has no such part, and where nothing asked</param>
     public sealed record StayBookingModel(Guid Id, string Reference, Guid PropertyId, string PropertyName, DateOnly CheckIn, DateOnly CheckOut, int Nights, int Guests,
         string GuestName, string? GuestEmail, string? GuestPhone, string? GuestNote, string? OwnerNote, string Status, string Source, long TotalCents, string Currency,
         StayQuote? Quote, DateTimeOffset CreatedAt, DateTimeOffset? CancelledAt, string? CancelReason, DateTimeOffset? HoldEndsAt = null, long PaidCents = 0,
@@ -24,7 +26,7 @@ namespace Elysian.Application.Features.Stays
         DateTimeOffset? ApprovedAt = null, string? ConfirmMode = null, long SecurityDepositCents = 0, long DepositPaidCents = 0, DateOnly? DepositReturnOn = null,
         DateTimeOffset? DepositReturnedAt = null, long DepositKeptCents = 0, string? DepositKeptNote = null, string? CancelPolicy = null,
         IReadOnlyList<string>? CancelTerms = null, long? TermsRefundCents = null, string? CancelledBy = null, DateTimeOffset? DepositNeedsOwnerAt = null,
-        string? ConflictsWith = null, bool IsTest = false)
+        string? ConflictsWith = null, bool IsTest = false, StayAgreementState? Agreement = null)
     {
         // A guest's details stay out of logs
         public override string ToString() => $"{nameof(StayBookingModel)} {{ Reference = {Reference}, Status = {Status} }}";
@@ -300,7 +302,7 @@ namespace Elysian.Application.Features.Stays
     }
 
     /// <param name="payments">Left out on a host that takes no payments: there is then nothing to close or give back</param>
-    public class CancelStayBookingCommandHandler(ElysianContext context, TimeProvider timeProvider, StayPayments? payments = null)
+    public class CancelStayBookingCommandHandler(ElysianContext context, TimeProvider timeProvider, StayPayments? payments = null, ILogger<CancelStayBookingCommandHandler>? logger = null)
         : IRequestHandler<CancelStayBookingCommand, StayBookingModel>
     {
         public async Task<StayBookingModel> Handle(CancelStayBookingCommand request, CancellationToken cancellationToken)
@@ -365,6 +367,7 @@ namespace Elysian.Application.Features.Stays
                 throw new ConflictException(StayBookings.Changed);
             }
 
+            await context.WithdrawAgreementAsync(booking, timeProvider.GetUtcNow(), logger, cancellationToken);
             if (tell && payments != null)
             {
                 await payments.TellCancelledAsync(booking, refunded, cancellationToken);
@@ -468,7 +471,8 @@ namespace Elysian.Application.Features.Stays
                     .OrderByDescending(b => b.CheckIn).Take(StayBookings.MaxListed).ToListAsync(cancellationToken)
                 : await query.Where(b => b.CheckOut >= today && StayBookingStatuses.HasNights.Contains(b.Status))
                     .OrderBy(b => b.CheckIn).Take(StayBookings.MaxListed).ToListAsync(cancellationToken);
-            return new StayBookingListModel(past ? Past : Upcoming, await context.WithConflictsAsync([.. bookings.Select(b => b.ToModel())], cancellationToken),
+            return new StayBookingListModel(past ? Past : Upcoming, await context.WithAgreementsAsync(
+                    await context.WithConflictsAsync([.. bookings.Select(b => b.ToModel())], cancellationToken), cancellationToken),
                 await context.StayBookings.CountAsync(b => b.IsTest, cancellationToken));
         }
     }
@@ -485,11 +489,12 @@ namespace Elysian.Application.Features.Stays
                 ?? throw new NotFoundException(StayBookings.NotFound);
             if (timeProvider == null)
             {
-                return (await context.WithConflictsAsync([booking.ToModel()], cancellationToken))[0];
+                return (await context.WithAgreementsAsync(await context.WithConflictsAsync([booking.ToModel()], cancellationToken), cancellationToken))[0];
             }
 
             var property = await context.StayProperties.AsNoTracking().FirstOrDefaultAsync(p => p.StayPropertyId == booking.StayPropertyId, cancellationToken);
-            return (await context.WithConflictsAsync([booking.ToModel(property?.Today(timeProvider) ?? DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime))], cancellationToken))[0];
+            return (await context.WithAgreementsAsync(await context.WithConflictsAsync(
+                [booking.ToModel(property?.Today(timeProvider) ?? DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime))], cancellationToken), cancellationToken))[0];
         }
     }
 }

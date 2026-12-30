@@ -4415,6 +4415,9 @@ namespace Elysian.Migrations
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("IsTest")
+                        .HasColumnType("bit");
+
                     b.Property<DateTimeOffset>("ModifiedAt")
                         .HasColumnType("datetimeoffset");
 
@@ -4433,9 +4436,13 @@ namespace Elysian.Migrations
                         .HasColumnType("datetimeoffset");
 
                     b.Property<string>("Status")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasMaxLength(16)
                         .HasColumnType("nvarchar(16)");
+
+                    b.Property<Guid?>("StayBookingId")
+                        .HasColumnType("uniqueidentifier");
 
                     b.Property<string>("TenantId")
                         .IsRequired()
@@ -4457,6 +4464,11 @@ namespace Elysian.Migrations
 
                     b.HasIndex("TenantId", "ContactId")
                         .HasDatabaseName("IX_Contract_Contact");
+
+                    b.HasIndex("TenantId", "StayBookingId")
+                        .IsUnique()
+                        .HasDatabaseName("AK_Contract_Stay")
+                        .HasFilter("[StayBookingId] IS NOT NULL AND [Status] <> 'void'");
 
                     b.HasIndex("TenantId", "Status", "SentAt")
                         .HasDatabaseName("IX_Contract_Status");
@@ -4582,6 +4594,9 @@ namespace Elysian.Migrations
                     b.Property<string>("SignAs")
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
+
+                    b.Property<Guid?>("StayPropertyId")
+                        .HasColumnType("uniqueidentifier");
 
                     b.Property<string>("TenantId")
                         .IsRequired()

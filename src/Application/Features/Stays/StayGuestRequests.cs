@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Elysian.Application.Exceptions;
+using Elysian.Application.Features.Contracts;
 using Elysian.Application.Features.Payments;
 using Elysian.Application.Features.Sites;
 using Elysian.Application.Features.Testimonials;
@@ -38,12 +39,13 @@ namespace Elysian.Application.Features.Stays
     /// <param name="Address">Where the place is, a line each, once the stay is confirmed and until it is over. Null otherwise: the site's pages give the town, never the door.</param>
     /// <param name="ArrivalInstructions">The host's words on getting in (a door code, where the key is): only once nothing is owed, and only until check-out day</param>
     /// <param name="IsTest">A test booking, made through the site's test link: no stay is booked and no money moves. The page says so.</param>
+    /// <param name="Agreement">Their rental agreement, once it has been sent: to read and sign, or as they signed it. Only where the page is read, not where it is changed.</param>
     public sealed record StayGuestBookingModel(string Status, string Reference, string PropertyName, string PropertySlug, DateOnly CheckIn, DateOnly CheckOut,
         int Nights, int Guests, long TotalCents, long PaidCents, long? RefundedCents, string Currency, string? PayUrl, DateTimeOffset? HoldEndsAt,
         string? CheckInTime, string? CheckOutTime, string GuestName, long OwedCents = 0, long DueNowCents = 0, DateOnly? BalanceDueOn = null, bool CanPay = false,
         long SecurityDepositCents = 0, long DepositPaidCents = 0, DateOnly? DepositReturnOn = null, DateTimeOffset? DepositReturnedAt = null, long DepositKeptCents = 0,
         string? DepositKeptNote = null, IReadOnlyList<string>? CancelTerms = null, bool CanCancel = false, long CancelRefundCents = 0, string? CancelledBy = null,
-        IReadOnlyList<string>? Address = null, string? ArrivalInstructions = null, bool PayOnline = true, bool IsTest = false)
+        IReadOnlyList<string>? Address = null, string? ArrivalInstructions = null, bool PayOnline = true, bool IsTest = false, StayGuestAgreementModel? Agreement = null)
     {
         // A guest's name and where they pay stay out of logs
         public override string ToString() => $"{nameof(StayGuestBookingModel)} {{ Reference = {Reference}, Status = {Status} }}";
@@ -476,7 +478,10 @@ namespace Elysian.Application.Features.Stays
                 }
             }
             // A button to pay is offered only where pressing it could work
-            return await payments.GuestModelAsync(booking, url, cancellationToken);
+            return await payments.GuestModelAsync(booking, url, cancellationToken) with
+            {
+                Agreement = await context.GuestAgreementAsync(booking, timeProvider.GetUtcNow(), cancellationToken),
+            };
         }
     }
 

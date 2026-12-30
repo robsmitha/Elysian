@@ -4,7 +4,9 @@ using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Payments;
 using Elysian.Application.Features.RichText;
 using Elysian.Application.Features.Sites;
+using Elysian.Application.Features.Stays;
 using Elysian.Application.Features.Studio;
+using Elysian.Application.Features.Testimonials;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
@@ -30,31 +32,55 @@ namespace Elysian.Application.Features.Contracts
 
         public static string? Line(string? value) => string.IsNullOrWhiteSpace(value) ? null : string.Join(' ', value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
-        public static async Task<ContractsModel> ToContractsModelAsync(this ElysianContext context, CancellationToken cancellationToken)
+        /// <summary>The kind of site a check is run for. A check made with no site (a test) is a photographer's.</summary>
+        public static string? Platform(this IMultiTenantContextAccessor<ElysianTenantInfo>? accessor) => accessor?.MultiTenantContext?.TenantInfo?.Platform;
+
+        /// <param name="holdArrival">A stays site's switch, as its settings have it now</param>
+        public static async Task<ContractsModel> ToContractsModelAsync(this ElysianContext context, CancellationToken cancellationToken, bool? holdArrival = null)
         {
+            var platform = context.PlatformKey();
+            var isStays = platform == PlatformNames.Stays;
             var contracts = await context.Contracts.AsNoTracking().OrderByDescending(c => c.ModifiedAt).Take(500).ToListAsync(cancellationToken);
             var contactIds = contracts.Select(c => c.ContactId).Distinct().ToList();
             var contacts = await context.StudioContacts.AsNoTracking().Where(c => contactIds.Contains(c.ContactId)).ToDictionaryAsync(c => c.ContactId, cancellationToken);
             var templates = await context.ContractTemplates.AsNoTracking().OrderBy(t => t.Name).ToListAsync(cancellationToken);
-            return new ContractsModel([.. contracts.Select(c => c.ToSummary(contacts.GetValueOrDefault(c.ContactId)))], [.. templates.Select(t => t.ToModel())], Contracts.Tags,
-                await context.TenantDomains.AnyAsync(d => d.Status == TenantDomainStatuses.Active, cancellationToken));
+            var stayIds = contracts.Where(c => c.StayBookingId != null).Select(c => c.StayBookingId!.Value).ToList();
+            var stays = stayIds.Count == 0 ? []
+                : await context.StayBookings.AsNoTracking().Where(b => stayIds.Contains(b.StayBookingId)).ToDictionaryAsync(b => b.StayBookingId, cancellationToken);
+            return new ContractsModel([.. contracts.Select(c => c.ToSummary(contacts.GetValueOrDefault(c.ContactId), c.StayBookingId is { } id ? stays.GetValueOrDefault(id) : null))],
+                [.. templates.Select(t => t.ToModel())], Contracts.TagsOn(platform),
+                await context.TenantDomains.AnyAsync(d => d.Status == TenantDomainStatuses.Active, cancellationToken),
+                !isStays ? null : await context.StayProperties.AsNoTracking().Where(p => !p.GalleryOnly).OrderBy(p => p.SortOrder).ThenBy(p => p.CreatedAt)
+                    .Select(p => new ContractPropertyModel(p.StayPropertyId, p.Name)).ToListAsync(cancellationToken),
+                isStays ? holdArrival ?? false : null);
         }
+
+        /// <summary>
+        /// Puts the wordings a guest reads before booking on the site as they now are. Only a stays site shows
+        /// any; whatever goes wrong is put right by the hourly job that keeps such a site in step.
+        /// </summary>
+        public static Task ShowAgreementsAsync(this ElysianContext context, SiteExtrasPublisher? publisher, CancellationToken cancellationToken) =>
+            publisher == null || context.PlatformKey() != PlatformNames.Stays ? Task.CompletedTask : publisher.PublishAsync(cancellationToken);
     }
 
     /// <summary>Every contract and template. A site's first look gives it one sample template to start from.</summary>
     [Authorize(Policy = PolicyNames.ClientRead)]
     public record GetContractsQuery : IRequest<ContractsModel>;
 
-    public class GetContractsQueryHandler(ElysianContext context) : IRequestHandler<GetContractsQuery, ContractsModel>
+    public class GetContractsQueryHandler(ElysianContext context, ITenantSettings<StaySettings>? staySettings = null) : IRequestHandler<GetContractsQuery, ContractsModel>
     {
         public async Task<ContractsModel> Handle(GetContractsQuery request, CancellationToken cancellationToken)
         {
             if (!await context.ContractTemplates.AnyAsync(cancellationToken) && !await context.Contracts.AnyAsync(cancellationToken))
             {
-                context.ContractTemplates.Add(new ContractTemplate { TemplateId = Guid.NewGuid(), Name = Contracts.SampleName, Body = Contracts.SampleBody });
+                var stays = context.PlatformKey() == PlatformNames.Stays;
+                context.ContractTemplates.Add(new ContractTemplate
+                {
+                    TemplateId = Guid.NewGuid(), Name = stays ? StayAgreements.SampleName : Contracts.SampleName, Body = stays ? StayAgreements.SampleBody : Contracts.SampleBody,
+                });
                 await context.SaveChangesAsync(cancellationToken);
             }
-            return await context.ToContractsModelAsync(cancellationToken);
+            return await context.ToContractsModelAsync(cancellationToken, staySettings?.Value.HoldArrivalUntilSigned);
         }
     }
 
@@ -69,18 +95,21 @@ namespace Elysian.Application.Features.Contracts
 
     [Authorize(Policy = PolicyNames.ClientWrite)]
     /// <param name="Body">The words as a document (the "contract" kind of formatted words); words sent as a string are read as paragraphs</param>
-    public record SaveContractTemplateCommand(Guid? TemplateId, string? Name, JsonElement? Body) : IRequest<ContractsModel>;
+    /// <param name="StayPropertyId">On a stays site, the one property it is for; null for every property. Nothing on any other.</param>
+    public record SaveContractTemplateCommand(Guid? TemplateId, string? Name, JsonElement? Body, Guid? StayPropertyId = null) : IRequest<ContractsModel>;
 
     public class SaveContractTemplateCommandValidator : AbstractValidator<SaveContractTemplateCommand>
     {
-        public SaveContractTemplateCommandValidator()
+        public SaveContractTemplateCommandValidator(IMultiTenantContextAccessor<ElysianTenantInfo>? accessor = null)
         {
+            var platform = accessor.Platform();
             RuleFor(v => v.Name).Must(n => ContractParts.Line(n) is { Length: <= ContractTemplate.MaxNameLength }).WithMessage($"Give the template a name of up to {ContractTemplate.MaxNameLength} characters.");
-            RuleFor(v => v.Body).Document(RichTextPreset.Contract, Contracts.TemplateOptions, whenEmpty: Contracts.NoWords);
+            RuleFor(v => v.Body).Document(RichTextPreset.Contract, Contracts.OptionsOn(platform), whenEmpty: StudioPages.ContractWords(Contracts.NoWords, platform));
         }
     }
 
-    public class SaveContractTemplateCommandHandler(ElysianContext context) : IRequestHandler<SaveContractTemplateCommand, ContractsModel>
+    /// <param name="publisher">Left out on a host with no edge: there is then no site to show the wording on</param>
+    public class SaveContractTemplateCommandHandler(ElysianContext context, ITenantSettings<StaySettings>? staySettings = null, SiteExtrasPublisher? publisher = null) : IRequestHandler<SaveContractTemplateCommand, ContractsModel>
     {
         public const string TooMany = "A site can keep up to 30 templates. Delete one you don't use first.";
 
@@ -89,7 +118,7 @@ namespace Elysian.Application.Features.Contracts
             ContractTemplate template;
             if (request.TemplateId is { } id)
             {
-                template = await context.ContractTemplates.FirstOrDefaultAsync(t => t.TemplateId == id, cancellationToken) ?? throw new NotFoundException(Contracts.TemplateNotFound);
+                template = await context.ContractTemplates.FirstOrDefaultAsync(t => t.TemplateId == id, cancellationToken) ?? throw new NotFoundException(context.ContractWords(Contracts.TemplateNotFound));
             }
             else
             {
@@ -100,10 +129,25 @@ namespace Elysian.Application.Features.Contracts
                 template = new ContractTemplate { TemplateId = Guid.NewGuid() };
                 context.ContractTemplates.Add(template);
             }
+            var platform = context.PlatformKey();
             template.Name = ContractParts.Line(request.Name)!;
-            template.Body = RichText.RichText.ParseTagged(request.Body, RichTextPreset.Contract, Contracts.TemplateOptions).Doc?.Json ?? throw new ConflictException(Contracts.NoWords);
+            template.Body = RichText.RichText.ParseTagged(request.Body, RichTextPreset.Contract, Contracts.OptionsOn(platform)).Doc?.Json ?? throw new ConflictException(context.ContractWords(Contracts.NoWords));
+            if (platform == PlatformNames.Stays && template.StayPropertyId != request.StayPropertyId)
+            {
+                // Only this site's: the tenant filter leaves out everyone else's
+                if (request.StayPropertyId is { } propertyId && !await context.StayProperties.AnyAsync(p => p.StayPropertyId == propertyId, cancellationToken))
+                {
+                    throw new ConflictException(StayAgreements.NoProperty);
+                }
+                if (template.SendOnBooking && await context.ContractTemplates.AnyAsync(t => t.TemplateId != template.TemplateId && t.SendOnBooking && t.StayPropertyId == request.StayPropertyId, cancellationToken))
+                {
+                    throw new ConflictException(StayAgreements.PropertyHasOne);
+                }
+                template.StayPropertyId = request.StayPropertyId;
+            }
             await context.SaveChangesAsync(cancellationToken);
-            return await context.ToContractsModelAsync(cancellationToken);
+            await context.ShowAgreementsAsync(publisher, cancellationToken);
+            return await context.ToContractsModelAsync(cancellationToken, staySettings?.Value.HoldArrivalUntilSigned);
         }
     }
 
@@ -111,14 +155,16 @@ namespace Elysian.Application.Features.Contracts
     [Authorize(Policy = PolicyNames.ClientDelete)]
     public record DeleteContractTemplateCommand(Guid TemplateId) : IRequest<ContractsModel>;
 
-    public class DeleteContractTemplateCommandHandler(ElysianContext context) : IRequestHandler<DeleteContractTemplateCommand, ContractsModel>
+    /// <param name="publisher">Left out on a host with no edge: there is then no site to show the wording on</param>
+    public class DeleteContractTemplateCommandHandler(ElysianContext context, ITenantSettings<StaySettings>? staySettings = null, SiteExtrasPublisher? publisher = null) : IRequestHandler<DeleteContractTemplateCommand, ContractsModel>
     {
         public async Task<ContractsModel> Handle(DeleteContractTemplateCommand request, CancellationToken cancellationToken)
         {
-            var template = await context.ContractTemplates.FirstOrDefaultAsync(t => t.TemplateId == request.TemplateId, cancellationToken) ?? throw new NotFoundException(Contracts.TemplateNotFound);
+            var template = await context.ContractTemplates.FirstOrDefaultAsync(t => t.TemplateId == request.TemplateId, cancellationToken) ?? throw new NotFoundException(context.ContractWords(Contracts.TemplateNotFound));
             context.ContractTemplates.Remove(template);
             await context.SaveChangesAsync(cancellationToken);
-            return await context.ToContractsModelAsync(cancellationToken);
+            await context.ShowAgreementsAsync(publisher, cancellationToken);
+            return await context.ToContractsModelAsync(cancellationToken, staySettings?.Value.HoldArrivalUntilSigned);
         }
     }
 
@@ -140,6 +186,11 @@ namespace Elysian.Application.Features.Contracts
 
         public async Task<ContractModel> Handle(CreateContractCommand request, CancellationToken cancellationToken)
         {
+            if (context.PlatformKey() == PlatformNames.Stays)
+            {
+                // An agreement is about a stay, and is filled in from it (CreateStayAgreementCommand)
+                throw new ConflictException(StayAgreements.FromReservation);
+            }
             // Only this site's: the tenant filter leaves out everyone else's
             var contact = await context.StudioContacts.AsNoTracking().FirstOrDefaultAsync(c => c.ContactId == request.ContactId, cancellationToken) ?? throw new ConflictException(NoContact);
             var template = request.TemplateId is { } templateId
@@ -172,11 +223,13 @@ namespace Elysian.Application.Features.Contracts
 
     public class UpdateContractCommandValidator : AbstractValidator<UpdateContractCommand>
     {
-        public UpdateContractCommandValidator()
+        public UpdateContractCommandValidator(IMultiTenantContextAccessor<ElysianTenantInfo>? accessor = null)
         {
-            RuleFor(v => v.Title).Must(t => ContractParts.Line(t) is { Length: <= Contract.MaxTitleLength }).WithMessage($"Give the contract a title of up to {Contract.MaxTitleLength} characters.");
+            var platform = accessor.Platform();
+            RuleFor(v => v.Title).Must(t => ContractParts.Line(t) is { Length: <= Contract.MaxTitleLength })
+                .WithMessage(StudioPages.ContractWords($"Give the contract a title of up to {Contract.MaxTitleLength} characters.", platform));
             // A draft may still hold a tag nothing filled, or braces typed as words: sending is what refuses those
-            RuleFor(v => v.Body).Document(RichTextPreset.Contract, Contracts.TemplateOptions, typedTags: false);
+            RuleFor(v => v.Body).Document(RichTextPreset.Contract, Contracts.OptionsOn(platform), typedTags: false);
         }
     }
 
@@ -189,10 +242,10 @@ namespace Elysian.Application.Features.Contracts
             var contract = await context.ContractAsync(request.ContractId, cancellationToken);
             if (contract.Status != ContractStatuses.Draft)
             {
-                throw new ConflictException(Frozen);
+                throw new ConflictException(context.ContractWords(Frozen));
             }
             contract.Title = ContractParts.Line(request.Title)!;
-            var body = RichText.RichText.Parse(request.Body, RichTextPreset.Contract, Contracts.TemplateOptions);
+            var body = RichText.RichText.Parse(request.Body, RichTextPreset.Contract, Contracts.OptionsOn(context.PlatformKey()));
             if (!body.Ok)
             {
                 throw new ConflictException(body.Problems[0]);
@@ -224,13 +277,18 @@ namespace Elysian.Application.Features.Contracts
             var site = await context.PrimaryUrlAsync(cancellationToken) ?? throw new ConflictException(NoAddress);
             var now = timeProvider.GetUtcNow();
             var siteName = multiTenantContextAccessor.SiteName();
+            var stay = contract.StayBookingId is { } stayId
+                ? await context.StayBookings.AsNoTracking().FirstOrDefaultAsync(b => b.StayBookingId == stayId, cancellationToken) ?? throw new ConflictException(StayBookings.NotFound)
+                : null;
 
             switch (contract.Status)
             {
                 case ContractStatuses.Signed:
-                    throw new ConflictException(Done);
+                    throw new ConflictException(context.ContractWords(Done));
                 case ContractStatuses.Void:
-                    throw new ConflictException(Withdrawn);
+                    throw new ConflictException(context.ContractWords(Withdrawn));
+                case var _ when stay != null && stay.Status != StayBookingStatuses.Confirmed:
+                    throw new ConflictException(StayAgreements.NotConfirmed);
                 case ContractStatuses.Draft:
                 {
                     var ownerName = ContractParts.Line(request.OwnerName);
@@ -240,7 +298,13 @@ namespace Elysian.Application.Features.Contracts
                     }
                     if (Contracts.BodyProblem(contract.Body, forTemplate: false) is { } problem)
                     {
-                        throw new ConflictException(problem);
+                        throw new ConflictException(context.ContractWords(problem));
+                    }
+                    if (stay != null)
+                    {
+                        // It has the guest as they booked already, which is who signs
+                        StayAgreements.Freeze(contract, ownerName, now);
+                        break;
                     }
                     var contact = await context.StudioContacts.AsNoTracking().FirstOrDefaultAsync(c => c.ContactId == contract.ContactId, cancellationToken)
                         ?? throw new ConflictException(CreateContractCommandHandler.NoContact);
@@ -259,11 +323,14 @@ namespace Elysian.Application.Features.Contracts
 
             var token = context.NewLink(ClientLinkKinds.Contract, contract.ContractId, now.AddDays(Contract.DaysToSign));
             var first = StudioEmails.FirstName(contract.ClientName!);
+            var url = $"{site}{context.PagePath(StudioPartNames.Contracts)}#{token}";
+            var replyTo = await context.OwnerAddressAsync(resendSettings.Value, cancellationToken);
             // Sent before anything is saved: a contract whose email never left is still a draft
-            await emailService.SendAsync(StudioEmails.Build(contract.ClientEmail!, $"{siteName} sent you a contract to sign",
-                $"Hi {first},\n\n{siteName} has sent you a contract to read and sign: {contract.Title}.\n\nIt takes a couple of minutes. You will be emailed a copy once it is signed.",
-                new EmailButton("Read and sign", $"{site}{context.PagePath(StudioPartNames.Contracts)}#{token}"), await context.OwnerAddressAsync(resendSettings.Value, cancellationToken),
-                $"The link works for {Contract.DaysToSign} days and is only for you. Please don't forward it."), cancellationToken);
+            await emailService.SendAsync(stay != null ? StayAgreements.Invite(contract, stay, siteName, url, replyTo)
+                : StudioEmails.Build(contract.ClientEmail!, $"{siteName} sent you a contract to sign",
+                    $"Hi {first},\n\n{siteName} has sent you a contract to read and sign: {contract.Title}.\n\nIt takes a couple of minutes. You will be emailed a copy once it is signed.",
+                    new EmailButton("Read and sign", url), replyTo,
+                    $"The link works for {Contract.DaysToSign} days and is only for you. Please don't forward it."), cancellationToken);
             await context.SaveChangesAsync(cancellationToken);
             return await context.ToContractModelAsync(contract, cancellationToken);
         }
@@ -276,17 +343,26 @@ namespace Elysian.Application.Features.Contracts
     public class VoidContractCommandHandler(ElysianContext context, TimeProvider timeProvider) : IRequestHandler<VoidContractCommand, ContractModel>
     {
         public const string NotOut = "Only a contract that has been sent and not signed can be withdrawn.";
+        public const string JustChanged = "This contract was opened or signed a moment ago. Reload the page and look again.";
 
         public async Task<ContractModel> Handle(VoidContractCommand request, CancellationToken cancellationToken)
         {
             var contract = await context.ContractAsync(request.ContractId, cancellationToken);
             if (contract.Status is not (ContractStatuses.Sent or ContractStatuses.Viewed))
             {
-                throw new ConflictException(NotOut);
+                throw new ConflictException(context.ContractWords(NotOut));
             }
             contract.Status = ContractStatuses.Void;
             contract.VoidedAt = timeProvider.GetUtcNow();
-            await context.SaveChangesAsync(cancellationToken);
+            try
+            {
+                await context.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                // Opened or signed in the same moment: whoever is withdrawing it looks again
+                throw new ConflictException(context.ContractWords(JustChanged));
+            }
             return await context.ToContractModelAsync(contract, cancellationToken);
         }
     }
@@ -304,7 +380,7 @@ namespace Elysian.Application.Features.Contracts
             var contract = await context.ContractAsync(request.ContractId, cancellationToken);
             if (contract.Status is not (ContractStatuses.Draft or ContractStatuses.Void))
             {
-                throw new ConflictException(Kept);
+                throw new ConflictException(context.ContractWords(Kept));
             }
             context.ClientLinks.RemoveRange(await context.ClientLinks.Where(l => l.Kind == ClientLinkKinds.Contract && l.RefId == contract.ContractId).ToListAsync(cancellationToken));
             context.Contracts.Remove(contract);
@@ -321,9 +397,19 @@ namespace Elysian.Application.Features.Contracts
 
         public static async Task<Contract> OpenAsync(ElysianContext context, string? token, DateTimeOffset now, CancellationToken cancellationToken)
         {
-            var id = await context.LinkedAsync(ClientLinkKinds.Contract, token, now, cancellationToken) ?? throw new NotFoundException(Gone);
+            var id = await context.LinkedAsync(ClientLinkKinds.Contract, token, now, cancellationToken) ?? throw new NotFoundException(context.ContractWords(Gone));
             var contract = await context.Contracts.FirstOrDefaultAsync(c => c.ContractId == id, cancellationToken);
-            return contract == null || contract.Status is ContractStatuses.Draft or ContractStatuses.Void ? throw new NotFoundException(Gone) : contract;
+            if (contract == null || contract.Status is ContractStatuses.Draft or ContractStatuses.Void)
+            {
+                throw new NotFoundException(context.ContractWords(Gone));
+            }
+            // An unsigned agreement ends with its stay, even in the moment before it is withdrawn
+            if (contract.StayBookingId is { } stayId && contract.Status != ContractStatuses.Signed
+                && !await context.StayBookings.AnyAsync(b => b.StayBookingId == stayId && b.Status == StayBookingStatuses.Confirmed, cancellationToken))
+            {
+                throw new NotFoundException(context.ContractWords(Gone));
+            }
+            return contract;
         }
 
         public static async Task<ClientContractModel> ToClientModelAsync(ElysianContext context, Contract contract, string siteName, CancellationToken cancellationToken)
@@ -332,7 +418,7 @@ namespace Elysian.Application.Features.Contracts
                 ? await context.ContractSignatures.AsNoTracking().FirstOrDefaultAsync(s => s.ContractId == contract.ContractId, cancellationToken)
                 : null;
             return new ClientContractModel(siteName, contract.Title, RichText.RichText.ElementOf(Contracts.BodyOf(contract.Body)), contract.Status, contract.ClientName!, contract.OwnerName, contract.SentAt,
-                signature?.Name, signature?.SignedAt, Contracts.Consent, ContractDrawings.Unpack(signature?.Drawing));
+                signature?.Name, signature?.SignedAt, Contracts.ConsentOn(context.PlatformKey()), ContractDrawings.Unpack(signature?.Drawing), contract.IsTest);
         }
     }
 
@@ -353,7 +439,16 @@ namespace Elysian.Application.Features.Contracts
             {
                 contract.Status = ContractStatuses.Viewed;
                 contract.ViewedAt = now;
-                await context.SaveChangesAsync(cancellationToken);
+                try
+                {
+                    await context.SaveChangesAsync(cancellationToken);
+                }
+                catch (DbUpdateConcurrencyException)
+                {
+                    // Opened, signed or withdrawn in the same moment: what it is now is what is shown
+                    await context.Entry(contract).ReloadAsync(cancellationToken);
+                    contract = await ClientContracts.OpenAsync(context, request.Token, now, cancellationToken);
+                }
             }
             return await ClientContracts.ToClientModelAsync(context, contract, multiTenantContextAccessor.SiteName(), cancellationToken);
         }
@@ -404,6 +499,57 @@ namespace Elysian.Application.Features.Contracts
                 return await ClientContracts.ToClientModelAsync(context, contract, siteName, cancellationToken);
             }
 
+            ContractSignature signature;
+            try
+            {
+                signature = await RecordAsync(contract, request, now, cancellationToken);
+            }
+            catch (DbUpdateException)
+            {
+                // Something else changed it in the same moment: the page opened in another tab, a second press of
+                // the button, the owner withdrawing it, the stay being cancelled. What it is now decides.
+                foreach (var entry in context.ChangeTracker.Entries().Where(e => e.State != EntityState.Unchanged).ToList())
+                {
+                    entry.State = EntityState.Detached;
+                }
+                context.Entry(contract).State = EntityState.Detached;
+                contract = await ClientContracts.OpenAsync(context, request.Token, now, cancellationToken);
+                if (contract.Status == ContractStatuses.Signed)
+                {
+                    return await ClientContracts.ToClientModelAsync(context, contract, siteName, cancellationToken);
+                }
+                signature = await RecordAsync(contract, request, now, cancellationToken);
+            }
+
+            // A copy for each side to keep. The signature stands whether or not these arrive.
+            var owner = await context.OwnerAddressAsync(resendSettings.Value, cancellationToken);
+            var copy = $"{contract.Title}\n\n{RichText.RichText.PlainText(Contracts.BodyOf(contract.Body))}\n\n----\n{Contracts.Record(contract, signature)}";
+            foreach (var (to, opening, replyTo) in new[]
+            {
+                (contract.ClientEmail!, context.ContractWords("Thank you. Here is your signed copy of your contract with ") + $"{siteName}. Keep this email for your records.", owner),
+                (owner, $"{signature.Name} has signed. This is your copy.", (string?)null),
+            })
+            {
+                if (to == null)
+                {
+                    continue;
+                }
+                try
+                {
+                    var email = StudioEmails.Build(to, $"Signed: {contract.Title}", $"{opening}\n\n----\n{copy}", null, replyTo);
+                    await emailService.SendAsync(contract.IsTest ? TestMarks.Mark(email, TestMarks.AgreementLine) : email, cancellationToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogError(ex, "A copy of a signed contract could not be emailed");
+                }
+            }
+            return await ClientContracts.ToClientModelAsync(context, contract, siteName, cancellationToken);
+        }
+
+        /// <summary>The signature and the contract it signs, in one save</summary>
+        private async Task<ContractSignature> RecordAsync(Contract contract, SignClientContractCommand request, DateTimeOffset now, CancellationToken cancellationToken)
+        {
             var signature = new ContractSignature
             {
                 SignatureId = Guid.NewGuid(),
@@ -413,7 +559,7 @@ namespace Elysian.Application.Features.Contracts
                 SignedAt = now,
                 IpAddress = Cut(request.RemoteIp, 64),
                 UserAgent = Cut(request.UserAgent, 400),
-                Consent = Contracts.Consent,
+                Consent = Contracts.ConsentOn(context.PlatformKey()),
                 BodyHash = contract.BodyHash!,
                 Drawing = ContractDrawings.Pack(request.Drawing),
             };
@@ -426,30 +572,7 @@ namespace Elysian.Application.Features.Contracts
                 link.ExpiresAt = now.AddDays(Contract.DaysToKeepOpen);
             }
             await context.SaveChangesAsync(cancellationToken);
-
-            // A copy for each side to keep. The signature stands whether or not these arrive.
-            var owner = await context.OwnerAddressAsync(resendSettings.Value, cancellationToken);
-            var copy = $"{contract.Title}\n\n{RichText.RichText.PlainText(Contracts.BodyOf(contract.Body))}\n\n----\n{Contracts.Record(contract, signature)}";
-            foreach (var (to, opening, replyTo) in new[]
-            {
-                (contract.ClientEmail!, $"Thank you. Here is your signed copy of your contract with {siteName}. Keep this email for your records.", owner),
-                (owner, $"{signature.Name} has signed. This is your copy.", (string?)null),
-            })
-            {
-                if (to == null)
-                {
-                    continue;
-                }
-                try
-                {
-                    await emailService.SendAsync(StudioEmails.Build(to, $"Signed: {contract.Title}", $"{opening}\n\n----\n{copy}", null, replyTo), cancellationToken);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    logger.LogError(ex, "A copy of a signed contract could not be emailed");
-                }
-            }
-            return await ClientContracts.ToClientModelAsync(context, contract, siteName, cancellationToken);
+            return signature;
 
             static string? Cut(string? value, int max) => string.IsNullOrWhiteSpace(value) ? null : value.Length > max ? value[..max] : value;
         }
@@ -461,36 +584,41 @@ namespace Elysian.Application.Features.Contracts
     /// sessions booked from now on get one.
     /// </summary>
     /// <param name="TemplateId">The template, or null to send no contract by itself</param>
+    /// <param name="On">False to stop sending the one named, leaving any others: a stays site may have one for each property and one for the rest</param>
     [Authorize(Policy = PolicyNames.ClientWrite)]
-    public record SetBookingContractCommand(Guid? TemplateId, string? SignAs) : IRequest<ContractsModel>;
+    public record SetBookingContractCommand(Guid? TemplateId, string? SignAs, bool On = true) : IRequest<ContractsModel>;
 
-    public class SetBookingContractCommandHandler(ElysianContext context, TimeProvider timeProvider) : IRequestHandler<SetBookingContractCommand, ContractsModel>
+    /// <param name="publisher">Left out on a host with no edge: there is then no site to show the wording on</param>
+    public class SetBookingContractCommandHandler(ElysianContext context, TimeProvider timeProvider, ITenantSettings<StaySettings>? staySettings = null, SiteExtrasPublisher? publisher = null) : IRequestHandler<SetBookingContractCommand, ContractsModel>
     {
         public async Task<ContractsModel> Handle(SetBookingContractCommand request, CancellationToken cancellationToken)
         {
             var templates = await context.ContractTemplates.ToListAsync(cancellationToken);
-            var chosen = request.TemplateId is { } id ? templates.FirstOrDefault(t => t.TemplateId == id) ?? throw new ConflictException(Contracts.TemplateNotFound) : null;
+            var chosen = request.TemplateId is { } id ? templates.FirstOrDefault(t => t.TemplateId == id) ?? throw new ConflictException(context.ContractWords(Contracts.TemplateNotFound)) : null;
             var signAs = ContractParts.Line(request.SignAs);
-            if (chosen != null && (signAs == null || signAs.Length > Contract.MaxOwnerNameLength))
+            var on = chosen != null && request.On;
+            if (on && (signAs == null || signAs.Length > Contract.MaxOwnerNameLength))
             {
                 throw new ConflictException(SendContractCommandHandler.NoName);
             }
             // A template that would go out with something still to fill in by hand can't go out by itself
-            if (chosen != null && Contracts.BodyProblem(chosen.Body, forTemplate: true) is { } problem)
+            if (on && Contracts.BodyProblem(chosen!.Body, forTemplate: true, context.PlatformKey()) is { } problem)
             {
-                throw new ConflictException(problem);
+                throw new ConflictException(context.ContractWords(problem));
             }
 
-            foreach (var template in templates)
+            // One at a time for each property, and one for all of them. Only a stays site has any to tell apart.
+            foreach (var template in templates.Where(t => chosen == null || t == chosen || (on && t.StayPropertyId == chosen.StayPropertyId)))
             {
-                var on = template == chosen;
+                var sends = on && template == chosen;
                 // Switched on now, or already on: an earlier time it was switched on is kept, so nothing is sent twice or skipped
-                template.SendOnBookingSince = on ? (template.SendOnBooking ? template.SendOnBookingSince : null) ?? timeProvider.GetUtcNow() : null;
-                template.SendOnBooking = on;
-                template.SignAs = on ? signAs : null;
+                template.SendOnBookingSince = sends ? (template.SendOnBooking ? template.SendOnBookingSince : null) ?? timeProvider.GetUtcNow() : null;
+                template.SendOnBooking = sends;
+                template.SignAs = sends ? signAs : null;
             }
             await context.SaveChangesAsync(cancellationToken);
-            return await context.ToContractsModelAsync(cancellationToken);
+            await context.ShowAgreementsAsync(publisher, cancellationToken);
+            return await context.ToContractsModelAsync(cancellationToken, staySettings?.Value.HoldArrivalUntilSigned);
         }
     }
 
@@ -511,6 +639,11 @@ namespace Elysian.Application.Features.Contracts
 
         public async Task<string> Handle(SendBookingContractsCommand request, CancellationToken cancellationToken)
         {
+            if (context.PlatformKey() == PlatformNames.Stays)
+            {
+                return await StayAgreements.SendDueAsync(context, emailService, multiTenantContextAccessor.SiteName(), await context.OwnerAddressAsync(resendSettings.Value, cancellationToken),
+                    timeProvider.GetUtcNow(), MaxARun, logger, cancellationToken);
+            }
             var template = await context.ContractTemplates.AsNoTracking().FirstOrDefaultAsync(t => t.SendOnBooking, cancellationToken);
             if (template?.SendOnBookingSince is not { } since || string.IsNullOrWhiteSpace(template.SignAs))
             {

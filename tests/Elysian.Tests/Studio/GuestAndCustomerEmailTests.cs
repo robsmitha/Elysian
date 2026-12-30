@@ -60,12 +60,13 @@ namespace Elysian.Tests.Studio
         {
             var model = await Steps();
 
-            Assert.Equal(["inquiry-received", "stay-before", "stay-checkout", "stay-after"], model.Triggers.Select(t => t.Key));
-            Assert.Equal(["inquiry-received", "stay-before", "stay-checkout", "stay-after"], model.Steps.Select(s => s.Trigger));
+            Assert.Equal(["inquiry-received", "stay-before", "stay-checkout", "stay-after", "contract-unsigned"], model.Triggers.Select(t => t.Key));
+            Assert.Equal(["inquiry-received", "stay-before", "stay-checkout", "stay-after", "contract-unsigned"], model.Steps.Select(s => s.Trigger));
+            Assert.DoesNotContain("contract", model.Triggers[^1].Label, StringComparison.OrdinalIgnoreCase);
             Assert.All(model.Steps, s => Assert.False(s.Enabled));
             Assert.All(model.Steps, s => Assert.Empty(StudioEmails.Problems(s.Trigger, s.Days, s.Subject, s.Message, PlatformNames.Stays)));
-            Assert.Equal(4, model.Starts!.Count);
-            Assert.Equal(4, (await Steps()).Steps.Count);
+            Assert.Equal(5, model.Starts!.Count);
+            Assert.Equal(5, (await Steps()).Steps.Count);
             Assert.DoesNotContain("client", string.Join(" ", StudioEmails.DefaultsFor(PlatformNames.Stays).Select(d => d.Subject + d.Message)), StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("client", string.Join(" ", StudioEmails.DefaultsFor(PlatformNames.Shop).Select(d => d.Subject + d.Message)), StringComparison.OrdinalIgnoreCase);
         }

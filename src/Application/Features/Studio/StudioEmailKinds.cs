@@ -32,6 +32,7 @@ namespace Elysian.Application.Features.Studio
             new(EmailTriggers.StayBefore, "Before check-in", true, "days before check-in", Stay),
             new(EmailTriggers.StayCheckout, "Before checkout", true, "days before checkout", Stay),
             new(EmailTriggers.StayAfter, "After checkout", true, "days after checkout", Stay),
+            new(EmailTriggers.ContractUnsigned, "An agreement is still unsigned", true, "days after it was sent", [.. Stay, DocumentName]),
         ];
 
         private static readonly IReadOnlyList<EmailTriggerInfo> ShopTriggers =
@@ -58,6 +59,8 @@ namespace Elysian.Application.Features.Studio
                 "Hi {{guest_name}},\n\nWe hope you’ve enjoyed {{property_name}}. Checkout is on {{check_out}}.\n\n" + CheckoutPrompt + "\n\n{{site_name}}"),
             new(EmailTriggers.StayAfter, 1, "Thank you for staying at {{property_name}}",
                 "Hi {{guest_name}},\n\nThank you for staying at {{property_name}}. We hope you had a good trip home. If you left anything behind, or something wasn’t right, reply to this email and tell us.\n\n{{site_name}}"),
+            new(EmailTriggers.ContractUnsigned, 3, "Your agreement for {{property_name}}",
+                "Hi {{guest_name}},\n\nThe agreement for your stay at {{property_name}} is still waiting for your signature. It takes a couple of minutes: the button below opens it.\n\nIf anything in it isn’t clear, reply to this email.\n\n{{site_name}}"),
         ];
 
         private static readonly IReadOnlyList<EmailStart> ShopDefaults =

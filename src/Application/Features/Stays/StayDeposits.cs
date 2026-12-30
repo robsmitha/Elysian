@@ -1,4 +1,5 @@
 using Elysian.Application.Exceptions;
+using Elysian.Application.Features.Contracts;
 using Elysian.Application.Features.Payments;
 using Elysian.Domain.Data;
 using Elysian.Domain.Security;
@@ -193,6 +194,7 @@ namespace Elysian.Application.Features.Stays
                 throw new ConflictException(StayBookings.Changed);
             }
 
+            await context.WithdrawAgreementAsync(booking, timeProvider.GetUtcNow(), logger, cancellationToken);
             await payments.TellGuestCancelledAsync(booking, refunded, cancellationToken);
             return await context.ToGuestModelAsync(booking, null, timeProvider, cancellationToken);
         }

@@ -27,8 +27,9 @@ namespace Elysian.Domain.Data
         public string Body { get; set; }
 
         /// <summary>
-        /// A contract made from this template goes to whoever books a session, by itself. At most one
-        /// template of a site has it on.
+        /// A contract made from this template goes to whoever books a session, or a stay, by itself. At most
+        /// one template has it on for each <see cref="StayPropertyId"/>, and one with none: on a
+        /// photographer's site, which has no properties, that is at most one.
         /// </summary>
         public bool SendOnBooking { get; set; }
 
@@ -37,6 +38,12 @@ namespace Elysian.Domain.Data
 
         /// <summary>When it was switched on. Sessions booked before then get no contract by themselves.</summary>
         public DateTimeOffset? SendOnBookingSince { get; set; }
+
+        /// <summary>
+        /// On a stays site, the one property these words are for: they take the place of the general ones
+        /// there. Null for every property, and on every other kind of site.
+        /// </summary>
+        public Guid? StayPropertyId { get; set; }
 
         public class Configuration : AuditableEntityConfiguration<ContractTemplate>
         {
@@ -80,6 +87,12 @@ namespace Elysian.Domain.Data
         /// <summary>The booking it is about, if any</summary>
         public Guid? BookingId { get; set; }
 
+        /// <summary>The stay it is about, on a stays site. A stay has at most one that isn't withdrawn, whatever sends them.</summary>
+        public Guid? StayBookingId { get; set; }
+
+        /// <summary>For a test stay: nobody agreed to anything, and it goes when the site's tests are cleared. It belongs to no contact.</summary>
+        public bool IsTest { get; set; }
+
         public string Title { get; set; }
 
         /// <summary>
@@ -108,6 +121,8 @@ namespace Elysian.Domain.Data
 
         public class Configuration : AuditableEntityConfiguration<Contract>
         {
+            public const string StayIndex = "AK_Contract_Stay";
+
             public override void Configure(EntityTypeBuilder<Contract> builder)
             {
                 base.Configure(builder);
@@ -116,13 +131,17 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.Title).IsRequired().HasMaxLength(MaxTitleLength);
                 builder.Property(e => e.Body).IsRequired();
                 builder.Property(e => e.BodyHash).HasMaxLength(64);
-                builder.Property(e => e.Status).IsRequired().HasMaxLength(16);
+                // Checked as it is saved: a guest signing and a stay being cancelled at the same moment can't both win
+                builder.Property(e => e.Status).IsRequired().HasMaxLength(16).IsConcurrencyToken();
                 builder.Property(e => e.ClientName).HasMaxLength(100);
                 builder.Property(e => e.ClientEmail).HasMaxLength(320);
                 builder.Property(e => e.OwnerName).HasMaxLength(MaxOwnerNameLength);
 
                 builder.HasIndex(["TenantId", nameof(ContactId)]).HasDatabaseName("IX_Contract_Contact");
                 builder.HasIndex(["TenantId", nameof(Status), nameof(SentAt)]).HasDatabaseName("IX_Contract_Status");
+                // One agreement for a stay at a time, however many sweeps run at once
+                builder.HasIndex(["TenantId", nameof(StayBookingId)]).IsUnique().HasFilter($"[StayBookingId] IS NOT NULL AND [Status] <> '{Constants.ContractStatuses.Void}'")
+                    .HasDatabaseName(StayIndex);
 
                 builder.IsMultiTenant();
                 builder.ToTable("Contract");

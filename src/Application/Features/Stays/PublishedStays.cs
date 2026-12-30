@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Elysian.Application.Features.Blog;
+using Elysian.Application.Features.Contracts;
 using Elysian.Application.Features.SiteContent;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
@@ -27,14 +28,17 @@ namespace Elysian.Application.Features.Stays
     /// True for one that is only photos for the Gallery page: the edge gives it no card and no page, and it
     /// never has a price. Left out for every place to stay, so those are published exactly as they were.
     /// </param>
+    /// <param name="Agreement">Which of <see cref="PublishedStays.Agreements"/> a guest here will be asked to sign; left out when none is</param>
     public sealed record PublishedStayProperty(string Slug, string Name, string? Summary, string? Description, string? Type,
         int Guests, int Bedrooms, int Beds, decimal Bathrooms, IReadOnlyList<string> Amenities, string? Rules,
         string? City, string? Region, string? Country, string CheckIn, string CheckOut, string TimeZone, IReadOnlyList<PublishedPhoto> Photos,
-        long? FromCents = null, string? Currency = null, int? MinNights = null, bool? GalleryOnly = null);
+        long? FromCents = null, string? Currency = null, int? MinNights = null, bool? GalleryOnly = null, string? Agreement = null);
 
     /// <summary>Every listed property of a site, in its owner's order: what the edge draws their pages from</summary>
     /// <param name="Amenities">The name and heading of each amenity any of them has, once, in the order to list them</param>
-    public sealed record PublishedStays(IReadOnlyList<PublishedStayProperty> Properties, IReadOnlyList<StayAmenity> Amenities)
+    /// <param name="Agreements">The rental agreements a guest can read before they book, once each; left out when the site sends none</param>
+    public sealed record PublishedStays(IReadOnlyList<PublishedStayProperty> Properties, IReadOnlyList<StayAmenity> Amenities,
+        IReadOnlyList<PublishedStayAgreement>? Agreements = null)
     {
         public static readonly PublishedStays None = new([], []);
     }
@@ -83,6 +87,11 @@ namespace Elysian.Application.Features.Stays
             var seasons = (await context.StayRates.AsNoTracking().Where(r => ids.Contains(r.StayPropertyId)).ToListAsync(cancellationToken))
                 .ToLookup(r => r.StayPropertyId, r => r.ToSeason());
 
+            var agreements = await context.PublishedAgreementsAsync(cancellationToken);
+            // A property's own in place of the general one, as it is sent
+            string? AgreementFor(StayProperty property) => property.GalleryOnly || agreements.Count == 0 ? null
+                : agreements.Where(a => a.PropertyId == property.StayPropertyId || a.PropertyId == null).OrderBy(a => a.PropertyId == null).Select(a => a.Words.Key).FirstOrDefault();
+
             var published = properties.Select(p => new PublishedStayProperty(p.Slug, p.Name, p.Summary, p.Description, StayPropertyTypes.Find(p.PropertyType)?.Name,
                 p.MaxGuests, p.Bedrooms, p.Beds, p.Bathrooms, [.. StayAmenities.InOrder(p.Amenities).Select(a => a.Key)], p.HouseRules,
                 p.City, p.Region, p.Country, Clock(p.CheckInTime), Clock(p.CheckOutTime), p.TimeZone,
@@ -90,9 +99,10 @@ namespace Elysian.Application.Features.Stays
                 !p.GalleryOnly && StayQuoteCalculator.FromCents(p.Pricing(), [.. seasons[p.StayPropertyId]], p.Today(timeProvider)) is { } from ? from : null,
                 !p.GalleryOnly && p.Pricing().Bookable ? StayQuoteCalculator.Currency : null,
                 !p.GalleryOnly && p.Pricing().Bookable ? p.MinNights : null,
-                p.GalleryOnly ? true : null)).ToList();
+                p.GalleryOnly ? true : null, AgreementFor(p))).ToList();
 
-            return new PublishedStays(published, StayAmenities.InOrder(published.SelectMany(p => p.Amenities)));
+            var used = agreements.Select(a => a.Words).Where(a => published.Any(p => p.Agreement == a.Key)).ToList();
+            return new PublishedStays(published, StayAmenities.InOrder(published.SelectMany(p => p.Amenities)), used.Count == 0 ? null : used);
         }
 
         public static string ToJson(this PublishedStays stays) => JsonSerializer.Serialize(stays, Json);

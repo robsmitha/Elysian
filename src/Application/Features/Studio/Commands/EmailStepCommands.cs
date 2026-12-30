@@ -284,6 +284,10 @@ namespace Elysian.Application.Features.Studio.Commands
             var site = emailSite ?? new StudioEmailSite(context, bookingSettings: bookingSettings);
             var info = (await site.TriggersAsync(cancellationToken)).FirstOrDefault(t => t.Key == request.Trigger) ?? throw new ConflictException(EmailStepReads.NotOffered);
             var values = StudioEmails.SampleValues(siteName, await site.ZoneAsync(cancellationToken), timeProvider.GetUtcNow());
+            if (site.Platform == PlatformNames.Stays)
+            {
+                values[StudioEmails.DocumentName] = "Rental agreement";
+            }
             var button = info.Tags.Contains(StudioEmails.DocumentName) ? new EmailButton("Open it", await context.PrimaryUrlOrSampleAsync(cancellationToken)) : null;
 
             var message = RichText.RichText.ParseTagged(request.Message, RichTextPreset.Email, StudioEmails.MessageOptions(info)).Doc;
