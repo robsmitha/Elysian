@@ -106,6 +106,31 @@ namespace Elysian.Application.Features.Studio.Queries
                 .ToListAsync(cancellationToken);
             history.AddRange(galleries.Select(g => new StudioContactHistoryItemModel("gallery", g.GalleryId.ToString(), g.Title, null, g.CreatedAt)));
 
+            // A guest's stays. The day of a stay is a day on a calendar and not a moment: midday, so it reads as
+            // the same day wherever the owner is.
+            var stays = await context.StayBookings.AsNoTracking()
+                .Where(b => b.GuestEmail != null && b.GuestEmail.ToLower() == email && !b.IsTest && b.Status == StayBookingStatuses.Confirmed)
+                .OrderByDescending(b => b.CheckIn).Take(MaxHistory)
+                .Select(b => new { b.StayBookingId, b.PropertyName, b.Status, b.CheckIn })
+                .ToListAsync(cancellationToken);
+            history.AddRange(stays.Select(b => new StudioContactHistoryItemModel("stay", b.StayBookingId.ToString(), b.PropertyName, b.Status,
+                new DateTimeOffset(b.CheckIn.ToDateTime(new TimeOnly(12, 0)), TimeSpan.Zero))));
+
+            // A customer's orders and appointments: the paid ones, finished or not
+            var paid = ShopOrderStatuses.Paid;
+            var orders = await context.ShopOrders.AsNoTracking()
+                .Where(o => o.CustomerEmail.ToLower() == email && !o.IsTest && paid.Contains(o.Status))
+                .OrderByDescending(o => o.CreatedAt).Take(MaxHistory)
+                .Select(o => new
+                {
+                    o.ShopOrderId, o.Number, o.Method, o.Status, o.WindowStart, When = o.PaidAt ?? o.CreatedAt,
+                    What = o.Lines.OrderBy(l => l.SortOrder).Select(l => l.Name).FirstOrDefault(),
+                })
+                .ToListAsync(cancellationToken);
+            history.AddRange(orders.Select(o => o.Method == ShopMethods.Service
+                ? new StudioContactHistoryItemModel("appointment", o.ShopOrderId.ToString(), o.What ?? $"Booking #{o.Number}", o.Status, o.WindowStart ?? o.When)
+                : new StudioContactHistoryItemModel("order", o.ShopOrderId.ToString(), $"Order #{o.Number}", o.Status, o.When)));
+
             return new StudioContactModel(contact.ContactId, contact.Name, contact.Email, contact.Phone, contact.Status,
                 StudioContacts.SplitTags(contact.Tags), contact.Source, contact.LastHeardAt, contact.Notes, contact.CreatedAt,
                 [.. history.OrderByDescending(h => h.When)]);

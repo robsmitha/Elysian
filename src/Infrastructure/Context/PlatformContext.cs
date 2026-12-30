@@ -42,6 +42,9 @@ namespace Elysian.Infrastructure.Context
         /// <summary>Stays, read across tenants only to find the sites with a guest's hold that has run out</summary>
         public DbSet<StayBooking> StayBookings { get; set; }
 
+        /// <summary>A shop's orders, read across tenants only to find the sites with one whose time to pay has run out, or that nobody has accepted</summary>
+        public DbSet<ShopOrder> ShopOrders { get; set; }
+
         /// <summary>Emails to a site's mailing list, read across tenants to find the sites with one still going out</summary>
         public DbSet<Mailing> Mailings { get; set; }
 
@@ -173,6 +176,13 @@ namespace Elysian.Infrastructure.Context
             modelBuilder.Entity<StayBooking>(builder =>
             {
                 StayBooking.Configuration.ConfigureColumns(builder);
+                builder.HasQueryFilter(e => !e.IsDeleted);
+            });
+            modelBuilder.Entity<ShopOrder>(builder =>
+            {
+                ShopOrder.Configuration.ConfigureColumns(builder);
+                // Its lines are the tenant's own: this context reads the order's row and nothing under it
+                builder.Ignore(e => e.Lines);
                 builder.HasQueryFilter(e => !e.IsDeleted);
             });
 

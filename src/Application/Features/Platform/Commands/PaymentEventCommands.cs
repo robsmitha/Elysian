@@ -52,6 +52,11 @@ namespace Elysian.Application.Features.Platform.Commands
             ["account.updated"] = TenantJobCatalog.PaymentAccountCheck,
             // The account's owner cut it loose from the platform
             ["account.application.deauthorized"] = TenantJobCatalog.PaymentAccountCheck,
+            // A customer's bank is questioning a payment, or has decided. Only a shop's orders are followed:
+            // the job asks Stripe which, and a site that is no shop skips it.
+            ["charge.dispute.created"] = TenantJobCatalog.ShopDisputeCheck,
+            ["charge.dispute.updated"] = TenantJobCatalog.ShopDisputeCheck,
+            ["charge.dispute.closed"] = TenantJobCatalog.ShopDisputeCheck,
         };
 
         public async Task<WebhookResult> Handle(HandlePaymentEventCommand request, CancellationToken cancellationToken)
@@ -114,12 +119,14 @@ namespace Elysian.Application.Features.Platform.Commands
             {
                 await queue.EnqueueAsync(new TenantJobMessage(identifier, TenantJobCatalog.InvoicePaymentSettle), cancellationToken);
                 await queue.EnqueueAsync(new TenantJobMessage(identifier, TenantJobCatalog.StayPaymentSettle), cancellationToken);
+                await queue.EnqueueAsync(new TenantJobMessage(identifier, TenantJobCatalog.ShopOrderSettle), cancellationToken);
             }
             // The same for a refund: it may be a deposit's, an invoice payment's or a stay's
             if (job == TenantJobCatalog.PaymentRefundCheck)
             {
                 await queue.EnqueueAsync(new TenantJobMessage(identifier, TenantJobCatalog.InvoiceRefundCheck), cancellationToken);
                 await queue.EnqueueAsync(new TenantJobMessage(identifier, TenantJobCatalog.StayRefundCheck), cancellationToken);
+                await queue.EnqueueAsync(new TenantJobMessage(identifier, TenantJobCatalog.ShopRefundCheck), cancellationToken);
             }
             logger.LogInformation("Stripe event {Event} ({Type}): queued {Job} for {Tenant}", paymentEvent.Id, paymentEvent.Type, job, identifier);
             return WebhookResult.Accepted;
@@ -159,12 +166,26 @@ namespace Elysian.Application.Features.Platform.Commands
                 .Distinct()
                 .ToListAsync(cancellationToken);
 
-            if (sessions.Count == 0 && stays.Count == 0)
+            // A shop's order whose time to pay has run out, or that was paid and nobody has accepted
+            var unaccepted = now.AddMinutes(-Elysian.Domain.Data.ShopSetting.AcceptMinutes);
+            var remindBy = now.AddHours(Elysian.Application.Features.Shop.ShopReminders.HoursBefore);
+            var bookedBefore = now.AddHours(-Elysian.Application.Features.Shop.ShopReminders.QuietHoursAfterBooking);
+            var orders = await platform.ShopOrders.AsNoTracking()
+                .Where(o => (o.Status == Elysian.Domain.Data.ShopOrderStatuses.Pending && (o.HoldEndsAt == null || o.HoldEndsAt <= now))
+                    || (o.Status == Elysian.Domain.Data.ShopOrderStatuses.New && o.AcceptedAt == null && o.UnacceptedToldAt == null && o.PaidAt <= unaccepted)
+                    // Or an appointment in the next day whose customer hasn't been reminded of it
+                    || (o.Method == Elysian.Domain.Data.ShopMethods.Service && o.Status == Elysian.Domain.Data.ShopOrderStatuses.New && o.RemindedAt == null
+                        && o.WindowStart > now && o.WindowStart <= remindBy && o.PaidAt <= bookedBefore))
+                .Select(o => o.TenantId)
+                .Distinct()
+                .ToListAsync(cancellationToken);
+
+            if (sessions.Count == 0 && stays.Count == 0 && orders.Count == 0)
             {
                 return new EnqueueTenantJobsResult(0, 0);
             }
 
-            var tenantIds = sessions.Union(stays).ToList();
+            var tenantIds = sessions.Union(stays).Union(orders).ToList();
             var identifiers = await platform.Tenants.AsNoTracking()
                 .Where(t => tenantIds.Contains(t.Id!))
                 .Select(t => new { t.Id, t.Identifier })
@@ -172,7 +193,7 @@ namespace Elysian.Application.Features.Platform.Commands
 
             var queued = 0;
             var failed = 0;
-            foreach (var (job, ids) in new[] { (TenantJobCatalog.PaymentSettle, sessions), (TenantJobCatalog.StayPaymentSettle, stays) })
+            foreach (var (job, ids) in new[] { (TenantJobCatalog.PaymentSettle, sessions), (TenantJobCatalog.StayPaymentSettle, stays), (TenantJobCatalog.ShopOrderSettle, orders) })
             {
                 foreach (var identifier in identifiers.Where(t => ids.Contains(t.Id!) && !string.IsNullOrEmpty(t.Identifier)).Select(t => t.Identifier))
                 {

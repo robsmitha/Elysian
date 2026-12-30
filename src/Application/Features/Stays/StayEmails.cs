@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Net;
 using Elysian.Application.Features.Booking;
+using Elysian.Application.Features.Studio;
 using Elysian.Application.Interfaces;
+using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
 using Elysian.Infrastructure.Settings;
 
@@ -23,6 +25,9 @@ namespace Elysian.Application.Features.Stays
             string Reference, long TotalCents, long PaidCents, string GuestName, string? GuestEmail, string? GuestPhone, string? GuestNote, DateOnly? BalanceDueOn = null,
             long DepositCents = 0, long DepositPaidCents = 0, DateOnly? DepositReturnOn = null, bool PayOnline = true)
         {
+            /// <summary>The owner's notes for this property, by email (<see cref="NotedEmails"/>)</summary>
+            public IReadOnlyDictionary<string, string> Notes { get; init; } = EmailNotes.None;
+
             public int Nights => CheckOut.DayNumber - CheckIn.DayNumber;
 
             /// <summary>What is still to pay: the rest of the stay, and a security deposit not yet taken</summary>
@@ -50,7 +55,7 @@ namespace Elysian.Application.Features.Stays
                 Your stay at {stay.PropertyName} is confirmed.
 
                 {TextRows(stay)}
-                {paidLabel}: {paid}
+                {paidLabel}: {paid}{stay.Notes.Text(NotedEmails.StayConfirmed, stay.SiteName)}
                 {(link == null ? "" : $"\nSee your booking: {link}\n")}
                 If anything changes, or you have a question before you arrive, just reply to this email.
 
@@ -60,7 +65,7 @@ namespace Elysian.Application.Features.Stays
             var html = $"""
                 <h2 style="{H}">Your stay is confirmed, {Encode(stay.GuestName)}</h2>
                 <p style="{P}">Thank you for booking {Encode(stay.PropertyName)}. Here are the details:</p>
-                {Table(stay, (paidLabel, paid))}
+                {Table(stay, (paidLabel, paid))}{stay.Notes.Html(NotedEmails.StayConfirmed, stay.SiteName)}
                 {(link == null ? "" : $"<p style=\"{P}\"><a href=\"{Encode(link)}\">See your booking</a></p>")}
                 <p style="{P}">If anything changes, or you have a question before you arrive, just reply to this email.</p>
                 <p style="{P}">{Encode(stay.SiteName)}</p>

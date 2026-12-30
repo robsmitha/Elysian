@@ -5,6 +5,7 @@ using Elysian.Application.Features.Payments;
 using Elysian.Application.Features.Platform;
 using Elysian.Application.Features.Platform.Commands;
 using Elysian.Application.Features.Stays;
+using Elysian.Application.Features.Studio;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
@@ -702,8 +703,8 @@ namespace Elysian.Tests.Stays
                     .Handle(new HandlePaymentEventCommand("{}", "good"), default);
                 return [.. received.Messages.Select(m => m.Job)];
             }
-            Assert.Equal([TenantJobCatalog.PaymentSettle, TenantJobCatalog.InvoicePaymentSettle, TenantJobCatalog.StayPaymentSettle], await Queued("checkout.session.completed"));
-            Assert.Equal([TenantJobCatalog.PaymentRefundCheck, TenantJobCatalog.InvoiceRefundCheck, TenantJobCatalog.StayRefundCheck], await Queued("charge.refunded"));
+            Assert.Equal([TenantJobCatalog.PaymentSettle, TenantJobCatalog.InvoicePaymentSettle, TenantJobCatalog.StayPaymentSettle, TenantJobCatalog.ShopOrderSettle], await Queued("checkout.session.completed"));
+            Assert.Equal([TenantJobCatalog.PaymentRefundCheck, TenantJobCatalog.InvoiceRefundCheck, TenantJobCatalog.StayRefundCheck, TenantJobCatalog.ShopRefundCheck], await Queued("charge.refunded"));
             Assert.Equal([TenantJobCatalog.PaymentAccountCheck], await Queued("account.updated"));
 
             await using var platform = Platform();
@@ -849,6 +850,34 @@ namespace Elysian.Tests.Stays
             var refused = await Assert.ThrowsAsync<CustomValidationException>(TestLink);
 
             Assert.Contains(CreatePaymentsPreviewLinkCommandHandler.NoProperty, refused.Errors.SelectMany(e => e.Value));
+        }
+
+        [Fact]
+        public async Task A_guest_joins_the_people_once_their_stay_is_paid_for_and_their_email_has_the_owners_note()
+        {
+            host.Context.TenantModules.Add(new TenantModule { ModuleKey = Elysian.Domain.Platforms.ModuleNames.Studio, Status = TenantModuleStatus.Active });
+            host.Context.EmailNotes.AddRange(new EmailNote { EmailNoteId = Guid.NewGuid(), Email = NotedEmails.StayConfirmed, Text = "General" },
+                new EmailNote { EmailNoteId = Guid.NewGuid(), Email = NotedEmails.StayConfirmed, PlaceId = propertyId, Text = "Bring <wood>" });
+            await host.Context.SaveChangesAsync();
+
+            var booked = await Book();
+            Assert.Empty(await host.OtherContext().StudioContacts.ToListAsync());
+            Pay();
+            await Status(booked.Token);
+            await Status(booked.Token);
+
+            var person = await host.OtherContext().StudioContacts.SingleAsync();
+            Assert.Equal(("Ana Reyes", "ana@example.com", StudioContactSources.Stay, StudioContactStatuses.Client), (person.Name, person.Email, person.Source, person.Status));
+            var guest = Assert.Single(sent, e => e.To == "ana@example.com");
+            Assert.Contains("Bring &lt;wood&gt;", guest.HtmlBody);
+            Assert.DoesNotContain("General", guest.HtmlBody);
+            Assert.DoesNotContain("Bring", Assert.Single(sent, e => e.To == "owner@example.com").HtmlBody);
+
+            // The same guest again is the same person
+            var again = await Book(Jan(12), Jan(15), requestId: "second-request-00001");
+            Pay();
+            await Status(again.Token);
+            Assert.Single(await host.OtherContext().StudioContacts.ToListAsync());
         }
 
         // ---- Helpers

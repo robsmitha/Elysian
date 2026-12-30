@@ -1,6 +1,7 @@
 using Elysian.Application.Features.ClientGalleries;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
+using Elysian.Domain.Platforms;
 using Elysian.Infrastructure.Context;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -24,6 +25,14 @@ namespace Elysian.Application.Features.Studio
         public const int MaxTags = 12;
         public const int MaxTagLength = 40;
         public const string DuplicateEmail = "Someone with that email is already in your contacts.";
+
+        /// <summary>The same, by this kind of site's name for its people</summary>
+        public static string DuplicateEmailOn(ElysianTenantInfo? tenant) => PlatformCatalog.Of(tenant?.Platform).Key switch
+        {
+            PlatformNames.Stays => "Someone with that email is already in your guest list.",
+            PlatformNames.Shop => "Someone with that email is already in your customer list.",
+            _ => DuplicateEmail,
+        };
 
         /// <summary>
         /// The form an address is stored and found in
@@ -101,6 +110,23 @@ namespace Elysian.Application.Features.Studio
                 return null;
             }
         }
+
+        /// <summary>
+        /// A guest, for the people list: as someone who asked, and once their stay is confirmed as a guest. A
+        /// test, and a stay entered with no address, is nobody. Never throws: the stay is already saved.
+        /// </summary>
+        public static Task TrySeeGuestAsync(this ElysianContext context, StayBooking booking, DateTimeOffset at, ILogger logger, CancellationToken cancellationToken = default) =>
+            booking.IsTest || string.IsNullOrWhiteSpace(booking.GuestEmail) || booking.Status is not (StayBookingStatuses.Requested or StayBookingStatuses.Confirmed)
+                ? Task.CompletedTask
+                : context.TrySeeContactAsync(new SeenContact(booking.GuestName, booking.GuestEmail, booking.GuestPhone, StudioContactSources.Stay,
+                    IsClient: booking.Status == StayBookingStatuses.Confirmed, at), logger, cancellationToken);
+
+        /// <summary>A customer whose order or appointment is paid for, for the people list. A test is nobody. Never throws.</summary>
+        public static Task TrySeeCustomerAsync(this ElysianContext context, ShopOrder order, DateTimeOffset at, ILogger logger, CancellationToken cancellationToken = default) =>
+            order.IsTest || string.IsNullOrWhiteSpace(order.CustomerEmail) || !ShopOrderStatuses.Paid.Contains(order.Status)
+                ? Task.CompletedTask
+                : context.TrySeeContactAsync(new SeenContact(order.CustomerName, order.CustomerEmail, order.CustomerPhone,
+                    order.Method == ShopMethods.Service ? StudioContactSources.Appointment : StudioContactSources.Order, IsClient: true, at), logger, cancellationToken);
 
         private static void Apply(StudioContact contact, SeenContact seen)
         {

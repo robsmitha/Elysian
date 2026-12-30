@@ -79,11 +79,15 @@ namespace Elysian.Application.Features.Photos.Commands
 
             // A property that showed one of them shows one photo fewer
             context.StayPropertyPhotos.RemoveRange(await context.StayPropertyPhotos.Where(l => ids.Contains(l.PhotoId)).ToListAsync(cancellationToken));
+            // And a shop's item, the same
+            context.ShopItemPhotos.RemoveRange(await context.ShopItemPhotos.Where(l => ids.Contains(l.PhotoId)).ToListAsync(cancellationToken));
         }
 
         /// <summary>Whether any of these photos is on a property that is on the site, whose page would otherwise go on asking for a file that is gone</summary>
-        public static Task<bool> OnListedStayAsync(this ElysianContext context, IReadOnlyCollection<Guid> photoIds, CancellationToken cancellationToken) =>
-            context.StayPropertyPhotos.AnyAsync(l => photoIds.Contains(l.PhotoId) && l.Property.Status == StayPropertyStatuses.Listed, cancellationToken);
+        public static async Task<bool> OnListedStayAsync(this ElysianContext context, IReadOnlyCollection<Guid> photoIds, CancellationToken cancellationToken) =>
+            await context.StayPropertyPhotos.AnyAsync(l => photoIds.Contains(l.PhotoId) && l.Property.Status == StayPropertyStatuses.Listed, cancellationToken)
+            // Or on an item a shop has on its site, whose page is published with its photos the same way
+            || await context.ShopItemPhotos.AnyAsync(l => photoIds.Contains(l.PhotoId) && l.Item.Status == ShopItemStatuses.Active, cancellationToken);
 
         /// <summary>
         /// Removes each photo's original and variants from storage; call after the delete is saved

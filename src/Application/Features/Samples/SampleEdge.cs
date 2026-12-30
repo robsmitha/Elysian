@@ -102,7 +102,8 @@ namespace Elysian.Application.Features.Samples
                 // A stays set has no galleries: its photos are its places'
                 Places.Count > 0 ? [] : await CategoriesAsync(template, cancellationToken),
                 await context.LiveSessions().AnyAsync(s => s.IsSample, cancellationToken),
-                Places: await PlacesShownAsync(cancellationToken));
+                Places: await PlacesShownAsync(cancellationToken),
+                Items: await ItemsShownAsync(cancellationToken));
 
         /// <summary>
         /// Whether the site still has the made-up places in place of its owner's: it is a stays site and lists
@@ -110,7 +111,39 @@ namespace Elysian.Application.Features.Samples
         /// places that don't exist.
         /// </summary>
         public async Task<bool> PlacesLeftAsync(CancellationToken cancellationToken) =>
-            Places.Count > 0 && !await context.StayProperties.AsNoTracking().AnyAsync(p => p.Status == StayPropertyStatuses.Listed, cancellationToken);
+            Places.Count > 0 && !(IsShop
+                // A local business's made-up location, the same way: gone as soon as it shows one of its own
+                ? await context.BusinessLocations.AsNoTracking().AnyAsync(l => !l.IsHidden, cancellationToken)
+                : await context.StayProperties.AsNoTracking().AnyAsync(p => p.Status == StayPropertyStatuses.Listed, cancellationToken));
+
+        private bool IsShop => string.Equals(Tenant.Platform, PlatformNames.Shop, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Whether visitors are shown the made-up things for sale: the site takes orders (a site that is only a
+        /// website has no catalogue to fill), and has nothing of its own on sale for them to see. Before its
+        /// first publish nothing of its owner's is on it, so they are shown; one item of its own on the site
+        /// from then on, and they are all gone.
+        /// </summary>
+        private async Task<bool> ItemsShownAsync(CancellationToken cancellationToken) =>
+            await TakesOrdersAsync(cancellationToken)
+            && (!await context.SiteContentVersions.AnyAsync(cancellationToken) || !await context.ShopItems.AsNoTracking().AnyAsync(i => i.Status == ShopItemStatuses.Active, cancellationToken));
+
+        /// <summary>
+        /// Whether the site still has the made-up things for sale in place of its owner's: it takes orders and
+        /// has put nothing of its own on sale. What its owner is told is still a sample.
+        /// </summary>
+        public async Task<bool> ItemsLeftAsync(CancellationToken cancellationToken) =>
+            await TakesOrdersAsync(cancellationToken) && !await context.ShopItems.AsNoTracking().AnyAsync(i => i.Status == ShopItemStatuses.Active, cancellationToken);
+
+        private async Task<bool> TakesOrdersAsync(CancellationToken cancellationToken)
+        {
+            if (!IsShop || (catalogs?.Of(Tenant.Platform).Items.Count ?? 0) == 0)
+            {
+                return false;
+            }
+            var id = Tenant.Id;
+            return await platform.TenantModules.AsNoTracking().AnyAsync(m => m.TenantId == id && m.ModuleKey == ModuleNames.Shop && m.Status != TenantModuleStatus.Suspended, cancellationToken);
+        }
 
         /// <summary>
         /// Whether visitors are shown the made-up places. Before a site's first publish nothing of its owner's
@@ -122,7 +155,7 @@ namespace Elysian.Application.Features.Samples
 
         private static bool Same(EdgeSamples? a, EdgeSamples? b) =>
             a == null || b == null ? a == null && b == null
-                : a.Specialty == b.Specialty && a.Sessions == b.Sessions && a.Places == b.Places && a.Starter == b.Starter && a.Slots.SequenceEqual(b.Slots) && a.Categories.SequenceEqual(b.Categories);
+                : a.Specialty == b.Specialty && a.Sessions == b.Sessions && a.Places == b.Places && a.Items == b.Items && a.Starter == b.Starter && a.Slots.SequenceEqual(b.Slots) && a.Categories.SequenceEqual(b.Categories);
 
         /// <summary>The template's image slots that would otherwise show a plain frame, in its order</summary>
         public async Task<IReadOnlyList<string>> SlotsAsync(SiteTemplate template, CancellationToken cancellationToken)
@@ -162,6 +195,12 @@ namespace Elysian.Application.Features.Samples
                 // Nothing of the owner's is on a site before its first publish, and a place is no exception: the
                 // places it lists go out with that publish, as its wording does. Until then it shows the made-up ones.
                 json = Stays.PublishedStayProperties.WithStays(json, Stays.PublishedStays.None);
+            }
+            if (string.Equals(tenant.Platform, PlatformNames.Shop, StringComparison.OrdinalIgnoreCase))
+            {
+                // The same for a local business: its own location goes out with its first publish
+                json = Business.PublishedBusinesses.WithBusiness(json, Business.PublishedBusiness.None);
+                json = Shop.PublishedCatalogs.WithCatalog(json, Shop.PublishedCatalog.None);
             }
             var blog = await context.PublishedAsync(cancellationToken, samples: true);
             var blogJson = blog.Posts.Count == 0 ? null : blog.ToJson();

@@ -36,6 +36,23 @@ namespace Elysian.Domain.Platforms
         /// </summary>
         public const string Stays = "stays";
 
-        public static readonly IReadOnlyList<string> All = [Photos, Booking, Instagram, Finance, Assistant, Congress, Code, Investments, Delivery, Studio, Stays];
+        /// <summary>
+        /// A local business's own details: its locations, each with an address, a phone number, opening hours,
+        /// closed dates and the area it serves
+        /// </summary>
+        public const string Business = "business";
+
+        /// <summary>
+        /// Selling online: a catalogue, a cart, checkout and orders. Whether an order is collected, delivered
+        /// or shipped is a setting of the site, not a module. (Not <see cref="Delivery"/>, which is a
+        /// photographer's client galleries.)
+        /// </summary>
+        public const string Shop = "shop";
+
+        /// <summary>Services a customer books for a date and time and pays for as an order</summary>
+        public const string Services = "services";
+
+        public static readonly IReadOnlyList<string> All = [Photos, Booking, Instagram, Finance, Assistant, Congress, Code, Investments, Delivery, Studio, Stays,
+            Business, Shop, Services];
     }
 }

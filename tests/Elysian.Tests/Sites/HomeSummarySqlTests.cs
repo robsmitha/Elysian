@@ -30,6 +30,8 @@ namespace Elysian.Tests.Sites
         private static readonly ElysianTenantInfo TenantA = new()
         {
             Id = "tenant-a", Identifier = "a", Name = "A", Runtime = RuntimeNames.Cloud, TemplateKey = "classic", TemplateVersion = 1,
+            // Live, as TestHost's site is: a site in sandbox asks its visitors for no deposit, so it has none to count
+            PaymentsMode = PaymentsModes.Live,
         };
         private static readonly ElysianTenantInfo TenantB = TenantA with { Id = "tenant-b", Identifier = "b", Name = "B" };
 

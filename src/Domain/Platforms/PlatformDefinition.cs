@@ -7,6 +7,13 @@ namespace Elysian.Domain.Platforms
 
         /// <summary>Sites for owners who rent out short-term stays</summary>
         public const string Stays = "stays";
+
+        /// <summary>
+        /// Sites for local businesses: a website with its locations and hours, and, where the business wants
+        /// them, online ordering and services booked for a time. What the product is called and the domain its
+        /// sites are under are settings of the host, never written here.
+        /// </summary>
+        public const string Shop = "shop";
     }
 
     /// <summary>
@@ -32,12 +39,31 @@ namespace Elysian.Domain.Platforms
     }
 
     /// <summary>
+    /// The parts of the studio (the Clients area) that only some kinds of site have. Each works through pages
+    /// on the public site, which only a photographer's templates and packages draw.
+    /// </summary>
+    public static class StudioPartNames
+    {
+        public const string Contracts = "contracts";
+        public const string Invoices = "invoices";
+
+        /// <summary>The page a client sees all their documents on, and the sign-in that opens it</summary>
+        public const string ClientPortal = "client-portal";
+
+        public static readonly IReadOnlyList<string> All = [Contracts, Invoices, ClientPortal];
+    }
+
+    /// <summary>
     /// A product line that tenants belong to. Included modules are switched on when a tenant is created;
     /// add-on modules can be switched on later. A module in neither list can't be enabled for the platform's tenants.
     /// MerchantType names the kind of merchant record a new tenant gets. DefaultTemplate is the shared
     /// template a new cloud site is drawn with when none is asked for; null for a platform with no template.
     /// FallbackTemplate is used in its place by a host that doesn't have the default one.
     /// </summary>
+    /// <param name="StudioParts">
+    /// Which of <see cref="StudioPartNames"/> the platform's sites have when they are given the studio module.
+    /// The inbox, the people and the automatic emails come with the module itself and are never listed.
+    /// </param>
     public record PlatformDefinition(
         string Key,
         string Name,
@@ -46,8 +72,11 @@ namespace Elysian.Domain.Platforms
         IReadOnlyList<string> AddOnModules,
         string MerchantType,
         string? DefaultTemplate = null,
-        string? FallbackTemplate = null)
+        string? FallbackTemplate = null,
+        IReadOnlyList<string>? StudioParts = null)
     {
+        public bool HasStudioPart(string part) => StudioParts?.Contains(part, StringComparer.Ordinal) == true;
+
         public bool Offers(string module) =>
             IncludedModules.Contains(module, StringComparer.OrdinalIgnoreCase)
             || AddOnModules.Contains(module, StringComparer.OrdinalIgnoreCase);
@@ -65,7 +94,8 @@ namespace Elysian.Domain.Platforms
             AddOnModules: [ModuleNames.Booking, ModuleNames.Instagram, ModuleNames.Delivery, ModuleNames.Studio],
             MerchantType: "Store",
             DefaultTemplate: "journal",
-            FallbackTemplate: "classic");
+            FallbackTemplate: "classic",
+            StudioParts: StudioPartNames.All);
 
         /// <summary>
         /// Sites built for one owner, with no shared template. Nothing is included; modules are switched on per tenant.
@@ -76,7 +106,8 @@ namespace Elysian.Domain.Platforms
             HasCloudRuntime: false,
             IncludedModules: [],
             AddOnModules: ModuleNames.All,
-            MerchantType: "Portfolio");
+            MerchantType: "Portfolio",
+            StudioParts: StudioPartNames.All);
 
         /// <summary>
         /// Sites for owners who rent out short-term stays: each property has its own page, calendar and prices.
@@ -92,9 +123,27 @@ namespace Elysian.Domain.Platforms
             MerchantType: "Store",
             DefaultTemplate: "haven");
 
-        public static readonly IReadOnlyList<PlatformDefinition> All = [Photography, Personal, Stays];
+        /// <summary>
+        /// Sites for local businesses (elysian-platform docs/plans/local-shops.md). Every one has its locations
+        /// and hours; ordering and services are add-ons, so a business that wants only a website has only that.
+        /// Photos are included because an item's pictures are kept and resized as any site's are. Sessions and
+        /// client galleries belong to photographers, and nights to stays: none of them is offered.
+        /// </summary>
+        public static readonly PlatformDefinition Shop = new(
+            PlatformNames.Shop,
+            "Shop",
+            HasCloudRuntime: true,
+            IncludedModules: [ModuleNames.Photos, ModuleNames.Business],
+            AddOnModules: [ModuleNames.Shop, ModuleNames.Services, ModuleNames.Instagram, ModuleNames.Studio],
+            MerchantType: "Store",
+            DefaultTemplate: "counter");
+
+        public static readonly IReadOnlyList<PlatformDefinition> All = [Photography, Personal, Stays, Shop];
 
         public static PlatformDefinition? Find(string? key) =>
             All.FirstOrDefault(p => string.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>The platform a site is on. One that names none, or one that isn't known, is a photographer's, as every site once was.</summary>
+        public static PlatformDefinition Of(string? key) => Find(key) ?? Photography;
     }
 }

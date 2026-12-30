@@ -156,6 +156,36 @@ namespace Elysian.Tests.Payments
             return Task.CompletedTask;
         }
 
+        /// <summary>Each part of a shop order's payment given back, with whether the platform's share was asked to go back with it</summary>
+        public List<(string PaymentId, long Cents, string Key, bool WithPlatformFee)> OrderRefunds { get; } = [];
+
+        /// <summary>Stripe takes the money back and never answers: the caller sees a failure</summary>
+        public bool RefundThenFail { get; set; }
+
+        public async Task RefundOrderAsync(string accountId, string paymentId, long amountCents, string idempotencyKey, bool withPlatformFee,
+            CancellationToken cancellationToken = default)
+        {
+            var isNew = PartRefunds.All(r => r.Key != idempotencyKey);
+            // As at Stripe: no more goes back than was charged, whoever asks and however often
+            var charged = Enumerable.Range(1, Checkouts.Count).Where(i => $"pi_{Prefix}{i}" == paymentId).Select(i => (long?)Checkouts[i - 1].AmountCents).FirstOrDefault();
+            if (isNew && charged is { } most && Refunds.GetValueOrDefault(paymentId) + amountCents > most)
+            {
+                throw new PaymentGatewayException("secret detail from Stripe");
+            }
+            await RefundAmountAsync(accountId, paymentId, amountCents, idempotencyKey, cancellationToken);
+            if (isNew)
+            {
+                OrderRefunds.Add((paymentId, amountCents, idempotencyKey, withPlatformFee));
+            }
+            if (RefundThenFail) throw new PaymentGatewayException("secret detail from Stripe");
+        }
+
+        /// <summary>What Stripe says is disputed on any account</summary>
+        public List<PaymentDispute> Disputes { get; } = [];
+
+        public Task<IReadOnlyList<PaymentDispute>> ListDisputesAsync(string accountId, DateTimeOffset since, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<PaymentDispute>>([.. Disputes.Where(d => d.OpenedAt >= since)]);
+
         public PaymentEvent? ReadEvent(string payload, string? signature) => signature == "good" ? Event : null;
 
         public static string Url(string checkoutId) => $"https://checkout.stripe.com/c/pay/{checkoutId}";

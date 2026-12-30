@@ -32,6 +32,9 @@ namespace Elysian.Application.Features.Samples
 
         /// <summary>A made-up place to stay, by the last part of its page's address</summary>
         public const string Place = "place";
+
+        /// <summary>A shop's made-up thing for sale, by the last part of its page's address</summary>
+        public const string Item = "item";
     }
 
     /// <param name="Kind">One of <see cref="SampleKinds"/></param>
@@ -313,6 +316,11 @@ namespace Elysian.Application.Features.Samples
             if (state.On && await sampleEdge.PlacesLeftAsync(cancellationToken))
             {
                 items.AddRange(Catalog.Places.Select(place => new SampleItem(SampleKinds.Place, place.Slug, place.Name)));
+            }
+            // And a shop's made-up things for sale, the same: putting one of its own on sale takes them all away
+            if (state.On && await sampleEdge.ItemsLeftAsync(cancellationToken))
+            {
+                items.AddRange(Catalog.Items.Select(item => new SampleItem(SampleKinds.Item, item.Slug, item.Name)));
             }
 
             return new SampleContentModel(items, items.Count > 0 && (state.Live || !published), published, items.Count > 0 && !state.Live, !state.On, false, state.Specialty, options);

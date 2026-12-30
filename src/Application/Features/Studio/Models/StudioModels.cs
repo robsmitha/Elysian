@@ -26,9 +26,9 @@ namespace Elysian.Application.Features.Studio.Models
     /// <param name="Counts">How many contacts stand at each status</param>
     public record StudioContactListModel(IReadOnlyList<StudioContactListItemModel> Items, int Total, IReadOnlyDictionary<string, int> Counts);
 
-    /// <param name="Kind">"inquiry", "booking" or "gallery"</param>
-    /// <param name="Id">The inquiry's, booking's or gallery's own id, to open it by</param>
-    /// <param name="When">When it arrived, when the session is, or when the gallery was made</param>
+    /// <param name="Kind">"inquiry", "booking" or "gallery"; "stay" on a stays site; "order" or "appointment" on a shop's</param>
+    /// <param name="Id">The inquiry's, booking's, gallery's, stay's or order's own id, to open it by</param>
+    /// <param name="When">When it arrived, when the session, the stay or the appointment is, when it was paid for, or when the gallery was made</param>
     public record StudioContactHistoryItemModel(string Kind, string Id, string Title, string? Detail, DateTimeOffset When);
 
     public record StudioContactModel(Guid ContactId, string Name, string Email, string? Phone, string Status, IReadOnlyList<string> Tags,

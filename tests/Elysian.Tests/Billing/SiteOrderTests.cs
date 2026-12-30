@@ -309,7 +309,11 @@ namespace Elysian.Tests.Billing
                 Assert.True(SitePlanCatalog.Suits(plan, PlatformNames.Photography));
                 Assert.True(SitePlanCatalog.Suits(plan, PlatformNames.Personal));
                 Assert.False(SitePlanCatalog.Suits(plan, PlatformNames.Stays));
+                // Nor a shop, whether or not it has plans of its own yet
+                Assert.False(SitePlanCatalog.Suits(plan, PlatformNames.Shop));
+                Assert.False(SitePlanCatalog.Suits(plan, "a-kind-there-is-not-yet"));
             }
+            Assert.False(SitePlanCatalog.Suits(SitePlanCatalog.Stays, PlatformNames.Shop));
             Assert.True(SitePlanCatalog.Suits(SitePlanCatalog.Stays, PlatformNames.Stays));
             Assert.False(SitePlanCatalog.Suits(SitePlanCatalog.Stays, null));
             Assert.False(SitePlanCatalog.Suits(SitePlanCatalog.Stays, PlatformNames.Photography));

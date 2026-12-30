@@ -198,6 +198,29 @@ namespace Elysian.Tests.Platforms
             Assert.True(TenantIdentifiers.IsReserved("preview"));
         }
 
+        // A shop's own pages are at /shop, /cart, /checkout and /order: a site of that name under the same domain would read as the platform's
+        [Theory]
+        [InlineData("shop", true)]
+        [InlineData("store", true)]
+        [InlineData("cart", true)]
+        [InlineData("checkout", true)]
+        [InlineData("order", true)]
+        [InlineData("orders", true)]
+        [InlineData("basket", true)]
+        [InlineData("menu", true)]
+        [InlineData("locations", true)]
+        [InlineData("www", true)]
+        [InlineData("app", true)]
+        [InlineData("api", true)]
+        [InlineData("admin", true)]
+        [InlineData("corner-shop", false)]
+        [InlineData("shopfront", false)]
+        public void A_site_cannot_take_a_name_the_platform_or_a_shops_pages_use(string name, bool reserved)
+        {
+            Assert.Equal(reserved, TenantIdentifiers.IsReserved(name));
+            Assert.Equal(reserved, TenantIdentifiers.IsReserved(TenantIdentifiers.Normalize($" {name.ToUpperInvariant()} ")));
+        }
+
         // preview-journal.{platform domain} is the Journal template's preview, so no site may have such a name
         [Theory]
         [InlineData("preview-journal", true)]

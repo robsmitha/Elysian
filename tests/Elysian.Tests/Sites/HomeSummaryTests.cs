@@ -121,8 +121,10 @@ namespace Elysian.Tests.Sites
             Assert.NotNull(every.Website);
             Assert.NotNull(every.Bookings);
             Assert.NotNull(every.Galleries);
-            // Everything a photographer's site can have, and nothing of a stays site's
-            Assert.Equal(HomeChecklistKeys.All.Where(k => k != HomeChecklistKeys.StayProperty && k != HomeChecklistKeys.StayPayments), every.Checklist.Select(i => i.Key));
+            // Everything a photographer's site can have, and nothing of a stays site's or a local business's
+            Assert.Equal(HomeChecklistKeys.All.Where(k => k is not (HomeChecklistKeys.StayProperty or HomeChecklistKeys.StayPayments or HomeChecklistKeys.BusinessDetails
+                    or HomeChecklistKeys.ShopItems or HomeChecklistKeys.ShopOrdering or HomeChecklistKeys.ShopPayments)),
+                every.Checklist.Select(i => i.Key));
         }
 
         [Fact]

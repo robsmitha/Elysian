@@ -112,6 +112,29 @@ namespace Elysian.Infrastructure.Context
         public DbSet<StayPayment> StayPayments { get; set; }
         public DbSet<StayRefund> StayRefunds { get; set; }
         public DbSet<StayFeed> StayFeeds { get; set; }
+
+        // Local businesses (elysian-platform docs/plans/local-shops.md)
+        public DbSet<BusinessLocation> BusinessLocations { get; set; }
+        public DbSet<ShopCategory> ShopCategories { get; set; }
+        public DbSet<ShopItem> ShopItems { get; set; }
+        public DbSet<ShopVariant> ShopVariants { get; set; }
+        public DbSet<ShopItemPhoto> ShopItemPhotos { get; set; }
+        public DbSet<ShopSetting> ShopSettings { get; set; }
+        public DbSet<ShopLocation> ShopLocations { get; set; }
+        public DbSet<ShopDeliveryZone> ShopDeliveryZones { get; set; }
+        public DbSet<ShopStock> ShopStock { get; set; }
+        public DbSet<ShopStockMove> ShopStockMoves { get; set; }
+        public DbSet<ShopSlot> ShopSlots { get; set; }
+        public DbSet<ShopAppointmentSlot> ShopAppointmentSlots { get; set; }
+        public DbSet<ShopDiscount> ShopDiscounts { get; set; }
+        public DbSet<ShopSequence> ShopSequences { get; set; }
+        public DbSet<ShopOrder> ShopOrders { get; set; }
+        public DbSet<ShopOrderLine> ShopOrderLines { get; set; }
+        public DbSet<ShopOrderEvent> ShopOrderEvents { get; set; }
+        public DbSet<ShopOrderLink> ShopOrderLinks { get; set; }
+        public DbSet<ShopPayment> ShopPayments { get; set; }
+        public DbSet<ShopRefund> ShopRefunds { get; set; }
+        public DbSet<ShopDispute> ShopDisputes { get; set; }
         public DbSet<StudioContact> StudioContacts { get; set; }
         public DbSet<SavedReply> SavedReplies { get; set; }
         public DbSet<StudioInquiry> StudioInquiries { get; set; }
@@ -124,6 +147,7 @@ namespace Elysian.Infrastructure.Context
         public DbSet<MailingRecipient> MailingRecipients { get; set; }
         public DbSet<Post> Posts { get; set; }
         public DbSet<EmailStep> EmailSteps { get; set; }
+        public DbSet<EmailNote> EmailNotes { get; set; }
         public DbSet<StudioEmail> StudioEmails { get; set; }
         public DbSet<ContractTemplate> ContractTemplates { get; set; }
         public DbSet<Contract> Contracts { get; set; }

@@ -12,9 +12,9 @@ using Microsoft.Extensions.Logging;
 namespace Elysian.Application.Features.Payments
 {
     /// <summary>How many of each were removed</summary>
-    public sealed record RemovedTestsModel(int Bookings, int Stays, int Invoices)
+    public sealed record RemovedTestsModel(int Bookings, int Stays, int Invoices, int Orders = 0)
     {
-        public int Total => Bookings + Stays + Invoices;
+        public int Total => Bookings + Stays + Invoices + Orders;
     }
 
     /// <summary>
@@ -89,6 +89,61 @@ namespace Elysian.Application.Features.Payments
             return stays.Count;
         }
 
+        /// <summary>
+        /// A shop's test orders, with their history, payments and refunds. What one still held goes back
+        /// first: its things on the shelf, its place in a time, its use of a discount code.
+        /// </summary>
+        public async Task<int> RemoveOrdersAsync(CancellationToken cancellationToken)
+        {
+            var orders = await context.ShopOrders.Include(o => o.Lines).Where(o => o.IsTest).ToListAsync(cancellationToken);
+            if (orders.Count == 0)
+            {
+                return 0;
+            }
+
+            var ids = orders.Select(o => o.ShopOrderId).ToList();
+            var payments = await context.ShopPayments.Where(p => ids.Contains(p.ShopOrderId)).ToListAsync(cancellationToken);
+            foreach (var payment in payments.Where(p => p.IsTest && p.Status == ShopPaymentStatuses.Open))
+            {
+                await CloseAsync(payment.StripeAccountId, payment.CheckoutSessionId, cancellationToken);
+            }
+
+            foreach (var order in orders)
+            {
+                foreach (var line in order.Lines.Where(l => l.StockHeld && l.Quantity > l.RefundedQuantity))
+                {
+                    var stock = await context.ShopStock.FirstOrDefaultAsync(s => s.BusinessLocationId == order.BusinessLocationId && s.ShopVariantId == line.ShopVariantId
+                        && s.Available != null, cancellationToken);
+                    if (stock != null)
+                    {
+                        stock.Available += line.Quantity - line.RefundedQuantity;
+                    }
+                }
+                if (order.ShopSlotId is { } slotId && await context.ShopSlots.FirstOrDefaultAsync(s => s.ShopSlotId == slotId && s.Taken > 0, cancellationToken) is { } slot)
+                {
+                    slot.Taken--;
+                }
+                if (order.ShopDiscountId is { } discountId
+                    && await context.ShopDiscounts.FirstOrDefaultAsync(d => d.ShopDiscountId == discountId && d.Uses > 0, cancellationToken) is { } discount)
+                {
+                    discount.Uses--;
+                }
+            }
+
+            // A test booking's time is free again
+            context.ShopAppointmentSlots.RemoveRange(await context.ShopAppointmentSlots.Where(s => ids.Contains(s.ShopOrderId)).ToListAsync(cancellationToken));
+            context.ShopStockMoves.RemoveRange(await context.ShopStockMoves.Where(m => m.ShopOrderId != null && ids.Contains(m.ShopOrderId.Value)).ToListAsync(cancellationToken));
+            context.ShopOrderEvents.RemoveRange(await context.ShopOrderEvents.Where(e => ids.Contains(e.ShopOrderId)).ToListAsync(cancellationToken));
+            context.ShopOrderLinks.RemoveRange(await context.ShopOrderLinks.Where(l => ids.Contains(l.ShopOrderId)).ToListAsync(cancellationToken));
+            context.ShopRefunds.RemoveRange(await context.ShopRefunds.Where(r => ids.Contains(r.ShopOrderId)).ToListAsync(cancellationToken));
+            context.ShopDisputes.RemoveRange(await context.ShopDisputes.Where(d => ids.Contains(d.ShopOrderId)).ToListAsync(cancellationToken));
+            context.ShopPayments.RemoveRange(payments);
+            context.ShopOrderLines.RemoveRange(orders.SelectMany(o => o.Lines));
+            context.ShopOrders.RemoveRange(orders);
+            await context.SaveChangesAsync(cancellationToken);
+            return orders.Count;
+        }
+
         public async Task<int> RemoveInvoicesAsync(CancellationToken cancellationToken)
         {
             var invoices = await context.Invoices.Where(i => i.IsTest).ToListAsync(cancellationToken);
@@ -143,7 +198,7 @@ namespace Elysian.Application.Features.Payments
     public class RemoveTestBookingsCommandHandler(TestCleanup cleanup) : IRequestHandler<RemoveTestBookingsCommand, RemovedTestsModel>
     {
         public async Task<RemovedTestsModel> Handle(RemoveTestBookingsCommand request, CancellationToken cancellationToken) =>
-            new(await cleanup.RemoveSessionsAsync(cancellationToken), await cleanup.RemoveStaysAsync(cancellationToken), 0);
+            new(await cleanup.RemoveSessionsAsync(cancellationToken), await cleanup.RemoveStaysAsync(cancellationToken), 0, await cleanup.RemoveOrdersAsync(cancellationToken));
     }
 
     /// <summary>
@@ -221,30 +276,34 @@ namespace Elysian.Application.Features.Payments
             }
 
             var removed = new RemovedTestsModel(await cleanup.RemoveSessionsAsync(cancellationToken), await cleanup.RemoveStaysAsync(cancellationToken),
-                await cleanup.RemoveInvoicesAsync(cancellationToken));
+                await cleanup.RemoveInvoicesAsync(cancellationToken), await cleanup.RemoveOrdersAsync(cancellationToken));
 
             var stays = connections.Tenant.Platform == PlatformNames.Stays;
-            var told = await mailer.TellOwnerAsync(to => WentLive(to, stays, removed.Total, mailer.Settings), cancellationToken);
+            var shop = connections.Tenant.Platform == PlatformNames.Shop;
+            var told = await mailer.TellOwnerAsync(to => WentLive(to, stays, removed.Total, mailer.Settings, shop), cancellationToken);
             if (!told)
             {
                 logger.LogWarning("{Tenant} went live for payments and its owner couldn't be told by email", connections.Tenant.Identifier);
             }
-            return $"{removed.Bookings} test bookings, {removed.Stays} test stays and {removed.Invoices} test invoices removed";
+            return $"{removed.Bookings} test bookings, {removed.Stays} test stays, {removed.Invoices} test invoices and {removed.Orders} test orders removed";
         }
 
-        public static OutgoingEmail WentLive(string to, bool stays, int removed, Infrastructure.Settings.BookingSettings settings)
+        /// <param name="shop">A shop's site: its customers pay for orders</param>
+        public static OutgoingEmail WentLive(string to, bool stays, int removed, Infrastructure.Settings.BookingSettings settings, bool shop = false)
         {
-            var who = stays ? "guests" : "clients";
+            var who = shop ? "customers" : stays ? "guests" : "clients";
             var lines = new List<string>
             {
                 $"Payments are now live on your site. From now on your {who} can pay by card, and the money goes into your own Stripe account.",
-                stays
+                shop ? "Customers pay for their orders as they place them. Look at Ordering once more, so pickup, delivery and tax are set as you want them."
+                : stays
                     ? "Guests pay the way you chose under Booking and payment. Look there once more, so it is set as you want it."
                     : "Clients are asked for the deposit you set under Integrations > Payments. Look there once more, so it is set as you want it.",
             };
             if (removed > 0)
             {
-                lines.Add("Everything you made while testing has been removed, so only real bookings are left.");
+                lines.Add(shop ? "Everything you made while testing has been removed, so only real orders are left."
+                    : "Everything you made while testing has been removed, so only real bookings are left.");
             }
             lines.Add("Your test link no longer does anything.");
             var text = string.Join("\n\n", lines);

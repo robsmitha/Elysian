@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Elysian.Application.Exceptions;
+using Elysian.Application.Features.Studio;
 using Elysian.Application.Features.Testimonials;
 using Elysian.Domain.Data;
 using Elysian.Domain.Security;
@@ -7,6 +8,8 @@ using Elysian.Infrastructure.Context;
 using FluentValidation;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Elysian.Application.Features.Stays
 {
@@ -237,7 +240,7 @@ namespace Elysian.Application.Features.Stays
         }
     }
 
-    public class CreateOwnerStayBookingCommandHandler(ElysianContext context, TimeProvider timeProvider) : IRequestHandler<CreateOwnerStayBookingCommand, StayBookingModel>
+    public class CreateOwnerStayBookingCommandHandler(ElysianContext context, TimeProvider timeProvider, ILogger<CreateOwnerStayBookingCommandHandler>? logger = null) : IRequestHandler<CreateOwnerStayBookingCommand, StayBookingModel>
     {
         public async Task<StayBookingModel> Handle(CreateOwnerStayBookingCommand request, CancellationToken cancellationToken)
         {
@@ -272,6 +275,7 @@ namespace Elysian.Application.Features.Stays
             context.StayBookings.Add(booking);
             await context.TakeNightsAsync(property.StayPropertyId, booking.CheckIn, booking.CheckOut, booking.StayBookingId, null, cancellationToken, StayNights.NotFree);
             await context.SaveNightsAsync(cancellationToken, StayNights.NotFree);
+            await context.TrySeeGuestAsync(booking, timeProvider.GetUtcNow(), logger ?? NullLogger<CreateOwnerStayBookingCommandHandler>.Instance, cancellationToken);
             return booking.ToModel();
         }
     }

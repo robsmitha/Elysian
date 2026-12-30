@@ -791,12 +791,12 @@ namespace Elysian.Tests.Payments
             var (result, queued) = await Receive("good");
 
             Assert.Equal(WebhookResult.Accepted, result);
-            // A checkout may be a deposit's, an invoice's or a stay's, so all three are asked about; nothing else is
+            // A checkout may be a deposit's, an invoice's, a stay's or a shop order's, so all four are asked about; nothing else is
             // and a refund may be a deposit's, an invoice payment's or a stay's
             Assert.Equal(job == TenantJobCatalog.PaymentSettle
-                ? [new TenantJobMessage("test", job), new TenantJobMessage("test", TenantJobCatalog.InvoicePaymentSettle), new TenantJobMessage("test", TenantJobCatalog.StayPaymentSettle)]
+                ? [new TenantJobMessage("test", job), new TenantJobMessage("test", TenantJobCatalog.InvoicePaymentSettle), new TenantJobMessage("test", TenantJobCatalog.StayPaymentSettle), new TenantJobMessage("test", TenantJobCatalog.ShopOrderSettle)]
                 : job == TenantJobCatalog.PaymentRefundCheck
-                    ? [new TenantJobMessage("test", job), new TenantJobMessage("test", TenantJobCatalog.InvoiceRefundCheck), new TenantJobMessage("test", TenantJobCatalog.StayRefundCheck)]
+                    ? [new TenantJobMessage("test", job), new TenantJobMessage("test", TenantJobCatalog.InvoiceRefundCheck), new TenantJobMessage("test", TenantJobCatalog.StayRefundCheck), new TenantJobMessage("test", TenantJobCatalog.ShopRefundCheck)]
                     : [new TenantJobMessage("test", job)], queued);
         }
 

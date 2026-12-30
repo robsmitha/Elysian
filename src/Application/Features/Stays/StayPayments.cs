@@ -2,6 +2,7 @@ using Elysian.Application.Exceptions;
 using Elysian.Application.Features.Booking;
 using Elysian.Application.Features.Payments;
 using Elysian.Application.Features.Sites;
+using Elysian.Application.Features.Studio;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
 using Elysian.Infrastructure.Context;
@@ -738,9 +739,14 @@ namespace Elysian.Application.Features.Stays
                 return;
             }
 
+            await SeeGuestAsync(booking, cancellationToken);
             await TellAsync(booking, (stay, link) => StayEmails.GuestConfirmed(stay, link, mailer.Settings),
                 (stay, to) => StayEmails.OwnerBooked(stay, to, mailer.Settings), cancellationToken);
         }
+
+        /// <summary>Puts the guest among the site's people. Never throws: the stay is already saved.</summary>
+        public Task SeeGuestAsync(StayBooking booking, CancellationToken cancellationToken) =>
+            context.TrySeeGuestAsync(booking, timeProvider.GetUtcNow(), logger, cancellationToken);
 
         /// <summary>
         /// Emails the guest, the owner, or both about a stay as it now stands. The guest's email is given a
@@ -766,6 +772,7 @@ namespace Elysian.Application.Features.Stays
                     return toOwner == null || await mailer.TellOwnerAsync(to => toOwner(stay, to), cancellationToken, testLine);
                 }
 
+                stay = stay with { Notes = await context.ForPlaceAsync(booking.StayPropertyId, logger, cancellationToken) };
                 var link = await LinkAsync(booking, cancellationToken);
                 if (toOwner == null)
                 {

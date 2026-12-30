@@ -34,8 +34,11 @@ namespace Elysian.Application.Features.Samples
 
     /// <summary>samples/content.json</summary>
     /// <param name="Properties">A stays set's made-up places to stay. A photographer's set has none.</param>
+    /// <param name="Locations">A shop set's made-up locations: where the sample business is and when it is open</param>
+    /// <param name="Items">A shop set's made-up things for sale</param>
     public sealed record SampleContentFile(IReadOnlyDictionary<string, JsonElement> Text, string TestimonialDetail, IReadOnlyList<SamplePost> Posts,
-        IReadOnlyDictionary<string, SampleSpecialtyContent> Specialties, IReadOnlyList<SamplePlace>? Properties = null);
+        IReadOnlyDictionary<string, SampleSpecialtyContent> Specialties, IReadOnlyList<SamplePlace>? Properties = null,
+        IReadOnlyList<SamplePlace>? Locations = null, IReadOnlyList<SamplePlace>? Items = null);
 
     /// <summary>
     /// One made-up place to stay of a stays set: as much of it as is needed here, which is what to call it.
@@ -85,7 +88,10 @@ namespace Elysian.Application.Features.Samples
         public string TestimonialDetail => content!.TestimonialDetail;
 
         /// <summary>The made-up places a site of this set shows while it lists none of its own. Empty for a photographer's set.</summary>
-        public IReadOnlyList<SamplePlace> Places => content?.Properties ?? [];
+        public IReadOnlyList<SamplePlace> Places => content?.Properties ?? content?.Locations ?? [];
+
+        /// <summary>The made-up things for sale a shop of this set shows while it sells none of its own. Empty for every other set.</summary>
+        public IReadOnlyList<SamplePlace> Items => content?.Items ?? [];
 
         /// <summary>This catalog, with the sites of another platform filled from a set of their own</summary>
         public SampleContentCatalog With(string platform, SampleContentCatalog set) =>
@@ -144,6 +150,35 @@ namespace Elysian.Application.Features.Samples
             // Nothing but wording and places: every other part is there and empty, so the rest of this reads it as it does a photographer's
             var none = new SampleSpecialtyContent(new Dictionary<string, JsonElement>(), [], [], []);
             return new SampleContentCatalog(new SampleContentFile(content.Text, string.Empty, [], specialties.Specialties.ToDictionary(s => s.Key, _ => none), places),
+                specialties.Specialties, specialties.Default!, photos.Photos ?? []);
+        }
+
+        /// <summary>
+        /// Reads a shop set: the same three files, where the content is wording, a made-up location and made-up
+        /// things for sale, and there is one kind of business to choose (templates/shop/shared/samples in the host).
+        /// </summary>
+        /// <exception cref="InvalidOperationException">With what is wrong</exception>
+        public static SampleContentCatalog FromShopJson(string contentJson, string specialtiesJson, string photosJson)
+        {
+            var content = Read<SampleContentFile>(contentJson, "content");
+            var specialties = Read<SpecialtiesFile>(specialtiesJson, "specialties");
+            var photos = Read<PhotosFile>(photosJson, "photos");
+            if (specialties.Specialties is not { Count: 1 } || !specialties.Specialties.ContainsKey(specialties.Default ?? string.Empty))
+            {
+                throw new InvalidOperationException("The sample shop: there is one kind of business to choose, and it is the default.");
+            }
+            static bool Named(IReadOnlyList<SamplePlace>? list, int max) => list != null
+                && list.All(p => Business.BusinessLocations.IsSlug(p.Slug) && !string.IsNullOrWhiteSpace(p.Name) && p.Name.Length <= max)
+                && list.Select(p => p.Slug).Distinct(StringComparer.Ordinal).Count() == list.Count;
+            if (content.Text == null || content.Locations is not { Count: > 0 } locations || !Named(locations, BusinessLocation.MaxNameLength)
+                || !Named(content.Items ?? [], 120))
+            {
+                throw new InvalidOperationException("The sample shop: it needs wording and a location, and each location and item needs a name and an address of its own.");
+            }
+            // Nothing but wording, a location and items: every other part is there and empty, so the rest of this reads it as it does a photographer's
+            var none = new SampleSpecialtyContent(new Dictionary<string, JsonElement>(), [], [], []);
+            return new SampleContentCatalog(new SampleContentFile(content.Text, string.Empty, [], specialties.Specialties.ToDictionary(s => s.Key, _ => none),
+                    Locations: locations, Items: content.Items ?? []),
                 specialties.Specialties, specialties.Default!, photos.Photos ?? []);
         }
 
@@ -304,9 +339,14 @@ namespace Elysian.Application.Features.Samples
     /// A stays site shows the made-up places, having none of its own for visitors to see. Left out when it
     /// doesn't, so a photographer's entry says exactly what it did before there were any.
     /// </param>
+    /// <param name="Items">
+    /// A shop that takes orders shows the made-up things for sale, having none of its own on the site. Left out
+    /// when it doesn't, so every other entry says exactly what it did.
+    /// </param>
     public sealed record EdgeSamples(string Specialty, IReadOnlyList<string> Slots, IReadOnlyList<string> Categories, bool Sessions,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Starter = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Places = false);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Places = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Items = false);
 
     /// <summary>The tenant row's note about samples (<see cref="ElysianTenantInfo.Samples"/>)</summary>
     /// <param name="Ask">To be filled with these once the site exists; null when nobody asked or it has been done</param>

@@ -15,6 +15,8 @@ namespace Elysian.Domain.Platforms
             "login", "signin", "signup", "auth", "account", "accounts", "billing", "pay", "payments",
             "support", "help", "status", "docs", "blog", "about", "contact", "legal", "terms", "privacy",
             "site", "sites", "cloud", "platform", "system", "root", "test", "staging", "dev", "demo", "preview",
+            // Words a shop's own pages use, which would read as the platform's under any of its domains
+            "shop", "store", "cart", "checkout", "order", "orders", "basket", "menu", "locations",
         };
 
         [GeneratedRegex("^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])$")]

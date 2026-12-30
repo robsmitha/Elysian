@@ -303,6 +303,16 @@ namespace Elysian.Application.Features.Payments
                     ?? throw new CustomValidationException([new ValidationFailure("Payments", NoProperty)]);
                 path = $"/stays/{slug}";
             }
+            else if (connections.Tenant.Platform == Domain.Platforms.PlatformNames.Shop)
+            {
+                // A shop's link leads to its cart, the one page of its site that can keep the key. A site that
+                // takes no orders yet has no cart, and is told what to switch on
+                if (!await Shop.ShopOrdering.TakesOrdersAsync(context, cancellationToken))
+                {
+                    throw new CustomValidationException([new ValidationFailure("Payments", Shop.ShopLinks.NoCart)]);
+                }
+                path = Shop.ShopLinks.CartPath;
+            }
 
             var page = BookingLinks.SessionPage(host, path, string.Empty)
                 ?? throw new CustomValidationException([new ValidationFailure("Payments", "This site has no address of its own yet, so there is nowhere for a test link to lead.")]);

@@ -6,6 +6,7 @@ using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
 using Elysian.Domain.Security;
 using Elysian.Infrastructure.Context;
+using Finbuckle.MultiTenant.Abstractions;
 using FluentValidation;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
@@ -83,14 +84,14 @@ namespace Elysian.Application.Features.Studio.Commands
         public CreateStudioContactCommandValidator() => StudioContactRules.Apply(this);
     }
 
-    public class CreateStudioContactCommandHandler(ElysianContext context) : IRequestHandler<CreateStudioContactCommand, StudioContactModel>
+    public class CreateStudioContactCommandHandler(ElysianContext context, IMultiTenantContextAccessor<ElysianTenantInfo>? tenants = null) : IRequestHandler<CreateStudioContactCommand, StudioContactModel>
     {
         public async Task<StudioContactModel> Handle(CreateStudioContactCommand request, CancellationToken cancellationToken)
         {
             var email = StudioContacts.NormalizeEmail(request.Email);
             if (await context.StudioContacts.AnyAsync(c => c.Email == email, cancellationToken))
             {
-                throw new ConflictException(StudioContacts.DuplicateEmail);
+                throw new ConflictException(StudioContacts.DuplicateEmailOn(tenants?.MultiTenantContext?.TenantInfo));
             }
 
             var contact = new StudioContact { ContactId = Guid.NewGuid(), Source = StudioContactSources.Manual };
@@ -103,7 +104,7 @@ namespace Elysian.Application.Features.Studio.Commands
             catch (DbUpdateException)
             {
                 // Added from somewhere else in the same moment
-                throw new ConflictException(StudioContacts.DuplicateEmail);
+                throw new ConflictException(StudioContacts.DuplicateEmailOn(tenants?.MultiTenantContext?.TenantInfo));
             }
 
             return await context.ToContactModelAsync(contact, cancellationToken);
@@ -126,7 +127,7 @@ namespace Elysian.Application.Features.Studio.Commands
         public UpdateStudioContactCommandValidator() => StudioContactRules.Apply(this);
     }
 
-    public class UpdateStudioContactCommandHandler(ElysianContext context) : IRequestHandler<UpdateStudioContactCommand, StudioContactModel>
+    public class UpdateStudioContactCommandHandler(ElysianContext context, IMultiTenantContextAccessor<ElysianTenantInfo>? tenants = null) : IRequestHandler<UpdateStudioContactCommand, StudioContactModel>
     {
         public async Task<StudioContactModel> Handle(UpdateStudioContactCommand request, CancellationToken cancellationToken)
         {
@@ -136,7 +137,7 @@ namespace Elysian.Application.Features.Studio.Commands
             var email = StudioContacts.NormalizeEmail(request.Email);
             if (email != contact.Email && await context.StudioContacts.AnyAsync(c => c.Email == email && c.ContactId != contact.ContactId, cancellationToken))
             {
-                throw new ConflictException(StudioContacts.DuplicateEmail);
+                throw new ConflictException(StudioContacts.DuplicateEmailOn(tenants?.MultiTenantContext?.TenantInfo));
             }
 
             StudioContactRules.Set(contact, request);
@@ -146,7 +147,7 @@ namespace Elysian.Application.Features.Studio.Commands
             }
             catch (DbUpdateException)
             {
-                throw new ConflictException(StudioContacts.DuplicateEmail);
+                throw new ConflictException(StudioContacts.DuplicateEmailOn(tenants?.MultiTenantContext?.TenantInfo));
             }
 
             return await context.ToContactModelAsync(contact, cancellationToken);

@@ -30,6 +30,15 @@ namespace Elysian.Domain.Constants
         public const string Gallery = "gallery";
         public const string Manual = "manual";
 
+        /// <summary>A guest who asked for or booked a stay</summary>
+        public const string Stay = "stay";
+
+        /// <summary>A customer who placed an order</summary>
+        public const string Order = "order";
+
+        /// <summary>A customer who booked a service</summary>
+        public const string Appointment = "appointment";
+
         /// <summary>Added from a file the photographer brought in</summary>
         public const string Import = "import";
     }

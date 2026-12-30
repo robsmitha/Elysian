@@ -21,6 +21,7 @@ namespace Elysian.Application.Behaviors
         {
             ["Assistant"] = ModuleNames.Assistant,
             ["Billing"] = null,
+            ["Business"] = ModuleNames.Business,
             ["Booking"] = ModuleNames.Booking,
             // Market briefings are made from the investments pages' own data, for the same people
             ["Briefings"] = ModuleNames.Investments,
@@ -48,6 +49,7 @@ namespace Elysian.Application.Behaviors
             ["SiteContent"] = null,
             ["Sites"] = null,
             ["Platform"] = null,
+            ["Shop"] = ModuleNames.Shop,
             ["Stays"] = ModuleNames.Stays,
             ["Stories"] = ModuleNames.Photos,
             ["Studio"] = ModuleNames.Studio,
@@ -70,9 +72,25 @@ namespace Elysian.Application.Behaviors
         /// </summary>
         public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> AlsoOpenTo = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
         {
-            ["GoogleCalendar"] = [ModuleNames.Stays],
-            ["Payments"] = [ModuleNames.Stays],
+            // A business that books services may follow its calendar too
+            ["GoogleCalendar"] = [ModuleNames.Stays, ModuleNames.Services],
+            ["Payments"] = [ModuleNames.Stays, ModuleNames.Shop],
         };
+
+        /// <summary>
+        /// Features of the studio that only some kinds of site have (<see cref="PlatformDefinition.StudioParts"/>):
+        /// a site of another kind is refused them though it has the module.
+        /// </summary>
+        public static readonly IReadOnlyDictionary<string, string> FeatureStudioParts = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Contracts"] = StudioPartNames.Contracts,
+            ["Invoices"] = StudioPartNames.Invoices,
+            ["ClientPortal"] = StudioPartNames.ClientPortal,
+        };
+
+        /// <summary>The part of the studio a request belongs to, or null when it belongs to none that some sites lack</summary>
+        public static string? StudioPartOf(Type requestType) =>
+            FeatureOf(requestType) is { } feature && FeatureStudioParts.TryGetValue(feature, out var part) ? part : null;
 
         private static readonly ConcurrentDictionary<Type, IReadOnlyList<string>> cache = new();
 

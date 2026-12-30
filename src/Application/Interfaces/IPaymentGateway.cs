@@ -78,6 +78,23 @@ namespace Elysian.Application.Interfaces
         Task RefundAmountAsync(string accountId, string paymentId, long amountCents, string idempotencyKey, CancellationToken cancellationToken = default);
 
         /// <summary>
+        /// Gives back part of a shop order's payment, as <see cref="RefundAmountAsync"/> does, and with it the
+        /// same part of whatever the platform took of that payment: a customer refunded in full leaves the
+        /// platform with nothing of the order.
+        /// </summary>
+        /// <param name="withPlatformFee">The payment was made with a share for the platform, which goes back in proportion</param>
+        Task RefundOrderAsync(string accountId, string paymentId, long amountCents, string idempotencyKey, bool withPlatformFee,
+            CancellationToken cancellationToken = default) =>
+            RefundAmountAsync(accountId, paymentId, amountCents, idempotencyKey, cancellationToken);
+
+        /// <summary>
+        /// The disputes opened on an account's payments since a moment: a customer's bank questioning a charge.
+        /// Asked of the provider each time; nothing here is told what a dispute says.
+        /// </summary>
+        Task<IReadOnlyList<PaymentDispute>> ListDisputesAsync(string accountId, DateTimeOffset since, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<PaymentDispute>>([]);
+
+        /// <summary>
         /// Reads an event the provider posted, after checking it was signed by the provider. Null when the
         /// signature doesn't check out, the event is too old, or no signing secret is set up: nothing in
         /// such a body may be believed.
@@ -102,8 +119,13 @@ namespace Elysian.Application.Interfaces
     /// is then that payment's id, and the checkout is named and found by it.
     /// </param>
     /// <param name="Test">A test payment, in the sandbox: the page the payer sees says so, in what it is for</param>
+    /// <param name="ApplicationFeeCents">
+    /// The platform's share, which the provider takes out of the payment as it is made. 0, which is what every
+    /// deposit, invoice and stay is made with, takes nothing: the whole amount is the tenant's.
+    /// </param>
     public record NewCheckout(string AccountId, Guid BookingId, string TenantIdentifier, int AmountCents, string Title, string Description,
-        string? CustomerEmail, string SuccessUrl, string CancelUrl, DateTimeOffset ExpiresAt, int Attempt = 0, string? Purpose = null, bool Test = false)
+        string? CustomerEmail, string SuccessUrl, string CancelUrl, DateTimeOffset ExpiresAt, int Attempt = 0, string? Purpose = null, bool Test = false,
+        long ApplicationFeeCents = 0)
     {
         /// <summary>Put before what a test payment is for, on the page at the provider and in its dashboard</summary>
         public const string TestPrefix = "TEST: ";
@@ -120,6 +142,9 @@ namespace Elysian.Application.Interfaces
 
         /// <summary>A guest paying for a stay: <c>BookingId</c> is the stay's id, and the checkout is named and found by it</summary>
         public const string StayPurpose = "stay";
+
+        /// <summary>A customer paying for a shop's order: <c>BookingId</c> is the order's id, and the checkout is named and found by it</summary>
+        public const string OrderPurpose = "order";
 
         // The addresses carry the booking's token, and the email is a client's
         public override string ToString() => $"{nameof(NewCheckout)} {{ BookingId = {BookingId}, AmountCents = {AmountCents} }}";
@@ -149,6 +174,12 @@ namespace Elysian.Application.Interfaces
     /// payments share; a site's own account is found from the account's id, never from this.
     /// </param>
     public record PaymentEvent(string Id, string Type, string? AccountId, bool IsLive, string? Tenant = null);
+
+    /// <param name="PaymentId">The payment it questions, as <see cref="CheckoutState.PaymentId"/> gave it</param>
+    /// <param name="Reason">The provider's word for why: "fraudulent", "product_not_received"</param>
+    /// <param name="Status">The provider's word for where it stands: "needs_response", "under_review", "won", "lost"</param>
+    /// <param name="RespondBy">When the account's owner must have answered by, where an answer is still wanted</param>
+    public record PaymentDispute(string Id, string? PaymentId, long AmountCents, string? Reason, string Status, DateTimeOffset? RespondBy, DateTimeOffset OpenedAt);
 
     /// <param name="TenantIdentifier">Stored on the account, so it can be traced back from the provider's dashboard</param>
     /// <param name="DisplayName">The business's name, as the platform knows it. The owner can change it during onboarding.</param>
