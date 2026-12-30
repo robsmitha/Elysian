@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Data.Common;
 using Elysian.Application.Features.ClientGalleries.Models;
 using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
@@ -8,6 +9,7 @@ using Finbuckle.MultiTenant;
 using Finbuckle.MultiTenant.Abstractions;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using SixLabors.ImageSharp;
 
 namespace Elysian.Tests.ClientGalleries
@@ -71,11 +73,12 @@ namespace Elysian.Tests.ClientGalleries
             IMultiTenantContext IMultiTenantContextAccessor.MultiTenantContext => (IMultiTenantContext)MultiTenantContext;
         }
 
-        private ElysianContext Context(ElysianTenantInfo tenant, bool bypass = false)
+        private ElysianContext Context(ElysianTenantInfo tenant, bool bypass = false, params IInterceptor[] also)
         {
             var builder = new DbContextOptionsBuilder<ElysianContext>()
                 .UseSqlServer(ConnectionString)
-                .AddInterceptors(new TenantSessionContextInterceptor(bypass), new AuditableEntityInterceptor(new ClaimsPrincipalAccessor(), world.Clock));
+                .AddInterceptors(new TenantSessionContextInterceptor(bypass), new AuditableEntityInterceptor(new ClaimsPrincipalAccessor(), world.Clock))
+                .AddInterceptors(also);
             var context = new ElysianContext(new FixedTenantAccessor(tenant), builder.Options);
             contexts.Add(context);
             return context;
@@ -537,6 +540,41 @@ namespace Elysian.Tests.ClientGalleries
             // The other site's photo and its own copy were never touched
             Assert.Equal(1, Live(theirFrom, theirPhoto, "tenant-b"));
             Assert.Equal(1, Scalar("SELECT COUNT(*) FROM [ClientGalleryMedia] WHERE [CopyOfMediaId] IS NOT NULL AND [Status] = 'Processing'", "tenant-b"));
+        }
+
+        /// <summary>Does something once, just before a request reads photos for the second time</summary>
+        private sealed class BeforeTheSecondPhotoRead(Func<Task> act) : DbCommandInterceptor
+        {
+            private int reads;
+
+            public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData,
+                InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+            {
+                if (command.CommandText.Contains("FROM [ClientGalleryMedia]") && ++reads == 2)
+                {
+                    await act();
+                }
+                return result;
+            }
+        }
+
+        [Fact]
+        public async Task A_second_delivery_that_finds_the_source_already_moved_says_so_and_leaves_the_photo_alone()
+        {
+            if (Server == null) return;
+
+            var (from, photo, to, copy) = await Copying(TenantA, move: true);
+
+            // It reads the copy, not yet made; the first delivery makes the whole move; then it looks for the source
+            string? first = null;
+            var late = new GalleryKit(Context(TenantA, also: new BeforeTheSecondPhotoRead(async () => first = await Kit(TenantA).CopyJob(to, copy))),
+                new FixedTenantAccessor(TenantA), world);
+            var second = await late.CopyJob(to, copy);
+
+            Assert.Equal(Elysian.Application.Features.ClientGalleries.Commands.ProcessClientGalleryCopyCommandHandler.Moved, first);
+            Assert.Equal(Elysian.Application.Features.ClientGalleries.Commands.ProcessClientGalleryCopyCommandHandler.AlreadyDone, second);
+            Assert.Equal(1, Live(to, copy, "tenant-a"));
+            Assert.Equal(0, Live(from, photo, "tenant-a"));
         }
 
         [Fact]
