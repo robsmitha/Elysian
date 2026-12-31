@@ -52,6 +52,18 @@ namespace Elysian.Application.Interfaces
         Task WriteShopItemAsync(string tenantIdentifier, Guid itemId, string rev, string json, CancellationToken cancellationToken) => Task.CompletedTask;
 
         /// <summary>
+        /// The same for several items together. One change can touch every item a shop has (an import, or many marked sold
+        /// out at once), and a request for each would keep the owner waiting for as many round trips.
+        /// </summary>
+        async Task WriteShopItemsAsync(string tenantIdentifier, IReadOnlyList<(Guid Id, string Rev, string Json)> items, CancellationToken cancellationToken)
+        {
+            foreach (var (id, rev, json) in items)
+            {
+                await WriteShopItemAsync(tenantIdentifier, id, rev, json, cancellationToken);
+            }
+        }
+
+        /// <summary>
         /// For a site with its own code, which has no published content to carry them: writes its extras
         /// where its own Worker reads them. The posts are written first, under this version, and then the
         /// one document that names the version, so a reader never finds a document whose posts aren't there.

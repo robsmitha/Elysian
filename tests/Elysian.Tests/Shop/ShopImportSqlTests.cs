@@ -93,6 +93,8 @@ namespace Elysian.Tests.Shop
             var done = await RunAsync(TenantA, mine);
             Assert.Equal((ShopImportStatuses.Done, 2, 0, 2), (done.Status, done.Added, done.Failed, done.PhotosAdded));
             Assert.Equal(10, sql.Scalar("SELECT SUM([Available]) FROM [ShopStock]", "tenant-a"));
+            // The history says where those numbers came from
+            Assert.Equal(3, sql.Scalar("SELECT COUNT(*) FROM [ShopStockMove] WHERE [Reason] = N'imported'", "tenant-a"));
 
             foreach (var (table, rows) in new[] { ("ShopImport", 1), ("ShopImportRow", 3), ("ShopImportPhoto", 2) })
             {

@@ -18,26 +18,45 @@ namespace Elysian.Application.Features.Shop
         /// </summary>
         public static async Task<IQueryable<ShopStock>> RunningLowAsync(this ElysianContext context, CancellationToken cancellationToken)
         {
+            var ids = (await context.LowAsync(cancellationToken)).Select(r => r.StockId).ToList();
+            return context.ShopStock.Where(s => ids.Contains(s.ShopStockId));
+        }
+
+        /// <summary>
+        /// Read in small steps, each by key: the low counts first, then only the combinations they are of. Asked for as one
+        /// join, the database compares every count with every item, which in a shop of 500 took half a second each
+        /// time the Items page or the home page was read.
+        /// </summary>
+        private static async Task<List<(Guid StockId, Guid VariantId, Guid ItemId)>> LowAsync(this ElysianContext context, CancellationToken cancellationToken)
+        {
             var at = await context.ShopSettings.AsNoTracking().Select(s => s.LowStockAt).FirstOrDefaultAsync(cancellationToken);
-            return from stock in context.ShopStock
-                   join variant in context.ShopVariants on stock.ShopVariantId equals variant.ShopVariantId
-                   join item in context.ShopItems on variant.ShopItemId equals item.ShopItemId
-                   join place in context.BusinessLocations on stock.BusinessLocationId equals place.BusinessLocationId
-                   where item.TracksStock && item.Kind == ShopItemKinds.Good && !variant.IsHidden && !stock.NotSold
-                       && stock.Available != null && stock.Available <= (item.LowStockAt ?? at)
-                   select stock;
+            var own = await context.ShopItems.AsNoTracking().Where(i => i.LowStockAt != null).MaxAsync(i => i.LowStockAt, cancellationToken);
+            if (Math.Max(at ?? -1, own ?? -1) is var most && most < 0)
+            {
+                return [];
+            }
+            var counts = await context.ShopStock.AsNoTracking().Where(s => !s.NotSold && s.Available != null && s.Available <= most)
+                .Select(s => new { s.ShopStockId, s.ShopVariantId, s.BusinessLocationId, s.Available }).ToListAsync(cancellationToken);
+            if (counts.Count == 0)
+            {
+                return [];
+            }
+            var ids = counts.Select(s => s.ShopVariantId).Distinct().ToList();
+            var numbers = await context.ShopVariants.AsNoTracking()
+                .Where(v => ids.Contains(v.ShopVariantId) && !v.IsHidden && v.Item.TracksStock && v.Item.Kind == ShopItemKinds.Good)
+                .Select(v => new { v.ShopVariantId, v.ShopItemId, v.Item.LowStockAt }).ToDictionaryAsync(v => v.ShopVariantId, cancellationToken);
+            var places = (await context.BusinessLocations.AsNoTracking().Select(l => l.BusinessLocationId).ToListAsync(cancellationToken)).ToHashSet();
+            return [.. counts.Where(s => places.Contains(s.BusinessLocationId) && numbers.TryGetValue(s.ShopVariantId, out var v) && s.Available <= (v.LowStockAt ?? at))
+                .Select(s => (s.ShopStockId, s.ShopVariantId, numbers[s.ShopVariantId].ShopItemId))];
         }
 
         /// <summary>The items with something running low somewhere</summary>
-        public static async Task<HashSet<Guid>> LowItemsAsync(this ElysianContext context, CancellationToken cancellationToken)
-        {
-            var low = await context.RunningLowAsync(cancellationToken);
-            return [.. await context.ShopVariants.AsNoTracking().Where(v => low.Any(s => s.ShopVariantId == v.ShopVariantId)).Select(v => v.ShopItemId).Distinct().ToListAsync(cancellationToken)];
-        }
+        public static async Task<HashSet<Guid>> LowItemsAsync(this ElysianContext context, CancellationToken cancellationToken) =>
+            [.. (await context.LowAsync(cancellationToken)).Select(r => r.ItemId)];
 
         /// <summary>How many combinations are running low somewhere. For the home page.</summary>
         public static async Task<int> LowCountAsync(this ElysianContext context, CancellationToken cancellationToken) =>
-            await (await context.RunningLowAsync(cancellationToken)).AsNoTracking().Select(s => s.ShopVariantId).Distinct().CountAsync(cancellationToken);
+            (await context.LowAsync(cancellationToken)).Select(r => r.VariantId).Distinct().Count();
     }
 
     /// <summary>

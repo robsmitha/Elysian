@@ -186,6 +186,13 @@ namespace Elysian.Tests.Shop
         }
 
         [Fact]
+        public void A_list_of_the_owners_own_may_say_dept_for_the_category()
+        {
+            var (_, drafts, _) = Read("Product,Dept,Price\nLoaf,Bread,8\n");
+            Assert.Equal("Bread", drafts.Single().Category);
+        }
+
+        [Fact]
         public void An_etsy_export_brings_its_photos_and_says_its_choices_need_a_look()
         {
             var (source, drafts, _) = Read(

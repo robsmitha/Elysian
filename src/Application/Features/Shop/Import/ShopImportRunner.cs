@@ -261,7 +261,7 @@ namespace Elysian.Application.Features.Shop
             {
                 foreach (var (variant, place, quantity) in counts)
                 {
-                    context.CountNew(variant, place, quantity, ShopStockReasons.Counted, import.By, reader.Now);
+                    context.CountNew(variant, place, quantity, ShopStockReasons.Imported, import.By, reader.Now);
                 }
                 await context.SaveChangesAsync(cancellationToken);
                 return;
@@ -292,14 +292,14 @@ namespace Elysian.Application.Features.Shop
             {
                 if (stock.FirstOrDefault(s => s.ShopVariantId == variant && s.BusinessLocationId == place) is not { } row)
                 {
-                    context.CountNew(variant, place, quantity, ShopStockReasons.Counted, by, reader.Now);
+                    context.CountNew(variant, place, quantity, ShopStockReasons.Imported, by, reader.Now);
                 }
                 else if (row.Available != quantity)
                 {
                     context.ShopStockMoves.Add(new ShopStockMove
                     {
                         ShopStockMoveId = Guid.NewGuid(), ShopVariantId = variant, BusinessLocationId = place, Quantity = quantity - (row.Available ?? 0), After = quantity,
-                        Reason = ShopStockReasons.Counted, By = by, At = reader.Now,
+                        Reason = ShopStockReasons.Imported, By = by, At = reader.Now,
                     });
                     row.Available = quantity;
                 }

@@ -269,12 +269,9 @@ namespace Elysian.Application.Features.Shop
             }
 
             var changed = shop.Items.Where(i => i.Rev != i.Written).ToList();
-            foreach (var item in changed)
-            {
-                await edge.WriteShopItemAsync(tenantIdentifier, item.Id, item.Rev, item.Json, cancellationToken);
-            }
             if (changed.Count > 0)
             {
+                await edge.WriteShopItemsAsync(tenantIdentifier, [.. changed.Select(i => (i.Id, i.Rev, i.Json))], cancellationToken);
                 // Noted only once the edge has them: cut off before this, the next publish writes them again
                 var ids = changed.Select(i => i.Id).ToList();
                 var marks = changed.ToDictionary(i => i.Id, i => i.Rev);

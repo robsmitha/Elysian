@@ -176,7 +176,7 @@ namespace Elysian.Tests.Shop
 
             await RunStartedAsync(await SaveImportAsync(await ReadFileAsync(file), new ShopImportOptions(ShopImportDuplicates.Update, Stock: true)));
             Assert.Equal(20, (await host.Context.ShopStock.SingleAsync(s => s.ShopVariantId == loaf.Variants[0].Id)).Available);
-            Assert.Contains(await host.Context.ShopStockMoves.ToListAsync(), m => m is { Quantity: 16, After: 20, Reason: ShopStockReasons.Counted });
+            Assert.Contains(await host.Context.ShopStockMoves.ToListAsync(), m => m is { Quantity: 16, After: 20, Reason: ShopStockReasons.Imported });
 
             await RunStartedAsync(await SaveImportAsync(await ReadFileAsync(file), new ShopImportOptions(ShopImportDuplicates.Add)));
             Assert.Equal(4, (await CatalogAsync()).Items.Count);

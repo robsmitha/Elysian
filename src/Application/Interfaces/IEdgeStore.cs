@@ -15,6 +15,19 @@ namespace Elysian.Application.Interfaces
         Task PutAsync(string key, string json, CancellationToken cancellationToken);
 
         /// <summary>
+        /// Writes several, in as few requests as the store allows. When it returns every one is written; when it
+        /// throws, some may be.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The store isn't configured, or refused some of them</exception>
+        async Task PutManyAsync(IReadOnlyList<KeyValuePair<string, string>> entries, CancellationToken cancellationToken)
+        {
+            foreach (var (key, json) in entries)
+            {
+                await PutAsync(key, json, cancellationToken);
+            }
+        }
+
+        /// <summary>
         /// Removing a key that isn't there succeeds
         /// </summary>
         Task DeleteAsync(string key, CancellationToken cancellationToken);

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using Elysian.Application.Features.Samples;
@@ -188,6 +189,9 @@ namespace Elysian.Infrastructure.Services
         public Task WriteShopItemAsync(string tenantIdentifier, Guid itemId, string rev, string json, CancellationToken cancellationToken) =>
             store.PutAsync(EdgeKeys.ShopItem(tenantIdentifier, itemId, rev), json, cancellationToken);
 
+        public Task WriteShopItemsAsync(string tenantIdentifier, IReadOnlyList<(Guid Id, string Rev, string Json)> items, CancellationToken cancellationToken) =>
+            store.PutManyAsync([.. items.Select(i => KeyValuePair.Create(EdgeKeys.ShopItem(tenantIdentifier, i.Id, i.Rev), i.Json))], cancellationToken);
+
         public async Task WriteExtrasAsync(string tenantIdentifier, int version, string headJson, string? blogJson, CancellationToken cancellationToken)
         {
             if (blogJson != null)
@@ -277,13 +281,17 @@ namespace Elysian.Infrastructure.Services
 
     /// <summary>
     /// The edge store as a Cloudflare Workers KV namespace, written through Cloudflare's API:
-    /// PUT and DELETE /accounts/{account}/storage/kv/namespaces/{namespace}/values/{key}.
+    /// PUT and DELETE /accounts/{account}/storage/kv/namespaces/{namespace}/values/{key}, and PUT …/bulk for several.
     /// </summary>
     public class CloudflareKvEdgeStore(HttpClient httpClient, IOptions<EdgeStoreSettings> options, ILogger<CloudflareKvEdgeStore> logger)
         : IEdgeConfigStore
     {
         private const int MaxAttempts = 3;
         private const int MaxKeyBytes = 512;
+
+        /// <summary>The most sent in one request. Cloudflare takes 10,000 keys and 100 MB; this stays far under both.</summary>
+        private const int MaxTogether = 500;
+        private const int MaxTogetherChars = 10_000_000;
 
         private readonly EdgeStoreSettings settings = options.Value;
 
@@ -295,7 +303,84 @@ namespace Elysian.Infrastructure.Services
         public Task DeleteAsync(string key, CancellationToken cancellationToken) =>
             SendAsync(HttpMethod.Delete, key, null, cancellationToken);
 
-        private async Task SendAsync(HttpMethod method, string key, string? value, CancellationToken cancellationToken)
+        public async Task PutManyAsync(IReadOnlyList<KeyValuePair<string, string>> entries, CancellationToken cancellationToken)
+        {
+            if (entries.Count == 1)
+            {
+                await PutAsync(entries[0].Key, entries[0].Value, cancellationToken);
+                return;
+            }
+            var together = new List<KeyValuePair<string, string>>();
+            var chars = 0;
+            foreach (var entry in entries)
+            {
+                if (together.Count == MaxTogether || (together.Count > 0 && chars + entry.Value.Length > MaxTogetherChars))
+                {
+                    await PutTogetherAsync(together, cancellationToken);
+                    together = [];
+                    chars = 0;
+                }
+                together.Add(entry);
+                chars += entry.Value.Length;
+            }
+            if (together.Count > 0)
+            {
+                await PutTogetherAsync(together, cancellationToken);
+            }
+        }
+
+        private async Task PutTogetherAsync(IReadOnlyList<KeyValuePair<string, string>> entries, CancellationToken cancellationToken)
+        {
+            foreach (var (key, _) in entries)
+            {
+                Check(key);
+            }
+            // Cloudflare can take a request and still leave some of its keys out, and names them: those go again
+            var left = entries;
+            for (var attempt = 1; ; attempt++)
+            {
+                var sent = left;
+                IReadOnlyList<string> refused = [];
+                await SendAsync(HttpMethod.Put, "bulk", $"{sent.Count} keys", () => JsonContent.Create(sent.Select(e => new { key = e.Key, value = e.Value })),
+                    async response => refused = await RefusedAsync(response, cancellationToken), cancellationToken);
+                if (refused.Count == 0)
+                {
+                    return;
+                }
+                logger.LogWarning("Edge store: {Refused} of {Sent} keys weren't written at attempt {Attempt}", refused.Count, sent.Count, attempt);
+                if (attempt >= MaxAttempts)
+                {
+                    throw new InvalidOperationException("The edge store refused some of the changes.");
+                }
+                var again = refused.ToHashSet(StringComparer.Ordinal);
+                left = [.. sent.Where(e => again.Contains(e.Key))];
+                if (left.Count == 0)
+                {
+                    // It named something that wasn't sent: nothing to go by, so all of them
+                    left = sent;
+                }
+                await Task.Delay(TimeSpan.FromMilliseconds(300 * attempt), cancellationToken);
+            }
+        }
+
+        private static async Task<IReadOnlyList<string>> RefusedAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+        {
+            try
+            {
+                using var answer = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
+                return answer.RootElement.ValueKind == JsonValueKind.Object && answer.RootElement.TryGetProperty("result", out var result)
+                    && result.ValueKind == JsonValueKind.Object && result.TryGetProperty("unsuccessful_keys", out var keys) && keys.ValueKind == JsonValueKind.Array
+                    ? [.. keys.EnumerateArray().Where(k => k.ValueKind == JsonValueKind.String).Select(k => k.GetString()!)]
+                    : [];
+            }
+            catch (JsonException)
+            {
+                // It said yes, and nothing that can be read about any key it left out
+                return [];
+            }
+        }
+
+        private void Check(string key)
         {
             if (!IsConfigured)
             {
@@ -306,17 +391,27 @@ namespace Elysian.Infrastructure.Services
             {
                 throw new InvalidOperationException("That is not a key the edge store can hold.");
             }
+        }
 
-            var path = $"accounts/{Uri.EscapeDataString(settings.AccountId!)}/storage/kv/namespaces/{Uri.EscapeDataString(settings.NamespaceId!)}/values/{Uri.EscapeDataString(key)}";
+        private Task SendAsync(HttpMethod method, string key, string? value, CancellationToken cancellationToken)
+        {
+            Check(key);
+            return SendAsync(method, $"values/{Uri.EscapeDataString(key)}", key,
+                value == null ? null : () => new StringContent(value, Encoding.UTF8, "application/octet-stream"), null, cancellationToken);
+        }
+
+        /// <param name="what">What is being written, for the log</param>
+        /// <param name="content">Made again for each attempt</param>
+        /// <param name="read">Reads the answer of the attempt that was taken</param>
+        private async Task SendAsync(HttpMethod method, string end, string what, Func<HttpContent>? content, Func<HttpResponseMessage, Task>? read, CancellationToken cancellationToken)
+        {
+            var path = $"accounts/{Uri.EscapeDataString(settings.AccountId!)}/storage/kv/namespaces/{Uri.EscapeDataString(settings.NamespaceId!)}/{end}";
 
             for (var attempt = 1; ; attempt++)
             {
                 using var request = new HttpRequestMessage(method, path);
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiToken);
-                if (value != null)
-                {
-                    request.Content = new StringContent(value, Encoding.UTF8, "application/octet-stream");
-                }
+                request.Content = content?.Invoke();
 
                 HttpStatusCode? status = null;
                 try
@@ -327,12 +422,16 @@ namespace Elysian.Infrastructure.Services
                     // A key that was never there is as gone as one just removed
                     if (response.IsSuccessStatusCode || (method == HttpMethod.Delete && status == HttpStatusCode.NotFound))
                     {
+                        if (read != null)
+                        {
+                            await read(response);
+                        }
                         return;
                     }
                 }
                 catch (HttpRequestException ex)
                 {
-                    logger.LogWarning(ex, "Edge store {Method} {Key}: attempt {Attempt} could not reach Cloudflare", method, key, attempt);
+                    logger.LogWarning(ex, "Edge store {Method} {What}: attempt {Attempt} could not reach Cloudflare", method, what, attempt);
                 }
 
                 // Worth another try only when the fault may pass: no answer, too many requests, or Cloudflare's own error

@@ -145,7 +145,7 @@ namespace Elysian.Application.Features.Shop
             (ShopImportFields.SaleEnds, ["saleends", "saleend", "saleenddate", "saleto", "saleuntil"]),
             (ShopImportFields.Description, ["description", "details", "longdescription", "productdescription", "itemdescription", "body", "bodyhtml", "fulldescription"]),
             (ShopImportFields.Line, ["lineunderitsname", "shortdescription", "summary", "subtitle", "tagline"]),
-            (ShopImportFields.Category, ["category", "categories", "collection", "department", "productcategory", "productgroup", "producttype"]),
+            (ShopImportFields.Category, ["category", "categories", "collection", "department", "dept", "productcategory", "productgroup", "producttype"]),
             (ShopImportFields.Sku, ["sku", "itemcode", "productcode", "stockcode", "partnumber", "itemnumber", "variantsku", "styleid", "stylenumber", "itemno", "productid", "itemid", "mpn"]),
             (ShopImportFields.Barcode, ["barcode", "upc", "ean", "gtin", "isbn", "upccode", "eancode", "ean13", "upca", "gtin13", "gtin14", "upcean", "variantbarcode", "barcodenumber"]),
             (ShopImportFields.Cost, ["cost", "costperitem", "wholesaleprice", "wholesale", "unitcost", "costprice", "itemcost"]),
