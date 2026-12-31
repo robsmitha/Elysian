@@ -50,6 +50,15 @@ namespace Elysian.Application.Features.Shop
 
         /// <summary>An item's page says "Only 4 left" once it is running low</summary>
         public bool ShowFewLeft { get; init; }
+
+        /// <summary>How many weeks past a supplier's own days an order should last</summary>
+        public int ReorderWeeks { get; init; }
+
+        /// <summary>Something sold out offers to email whoever asks when it is back</summary>
+        public bool TellWhenBack { get; init; }
+
+        /// <summary>What the shop says about returns, on a customer's order page and in its emails</summary>
+        public string? ReturnsText { get; init; }
     }
 
     public sealed record ShopOrderingLimits(IReadOnlyList<int> SlotLengths, int MaxPrepMinutes, int MaxPerSlot, int MaxDaysAhead, int MaxZones, long MaxFeeCents,
@@ -172,7 +181,7 @@ namespace Elysian.Application.Features.Shop
         public static ShopSiteSettingsModel ToModel(this ShopSetting s) => new(s.AcceptByHand, s.TipsOnPickup, s.TipsOnDelivery, s.TipsOnShipping, s.TaxDeliveryFee,
             s.ShippingEnabled, s.ShippingRateCents, s.ShippingFreeOverCents, s.ShipFromLocationId, s.ShippingDays)
         {
-            LowStockAt = s.LowStockAt, ShowFewLeft = s.ShowFewLeft,
+            LowStockAt = s.LowStockAt, ShowFewLeft = s.ShowFewLeft, ReorderWeeks = s.ReorderWeeks, TellWhenBack = s.TellWhenBack, ReturnsText = s.ReturnsText,
         };
 
         public static TimeOnly? Cutoff(string? clock) => BusinessHours.Minutes(clock) is { } minutes and < BusinessHours.MinutesInDay

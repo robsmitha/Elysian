@@ -80,6 +80,8 @@ namespace Elysian.Domain.Data
         public const int MaxLines = 200;
         public const int MaxInvoiceLength = 60;
         public const string NumberIndex = "AK_ShopPurchase_Number";
+        public const string RequestIndex = "AK_ShopPurchase_Request";
+        public const int FirstNumber = 101;
 
         /// <summary>The name its numbers are counted under, in <see cref="ShopSequence"/></summary>
         public const string Sequence = "purchases";
@@ -139,7 +141,7 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.ClientRequestId).HasMaxLength(64);
 
                 builder.HasIndex(["TenantId", nameof(Number)]).IsUnique().HasDatabaseName(NumberIndex);
-                builder.HasIndex(["TenantId", nameof(ClientRequestId)]).IsUnique().HasFilter("[ClientRequestId] IS NOT NULL").HasDatabaseName("AK_ShopPurchase_Request");
+                builder.HasIndex(["TenantId", nameof(ClientRequestId)]).IsUnique().HasFilter("[ClientRequestId] IS NOT NULL").HasDatabaseName(RequestIndex);
                 builder.HasIndex(["TenantId", nameof(Status), nameof(BusinessLocationId)]).HasDatabaseName("IX_ShopPurchase_Status");
                 builder.HasMany(e => e.Lines).WithOne(l => l.Purchase).HasForeignKey(l => l.ShopPurchaseId).OnDelete(DeleteBehavior.Cascade);
 

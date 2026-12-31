@@ -205,13 +205,15 @@ namespace Elysian.Application.Features.Shop
     /// <summary>At how many a thing is running low, for the whole shop, and whether an item's page says "Only 4 left"</summary>
     /// <param name="LowStockAt">Null for a shop that doesn't want to be told</param>
     [Authorize(Policy = PolicyNames.ProductWrite)]
-    public record SaveShopStockSettingsCommand(int? LowStockAt, bool ShowFewLeft) : IRequest<ShopOrderingModel>;
+    /// <param name="ReorderWeeks">How many weeks past a supplier's own days an order should last; left out, it stays as it is</param>
+    public record SaveShopStockSettingsCommand(int? LowStockAt, bool ShowFewLeft, int? ReorderWeeks = null, bool? TellWhenBack = null) : IRequest<ShopOrderingModel>;
 
     public class SaveShopStockSettingsCommandValidator : AbstractValidator<SaveShopStockSettingsCommand>
     {
         public SaveShopStockSettingsCommandValidator()
         {
             RuleFor(v => v.LowStockAt).Must(SaveShopItemWhenOutCommandValidator.IsLowNumber).WithMessage(SaveShopItemWhenOutCommandValidator.LowNumber);
+            RuleFor(v => v.ReorderWeeks).Must(w => w is null or (>= 1 and <= ShopSetting.MaxReorderWeeks)).WithMessage($"Weeks are from 1 to {ShopSetting.MaxReorderWeeks}.");
         }
     }
 
@@ -227,6 +229,7 @@ namespace Elysian.Application.Features.Shop
                 context.ShopSettings.Add(row);
             }
             (row.LowStockAt, row.ShowFewLeft) = (request.LowStockAt, request.ShowFewLeft);
+            (row.ReorderWeeks, row.TellWhenBack) = (request.ReorderWeeks ?? row.ReorderWeeks, request.TellWhenBack ?? row.TellWhenBack);
             return await reader.SaveAsync(took, cancellationToken);
         }
     }

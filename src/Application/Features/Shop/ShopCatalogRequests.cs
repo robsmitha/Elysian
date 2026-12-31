@@ -126,6 +126,7 @@ namespace Elysian.Application.Features.Shop
                 Sale = item.HasSale() ? new ShopItemSaleModel(item.SalePriceCents, item.SaleStartsOn, item.SaleEndsOn, item.SaleOn) : null,
                 RunningOut = item.Kind == ShopItemKinds.Service ? null : await RunningOutAsync(item, cancellationToken),
                 Locations = await context.ShopLocationNamesAsync(cancellationToken),
+                SupplierId = item.ShopSupplierId,
             };
         }
     }

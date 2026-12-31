@@ -412,6 +412,10 @@ namespace Elysian.Tests.Shop
                 nameof(AddShopOrderNoteCommand), nameof(CancelShopOrderByShopCommand), nameof(ChangeShopStockCommand), nameof(GetShopStockHistoryQuery), nameof(GetShopCalendarQuery), nameof(GetShopOrderDetailQuery), nameof(GetShopOrdersQuery), nameof(GetShopStockQuery),
                 nameof(MoveShopOrderCommand), nameof(ResendShopOrderEmailCommand), nameof(SaveShopStockCommand), nameof(SetShopLocationPausedCommand),
                 nameof(SetShopOrderTrackingCommand),
+                // Taking in a delivery, counting and moving stock: approving a count and ordering from a supplier aren't here
+                nameof(GetShopPurchasesQuery), nameof(GetShopPurchaseQuery), nameof(ReceiveShopPurchaseCommand), nameof(GetShopReorderQuery),
+                nameof(GetShopCountsQuery), nameof(GetShopCountQuery), nameof(StartShopCountCommand), nameof(AddToShopCountCommand), nameof(RemoveFromShopCountCommand),
+                nameof(DropShopCountCommand), nameof(MoveShopStockCommand),
             }.Order(), allowed);
 
             // Giving part of an order back is for someone who runs the shop

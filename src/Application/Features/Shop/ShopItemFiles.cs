@@ -31,6 +31,8 @@ namespace Elysian.Application.Features.Shop
         public const string Sku = "SKU";
         public const string Barcode = "Barcode";
         public const string Cost = "Cost";
+        public const string Supplier = "Supplier";
+        public const string SupplierCode = "Supplier's code";
         public const string HowMany = "How many";
         public const string Photos = "Photo addresses";
         public const string OnSite = "On your site";
@@ -66,7 +68,7 @@ namespace Elysian.Application.Features.Shop
         [
             Item, Category, Price, SalePrice, Description, Line,
             .. Enumerable.Range(1, ShopItem.MaxOptionGroups).SelectMany(n => new[] { Choice(n), Option(n) }),
-            Sku, Barcode, Cost, .. locations.Count > 1 ? locations.Select(HowManyAt) : [HowMany],
+            Sku, Barcode, Cost, Supplier, SupplierCode, .. locations.Count > 1 ? locations.Select(HowManyAt) : [HowMany],
             Photos, OnSite, Tax, Pickup, Delivery, Shipping, WebAddress,
         ];
 
@@ -78,7 +80,7 @@ namespace Elysian.Application.Features.Shop
 
         /// <param name="counts">What a location can still sell of a combination; null where it isn't counted</param>
         public static string Csv(IReadOnlyList<ShopItem> items, IReadOnlyDictionary<Guid, string> categories, IReadOnlyList<ShopLocationName> locations,
-            Func<Guid, Guid, int?> counts, Func<Guid, IEnumerable<string>> photos)
+            Func<Guid, Guid, int?> counts, Func<Guid, IEnumerable<string>> photos, IReadOnlyDictionary<Guid, string>? suppliers = null)
         {
             var text = new StringBuilder(Row(Columns([.. locations.Select(l => l.Name)])));
             foreach (var item in items)
@@ -99,6 +101,7 @@ namespace Elysian.Application.Features.Shop
                             n < groups.Count && n < picked.Length ? groups[n].Values.FirstOrDefault(v => v.Id == picked[n])?.Name : null,
                         }),
                         variant.Sku, variant.Barcode, Money(variant.CostCents),
+                        Own(item.ShopSupplierId is { } from ? suppliers?.GetValueOrDefault(from) : null), variant.SupplierCode,
                         .. locations.Count == 0 ? [null] : locations.Select(l => item.TracksStock ? counts(variant.ShopVariantId, l.Id)?.ToString(CultureInfo.InvariantCulture) : null),
                         Own(string.Join(" ", photos(item.ShopItemId))), Own(YesNo(item.Status == ShopItemStatuses.Active)), Own(YesNo(item.Taxable)),
                         Own(YesNo(item.Pickup)), Own(YesNo(item.Delivery)), Own(YesNo(item.Shipping)), item.Slug,
@@ -141,7 +144,8 @@ namespace Elysian.Application.Features.Shop
             var photos = await reader.PhotosAsync([.. items.Select(i => i.ShopItemId)], cancellationToken);
 
             var text = ShopItemFiles.Csv(items, categories, locations, (variant, place) => stock.GetValueOrDefault((variant, place)),
-                item => photos[item].Where(p => p.SrcBase != null && p.Widths.Count > 0).Select(p => $"{p.SrcBase}/{p.Widths[^1]}.webp"));
+                item => photos[item].Where(p => p.SrcBase != null && p.Widths.Count > 0).Select(p => $"{p.SrcBase}/{p.Widths[^1]}.webp"),
+                await context.ShopSuppliers.AsNoTracking().ToDictionaryAsync(s => s.ShopSupplierId, s => s.Name, cancellationToken));
             return new($"items-{(timeProvider ?? TimeProvider.System).GetUtcNow():yyyy-MM-dd}.csv", text);
         }
     }

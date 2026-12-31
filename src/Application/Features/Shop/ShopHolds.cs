@@ -209,28 +209,31 @@ namespace Elysian.Application.Features.Shop
         /// Writes an order that holds nothing, with the next number: one from an invoice. False when that
         /// invoice's order was made in the same moment by something else, and nothing is written.
         /// </summary>
-        public async Task<bool> TakeNumberAsync(ShopOrder order, IReadOnlyList<object> extras, CancellationToken cancellationToken)
+        public Task<bool> TakeNumberAsync(ShopOrder order, IReadOnlyList<object> extras, CancellationToken cancellationToken) =>
+            TakeNumberAsync(ShopSequence.Orders, ShopSequence.FirstOrderNumber, n => order.Number = n, [order, .. extras], ShopOrder.InvoiceIndex, cancellationToken);
+
+        /// <summary>Writes new rows with the next number of a kind. False when the index says the same thing was made in the same moment.</summary>
+        /// <param name="number">Puts the number where it goes</param>
+        public async Task<bool> TakeNumberAsync(string name, int first, Action<int> number, IReadOnlyList<object> rows, string index, CancellationToken cancellationToken)
         {
-            await EnsureSequenceAsync(cancellationToken);
+            await EnsureSequenceAsync(cancellationToken, name, first);
             if (!context.Database.IsRelational())
             {
-                order.Number = (await context.ShopSequences.FirstAsync(s => s.Name == ShopSequence.Orders, cancellationToken)).Next++;
-                context.ShopOrders.Add(order);
-                context.AddRange(extras);
+                number((await context.ShopSequences.FirstAsync(s => s.Name == name, cancellationToken)).Next++);
+                context.AddRange(rows);
                 await context.SaveChangesAsync(cancellationToken);
                 return true;
             }
 
-            context.ShopOrders.Add(order);
-            context.AddRange(extras);
+            context.AddRange(rows);
             try
             {
                 await context.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
                 {
                     await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
-                    await context.ShopSequences.Where(s => s.Name == ShopSequence.Orders)
+                    await context.ShopSequences.Where(s => s.Name == name)
                         .ExecuteUpdateAsync(set => set.SetProperty(s => s.Next, s => s.Next + 1), cancellationToken);
-                    order.Number = await context.ShopSequences.Where(s => s.Name == ShopSequence.Orders).Select(s => s.Next).SingleAsync(cancellationToken) - 1;
+                    number(await context.ShopSequences.Where(s => s.Name == name).Select(s => s.Next).SingleAsync(cancellationToken) - 1);
                     await context.SaveChangesAsync(cancellationToken);
                     await transaction.CommitAsync(cancellationToken);
                 });
@@ -239,7 +242,7 @@ namespace Elysian.Application.Features.Shop
             catch (Exception ex)
             {
                 Forget();
-                if (ex is DbUpdateException { InnerException: Microsoft.Data.SqlClient.SqlException { Number: 2601 or 2627 } sql } && sql.Message.Contains(ShopOrder.InvoiceIndex, StringComparison.Ordinal))
+                if (ex is DbUpdateException { InnerException: Microsoft.Data.SqlClient.SqlException { Number: 2601 or 2627 } sql } && sql.Message.Contains(index, StringComparison.Ordinal))
                 {
                     return false;
                 }
@@ -425,13 +428,13 @@ namespace Elysian.Application.Features.Shop
             }
         }
 
-        private async Task EnsureSequenceAsync(CancellationToken cancellationToken)
+        private async Task EnsureSequenceAsync(CancellationToken cancellationToken, string name = ShopSequence.Orders, int first = ShopSequence.FirstOrderNumber)
         {
-            if (await context.ShopSequences.AnyAsync(s => s.Name == ShopSequence.Orders, cancellationToken))
+            if (await context.ShopSequences.AnyAsync(s => s.Name == name, cancellationToken))
             {
                 return;
             }
-            var sequence = new ShopSequence { ShopSequenceId = Guid.NewGuid(), Name = ShopSequence.Orders, Next = ShopSequence.FirstOrderNumber };
+            var sequence = new ShopSequence { ShopSequenceId = Guid.NewGuid(), Name = name, Next = first };
             context.ShopSequences.Add(sequence);
             try
             {

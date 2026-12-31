@@ -161,6 +161,33 @@ namespace Elysian.Tests.Shop
         }
 
         [Fact]
+        public async Task Who_items_are_bought_from_is_said_for_many_at_once_put_back_and_brought_in_by_a_file()
+        {
+            var tea = await CreateAsync("Tea", priceCents: 500);
+            await StatusAsync(tea.Id, ShopItemStatuses.Active);
+            var supplier = Assert.Single(await new SaveShopSupplierCommandHandler(host.Context).Handle(new(null, "Leaf Ltd", null, null, 3, null, null), default));
+            var published = edge.Calls.Count;
+
+            var done = await new BulkShopItemsCommandHandler(host.Context, Reader()).Handle(new([tea.Id], ShopBulkActions.Supplier, SupplierId: supplier.Id), default);
+            Assert.Equal((1, published), (done.Changed, edge.Calls.Count));
+            var item = await new SaveShopItemSupplierCommandHandler(host.Context, Reader()).Handle(new(tea.Id, supplier.Id, [new(tea.Variants[0].Id, " L-7 ")]), default);
+            Assert.Equal((supplier.Id, "L-7"), (item.SupplierId, item.Variants[0].SupplierCode));
+            Assert.Contains(",Leaf Ltd,L-7,", (await FileAsync()).Text);
+            await Assert.ThrowsAsync<ConflictException>(() => new BulkShopItemsCommandHandler(host.Context, Reader()).Handle(new([tea.Id], ShopBulkActions.Supplier, SupplierId: Guid.NewGuid()), default));
+
+            var off = await new BulkShopItemsCommandHandler(host.Context, Reader()).Handle(new([tea.Id], ShopBulkActions.Supplier), default);
+            Assert.Null((await host.Context.ShopItems.AsNoTracking().SingleAsync()).ShopSupplierId);
+            await new UndoShopItemsCommandHandler(host.Context, Reader()).Handle(new(off.Undo), default);
+            Assert.Equal(supplier.Id, (await host.Context.ShopItems.AsNoTracking().SingleAsync()).ShopSupplierId);
+
+            // A file names one the shop has and one it doesn't
+            await StartAsync(await ReadFileAsync("Item,Price,Vendor,Vendor code\nJam,4,leaf ltd,J1\nHoney,6,Bee & Co,H1\nWax,6,Bee & Co,\n"));
+            await RunAsync();
+            Assert.Equal([("Bee & Co", 2), ("Leaf Ltd", 2)], (await host.OtherContext().ShopSuppliersAsync(default)).Select(s => (s.Name, s.Items)));
+            Assert.Equal("H1", (await host.OtherContext().ShopVariants.Include(v => v.Item).SingleAsync(v => v.Item.Name == "Honey")).SupplierCode);
+        }
+
+        [Fact]
         public async Task Items_are_downloaded_in_our_own_layout_with_nothing_a_spreadsheet_would_run()
         {
             var place = await LocationAsync();
@@ -171,11 +198,11 @@ namespace Elysian.Tests.Shop
 
             var file = await FileAsync();
             Assert.Matches(@"^items-\d{4}-\d\d-\d\d\.csv$", file.FileName);
-            Assert.StartsWith("Item,Category,Price,Sale price,Description,Line under its name,Choice 1,Option 1,Choice 2,Option 2,Choice 3,Option 3,SKU,Barcode,Cost,How many,Photo addresses,", file.Text);
-            Assert.Contains("\"'=Loaf, large\",,8.00,,\"Flour.\n\nWater.\",,,,,,,,LOAF,036000291452,,12,https://img.example.com/", file.Text);
+            Assert.StartsWith("Item,Category,Price,Sale price,Description,Line under its name,Choice 1,Option 1,Choice 2,Option 2,Choice 3,Option 3,SKU,Barcode,Cost,Supplier,Supplier's code,How many,Photo addresses,", file.Text);
+            Assert.Contains("\"'=Loaf, large\",,8.00,,\"Flour.\n\nWater.\",,,,,,,,LOAF,036000291452,,,,12,https://img.example.com/", file.Text);
             Assert.Contains("\r\nCake,Cakes,30.00,,,,Size,Small,", file.Text);
             // The item's own words are on the first of its rows only
-            Assert.Contains("\r\nCake,,45.00,,,,Size,Large,,,,,,,12.50,,,,,,,,cake\r\n", file.Text);
+            Assert.Contains("\r\nCake,,45.00,,,,Size,Large,,,,,,,12.50,,,,,,,,,,cake\r\n", file.Text);
 
             Assert.DoesNotContain("Cake", (await FileAsync((await CatalogAsync()).Items[0].Id)).Text);
             Assert.Contains("How many at Mill Street,How many at Quay Road", ShopItemFiles.Row(ShopItemFiles.Columns(["Mill Street", "Quay Road"])));

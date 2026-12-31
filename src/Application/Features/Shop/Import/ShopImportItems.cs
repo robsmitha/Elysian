@@ -130,7 +130,11 @@ namespace Elysian.Application.Features.Shop
     public sealed record ShopImportProblem(int Row, int? Column, string Message, string? Found = null, string? Fix = null, bool Stops = true, bool Guessed = false);
 
     public sealed record ShopImportVariant(int Row, IReadOnlyList<string> Options, long? PriceCents, long? SalePriceCents, string? Sku, string? Barcode, long? CostCents,
-        IReadOnlyList<(Guid LocationId, int Quantity)> Counts, bool SoldOut);
+        IReadOnlyList<(Guid LocationId, int Quantity)> Counts, bool SoldOut)
+    {
+        /// <summary>What the supplier calls it</summary>
+        public string? SupplierCode { get; init; }
+    }
 
     /// <summary>What becomes of an item of the file</summary>
     public static class ShopImportFates
@@ -151,6 +155,9 @@ namespace Elysian.Application.Features.Shop
         public string? Line { get; set; }
         public string? Description { get; set; }
         public string? Category { get; set; }
+
+        /// <summary>Who it is bought from, by name</summary>
+        public string? Supplier { get; set; }
         public string? Slug { get; set; }
         public IReadOnlyList<string> Choices { get; set; } = [];
         public List<ShopImportVariant> Variants { get; } = [];
@@ -272,6 +279,7 @@ namespace Elysian.Application.Features.Shop
             draft.Line = Limited(ShopImportFields.Line, t => SiteTestimonials.CleanLine(ShopImportText.Plain(t)?.Replace('\n', ' ')), ShopItem.MaxSummaryLength, "The line under its name");
             draft.Description = Limited(ShopImportFields.Description, ShopImportText.Plain, ShopItem.MaxDescriptionLength, "A description");
             draft.Category = Limited(ShopImportFields.Category, t => SiteTestimonials.CleanLine(t), ShopCategory.MaxNameLength, "A category");
+            draft.Supplier = Limited(ShopImportFields.Supplier, t => SiteTestimonials.CleanLine(t), ShopSupplier.MaxNameLength, "A supplier's name");
             draft.Slug = Say(ShopImportFields.Join).Text?.Trim().ToLowerInvariant() is { } slug && ShopCatalogs.IsSlug(slug, ShopItem.MaxSlugLength) ? slug : null;
             (draft.OnSite, draft.Taxable, draft.KeepSelling) = (YesNo(ShopImportFields.OnSite), YesNo(ShopImportFields.Tax), YesNo(ShopImportFields.KeepSelling));
             (draft.Pickup, draft.Delivery, draft.Shipping) = (YesNo(ShopImportFields.Pickup), YesNo(ShopImportFields.Delivery), YesNo(ShopImportFields.Shipping));
@@ -407,7 +415,10 @@ namespace Elysian.Application.Features.Shop
                 IReadOnlyList<(Guid, int)> stock = [.. counts.Select(c => (c.Key, c.Value))];
                 foreach (var options in Every(row, names, picked))
                 {
-                    draft.Variants.Add(new(row.Number, options, price, sale, sku, barcode, cost, stock, row.SoldOut));
+                    draft.Variants.Add(new(row.Number, options, price, sale, sku, barcode, cost, stock, row.SoldOut)
+                    {
+                        SupplierCode = SiteTestimonials.CleanLine(row.Text(ShopImportFields.SupplierCode)) is { } code ? code[..Math.Min(code.Length, ShopSupplier.MaxCodeLength)] : null,
+                    });
                 }
             }
 
@@ -678,6 +689,7 @@ namespace Elysian.Application.Features.Shop
             foreach (var (variant, from) in made)
             {
                 (variant.Sku, variant.Barcode, variant.CostCents) = (from.Sku ?? variant.Sku, from.Barcode ?? variant.Barcode, from.CostCents ?? variant.CostCents);
+                variant.SupplierCode = from.SupplierCode ?? variant.SupplierCode;
                 variant.IsSoldOut = from.SoldOut || (variant.IsSoldOut && !adding);
                 if (from.PriceCents is { } price)
                 {
@@ -704,7 +716,9 @@ namespace Elysian.Application.Features.Shop
             var said = JsonSerializer.Serialize(new
             {
                 item.Name, item.Summary, item.Description, item.PriceCents, item.SalePriceCents, item.OptionsJson, item.AddOnsJson, item.NoteLabel,
-                Variants = item.Variants.Where(v => !v.IsDeleted).OrderBy(v => v.Key, StringComparer.Ordinal).Select(v => string.Create(CultureInfo.InvariantCulture, $"{v.Key}|{v.PriceCents}|{v.SalePriceCents}|{v.Sku}|{v.Barcode}|{v.CostCents}")),
+                Variants = item.Variants.Where(v => !v.IsDeleted).OrderBy(v => v.Key, StringComparer.Ordinal).Select(v => string.Create(CultureInfo.InvariantCulture, $"{v.Key}|{v.PriceCents}|{v.SalePriceCents}|{v.Sku}|{v.Barcode}|{v.CostCents}")
+                    // Only when there is one, so that the mark of something imported before suppliers were kept is still its mark
+                    + (v.SupplierCode == null ? "" : $"|{v.SupplierCode}")),
             });
             return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(said)));
         }

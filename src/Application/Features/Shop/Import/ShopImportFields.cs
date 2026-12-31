@@ -24,6 +24,8 @@ namespace Elysian.Application.Features.Shop
         public const string Sku = "sku";
         public const string Barcode = "barcode";
         public const string Cost = "cost";
+        public const string Supplier = "supplier";
+        public const string SupplierCode = "supplierCode";
         public const string Count = "count";
         public const string Choice = "choice";
         public const string Photo = "photo";
@@ -54,6 +56,7 @@ namespace Elysian.Application.Features.Shop
         [
             new(Name, "Name"), new(Price, "Price"), new(Description, "Description"), new(Category, "Category", Many: true), new(Photo, "Photo address", Many: true),
             new(Count, "How many in stock", Many: true), new(Sku, "SKU"), new(Barcode, "Barcode"), new(Cost, "What it costs you"),
+            new(Supplier, "Who you buy it from"), new(SupplierCode, "The supplier's code for it"),
             new(Choice, "A choice, such as size", Many: true),
             new(ChoiceName(1), "Choice 1: its name"), new(ChoiceValue(1), "Choice 1: the option"), new(ChoiceName(2), "Choice 2: its name"), new(ChoiceValue(2), "Choice 2: the option"),
             new(ChoiceName(3), "Choice 3: its name"), new(ChoiceValue(3), "Choice 3: the option"),
@@ -149,6 +152,8 @@ namespace Elysian.Application.Features.Shop
             (ShopImportFields.Sku, ["sku", "itemcode", "productcode", "stockcode", "partnumber", "itemnumber", "variantsku", "styleid", "stylenumber", "itemno", "productid", "itemid", "mpn"]),
             (ShopImportFields.Barcode, ["barcode", "upc", "ean", "gtin", "isbn", "upccode", "eancode", "ean13", "upca", "gtin13", "gtin14", "upcean", "variantbarcode", "barcodenumber"]),
             (ShopImportFields.Cost, ["cost", "costperitem", "wholesaleprice", "wholesale", "unitcost", "costprice", "itemcost"]),
+            (ShopImportFields.Supplier, ["supplier", "suppliername", "vendor", "vendorname", "defaultvendorname", "wholesaler"]),
+            (ShopImportFields.SupplierCode, ["suppliercode", "supplierscode", "suppliersku", "vendorcode", "vendorsku", "defaultvendorcode"]),
             (ShopImportFields.Count, ["quantity", "qty", "stock", "howmany", "inventory", "onhand", "instock", "stockquantity", "inventoryquantity", "available", "quantityonhand", "count", "stocklevel", "qtyonhand"]),
             (ShopImportFields.Photo, ["photo", "photos", "image", "images", "imageurl", "imagelink", "picture", "photourl", "photoaddresses", "imagesrc", "imageurls", "mainimage", "additionalimagelink"]),
             (ShopImportFields.PhotoAlt, ["imagealttext", "alttext", "photodescription"]),

@@ -288,6 +288,9 @@ namespace Elysian.Application.Features.Shop
         /// <summary>What it costs while the item is on sale, for one with a price of its own</summary>
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public long? SalePriceCents { get; init; }
+
+        /// <summary>What its supplier calls it</summary>
+        public string? SupplierCode { get; init; }
     }
 
     /// <summary>An item's sale, whether or not it has begun</summary>
@@ -325,7 +328,10 @@ namespace Elysian.Application.Features.Shop
 
         /// <summary>Where the shop sells from, in its own order</summary>
         public IReadOnlyList<ShopLocationName> Locations { get; init; } = [];
-    }
+
+
+        /// <summary>Who it is bought from; null for nobody in particular</summary>
+        public Guid? SupplierId { get; init; }    }
 
     public static partial class ShopCatalogs
     {
@@ -426,7 +432,7 @@ namespace Elysian.Application.Features.Shop
 
         public static ShopVariantModel ToModel(this ShopVariant variant, IReadOnlyList<ShopOptionGroup> groups) =>
             new(variant.ShopVariantId, variant.Key, ShopOptions.Label(groups, variant.Key), variant.PriceCents, variant.Sku, variant.IsHidden, variant.IsSoldOut,
-                variant.Barcode, variant.CostCents) { SalePriceCents = variant.SalePriceCents };
+                variant.Barcode, variant.CostCents) { SalePriceCents = variant.SalePriceCents, SupplierCode = variant.SupplierCode };
 
         public static ShopItemSummaryModel ToSummary(this ShopItem item, IEnumerable<StayPhotoModel> photos, bool low = false)
         {
