@@ -76,6 +76,14 @@ namespace Elysian.Application.Features.Shop
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? ReadyFrom { get; init; }
 
+        /// <summary>For an order sent in parts: what has gone so far. Left out for one that went whole.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<ShopCustomerParcel>? Parcels { get; init; }
+
+        /// <summary>For an order sent in parts: what is still to be sent</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<ShopParcelLineModel>? ToCome { get; init; }
+
         public override string ToString() => $"{nameof(ShopCustomerOrderModel)} {{ Number = {Number}, Status = {Status} }}";
     }
 
@@ -140,6 +148,7 @@ namespace Elysian.Application.Features.Shop
         {
             var mayCancel = order.Status == ShopOrderStatuses.Pending
                 || CustomerMayCancel(order, await context.ShopSettingAsync(cancellationToken), (timeProvider ?? TimeProvider.System).GetUtcNow());
+            var parcels = order.Method == ShopMethods.Shipping ? ShopParcels.ForCustomer(order, await context.ParcelsAsync(order.ShopOrderId, cancellationToken)) : null;
             var location = await context.BusinessLocations.AsNoTracking().FirstOrDefaultAsync(l => l.BusinessLocationId == order.BusinessLocationId, cancellationToken);
             var address = location == null || !(order.Method == ShopMethods.Pickup || (order.Method == ShopMethods.Service && order.ServiceAt != ShopServicePlaces.Customer)) ? null
                 : string.Join(", ", new[] { location.AddressLine1, location.AddressLine2, location.City, $"{location.Region} {location.PostalCode}".Trim() }.Where(s => !string.IsNullOrWhiteSpace(s)));
@@ -152,7 +161,8 @@ namespace Elysian.Application.Features.Shop
                 order.Status == ShopOrderStatuses.New && order.AcceptedAt == null, mayCancel,
                 order.TrackingCarrier, order.TrackingNumber, ShopLinks.Tracking(order.TrackingCarrier, order.TrackingNumber), order.IsTest, order.Currency)
             {
-                DepositCents = order.DepositCents, ServiceAt = order.ServiceAt, ReadyFrom = ShopEmails.ReadyFrom(order),
+                DepositCents = order.DepositCents, ServiceAt = order.ServiceAt, ReadyFrom = ShopEmails.ReadyFrom(order), Parcels = parcels,
+                ToCome = parcels != null && order.PartlySent() ? ShopParcels.ToCome(order) : null,
             };
         }
     }
@@ -186,6 +196,10 @@ namespace Elysian.Application.Features.Shop
             if (!ShopOrderStatuses.Open.Contains(order.Status))
             {
                 throw new ConflictException(ShopOrders.Over);
+            }
+            if (order.AnySent())
+            {
+                throw new ConflictException(ShopParcels.PartSent);
             }
 
             long refunded = 0;
@@ -234,8 +248,44 @@ namespace Elysian.Application.Features.Shop
                 throw new ConflictException(ShopOrders.ChangedMeanwhile);
             }
 
+            await context.NoChangeWaitsAsync(order.ShopOrderId, cancellationToken);
+            var lines = await payments.LinesAsync(order, cancellationToken);
+            var shipped = order.Method == ShopMethods.Shipping;
+            var parcels = shipped ? await context.ParcelsAsync(order.ShopOrderId, cancellationToken) : [];
+            if (ShopParcels.WhyNot(order, to, parcels.Count, await context.HasReturnAsync(order.ShopOrderId, cancellationToken)) is { } why)
+            {
+                throw new ConflictException(why);
+            }
+
             var now = timeProvider.GetUtcNow();
             var firstReady = to == ShopOrderStatuses.Ready && order.ReadyAt == null;
+            var left = lines.Where(l => l.ToSend() > 0).Select(l => (l, l.ToSend())).ToList();
+            ShopParcel? parcel = null;
+            if (shipped && to is ShopOrderStatuses.Ready or ShopOrderStatuses.Completed && left.Count > 0)
+            {
+                // Everything that is left goes in one parcel, with the tracking that was typed for it
+                var (carrier, tracking) = parcels.Count == 0 ? (order.TrackingCarrier, order.TrackingNumber) : (null, null);
+                parcel = context.Send(order, parcels, left, carrier, tracking, byName, Guid.NewGuid().ToString("N"), now);
+            }
+            else if (shipped && to == ShopOrderStatuses.Preparing && order.Status == ShopOrderStatuses.Ready)
+            {
+                if (parcels.Count == 1)
+                {
+                    // Its tracking is kept for when it does go
+                    var (carrier, tracking) = (parcels[0].Carrier, parcels[0].TrackingNumber);
+                    context.Undo(order, parcels[0], parcels);
+                    (order.TrackingCarrier, order.TrackingNumber) = (carrier, tracking);
+                }
+                lines.ForEach(l => l.SentQuantity = 0);
+            }
+            else if (!shipped && to == ShopOrderStatuses.Completed)
+            {
+                lines.ForEach(l => l.SentQuantity += l.ToSend());
+            }
+            else if (!shipped && order.Status == ShopOrderStatuses.Completed)
+            {
+                lines.ForEach(l => l.SentQuantity = 0);
+            }
             order.Status = to;
             if (to != ShopOrderStatuses.New)
             {
@@ -253,12 +303,25 @@ namespace Elysian.Application.Features.Shop
                 ShopOrderStatuses.Completed => order.Method switch { ShopMethods.Pickup => "Collected.", ShopMethods.Delivery => "Delivered.", ShopMethods.Service => "Done.", _ => "Completed." },
                 _ => "Moved back to new.",
             }, ShopActors.Shop, byName);
-            if (!await holds.SaveAsync(cancellationToken))
+            try
             {
+                if (!await holds.SaveAsync(cancellationToken))
+                {
+                    throw new ConflictException(ShopOrders.ChangedMeanwhile);
+                }
+            }
+            catch (DbUpdateException ex) when (parcel != null && ShopParcels.IsTwice(ex))
+            {
+                // Another parcel of it was made in the same moment
+                holds.Forget();
                 throw new ConflictException(ShopOrders.ChangedMeanwhile);
             }
 
-            if (firstReady)
+            if (parcel != null && parcels.Count > 0 && to == ShopOrderStatuses.Ready)
+            {
+                await payments.TellSentAsync(order, parcel, first: false, cancellationToken);
+            }
+            else if (firstReady)
             {
                 var settings = payments.MailSettings;
                 await payments.TellAsync(order, (o, link) => ShopEmails.CustomerReady(o, order.ShopOrderId, link, settings), null, cancellationToken);

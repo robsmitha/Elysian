@@ -142,7 +142,7 @@ namespace Elysian.Application.Features.Shop
         public static string? ReadyFrom(ShopOrder order) =>
             order.ReadyFrom is { } day && order.ReadyAt == null ? ShopPromises.Say(day, DateOnly.FromDateTime(order.CreatedAt.UtcDateTime)) : null;
 
-        public static string? Waits(ShopOrderLine line, ShopOrder order) => order.ReadyAt == null && line.Quantity > line.RefundedQuantity
+        public static string? Waits(ShopOrderLine line, ShopOrder order) => order.ReadyAt == null && line.ToSend() > 0
             ? ShopPromises.Words(line.ReadyFrom, line.Preorder, DateOnly.FromDateTime(order.CreatedAt.UtcDateTime)) : null;
 
         public static string? AddressOf(ShopOrder order) => order.AddressLine1 == null ? null
@@ -386,6 +386,48 @@ namespace Elysian.Application.Features.Shop
                 <p style="{P}">{Encode(o.SiteName)}</p>
                 """;
             return ToCustomer(o, subject, html, text, settings, "ready", orderId);
+        }
+
+        private static string Listed(IEnumerable<ShopParcelLineModel> lines) =>
+            string.Join("\n", lines.Select(l => $"{l.Quantity} x {l.Name}{(l.Options == null ? "" : $" ({l.Options})")}"));
+
+        private static string ListedHtml(IEnumerable<ShopParcelLineModel> lines) => $"<table cellpadding=\"6\" style=\"{P}\">"
+            + string.Concat(lines.Select(l => $"<tr><td valign=\"top\">{l.Quantity} &times;</td><td>{Encode(l.Name)}"
+                + (l.Options == null ? "" : $"<br><span style=\"color: #555555;\">{Encode(l.Options)}</span>") + "</td></tr>")) + "</table>";
+
+        /// <summary>One parcel of an order that goes out in several: what is in it, how to follow it, and what is still to come. No prices, as it may be a gift.</summary>
+        public static OutgoingEmail CustomerParcel(Details o, Guid orderId, ShopParcel parcel, IReadOnlyList<ShopParcelLineModel> toCome, string? link, BookingSettings settings)
+        {
+            var tracking = ShopLinks.Tracking(parcel.Carrier, parcel.TrackingNumber);
+            var carrier = parcel.Carrier != null && ShopLinks.CarrierNames.TryGetValue(parcel.Carrier, out var name) ? name : null;
+            var last = toCome.Count == 0;
+            var heading = last ? "The last of your order has been sent" : "Part of your order has been sent";
+            var body = $"{(last ? "The last of your order" : "Part of your order")} has been sent{(carrier == null ? "" : $" with {carrier}")}."
+                + (parcel.TrackingNumber == null ? "" : $" Its tracking number is {parcel.TrackingNumber}.");
+            IReadOnlyList<ShopParcelLineModel> things = [.. parcel.Lines.Select(l => new ShopParcelLineModel(l.Name, l.Options, l.Quantity))];
+            const string rest = "Still to come. We'll email you when it has been sent:";
+            var text = $"""
+                Hi {o.CustomerName},
+
+                {body}
+
+                In this parcel:
+                {Listed(things)}
+                {(last ? "" : $"\n{rest}\n{Listed(toCome)}\n")}
+                {LinkText(tracking, "Follow your parcel")}{LinkText(link, "See your order")}
+                {o.SiteName}
+                """;
+            var html = $"""
+                <h2 style="{H}">{heading}, {Encode(o.CustomerName)}</h2>
+                <p style="{P}">{Encode(body)}</p>
+                <p style="{P}">In this parcel:</p>
+                {ListedHtml(things)}
+                {(last ? "" : $"<p style=\"{P}\">{rest}</p>{ListedHtml(toCome)}")}
+                {Link(tracking, "Follow your parcel")}
+                {Link(link, "See your order")}
+                <p style="{P}">{Encode(o.SiteName)}</p>
+                """;
+            return ToCustomer(o, $"{(last ? "The last of your order" : "Part of your order")} #{o.Number} has been sent", html, text, settings, $"parcel-{parcel.ShopParcelId:N}", orderId);
         }
 
         /// <param name="refundedCents">What is going back to the customer's card; 0 for none</param>

@@ -146,6 +146,7 @@ namespace Elysian.Application.Features.Payments
             context.ShopStockMoves.RemoveRange(await context.ShopStockMoves.Where(m => m.ShopOrderId != null && ids.Contains(m.ShopOrderId.Value)).ToListAsync(cancellationToken));
             context.ShopOrderEvents.RemoveRange(await context.ShopOrderEvents.Where(e => ids.Contains(e.ShopOrderId)).ToListAsync(cancellationToken));
             context.ShopOrderLinks.RemoveRange(await context.ShopOrderLinks.Where(l => ids.Contains(l.ShopOrderId)).ToListAsync(cancellationToken));
+            context.ShopParcels.RemoveRange(await context.ShopParcels.Include(p => p.Lines).Where(p => ids.Contains(p.ShopOrderId)).ToListAsync(cancellationToken));
             context.ShopRefunds.RemoveRange(await context.ShopRefunds.Where(r => ids.Contains(r.ShopOrderId)).ToListAsync(cancellationToken));
             context.ShopDisputes.RemoveRange(await context.ShopDisputes.Where(d => ids.Contains(d.ShopOrderId)).ToListAsync(cancellationToken));
             context.ShopPayments.RemoveRange(payments);

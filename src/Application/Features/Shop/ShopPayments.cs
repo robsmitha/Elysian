@@ -498,24 +498,33 @@ namespace Elysian.Application.Features.Shop
                 order.RefundedCents += part;
             }
 
-            var returns = new List<ShopReturn>();
-            foreach (var (line, quantity) in picked)
-            {
-                // What hasn't left yet is what is given up first: the rest was with the customer, and isn't any more
-                line.SentQuantity -= Math.Clamp(quantity - line.ToSend(), 0, line.SentQuantity);
-                line.RefundedQuantity += quantity;
-                line.RefundedCents += line.UnitCents * quantity;
-                if (restock && line.StockHeld)
-                {
-                    returns.Add(new ShopReturn(line.ShopVariantId, quantity));
-                }
-            }
             var all = given == amount;
-            Note(order, ShopOrderEventKinds.Refund, $"{ShopEmails.Money(given)} refunded{(string.IsNullOrWhiteSpace(reason) ? "" : $": {reason}")}"
-                + (all ? "" : $". {ShopEmails.Money(amount - given)} more couldn't be sent just then, and is still to refund."), ShopActors.Shop, byName);
             // Money has gone back, whatever happens to this save: one that loses to another change is made again on what was really saved
-            if (!await holds.SaveGivingBackAsync(order, returns, ShopStockReasons.Returned, null, null, byName, cancellationToken))
+            for (var attempt = 0; attempt < 5; attempt++)
             {
+                var returns = new List<ShopReturn>();
+                foreach (var (line, asked) in picked)
+                {
+                    var quantity = Math.Min(asked, line.Quantity - line.RefundedQuantity);
+                    if (quantity <= 0)
+                    {
+                        continue;
+                    }
+                    // What hasn't left yet is what is given up first: the rest was with the customer, and isn't any more
+                    line.SentQuantity -= Math.Clamp(quantity - line.ToSend(), 0, line.SentQuantity);
+                    line.RefundedQuantity += quantity;
+                    line.RefundedCents += line.UnitCents * quantity;
+                    if (restock && line.StockHeld)
+                    {
+                        returns.Add(new ShopReturn(line.ShopVariantId, quantity));
+                    }
+                }
+                Note(order, ShopOrderEventKinds.Refund, $"{ShopEmails.Money(given)} refunded{(string.IsNullOrWhiteSpace(reason) ? "" : $": {reason}")}"
+                    + (all ? "" : $". {ShopEmails.Money(amount - given)} more couldn't be sent just then, and is still to refund."), ShopActors.Shop, byName);
+                if (await holds.SaveGivingBackAsync(order, returns, ShopStockReasons.Returned, null, null, byName, cancellationToken))
+                {
+                    break;
+                }
                 foreach (var payment in payments)
                 {
                     await LevelWithStripeAsync(order, payment, cancellationToken);
@@ -802,6 +811,18 @@ namespace Elysian.Application.Features.Shop
                 logger.LogError(ex, "An email about order {Number} couldn't be sent", order.Number);
                 return false;
             }
+        }
+
+        /// <summary>
+        /// Tells the customer a parcel is on its way. An order that goes whole says what it always said, and says
+        /// it once; one that goes in parts has an email a parcel.
+        /// </summary>
+        public Task<bool> TellSentAsync(ShopOrder order, ShopParcel parcel, bool first, CancellationToken cancellationToken)
+        {
+            var toCome = ShopParcels.ToCome(order);
+            return TellAsync(order, (o, link) => first && toCome.Count == 0
+                ? ShopEmails.CustomerReady(o, order.ShopOrderId, link, mailer.Settings) with { IdempotencyKey = $"shop-{order.ShopOrderId:N}-ready-{parcel.ShopParcelId:N}" }
+                : ShopEmails.CustomerParcel(o, order.ShopOrderId, parcel, toCome, link, mailer.Settings), null, cancellationToken);
         }
 
         /// <summary>A link to the customer's order with a new key of its own, saved. Null when the site has no address to lead to.</summary>

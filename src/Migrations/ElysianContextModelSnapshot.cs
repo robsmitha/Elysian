@@ -10091,6 +10091,7 @@ namespace Elysian.Migrations
                         .HasColumnType("bit");
 
                     b.Property<int>("Quantity")
+                        .IsConcurrencyToken()
                         .HasColumnType("int");
 
                     b.Property<DateOnly?>("ReadyFrom")
@@ -10100,9 +10101,11 @@ namespace Elysian.Migrations
                         .HasColumnType("bigint");
 
                     b.Property<int>("RefundedQuantity")
+                        .IsConcurrencyToken()
                         .HasColumnType("int");
 
                     b.Property<int>("SentQuantity")
+                        .IsConcurrencyToken()
                         .HasColumnType("int");
 
                     b.Property<Guid>("ShopItemId")

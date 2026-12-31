@@ -1037,6 +1037,10 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.Options).HasMaxLength(400);
                 builder.Property(e => e.Note).HasMaxLength(ShopOrder.MaxNoteLength);
                 builder.Property(e => e.NoteLabel).HasMaxLength(ShopItem.MaxNoteLabelLength);
+                // Two people working on one order at once: the second is told to look again, never written over the first
+                builder.Property(e => e.Quantity).IsConcurrencyToken();
+                builder.Property(e => e.SentQuantity).IsConcurrencyToken();
+                builder.Property(e => e.RefundedQuantity).IsConcurrencyToken();
 
                 builder.HasIndex(["TenantId", nameof(ShopOrderId), nameof(SortOrder)]).HasDatabaseName("IX_ShopOrderLine_Order");
                 builder.HasIndex(["TenantId", nameof(ShopVariantId)]).HasDatabaseName("IX_ShopOrderLine_Variant");
