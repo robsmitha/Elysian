@@ -76,6 +76,7 @@ namespace Elysian.Tests.Shop
             [
                 typeof(GetShopQuoteQuery), typeof(CreateShopOrderCommand), typeof(GetShopOrderQuery), typeof(CancelShopOrderCommand),
                 typeof(SettleShopOrdersCommand), typeof(CheckShopRefundsCommand), typeof(CheckShopDisputesCommand),
+                typeof(RunShopImportCommand), typeof(TidyShopImportsCommand),
             ];
             Assert.All(open, r => Assert.Null(r.GetCustomAttribute<AuthorizeAttribute>()));
             Assert.All(requests.Except(open), r => Assert.NotNull(r.GetCustomAttribute<AuthorizeAttribute>()?.Policy));

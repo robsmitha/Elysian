@@ -870,6 +870,17 @@ namespace Elysian.Infrastructure
             services.TryAddScoped<Elysian.Application.Features.Shop.ShopCarts>();
             services.TryAddScoped<Elysian.Application.Features.Shop.ShopOrderActions>();
 
+            // Bringing a shop's items in from a file, and their photos from the addresses in it
+            services.TryAddSingleton<Elysian.Application.Features.Shop.ShopImportSources>();
+            services.TryAddScoped<Elysian.Application.Features.Shop.ShopImportReader>();
+            services.TryAddScoped<Elysian.Application.Features.Shop.ShopImportRunner>();
+            services.TryAddSingleton<IShopImportQueue>(new AzureShopImportQueue(configuration));
+            services.Configure<ShopImportSettings>(configuration.GetSection(ShopImportSettings.SectionName));
+            services.Configure<AnthropicSettings>(configuration.GetSection("Anthropic"));
+            services.TryAddSingleton<Elysian.Application.Features.Shop.IShopImportAssistant, AnthropicShopImportAssistant>();
+            services.TryAddScoped<Elysian.Application.Features.Shop.ShopImportAssistance>();
+            services.AddHttpClient<IShopPhotoFetcher, ShopPhotoFetcher>().ConfigurePrimaryHttpMessageHandler(StayFeedFetcher.NewHandler);
+
             return services;
         }
     }

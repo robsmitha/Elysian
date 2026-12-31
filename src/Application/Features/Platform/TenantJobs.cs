@@ -205,6 +205,12 @@ namespace Elysian.Application.Features.Platform
         /// <summary>Brings a shop's unpaid orders level with Stripe, lets go of the ones whose time ran out, and reminds the shop of one nobody accepted</summary>
         public const string ShopOrderSettle = "shop-order-settle";
 
+        /// <summary>Forgets the rows of a shop's old imports, and sets one that stopped going again. Once a day (<see cref="ShopImportTidyCron"/>).</summary>
+        public const string ShopImportTidy = "shop-import-tidy";
+
+        /// <summary>The host's timer for <see cref="ShopImportTidy"/>, in UTC</summary>
+        public const string ShopImportTidyCron = "0 25 9 * * *";
+
         /// <summary>Brings a shop's record of refunds level with Stripe</summary>
         public const string ShopRefundCheck = "shop-refund-check";
 
@@ -259,6 +265,7 @@ namespace Elysian.Application.Features.Platform
             new(StayRefresh, ModuleNames.Stays, () => new Stays.RefreshStaySiteCommand()),
             new(StaySweep, ModuleNames.Stays, () => new Stays.RunStaySweepCommand()),
             new(StayFeeds, ModuleNames.Stays, () => new Stays.ReadStayFeedsCommand()),
+            new(ShopImportTidy, ModuleNames.Shop, () => new Shop.TidyShopImportsCommand()),
             new(ShopOrderSettle, ModuleNames.Shop, () => new Shop.SettleShopOrdersCommand(), OnRequest: true),
             new(ShopRefundCheck, ModuleNames.Shop, () => new Shop.CheckShopRefundsCommand(), OnRequest: true),
             new(ShopDisputeCheck, ModuleNames.Shop, () => new Shop.CheckShopDisputesCommand(), OnRequest: true),

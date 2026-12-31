@@ -41,6 +41,12 @@ namespace Elysian.Infrastructure.Services
             return new BlobUriBuilder(_originals.GetBlobClient(blobName).Uri) { Sas = sasToken }.ToUri();
         }
 
+        public async Task UploadOriginalAsync(string blobName, byte[] content, CancellationToken cancellationToken = default)
+        {
+            await EnsureContainersAsync(cancellationToken);
+            await _originals.GetBlobClient(blobName).UploadAsync(BinaryData.FromBytes(content), overwrite: true, cancellationToken);
+        }
+
         public async Task<Stream> OpenOriginalAsync(string blobName, CancellationToken cancellationToken = default)
         {
             return await _originals.GetBlobClient(blobName).OpenReadAsync(cancellationToken: cancellationToken);

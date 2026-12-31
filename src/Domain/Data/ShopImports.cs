@@ -148,7 +148,7 @@ namespace Elysian.Domain.Data
         /// <summary>What was in it, in the order of the headings</summary>
         public string CellsJson { get; set; }
 
-        /// <summary>What was put right on the Check page: { "price": "12.50" }. Read in place of the cell.</summary>
+        /// <summary>What was put right on the Check page, by column: { "3": "12.50" }. Read in place of the cell.</summary>
         public string? FixesJson { get; set; }
 
         /// <summary>One of <see cref="ShopImportRowStates"/></summary>
@@ -168,7 +168,8 @@ namespace Elysian.Domain.Data
                 builder.HasKey(k => k.ShopImportRowId);
                 builder.Property(e => e.ShopImportRowId).ValueGeneratedNever();
                 builder.Property(e => e.CellsJson).IsRequired();
-                builder.Property(e => e.State).IsRequired().HasMaxLength(16);
+                // Checked as it saves, so two workers handed the same piece of work can't both add an item
+                builder.Property(e => e.State).IsRequired().HasMaxLength(16).IsConcurrencyToken();
                 builder.Property(e => e.Reason).HasMaxLength(MaxReasonLength);
                 builder.Property(e => e.Fingerprint).HasMaxLength(64);
 

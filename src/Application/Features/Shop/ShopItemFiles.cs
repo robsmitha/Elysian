@@ -39,6 +39,22 @@ namespace Elysian.Application.Features.Shop
         public const string Delivery = "Delivery";
         public const string Shipping = "Shipping";
 
+        /// <summary>How the template's own rows start: they show how it is filled in, and are left out when it is imported</summary>
+        public const string Example = "Example: ";
+
+        /// <summary>The template: every column, and two items showing how one with sizes and one without are written</summary>
+        public static string Template(IReadOnlyList<string> locations)
+        {
+            var columns = Columns(locations);
+            string Written(params (string Column, string Value)[] cells) => Row(columns.Select(c =>
+                cells.FirstOrDefault(x => x.Column == c || (x.Column == HowMany && c.StartsWith(HowMany, StringComparison.Ordinal))).Value));
+            return Row(columns)
+                + Written((Item, $"{Example}Sourdough loaf"), (Category, "Bread"), (Price, "8.00"), (Description, "Flour, water, salt, and two days."), (Sku, "LOAF"), (HowMany, "12"),
+                    (Photos, "https://www.example.com/loaf.jpg"), (OnSite, "Yes"), (Tax, "Yes"), (Pickup, "Yes"), (Delivery, "Yes"), (Shipping, "No"))
+                + Written((Item, $"{Example}T-shirt"), (Category, "Clothes"), (Price, "20.00"), (Choice(1), "Size"), (Option(1), "Small"), (Choice(2), "Color"), (Option(2), "Red"), (Sku, "TEE-S-R"), (HowMany, "5"))
+                + Written((Item, $"{Example}T-shirt"), (Price, "22.00"), (Choice(1), "Size"), (Option(1), "Large"), (Choice(2), "Color"), (Option(2), "Red"), (Sku, "TEE-L-R"), (HowMany, "3"));
+        }
+
         public static string Choice(int number) => $"Choice {number}";
 
         public static string Option(int number) => $"Option {number}";
