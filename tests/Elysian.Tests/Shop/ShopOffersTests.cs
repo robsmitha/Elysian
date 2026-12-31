@@ -68,7 +68,10 @@ namespace Elysian.Tests.Shop
                 Assert.All(best.OffCents.Select((off, i) => (off, whole: best.UnitCents[i] * things[i].Quantity)), l => Assert.InRange(l.off, 0, l.whole));
                 Assert.Equal(best.Used.Sum(u => u.Cents), Off(best) + 700 - best.FeeCents);
                 Assert.True(best.LeftCents <= ShopOffers.Of(things, [], _ => 700).LeftCents);
-                Assert.All(offers, o => Assert.True(best.LeftCents <= ShopOffers.Of(things, [o], _ => 700).LeftCents || o.Combines));
+                var prices = offers.Where(o => o.IsPrice()).ToList();
+                Assert.All(offers.Where(o => !o.Combines && !o.IsPrice()), o => Assert.True(best.LeftCents <= ShopOffers.Of(things, [o, .. prices], _ => 700).LeftCents));
+                // Whatever else is used, nothing costs more than its page says
+                Assert.Equal(things.Select(t => ShopOffers.Price(offers, t.ItemId, t.CategoryId, t.BaseCents, t.OnSale) + t.ExtraCents), best.UnitCents);
                 Assert.True(best.Used.Count <= 1 || best.Used.All(u => u.Offer.Combines));
             }
         }
@@ -97,15 +100,24 @@ namespace Elysian.Tests.Shop
         }
 
         [Fact]
-        public void An_offer_that_is_a_price_changes_the_price_and_the_code_that_cant_go_with_it_is_used_only_when_it_saves_more()
+        public void An_offer_that_is_a_price_always_holds_and_a_code_that_cant_go_with_it_takes_only_what_it_would_save_beyond_it()
         {
             var sale = Offer(ShopOfferGives.Items, percent: 20, items: [Mug]);
             var code = Offer(ShopOfferGives.Order, "TEN", percent: 10);
             var few = ShopOffers.Best([Thing(Mug, 1000, 1), Thing(Card, 500, 1)], [code, sale], _ => 0);
-            Assert.Equal((800L, true, 0), (few.UnitCents[0], few.Prices, few.Used.Count));
+            Assert.Equal((800L, true, 50L, code), (few.UnitCents[0], few.Prices, Off(few), Assert.Single(few.Used).Offer));
+
+            // On that thing alone the code saves less than its price does, and one that saves more takes the rest
+            Assert.Empty(ShopOffers.Best([Thing(Mug, 1000, 2)], [code, sale], _ => 0).Used);
+            var more = ShopOffers.Best([Thing(Mug, 1000, 2)], [Offer(ShopOfferGives.Order, "HALF", percent: 50), sale], _ => 0);
+            Assert.Equal((800L, 600L, 600L), (more.UnitCents[0], Off(more), Assert.Single(more.Used).Cents));
+
+            // Free delivery is worth more here, and is had as well: the mug still costs what its page says
+            var sent = ShopOffers.Best([Thing(Mug, 1000, 1)], [sale, Offer(ShopOfferGives.Delivery, percent: 100)], _ => 700);
+            Assert.Equal((800L, 0L, 0L), (sent.UnitCents[0], Off(sent), sent.FeeCents));
 
             var many = ShopOffers.Best([Thing(Mug, 1000, 1), Thing(Card, 500, 10)], [code, sale], _ => 0);
-            Assert.Equal((1000L, 600L, code), (many.UnitCents[0], Off(many), Assert.Single(many.Used).Offer));
+            Assert.Equal((800L, 500L, code), (many.UnitCents[0], Off(many), Assert.Single(many.Used).Offer));
 
             (sale.Combines, code.Combines) = (true, true);
             var both = ShopOffers.Best([Thing(Mug, 1000, 1), Thing(Card, 500, 10)], [code, sale], _ => 0);

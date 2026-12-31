@@ -37,6 +37,8 @@ namespace Elysian.Application.Features.Shop
     /// <list type="bullet">
     /// <item>An offer that works by itself on certain items is their price: the page, the cart and the order all say it,
     /// and nothing more is said of a discount.</item>
+    /// <item>That price always holds, so a cart never asks more for a thing than its page did. A second offer takes more off
+    /// the same thing only where both say they can be used together, or as far as it would have saved more by itself.</item>
     /// <item>Offers that say they can be used together are; any other is had alone. Of all the ways that leaves, the
     /// customer gets the one that costs them least, delivery included.</item>
     /// <item>What is taken off is kept line by line, so tax, part refunds and returns follow each thing.</item>
@@ -103,43 +105,46 @@ namespace Elysian.Application.Features.Shop
         {
             var ways = new List<IReadOnlyList<ShopDiscount>>();
             var prices = offers.Where(o => o.IsPrice()).ToList();
-            var together = offers.Where(o => o.Combines).ToList();
+            var together = offers.Where(o => o.Combines && !o.IsPrice()).ToList();
             // What was typed is asked for, so it goes first and wins a draw
             ways.AddRange(offers.Where(o => o is { Code: not null, Combines: false }).Select(o => (IReadOnlyList<ShopDiscount>)[o]));
             ways.Add(together);
-            ways.Add(prices);
+            ways.Add([]);
             ways.AddRange(offers.Where(o => o is { Code: null, Combines: false } && !o.IsPrice()).Select(o => (IReadOnlyList<ShopDiscount>)[o]));
-            return ways.Select(way => Of(things, way, fee)).MinBy(s => s.LeftCents)!;
+            return ways.Select(way => Of(things, [.. way, .. prices], fee)).MinBy(s => s.LeftCents)!;
         }
 
-        /// <summary>One way of putting offers together, worked out in full</summary>
+        /// <summary>One way of putting offers together, worked out in full. The ones that are prices hold whatever else is in it.</summary>
         public static ShopOfferSums Of(IReadOnlyList<ShopOfferThing> things, IReadOnlyList<ShopDiscount> offers, Func<long, long> fee)
         {
             var prices = things.Select(t => Price(offers, t.ItemId, t.CategoryId, t.BaseCents, t.OnSale)).ToArray();
+            // What the others start from: the price where both say they can be used together, and what it was before where not
+            var both = offers.Where(o => !o.IsPrice()).All(o => o.Combines) ? offers.Where(o => o.Combines).ToList() : [];
+            var from = things.Select(t => Price(both, t.ItemId, t.CategoryId, t.BaseCents, t.OnSale)).ToArray();
             var units = things.Select((t, i) => prices[i] + t.ExtraCents).ToArray();
             var onSale = things.Select((t, i) => t.OnSale || prices[i] < t.BaseCents).ToArray();
             var subtotal = things.Select((t, i) => units[i] * t.Quantity).Sum();
             var off = new long[things.Count];
+            var took = new List<(ShopDiscount Offer, long[] Cents)>();
             var used = new List<ShopOfferUsed>();
             var usable = offers.Where(o => !o.IsPrice() && subtotal >= o.MinimumCents).ToList();
             bool On(ShopDiscount offer, int i) => !(offer.SkipsSales && onSale[i]) && (offer.Gives is ShopOfferGives.Order || offer.Covers(things[i].ItemId, things[i].CategoryId));
 
             // What one of a line costs after what came before, extras not counted
-            var each = prices.ToArray();
+            var each = from.ToArray();
             foreach (var offer in usable.Where(o => o.Gives == ShopOfferGives.Items))
             {
-                long took = 0;
+                var cents = new long[things.Count];
                 for (var i = 0; i < things.Count; i++)
                 {
                     if (On(offer, i))
                     {
                         var less = Off(offer, each[i]);
                         each[i] -= less;
-                        off[i] += less * things[i].Quantity;
-                        took += less * things[i].Quantity;
+                        cents[i] = less * things[i].Quantity;
                     }
                 }
-                Took(offer, took);
+                Took(offer, cents);
             }
 
             // One of a thing counts toward one of these at most
@@ -154,51 +159,66 @@ namespace Elysian.Application.Features.Shop
                 var next = times < (offer.MaxTimes ?? int.MaxValue) ? Math.Max(0, (have % set) - offer.BuyQuantity) : 0;
                 var gets = (times * offer.GetQuantity) + next;
                 var spent = (times * set) + (next > 0 ? offer.BuyQuantity + next : 0);
-                long took = 0;
+                var cents = new long[things.Count];
                 // The cheapest are the ones that cost less
                 foreach (var i in on)
                 {
                     var count = Math.Min(gets, free[i]);
                     var less = Off(offer, each[i]) * count;
                     (gets, spent, free[i]) = (gets - count, spent - count, free[i] - count);
-                    off[i] += less;
-                    took += less;
+                    cents[i] = less;
                 }
                 foreach (var i in on)
                 {
                     var count = Math.Min(spent, free[i]);
                     (spent, free[i]) = (spent - count, free[i] - count);
                 }
-                Took(offer, took);
+                Took(offer, cents);
             }
 
             foreach (var offer in usable.Where(o => o.Gives == ShopOfferGives.Order))
             {
                 var on = Enumerable.Range(0, things.Count).Where(i => On(offer, i)).ToList();
-                var now = on.Select(i => new ShopPricedLine(units[i], things[i].Quantity, things[i].Taxable) { OffCents = off[i] }).ToList();
+                var now = on.Select(i => new ShopPricedLine(from[i] + things[i].ExtraCents, things[i].Quantity, things[i].Taxable) { OffCents = off[i] }).ToList();
                 var spread = ShopQuoteCalculator.Spread(now, new ShopDiscountTerms(offer.Kind, offer.Value));
-                long took = 0;
+                var cents = new long[things.Count];
                 for (var n = 0; n < on.Count; n++)
                 {
-                    took += spread[n] - off[on[n]];
-                    off[on[n]] = spread[n];
+                    cents[on[n]] = spread[n] - off[on[n]];
                 }
-                Took(offer, took);
+                Took(offer, cents);
             }
+
+            // What a thing's own price already takes off comes out of what the others would have taken off it
+            for (var i = 0; i < things.Count; i++)
+            {
+                var already = Math.Min(off[i], (from[i] - prices[i]) * things[i].Quantity);
+                off[i] -= already;
+                foreach (var (_, cents) in Enumerable.Reverse(took))
+                {
+                    var less = Math.Min(already, cents[i]);
+                    (cents[i], already) = (cents[i] - less, already - less);
+                }
+            }
+            used.AddRange(took.Select(t => new ShopOfferUsed(t.Offer, t.Cents.Sum())).Where(u => u.Cents > 0));
 
             var charge = fee(subtotal);
             if (usable.FirstOrDefault(o => o.Gives == ShopOfferGives.Delivery) is { } carried)
             {
-                Took(carried, charge);
+                if (charge > 0)
+                {
+                    used.Add(new(carried, charge));
+                }
                 charge = 0;
             }
             return new(units, off, subtotal, charge, prices.Where((p, i) => p < things[i].BaseCents).Any(), used);
 
-            void Took(ShopDiscount offer, long cents)
+            void Took(ShopDiscount offer, long[] cents)
             {
-                if (cents > 0)
+                took.Add((offer, cents));
+                for (var i = 0; i < cents.Length; i++)
                 {
-                    used.Add(new(offer, cents));
+                    off[i] += cents[i];
                 }
             }
         }

@@ -180,7 +180,7 @@ namespace Elysian.Application.Features.Shop
                 order.SubtotalCents, order.DiscountCents, order.DiscountCode, order.FeeCents, order.TaxCents, order.TipCents, order.TotalCents, order.RefundedCents,
                 order.Status == ShopOrderStatuses.Pending ? payUrl : null, order.Status == ShopOrderStatuses.Pending ? order.HoldEndsAt : null,
                 order.Status == ShopOrderStatuses.New && order.AcceptedAt == null, mayCancel,
-                order.TrackingCarrier, order.TrackingNumber, ShopLinks.Tracking(order.TrackingCarrier, order.TrackingNumber), order.IsTest, order.Currency)
+                ShopLinks.CarrierNames.GetValueOrDefault(order.TrackingCarrier ?? string.Empty, order.TrackingCarrier!), order.TrackingNumber, ShopLinks.Tracking(order.TrackingCarrier, order.TrackingNumber), order.IsTest, order.Currency)
             {
                 DepositCents = order.DepositCents, ServiceAt = order.ServiceAt, ReadyFrom = ShopEmails.ReadyFrom(order), Parcels = parcels,
                 Offers = order.Named(),

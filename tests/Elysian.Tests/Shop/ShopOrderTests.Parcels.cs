@@ -181,7 +181,8 @@ namespace Elysian.Tests.Shop
 
             var parcel = Assert.Single((await Detail(1001)).Parcels);
             Assert.Equal((true, "dhl", 2, false), (parcel.Id == null, parcel.Carrier, parcel.Lines.Count, parcel.CanUndo));
-            Assert.Null((await Mine(token)).Parcels);
+            var said = await Mine(token);
+            Assert.Equal(("DHL", true), (said.TrackingCarrier, said.Parcels == null));
             Assert.Equal(2, (await Move(ShopOrderStatuses.Preparing)).Lines[0].ToSend);
         }
 
