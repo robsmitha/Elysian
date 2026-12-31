@@ -881,6 +881,15 @@ namespace Elysian.Infrastructure
             services.TryAddScoped<Elysian.Application.Features.Shop.ShopImportAssistance>();
             services.AddHttpClient<IShopPhotoFetcher, ShopPhotoFetcher>().ConfigurePrimaryHttpMessageHandler(StayFeedFetcher.NewHandler);
 
+            // Copying them from a Square account. Its tokens are kept encrypted with the key bank connections are
+            // (PlaidSettings:TokenEncryptionKey, from AddFinancialFeatures): with no key, or no Square app, it isn't
+            // offered. The app's secret and the tokens ride in these requests, so the factory's loggers are dropped.
+            services.Configure<SquareSettings>(configuration.GetSection(SquareSettings.SectionName));
+            services.AddMemoryCache();
+            services.TryAddSingleton<IAccessTokenProtector, AccessTokenProtector>();
+            services.AddHttpClient<ISquareClient, SquareClient>(httpClient => httpClient.Timeout = TimeSpan.FromSeconds(30)).RemoveAllLoggers();
+            services.TryAddScoped<Elysian.Application.Features.Shop.SquareAccounts>();
+
             return services;
         }
     }

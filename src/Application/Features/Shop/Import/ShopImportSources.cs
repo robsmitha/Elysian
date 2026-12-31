@@ -15,6 +15,12 @@ namespace Elysian.Application.Features.Shop
         /// <summary>What the owner knows it as: "Shopify"</summary>
         public string Title { get; } = title;
 
+        /// <summary>
+        /// Whether something without a SKU or a barcode is the item of the same name the shop already has. True for a
+        /// place that is copied from again and again; for a file nothing says it is the same thing.
+        /// </summary>
+        public virtual bool MatchesNames => false;
+
         /// <summary>The columns, when these are its headings; null when they aren't</summary>
         public abstract IReadOnlyList<ShopImportColumn>? Recognise(IReadOnlyList<string> headings, IReadOnlyList<ShopLocationName> locations);
 
@@ -61,7 +67,7 @@ namespace Elysian.Application.Features.Shop
         public const string File = "file";
 
         private readonly IReadOnlyList<ShopImportSource> all =
-            [new OwnImportSource(), new ShopifyImportSource(), new WooCommerceImportSource(), new SquareFileImportSource(), new EtsyImportSource(), .. more ?? []];
+            [new OwnImportSource(), new ShopifyImportSource(), new WooCommerceImportSource(), new SquareFileImportSource(), new EtsyImportSource(), new SquareAccountImportSource(), .. more ?? []];
 
         public ShopImportSource? Find(string key) => all.FirstOrDefault(s => s.Key == key);
 
@@ -254,6 +260,38 @@ namespace Elysian.Application.Features.Shop
         /// <summary>"Bread (#ABC123)": the mark Square puts after a category's name</summary>
         [GeneratedRegex(@"\s*\(#[^)]*\)$")]
         private static partial Regex Tokens();
+    }
+
+    /// <summary>
+    /// A connected Square account: what <see cref="SquareItems"/> writes, which is our own layout with what only
+    /// Square says beside it. Never recognised in a file, because it doesn't come from one.
+    /// </summary>
+    public sealed class SquareAccountImportSource() : ShopImportSource(SourceKey, "Square")
+    {
+        public const string SourceKey = "square-account";
+
+        private const string NotAThing = "This is something Square sells that isn't an item, such as a booking or a gift card. Add it by hand if you want it here.";
+
+        public override bool MatchesNames => true;
+
+        public override IReadOnlyList<ShopImportColumn>? Recognise(IReadOnlyList<string> headings, IReadOnlyList<ShopLocationName> locations) => null;
+
+        public override void Arrange(IReadOnlyList<ShopImportValues> rows)
+        {
+            foreach (var row in rows)
+            {
+                row.Group = $"id:{row.Text(ShopImportFields.Id) ?? $"row{row.Number}"}";
+                if (row.Text(ShopImportFields.Type) is { } kind && !SquareItems.Things.Contains(kind))
+                {
+                    row.Refused = NotAThing;
+                }
+                else if (row.Text(ShopImportFields.Currency) is { } currency && !string.Equals(currency, "USD", StringComparison.OrdinalIgnoreCase))
+                {
+                    row.Refused = $"Its price is in {currency}, and your shop sells in US dollars.";
+                }
+                row.SoldOut = row.Text(ShopImportFields.InStock) is { } stocked && ShopImportText.YesNo(stocked) == false;
+            }
+        }
     }
 
     /// <summary>An Etsy export of active listings: one price, one count and one SKU for each, whatever it comes in</summary>

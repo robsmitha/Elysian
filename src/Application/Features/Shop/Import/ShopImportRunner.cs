@@ -100,7 +100,7 @@ namespace Elysian.Application.Features.Shop
                 .Take(ItemsAtOnce).ToListAsync(cancellationToken);
             var options = ShopImportOptions.Read(import.OptionsJson);
             // Compared with the shop as it is now: something may have been added or deleted since it was looked over
-            var shop = await reader.ShopAsync(cancellationToken);
+            var shop = await reader.ShopAsync(import, cancellationToken);
             foreach (var index in next)
             {
                 // Each begins with nothing left over from the one before, so one that can't be saved takes no other with it

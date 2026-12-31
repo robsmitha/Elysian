@@ -473,6 +473,9 @@ namespace Elysian.Application.Features.Shop
         public IReadOnlyList<ShopCategory> Categories { get; } = categories;
         public IReadOnlyList<ShopLocationName> Locations { get; } = locations;
 
+        /// <summary>Items that are known by their name alone: one that was here before the import, and the only one called that</summary>
+        public ILookup<string, ShopItem>? ByName { get; init; }
+
         /// <summary>How many more items it can hold</summary>
         public int Room { get; set; } = Math.Max(0, ShopItem.MaxPerSite - items.Count);
 
@@ -495,7 +498,8 @@ namespace Elysian.Application.Features.Shop
             {
                 return (null, $"Its SKU is on {bySkus[0].Name} in your shop and its barcode is on {other.Name}. Change one of them.");
             }
-            return (bySkus.FirstOrDefault() ?? byBarcodes.FirstOrDefault(), null);
+            var called = bySkus.Count + byBarcodes.Count == 0 && draft.Variants.All(v => v.Sku == null && v.Barcode == null) ? ByName?[draft.Name.ToLowerInvariant()].ToList() : null;
+            return (bySkus.FirstOrDefault() ?? byBarcodes.FirstOrDefault() ?? (called?.Count == 1 ? called[0] : null), null);
         }
 
         /// <summary>Says what becomes of each item, and finds what is wrong between them: a code used twice, no room, too many categories</summary>

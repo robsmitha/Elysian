@@ -78,9 +78,16 @@ namespace Elysian.Application.Features.Shop
 
         public static string? FixesJson(Dictionary<int, string> fixes) => fixes.Count == 0 ? null : JsonSerializer.Serialize(fixes, Json);
 
-        public async Task<ShopImportShop> ShopAsync(CancellationToken cancellationToken) => new(
-            await context.ShopItems.AsNoTracking().Include(i => i.Variants).AsSplitQuery().ToListAsync(cancellationToken),
-            await context.ShopCategories.AsNoTracking().ToListAsync(cancellationToken), await context.ShopLocationNamesAsync(cancellationToken));
+        public async Task<ShopImportShop> ShopAsync(ShopImport import, CancellationToken cancellationToken)
+        {
+            var items = await context.ShopItems.AsNoTracking().Include(i => i.Variants).AsSplitQuery().ToListAsync(cancellationToken);
+            return new(items, await context.ShopCategories.AsNoTracking().ToListAsync(cancellationToken), await context.ShopLocationNamesAsync(cancellationToken))
+            {
+                // Not those this import has added itself: two things of one name in it are two items
+                ByName = sources.Find(import.Source)?.MatchesNames == true
+                    ? items.Where(i => i.Kind == ShopItemKinds.Good && i.CreatedAt < import.CreatedAt).ToLookup(i => i.Name.ToLowerInvariant()) : null,
+            };
+        }
 
         /// <summary>Rows as items, before they are compared with the shop</summary>
         public IReadOnlyList<ShopImportDraft> Drafts(ShopImport import, IReadOnlyList<ShopImportRow> rows, IReadOnlyList<ShopLocationName> locations)
@@ -100,7 +107,7 @@ namespace Elysian.Application.Features.Shop
         /// <summary>Every item of an import that waits to be looked over, compared with the shop as it is now</summary>
         public async Task<(IReadOnlyList<ShopImportDraft> Drafts, ShopImportShop Shop)> CheckAsync(ShopImport import, IReadOnlyList<ShopImportRow> rows, CancellationToken cancellationToken)
         {
-            var shop = await ShopAsync(cancellationToken);
+            var shop = await ShopAsync(import, cancellationToken);
             var drafts = Drafts(import, rows, shop.Locations);
             var mapping = ShopImportMapping.Read(import.MappingJson);
             shop.Compare(drafts, ShopImportOptions.Read(import.OptionsJson), (_, field, _) => mapping.Columns.FirstOrDefault(c => c.Field == field)?.Column);
