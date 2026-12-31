@@ -231,7 +231,7 @@ namespace Elysian.Domain.Data
         public string? TrackingNumber { get; set; }
 
         /// <summary>The money or the replacement was given before the things came back</summary>
-        public bool SettledEarly { get; set; }
+        public bool IsSettled { get; set; }
 
         /// <summary>Kept back from the refund, and why; the customer is told</summary>
         public long KeptCents { get; set; }

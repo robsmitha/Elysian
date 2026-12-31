@@ -337,7 +337,7 @@ namespace Elysian.Migrations
                     Reason = table.Column<string>(type: "nvarchar(500)", maxLength: 500, nullable: true),
                     Carrier = table.Column<string>(type: "nvarchar(16)", maxLength: 16, nullable: true),
                     TrackingNumber = table.Column<string>(type: "nvarchar(64)", maxLength: 64, nullable: true),
-                    SettledEarly = table.Column<bool>(type: "bit", nullable: false),
+                    IsSettled = table.Column<bool>(type: "bit", nullable: false),
                     KeptCents = table.Column<long>(type: "bigint", nullable: false),
                     KeptWhy = table.Column<string>(type: "nvarchar(200)", maxLength: 200, nullable: true),
                     RefundedCents = table.Column<long>(type: "bigint", nullable: false),

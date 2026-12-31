@@ -10695,7 +10695,7 @@ namespace Elysian.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("nvarchar(64)");
 
-                    b.Property<bool>("SettledEarly")
+                    b.Property<bool>("IsSettled")
                         .HasColumnType("bit");
 
                     b.Property<Guid>("ShopOrderId")

@@ -333,51 +333,8 @@ namespace Elysian.Application.Features.Shop
             }
 
             // ---- What this location has, and whether each thing can go this way
-            var variantIds = lines.Where(l => l.Line != null).Select(l => l.Line!.Variant.ShopVariantId).Distinct().ToList();
-            var stock = (await context.ShopStock.AsNoTracking()
-                    .Where(s => s.BusinessLocationId == location.BusinessLocationId && variantIds.Contains(s.ShopVariantId)).ToListAsync(cancellationToken))
-                .ToDictionary(s => s.ShopVariantId);
-            var wanted = lines.Where(l => l.Line != null).GroupBy(l => l.Line!.Variant.ShopVariantId).ToDictionary(g => g.Key, g => g.Sum(l => l.Line!.Quantity));
             var today = location.Today(timeProvider);
-            var checkedLines = new List<(ShopCartLine? Line, ShopQuoteLine Shown)>();
-            foreach (var (line, shownLine) in lines)
-            {
-                if (line == null || shownLine.Problem != null)
-                {
-                    checkedLines.Add((line, shownLine));
-                    continue;
-                }
-
-                var here = stock.GetValueOrDefault(line.Variant.ShopVariantId);
-                var counted = line.Item.TracksStock && here?.Available != null;
-                var isService = line.Item.Kind == ShopItemKinds.Service;
-                // More than are there: whether it can be sold all the same, and how many of it
-                var want = wanted[line.Variant.ShopVariantId];
-                var promise = counted && want > here!.Available ? line.Item.PastZero(today) : null;
-                var most = !counted ? null : promise == null ? here!.Available : line.Item.RoomPastZero(here!.Available!.Value);
-                var way = method switch
-                {
-                    ShopMethods.Pickup => !isService && line.Item.Pickup,
-                    ShopMethods.Delivery => !isService && line.Item.Delivery,
-                    ShopMethods.Shipping => !isService && line.Item.Shipping,
-                    _ => isService,
-                };
-                var problem = !way ? isService ? ServiceAlone : method switch
-                    {
-                        ShopMethods.Pickup => "This can't be collected. Choose another way to get your order, or take it out of your cart.",
-                        ShopMethods.Delivery => "This can't be delivered. Choose another way to get your order, or take it out of your cart.",
-                        ShopMethods.Shipping => "This can't be shipped. Choose another way to get your order, or take it out of your cart.",
-                        _ => "This is ordered, not booked for a time. Please take it out to book your appointment.",
-                    }
-                    // An appointment is one service, once: its time is its own
-                    : method == ShopMethods.Service && (checkedLines.Count > 0 || line.Quantity != 1) ? OneAtATime
-                    : here?.NotSold == true ? $"{location.Name} doesn't sell this."
-                    : here?.IsSoldOut == true || most <= 0 ? "Sold out."
-                    : want > most ? $"Only {most} left."
-                    : null;
-                checkedLines.Add((line with { Counted = counted, Promise = promise },
-                    shownLine with { Problem = problem, ReadyFrom = problem == null ? promise?.ReadyFrom : null, Preorder = problem == null && promise?.Preorder == true ? true : null }));
-            }
+            var checkedLines = await HereAsync(lines, location.BusinessLocationId, location.Name, method, today, false, cancellationToken);
             var quoteLines = checkedLines.Select(l => l.Shown).ToList();
             // The order goes as a whole, so it waits for the last of its things
             var readyFrom = quoteLines.Max(l => l.ReadyFrom);
@@ -543,6 +500,71 @@ namespace Elysian.Application.Features.Shop
                 FeeTaxed = feeTaxed,
                 Test = test,
             });
+        }
+
+        /// <summary>The platform's share of an order's goods, in hundredths of a percent</summary>
+        public int PlatformFeeBps => platform.Value.Fee;
+
+        /// <summary>Things the shop is putting in an order that exists: priced as they are today, and checked against what the order's location has</summary>
+        public async Task<List<(ShopCartLine? Line, ShopQuoteLine Shown)>> ForOrderAsync(ShopOrder order, IReadOnlyList<ShopCartLineInput> asked, CancellationToken cancellationToken)
+        {
+            var zone = TimeZoneInfo.TryFindSystemTimeZoneById(order.TimeZone, out var found) ? found : TimeZoneInfo.Utc;
+            var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(timeProvider.GetUtcNow(), zone).DateTime);
+            return await HereAsync(await LinesAsync(asked, cancellationToken), order.BusinessLocationId, order.LocationName, order.Method, today, true, cancellationToken);
+        }
+
+        /// <summary>What a location has of each thing, whether it can go this way, and what is promised of one that isn't there</summary>
+        /// <param name="forShop">Said to someone at the shop rather than to a customer</param>
+        private async Task<List<(ShopCartLine? Line, ShopQuoteLine Shown)>> HereAsync(List<(ShopCartLine? Line, ShopQuoteLine Shown)> lines, Guid locationId, string place, string method,
+            DateOnly today, bool forShop, CancellationToken cancellationToken)
+        {
+            var variantIds = lines.Where(l => l.Line != null).Select(l => l.Line!.Variant.ShopVariantId).Distinct().ToList();
+            var stock = (await context.ShopStock.AsNoTracking()
+                    .Where(s => s.BusinessLocationId == locationId && variantIds.Contains(s.ShopVariantId)).ToListAsync(cancellationToken))
+                .ToDictionary(s => s.ShopVariantId);
+            var wanted = lines.Where(l => l.Line != null).GroupBy(l => l.Line!.Variant.ShopVariantId).ToDictionary(g => g.Key, g => g.Sum(l => l.Line!.Quantity));
+            var checkedLines = new List<(ShopCartLine? Line, ShopQuoteLine Shown)>();
+            foreach (var (line, shownLine) in lines)
+            {
+                if (line == null || shownLine.Problem != null)
+                {
+                    checkedLines.Add((line, shownLine));
+                    continue;
+                }
+
+                var here = stock.GetValueOrDefault(line.Variant.ShopVariantId);
+                var counted = line.Item.TracksStock && here?.Available != null;
+                var isService = line.Item.Kind == ShopItemKinds.Service;
+                // More than are there: whether it can be sold all the same, and how many of it
+                var want = wanted[line.Variant.ShopVariantId];
+                var promise = counted && want > here!.Available ? line.Item.PastZero(today) : null;
+                var most = !counted ? null : promise == null ? here!.Available : line.Item.RoomPastZero(here!.Available!.Value);
+                var way = method switch
+                {
+                    ShopMethods.Pickup => !isService && line.Item.Pickup,
+                    ShopMethods.Delivery => !isService && line.Item.Delivery,
+                    ShopMethods.Shipping => !isService && line.Item.Shipping,
+                    _ => isService,
+                };
+                var problem = !way && forShop ? isService ? "A service is booked, not added to an order."
+                        : $"This can't be {method switch { ShopMethods.Pickup => "collected", ShopMethods.Delivery => "delivered", _ => "shipped" }}."
+                    : !way ? isService ? ServiceAlone : method switch
+                    {
+                        ShopMethods.Pickup => "This can't be collected. Choose another way to get your order, or take it out of your cart.",
+                        ShopMethods.Delivery => "This can't be delivered. Choose another way to get your order, or take it out of your cart.",
+                        ShopMethods.Shipping => "This can't be shipped. Choose another way to get your order, or take it out of your cart.",
+                        _ => "This is ordered, not booked for a time. Please take it out to book your appointment.",
+                    }
+                    // An appointment is one service, once: its time is its own
+                    : method == ShopMethods.Service && (checkedLines.Count > 0 || line.Quantity != 1) ? OneAtATime
+                    : here?.NotSold == true ? $"{place} doesn't sell this."
+                    : here?.IsSoldOut == true || most <= 0 ? "Sold out."
+                    : want > most ? $"Only {most} left."
+                    : null;
+                checkedLines.Add((line with { Counted = counted, Promise = promise },
+                    shownLine with { Problem = problem, ReadyFrom = problem == null ? promise?.ReadyFrom : null, Preorder = problem == null && promise?.Preorder == true ? true : null }));
+            }
+            return checkedLines;
         }
 
         private static bool Asks(ShopSetting setting, string method) => method switch

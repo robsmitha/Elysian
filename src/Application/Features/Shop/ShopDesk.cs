@@ -100,6 +100,19 @@ namespace Elysian.Application.Features.Shop
         /// <summary>What has been sent so far, for an order that is shipped</summary>
         public IReadOnlyList<ShopParcelModel> Parcels { get; init; } = [];
 
+        /// <summary>What has come back or is coming back, newest first</summary>
+        public IReadOnlyList<ShopReturnModel> Returns { get; init; } = [];
+
+        /// <summary>A return can be started: something is with the customer, and no other return is unfinished</summary>
+        public bool CanReturn { get; init; }
+
+        /// <summary>What is in it can be changed: nothing stands in the way but what each change itself needs</summary>
+        public bool CanChange { get; init; }
+
+        /// <summary>A change waiting for its customer to pay the difference; the order is as it was until they do</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public ShopOrderChangeModel? Change { get; init; }
+
         public override string ToString() => $"{nameof(ShopOrderModel)} {{ Number = {Summary.Number} }}";
     }
 
@@ -144,7 +157,9 @@ namespace Elysian.Application.Features.Shop
         {
             var now = (clock ?? TimeProvider.System).GetUtcNow();
             var parcels = o.Method == ShopMethods.Shipping ? await context.ParcelsAsync(o.ShopOrderId, cancellationToken) : [];
-            var hasReturn = await context.HasReturnAsync(o.ShopOrderId, cancellationToken);
+            var returns = await context.ShopReturnCases.AsNoTracking().Include(r => r.Lines).Where(r => r.ShopOrderId == o.ShopOrderId).OrderByDescending(r => r.StartedAt).ToListAsync(cancellationToken);
+            var hasReturn = returns.Any(r => r.Status != ShopReturnStatuses.Dropped);
+            var change = await context.ShopOrderChanges.AsNoTracking().FirstOrDefaultAsync(c => c.ShopOrderId == o.ShopOrderId && c.Status == ShopOrderChangeStatuses.Waiting, cancellationToken);
             var events = await context.ShopOrderEvents.AsNoTracking().Where(e => e.ShopOrderId == o.ShopOrderId).OrderBy(e => e.At).ToListAsync(cancellationToken);
             var refunds = await context.ShopRefunds.AsNoTracking().Where(r => r.ShopOrderId == o.ShopOrderId).OrderBy(r => r.RequestedAt).ToListAsync(cancellationToken);
             var disputes = await context.ShopDisputes.AsNoTracking().Where(d => d.ShopOrderId == o.ShopOrderId).OrderBy(d => d.OpenedAt).ToListAsync(cancellationToken);
@@ -165,7 +180,10 @@ namespace Elysian.Application.Features.Shop
                 [.. disputes.Select(d => new ShopDisputeModel(d.AmountCents, d.Reason, d.Status, d.RespondBy, d.OpenedAt))], ShopSetting.Carriers)
             {
                 DueLaterCents = o.DepositCents is { } deposit && ShopOrderStatuses.Paid.Contains(o.Status) ? Math.Max(0, o.TotalCents - deposit) : null,
-                Parcels = ShopParcels.Models(o, parcels, hasReturn, now),
+                Parcels = ShopParcels.Models(o, parcels, hasReturn, now), CanChange = change == null && ShopOrderChanges.WhyNot(o) == null,
+                Change = change == null ? null : ShopOrderChanges.ToModel(o, change),
+                Returns = [.. returns.Select(r => ShopReturns.ToModel(o, r))],
+                CanReturn = o.InvoiceId == null && o.Method != ShopMethods.Service && ShopOrderStatuses.Paid.Contains(o.Status) && o.AnySent() && returns.All(r => r.Status != ShopReturnStatuses.Waiting),
             };
         }
     }
@@ -323,6 +341,16 @@ namespace Elysian.Application.Features.Shop
             if (order.InvoiceId != null)
             {
                 throw new ConflictException(ShopOrders.MoneyOnInvoice);
+            }
+            if (request.Lines is { Count: > 0 })
+            {
+                await context.NoChangeWaitsAsync(order.ShopOrderId, cancellationToken);
+                var asked = request.Lines.Select(l => l.LineId).ToList();
+                if (await context.ShopReturnCases.AnyAsync(r => r.ShopOrderId == order.ShopOrderId && r.Status == ShopReturnStatuses.Waiting && !r.IsSettled
+                    && r.Lines.Any(l => asked.Contains(l.ShopOrderLineId)), cancellationToken))
+                {
+                    throw new ConflictException(ShopReturns.RefundThere);
+                }
             }
             await payments.RefundAsync(order, request.AmountCents, request.Lines, request.Restock, StayProperties.CleanText(request.Reason), request.ClientRequestId,
                 SiteTestimonials.CleanLine(user.UserName), tell: true, cancellationToken);
@@ -487,6 +515,9 @@ namespace Elysian.Application.Features.Shop
                     logger.LogWarning(ex, "Order {Number} couldn't be settled this time", order.Number);
                 }
             }
+
+            var (changes, again) = await payments.SettleChangesAsync(cancellationToken);
+            (settled, failed) = (settled + changes, failed + again);
 
             var waited = timeProvider.GetUtcNow().AddMinutes(-ShopSetting.AcceptMinutes);
             var unaccepted = await context.ShopOrders.Include(o => o.Lines)

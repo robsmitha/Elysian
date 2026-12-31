@@ -869,6 +869,8 @@ namespace Elysian.Infrastructure
             services.TryAddScoped<Elysian.Application.Features.Shop.ShopPayments>();
             services.TryAddScoped<Elysian.Application.Features.Shop.ShopCarts>();
             services.TryAddScoped<Elysian.Application.Features.Shop.ShopOrderActions>();
+            services.TryAddScoped<Elysian.Application.Features.Shop.ShopOrderChanger>();
+            services.TryAddScoped<Elysian.Application.Features.Shop.ShopStockBook>();
 
             // Bringing a shop's items in from a file, and their photos from the addresses in it
             services.TryAddSingleton<Elysian.Application.Features.Shop.ShopImportSources>();

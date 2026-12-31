@@ -71,7 +71,7 @@ namespace Elysian.Tests.Shop
             // Stripe gives the first part and then stops
             gateway.AfterRefund = () => gateway.FailRefunds = true;
 
-            var refused = await Assert.ThrowsAsync<ConflictException>(() => Refund(2500));
+            var refused = await Assert.ThrowsAnyAsync<ConflictException>(() => Refund(2500));
 
             Assert.Contains("$10.00 was refunded. The other $15.00", refused.Message);
             var order = await host.OtherContext().ShopOrders.SingleAsync();

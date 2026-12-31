@@ -80,6 +80,18 @@ namespace Elysian.Application.Features.Shop
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public IReadOnlyList<ShopCustomerParcel>? Parcels { get; init; }
 
+        /// <summary>The shop's own words on returns, when it has written any</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? ReturnsText { get; init; }
+
+        /// <summary>What they are sending back or have sent back</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<ShopCustomerReturn>? Returns { get; init; }
+
+        /// <summary>A change the shop has worked out with them, waiting for the difference to be paid</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ShopCustomerChange? Change { get; init; }
+
         /// <summary>For an order sent in parts: what is still to be sent</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public IReadOnlyList<ShopParcelLineModel>? ToCome { get; init; }
@@ -144,10 +156,15 @@ namespace Elysian.Application.Features.Shop
         };
 
         public static async Task<ShopCustomerOrderModel> ToCustomerModelAsync(this ElysianContext context, ShopOrder order, string? payUrl, CancellationToken cancellationToken,
-            TimeProvider? timeProvider = null)
+            TimeProvider? timeProvider = null, string? changeUrl = null)
         {
+            var change = changeUrl == null ? null : await context.ShopOrderChanges.AsNoTracking()
+                .FirstOrDefaultAsync(c => c.ShopOrderId == order.ShopOrderId && c.Status == ShopOrderChangeStatuses.Waiting, cancellationToken);
+            var setting = await context.ShopSettingAsync(cancellationToken);
+            var returns = ShopOrderStatuses.Paid.Contains(order.Status) ? await context.ShopReturnCases.AsNoTracking().Include(r => r.Lines)
+                .Where(r => r.ShopOrderId == order.ShopOrderId && r.Status != ShopReturnStatuses.Dropped).OrderByDescending(r => r.StartedAt).ToListAsync(cancellationToken) : [];
             var mayCancel = order.Status == ShopOrderStatuses.Pending
-                || CustomerMayCancel(order, await context.ShopSettingAsync(cancellationToken), (timeProvider ?? TimeProvider.System).GetUtcNow());
+                || CustomerMayCancel(order, setting, (timeProvider ?? TimeProvider.System).GetUtcNow());
             var parcels = order.Method == ShopMethods.Shipping ? ShopParcels.ForCustomer(order, await context.ParcelsAsync(order.ShopOrderId, cancellationToken)) : null;
             var location = await context.BusinessLocations.AsNoTracking().FirstOrDefaultAsync(l => l.BusinessLocationId == order.BusinessLocationId, cancellationToken);
             var address = location == null || !(order.Method == ShopMethods.Pickup || (order.Method == ShopMethods.Service && order.ServiceAt != ShopServicePlaces.Customer)) ? null
@@ -162,7 +179,11 @@ namespace Elysian.Application.Features.Shop
                 order.TrackingCarrier, order.TrackingNumber, ShopLinks.Tracking(order.TrackingCarrier, order.TrackingNumber), order.IsTest, order.Currency)
             {
                 DepositCents = order.DepositCents, ServiceAt = order.ServiceAt, ReadyFrom = ShopEmails.ReadyFrom(order), Parcels = parcels,
+                ReturnsText = order.Method != ShopMethods.Service && ShopOrderStatuses.Paid.Contains(order.Status) ? setting.ReturnsText : null,
+                Returns = returns.Count == 0 ? null : [.. returns.Select(ShopReturns.ForCustomer)],
                 ToCome = parcels != null && order.PartlySent() ? ShopParcels.ToCome(order) : null,
+                Change = change == null ? null : new ShopCustomerChange(change.DifferenceCents, order.TotalCents + change.DifferenceCents, changeUrl!, ShopEmails.Until(order, change),
+                    ShopOrderChanges.OutThings(order, change), ShopOrderChanges.InThings(change)),
             };
         }
     }
@@ -200,6 +221,11 @@ namespace Elysian.Application.Features.Shop
             if (order.AnySent())
             {
                 throw new ConflictException(ShopParcels.PartSent);
+            }
+            // A change still waiting to be paid for goes first, so its page can't be paid after the order is over
+            if (await payments.WaitingChangeAsync(order.ShopOrderId, cancellationToken) is { } change)
+            {
+                await payments.CallOffChangeAsync(order, change, by, byName, cancellationToken);
             }
 
             long refunded = 0;
@@ -248,7 +274,10 @@ namespace Elysian.Application.Features.Shop
                 throw new ConflictException(ShopOrders.ChangedMeanwhile);
             }
 
-            await context.NoChangeWaitsAsync(order.ShopOrderId, cancellationToken);
+            if (to is ShopOrderStatuses.Ready or ShopOrderStatuses.Completed)
+            {
+                await context.NoChangeWaitsAsync(order.ShopOrderId, cancellationToken);
+            }
             var lines = await payments.LinesAsync(order, cancellationToken);
             var shipped = order.Method == ShopMethods.Shipping;
             var parcels = shipped ? await context.ParcelsAsync(order.ShopOrderId, cancellationToken) : [];
@@ -648,7 +677,19 @@ namespace Elysian.Application.Features.Shop
                     logger.LogWarning(ex, "Stripe couldn't be asked about order {Number}", order.Number);
                 }
             }
-            return await context.ToCustomerModelAsync(order, url, cancellationToken, timeProvider);
+            string? changeUrl = null;
+            if (order.Status != ShopOrderStatuses.Pending && await payments.WaitingChangeAsync(order.ShopOrderId, cancellationToken) is { } change)
+            {
+                try
+                {
+                    changeUrl = await payments.SettleChangeAsync(order, change, cancellationToken);
+                }
+                catch (Exception ex) when (ex is PaymentGatewayException or ConflictException)
+                {
+                    logger.LogWarning(ex, "Stripe couldn't be asked about a change to order {Number}", order.Number);
+                }
+            }
+            return await context.ToCustomerModelAsync(order, url, cancellationToken, timeProvider, changeUrl);
         }
     }
 

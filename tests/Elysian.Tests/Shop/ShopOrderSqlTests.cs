@@ -28,7 +28,7 @@ namespace Elysian.Tests.Shop
     ///
     /// It is 10 in the morning on Thursday 24 December 2026 in New York, as in <see cref="ShopOrderTests"/>.
     /// </summary>
-    public sealed class ShopOrderSqlTests : IDisposable
+    public sealed partial class ShopOrderSqlTests : IDisposable
     {
         private static readonly ElysianTenantInfo TenantA = new()
         {

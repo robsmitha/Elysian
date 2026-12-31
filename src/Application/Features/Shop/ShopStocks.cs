@@ -112,8 +112,16 @@ namespace Elysian.Application.Features.Shop
             {
                 lines = lines.Where(l => variants.Contains(l.ShopVariantId));
             }
-            return await lines.GroupBy(l => l.ShopVariantId).Select(g => new { g.Key, Count = g.Sum(l => l.Quantity - l.RefundedQuantity - l.SentQuantity) })
+            var promised = await lines.GroupBy(l => l.ShopVariantId).Select(g => new { g.Key, Count = g.Sum(l => l.Quantity - l.RefundedQuantity - l.SentQuantity) })
                 .ToDictionaryAsync(g => g.Key, g => g.Count, cancellationToken);
+            // And what is held for a change to an order while its customer pays the difference: on the shelf, and spoken for
+            var waiting = await context.ShopOrderChanges.AsNoTracking().Where(c => c.Status == ShopOrderChangeStatuses.Waiting && c.InJson != null
+                && context.ShopOrders.Any(o => o.ShopOrderId == c.ShopOrderId && o.BusinessLocationId == locationId)).ToListAsync(cancellationToken);
+            foreach (var thing in waiting.SelectMany(c => c.Ins()).Where(i => i.Held && (variants == null || variants.Contains(i.VariantId))))
+            {
+                promised[thing.VariantId] = promised.GetValueOrDefault(thing.VariantId) + thing.Quantity;
+            }
+            return promised;
         }
 
         public static async Task<ShopStockModel> ShopStockAsync(this ElysianContext context, Guid locationId, CancellationToken cancellationToken, Guid? itemId = null)

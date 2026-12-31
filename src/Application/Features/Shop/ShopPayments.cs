@@ -26,7 +26,7 @@ namespace Elysian.Application.Features.Shop
     /// And what an unpaid order holds is never let go while its page could still be paid: the page is closed
     /// at Stripe first, and a page that turns out to have been paid in that moment makes the order real.
     /// </summary>
-    public class ShopPayments(ElysianContext context, IPaymentGateway gateway, PaymentConnections connections, BookingMailer mailer, ShopHolds holds,
+    public partial class ShopPayments(ElysianContext context, IPaymentGateway gateway, PaymentConnections connections, BookingMailer mailer, ShopHolds holds,
         TimeProvider timeProvider, ILogger<ShopPayments> logger, ShopCalendarSync? calendar = null)
     {
         /// <summary>Brings the business's calendar level with its appointments, when it follows one. Never throws.</summary>
@@ -535,8 +535,8 @@ namespace Elysian.Application.Features.Shop
             {
                 await TellAsync(order, (o, link) => ShopEmails.CustomerRefunded(o, order.ShopOrderId, first!.Value, given, link, mailer.Settings), null, cancellationToken);
             }
-            return all ? given : throw new ConflictException(
-                $"{ShopEmails.Money(given)} was refunded. The other {ShopEmails.Money(amount - given)} couldn't be sent just now: refund that amount in a moment.");
+            return all ? given : throw new ShopPartRefundException(
+                $"{ShopEmails.Money(given)} was refunded. The other {ShopEmails.Money(amount - given)} couldn't be sent just now: refund that amount in a moment.", given);
         }
 
         private static long LeftOf(ShopPayment payment) => Math.Max(0, payment.AmountCents - payment.RefundedCents);
@@ -715,7 +715,9 @@ namespace Elysian.Application.Features.Shop
             var door = Door(order);
             var (orderId, live, reachable) = (order.ShopOrderId, door.IsLive, door.IsConfigured);
             return context.ShopPayments
-                .Where(p => reachable && p.ShopOrderId == orderId && p.Status == ShopPaymentStatuses.Open && p.IsLive == live)
+                .Where(p => reachable && p.ShopOrderId == orderId && p.Status == ShopPaymentStatuses.Open && p.IsLive == live
+                    // A change's difference is paid on a page of its own, and says nothing about the order
+                    && p.ShopOrderChangeId == null)
                 .OrderBy(p => p.Attempt)
                 .ToListAsync(cancellationToken);
         }
@@ -780,7 +782,11 @@ namespace Elysian.Application.Features.Shop
                 var details = ShopEmails.Details.From(order, SiteName);
                 if (toCustomer != null)
                 {
-                    details = details with { Notes = await context.ForPlaceAsync(order.BusinessLocationId, logger, cancellationToken) };
+                    details = details with
+                    {
+                        Notes = await context.ForPlaceAsync(order.BusinessLocationId, logger, cancellationToken),
+                        Returns = order.Method == ShopMethods.Service ? null : (await context.ShopSettingAsync(cancellationToken)).ReturnsText,
+                    };
                 }
                 var testLine = order.IsTest ? TestMarks.OrderLine : null;
                 var start = order.WindowStart ?? order.CreatedAt;
