@@ -40,7 +40,7 @@ namespace Elysian.Tests.Payments
         public List<NewCheckout> Checkouts { get; } = [];
 
         /// <summary>Where each checkout stands, by id. A test pays one by setting it to Paid.</summary>
-        public Dictionary<string, CheckoutStatus> CheckoutStates { get; } = [];
+        public System.Collections.Concurrent.ConcurrentDictionary<string, CheckoutStatus> CheckoutStates { get; } = [];
 
         /// <summary>The checkouts that were asked to be closed</summary>
         public List<string> Expired { get; } = [];
@@ -80,16 +80,20 @@ namespace Elysian.Tests.Payments
 
             // As at Stripe: asking again for the same booking and attempt returns the page already made
             var key = Elysian.Infrastructure.Services.StripePaymentGateway.IdempotencyKey(checkout);
-            if (byKey.TryGetValue(key, out var made))
+            // Several customers can be asking at the same moment
+            lock (byKey)
             {
-                return new CheckoutPage(made, Url(made));
-            }
+                if (byKey.TryGetValue(key, out var made))
+                {
+                    return new CheckoutPage(made, Url(made));
+                }
 
-            Checkouts.Add(checkout);
-            var id = $"{Prefix}{Checkouts.Count}";
-            byKey[key] = id;
-            CheckoutStates[id] = CheckoutStatus.Open;
-            return new CheckoutPage(id, Url(id));
+                Checkouts.Add(checkout);
+                var id = $"{Prefix}{Checkouts.Count}";
+                byKey[key] = id;
+                CheckoutStates[id] = CheckoutStatus.Open;
+                return new CheckoutPage(id, Url(id));
+            }
         }
 
         /// <summary>Runs while Stripe is being asked about a checkout: something else happening in that moment</summary>

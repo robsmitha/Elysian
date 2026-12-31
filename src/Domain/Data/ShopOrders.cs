@@ -170,6 +170,15 @@ namespace Elysian.Domain.Data
         /// </summary>
         public bool ServicesFollowCalendar { get; set; }
 
+        /// <summary>At this many or fewer a thing is running low; null for a shop that doesn't want to be told</summary>
+        public int? LowStockAt { get; set; }
+
+        /// <summary>The item's page says "Only 4 left" once it is running low</summary>
+        public bool ShowFewLeft { get; set; }
+
+        /// <summary>The day the shop was last emailed what is running low: once a day at most</summary>
+        public DateOnly? LowStockToldOn { get; set; }
+
         public class Configuration : IEntityTypeConfiguration<ShopSetting>
         {
             public void Configure(EntityTypeBuilder<ShopSetting> builder)
@@ -254,7 +263,11 @@ namespace Elysian.Domain.Data
         public Guid ShopVariantId { get; set; }
         public Guid BusinessLocationId { get; set; }
 
-        /// <summary>How many are left; null when this location doesn't count it</summary>
+        /// <summary>
+        /// How many can still be sold; null when this location doesn't count it. Below zero when more are
+        /// promised than there are: a preorder, or a count that found fewer than were thought.
+        /// What is on the shelf is this, and what is promised to orders, and what is set aside.
+        /// </summary>
         public int? Available { get; set; }
 
         /// <summary>The location's own switch, whatever the count says</summary>
@@ -262,6 +275,16 @@ namespace Elysian.Domain.Data
 
         /// <summary>This location doesn't sell it at all</summary>
         public bool NotSold { get; set; }
+
+        /// <summary>There, and not for sale: damaged, or kept for someone</summary>
+        public int SetAside { get; set; }
+
+        /// <summary>On the way, as the shop typed it, and the day it is expected</summary>
+        public int Incoming { get; set; }
+        public DateOnly? IncomingOn { get; set; }
+
+        /// <summary>When the shop was told it is running low. Told once: cleared when there is more.</summary>
+        public DateTimeOffset? LowToldAt { get; set; }
 
         public class Configuration : IEntityTypeConfiguration<ShopStock>
         {
@@ -292,6 +315,39 @@ namespace Elysian.Domain.Data
 
         /// <summary>Given back with a refund or a cancelled order</summary>
         public const string Returned = "returned";
+
+        // ---- What someone at the shop says when they add or take away
+        public const string Received = "received";
+        public const string Damaged = "damaged";
+        public const string Lost = "lost";
+        public const string Used = "used";
+        public const string SoldInPerson = "in-person";
+        public const string BroughtBack = "brought-back";
+        public const string Correction = "correction";
+
+        /// <summary>Moved between what can be sold and what is set aside</summary>
+        public const string SetAside = "set-aside";
+        public const string PutBack = "put-back";
+
+        /// <summary>What is on the way was typed</summary>
+        public const string Expected = "expected";
+
+        /// <summary>Came in with a file, or from another shop system</summary>
+        public const string Imported = "imported";
+
+        /// <summary>The shop stopped counting it here</summary>
+        public const string Stopped = "stopped";
+
+        public static readonly IReadOnlyList<string> ForAdding = [Received, BroughtBack, Correction];
+        public static readonly IReadOnlyList<string> ForTaking = [SoldInPerson, Damaged, Lost, Used, Correction];
+    }
+
+    /// <summary>Which of a location's numbers a line of the history is about</summary>
+    public static class ShopStockBuckets
+    {
+        public const string Sell = "sell";
+        public const string Aside = "aside";
+        public const string Incoming = "incoming";
     }
 
     /// <summary>Every change to a count, so a count can be explained. Only ever added to.</summary>
@@ -320,6 +376,21 @@ namespace Elysian.Domain.Data
 
         public DateTimeOffset At { get; set; }
 
+        /// <summary>One of <see cref="ShopStockBuckets"/></summary>
+        public string Bucket { get; set; } = ShopStockBuckets.Sell;
+
+        /// <summary>What the number came to; null for a line written before this was kept, and for an order's</summary>
+        public int? After { get; set; }
+
+        public string? Note { get; set; }
+
+        /// <summary>Made by the browser for one press of a button: the same change arriving twice is made once</summary>
+        public string? RequestKey { get; set; }
+
+        public const int MaxNoteLength = 200;
+        public const int MaxKeyLength = 64;
+        public const string RequestIndex = "AK_ShopStockMove_Request";
+
         public class Configuration : IEntityTypeConfiguration<ShopStockMove>
         {
             public void Configure(EntityTypeBuilder<ShopStockMove> builder)
@@ -329,6 +400,13 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.Reason).IsRequired().HasMaxLength(16);
                 builder.Property(e => e.By).HasMaxLength(120);
 
+                builder.Property(e => e.Bucket).IsRequired().HasMaxLength(16).HasDefaultValue(ShopStockBuckets.Sell);
+                builder.Property(e => e.Note).HasMaxLength(MaxNoteLength);
+                builder.Property(e => e.RequestKey).HasMaxLength(MaxKeyLength);
+
+                builder.HasIndex(["TenantId", nameof(RequestKey), nameof(ShopVariantId), nameof(BusinessLocationId), nameof(Bucket)]).IsUnique()
+                    .HasFilter("[RequestKey] IS NOT NULL").HasDatabaseName(RequestIndex);
+                builder.HasIndex(["TenantId", nameof(BusinessLocationId), nameof(At)]).HasDatabaseName("IX_ShopStockMove_Location");
                 builder.HasIndex(["TenantId", nameof(ShopVariantId), nameof(At)]).HasDatabaseName("IX_ShopStockMove_Variant");
                 builder.HasIndex(["TenantId", nameof(ShopOrderId)]).HasDatabaseName("IX_ShopStockMove_Order");
 
@@ -707,6 +785,12 @@ namespace Elysian.Domain.Data
         /// <summary>"customer" or "shop"</summary>
         public string? CancelledBy { get; set; }
 
+        /// <summary>
+        /// The day all of it is ready from, when something in it was sold before the shop had it: what the
+        /// customer was told before paying. Null for an order of things that were there.
+        /// </summary>
+        public DateOnly? ReadyFrom { get; set; }
+
         /// <summary>One of the carriers the shop can choose, and the number it typed</summary>
         public string? TrackingCarrier { get; set; }
         public string? TrackingNumber { get; set; }
@@ -826,6 +910,12 @@ namespace Elysian.Domain.Data
 
         /// <summary>Its count at the location was lowered for it, so it is raised again if the order is not kept</summary>
         public bool StockHeld { get; set; }
+
+        /// <summary>The day this was promised from, when it was sold before the shop had it; null for a thing that was there</summary>
+        public DateOnly? ReadyFrom { get; set; }
+
+        /// <summary>It was a preorder, not one more of something that had run out</summary>
+        public bool Preorder { get; set; }
 
         public int RefundedQuantity { get; set; }
         public long RefundedCents { get; set; }

@@ -8,6 +8,7 @@ using Elysian.Domain.Constants;
 using Elysian.Domain.Data;
 using Elysian.Domain.Platforms;
 using Elysian.Infrastructure.Context;
+using Elysian.Infrastructure.Identity;
 using Elysian.Infrastructure.Services;
 using Elysian.Infrastructure.Settings;
 using Elysian.Tests.Payments;
@@ -150,6 +151,75 @@ namespace Elysian.Tests.Shop
             await Payments(context, shop.Tenant).SettleAsync(order, default);
             Assert.Equal(ShopOrderStatuses.New, order.Status);
             return order;
+        }
+
+        // ---- Counting while the shop is selling
+
+        private Task<ShopStockModel> Change(Shop shop, string key, params ShopStockChange[] changes) =>
+            new ChangeShopStockCommandHandler(sql.Context(shop.Tenant), new ClaimsPrincipalAccessor(), clock).Handle(new ChangeShopStockCommand(shop.Location, key, changes), default);
+
+        [Fact]
+        public async Task A_sale_made_while_the_stock_page_is_open_is_not_put_back_on_the_shelf_by_saving_a_count()
+        {
+            if (!SqlTestDatabase.Available) return;
+
+            var shop = await Open(TenantA, stock: 10);
+            var page = (await sql.Context(TenantA).ShopStockAsync(shop.Location, default)).Rows.Single();
+            Assert.Equal((10, 0, 10), (page.Available, page.Promised, page.OnHand));
+            await Paid(shop, quantity: 4);
+
+            // Two more came in: whoever has the page open types 12 over the 10 they see
+            var after = (await Change(shop, "count-key-0001", new ShopStockChange(shop.Variant, ShopStockChanges.Count, 12, Shown: 10))).Rows.Single();
+
+            // 12 on the shelf, 4 of them promised
+            Assert.Equal((8, 4, 12), (after.Available, after.Promised, after.OnHand));
+            // A page from before, which sends a number to put in place of another, is told to reload
+            Assert.Contains(new SaveShopStockCommandValidator().Validate(new SaveShopStockCommand(shop.Location, [new ShopStockInput(shop.Variant, 12, false, false)])).Errors,
+                e => e.ErrorMessage == ShopStocks.OldPage);
+        }
+
+        [Fact]
+        public async Task Changes_and_sales_at_the_same_moment_all_count_and_one_press_sent_many_times_counts_once()
+        {
+            if (!SqlTestDatabase.Available) return;
+
+            var shop = await Open(TenantA, stock: 20);
+            var tasks = new List<Task>();
+            // The same press, five times at once
+            tasks.AddRange(Enumerable.Range(0, 5).Select(_ => (Task)Task.Run(() => Change(shop, "delivery-key-0001",
+                new ShopStockChange(shop.Variant, ShopStockChanges.Add, 24, Reason: ShopStockReasons.Received)))));
+            // Different presses, and customers buying
+            tasks.AddRange(Enumerable.Range(0, 5).Select(n => (Task)Task.Run(() => Change(shop, $"broken-key-000{n}",
+                new ShopStockChange(shop.Variant, ShopStockChanges.Take, 1, Reason: ShopStockReasons.Damaged)))));
+            tasks.AddRange(Enumerable.Range(1, 3).Select(n => (Task)Task.Run(() => Order(shop, buyer: n, quantity: 2))));
+            await Task.WhenAll(tasks);
+
+            var row = (await sql.Context(TenantA).ShopStockAsync(shop.Location, default)).Rows.Single();
+            Assert.Equal((20 + 24 - 5 - 6, 6, 20 + 24 - 5), (row.Available, row.Promised, row.OnHand));
+            var moves = await sql.Context(TenantA).ShopStockMoves.AsNoTracking().ToListAsync();
+            Assert.Single(moves, m => m.Reason == ShopStockReasons.Received);
+            Assert.Equal(5, moves.Count(m => m.Reason == ShopStockReasons.Damaged));
+            // The history adds up to the change
+            Assert.Equal(row.Available - 20, moves.Where(m => m.Bucket == ShopStockBuckets.Sell).Sum(m => m.Quantity));
+        }
+
+        [Fact]
+        public async Task A_first_count_made_twice_at_once_starts_counting_once()
+        {
+            if (!SqlTestDatabase.Available) return;
+
+            var shop = await Open(TenantA, stock: 1);
+            await Change(shop, "stop-key-00001", new ShopStockChange(shop.Variant, ShopStockChanges.Stop, 0));
+            Assert.Null((await sql.Context(TenantA).ShopStock.AsNoTracking().SingleAsync()).Available);
+
+            var results = await Task.WhenAll(Enumerable.Range(0, 2).Select(n => Task.Run(async () =>
+            {
+                try { await Change(shop, $"first-key-0000{n}", new ShopStockChange(shop.Variant, ShopStockChanges.Count, 7)); return true; }
+                catch (CustomValidationException) { return false; }
+            })));
+
+            Assert.Single(results, r => r);
+            Assert.Equal(7, (await sql.Context(TenantA).ShopStock.AsNoTracking().SingleAsync()).Available);
         }
 
         // ---- One shop never sees another's

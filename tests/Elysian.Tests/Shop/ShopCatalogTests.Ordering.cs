@@ -263,46 +263,160 @@ namespace Elysian.Tests.Shop
             Assert.NotEmpty(Problems(good with { MaxUses = 0 }));
         }
 
+        private int presses;
+
+        private Task<ShopStockModel> ChangeStock(Guid location, params ShopStockChange[] changes) => ChangeStock(location, $"press-of-a-button-{++presses:0000}", changes);
+
+        private async Task<ShopStockModel> ChangeStock(Guid location, string key, ShopStockChange[] changes, string? note = null)
+        {
+            var command = new ChangeShopStockCommand(location, key, changes, note);
+            Assert.Empty(new ChangeShopStockCommandValidator().Validate(command).Errors);
+            return await new ChangeShopStockCommandHandler(host.Context, host.ClaimsPrincipalAccessor, TimeProvider.System).Handle(command, CancellationToken.None);
+        }
+
+        private static async Task Refused(string message, Func<Task> act) =>
+            Assert.Equal(message, Assert.Single((await Assert.ThrowsAsync<CustomValidationException>(act)).Errors).Value.Single());
+
+        private async Task<Guid> CountedAsync(string name)
+        {
+            var made = await CreateAsync(name, priceCents: 800);
+            (await host.Context.ShopItems.SingleAsync(i => i.ShopItemId == made.Id)).TracksStock = true;
+            await host.Context.SaveChangesAsync();
+            return made.Variants[0].Id;
+        }
+
         [Fact]
         public async Task Each_location_counts_its_own_stock_and_every_change_of_a_count_is_written_down()
         {
             var mill = await LocationAsync();
             var quay = await LocationAsync("Quay Road");
-            var loaf = await CreateAsync("Sourdough loaf", priceCents: 800);
-            var jam = await CreateAsync("Plum jam", priceCents: 600);
-            var counted = await host.Context.ShopItems.SingleAsync(i => i.ShopItemId == loaf.Id);
-            counted.TracksStock = true;
-            await host.Context.SaveChangesAsync();
-            var (loafVariant, jamVariant) = (loaf.Variants[0].Id, jam.Variants[0].Id);
-            Task<ShopStockModel> Save(Guid location, params ShopStockInput[] rows) =>
-                new SaveShopStockCommandHandler(host.Context, host.ClaimsPrincipalAccessor, TimeProvider.System).Handle(new SaveShopStockCommand(location, rows), CancellationToken.None);
+            var loaf = await CountedAsync("Sourdough loaf");
+            var jam = (await CreateAsync("Plum jam", priceCents: 600)).Variants[0].Id;
 
-            var model = await Save(mill, new ShopStockInput(loafVariant, 12, false, false), new ShopStockInput(jamVariant, 40, true, false));
-
-            var rows = model.Rows.ToDictionary(r => r.VariantId);
-            Assert.Equal((true, (int?)12, false), (rows[loafVariant].Counted, rows[loafVariant].Available, rows[loafVariant].SoldOut));
-            // Jam isn't counted: a number sent for it is ignored, and its "sold out" switch is kept
-            Assert.Equal((false, (int?)null, true), (rows[jamVariant].Counted, rows[jamVariant].Available, rows[jamVariant].SoldOut));
+            var row = (await ChangeStock(mill, new ShopStockChange(loaf, ShopStockChanges.Count, 12))).Rows.Single(r => r.VariantId == loaf);
+            Assert.Equal((true, (int?)12, (int?)12, false), (row.Counted, row.Available, row.OnHand, row.SoldOut));
             var move = await host.OtherContext().ShopStockMoves.SingleAsync();
-            Assert.Equal((loafVariant, mill, 12, ShopStockReasons.Counted), (move.ShopVariantId, move.BusinessLocationId, move.Quantity, move.Reason));
+            Assert.Equal((loaf, mill, 12, 12, ShopStockReasons.Counted), (move.ShopVariantId, move.BusinessLocationId, move.Quantity, move.After, move.Reason));
 
-            // Counted again, three fewer; and the same number saved twice writes nothing
-            await Save(mill, new ShopStockInput(loafVariant, 9, false, false));
-            await Save(mill, new ShopStockInput(loafVariant, 9, false, false));
-            Assert.Equal([12, -3], (await host.OtherContext().ShopStockMoves.OrderBy(m => m.At).Select(m => m.Quantity).ToListAsync()));
+            // Counted again, three fewer; and a count that finds what was thought writes nothing
+            await ChangeStock(mill, new ShopStockChange(loaf, ShopStockChanges.Count, 9, Shown: 12));
+            await ChangeStock(mill, new ShopStockChange(loaf, ShopStockChanges.Count, 9, Shown: 9));
+            Assert.Equal([12, -3], await host.OtherContext().ShopStockMoves.OrderBy(m => m.At).Select(m => m.Quantity).ToListAsync());
 
-            // The other location has its own: it doesn't sell the loaf at all
-            await Save(quay, new ShopStockInput(loafVariant, null, false, true));
-            var there = (await new GetShopStockQueryHandler(host.Context).Handle(new GetShopStockQuery(quay), CancellationToken.None)).Rows.Single(r => r.VariantId == loafVariant);
+            // An item that isn't counted has no count to change, and one never counted here has nothing to add to
+            await Refused(ShopStocks.NotCountedItem, () => ChangeStock(mill, new ShopStockChange(jam, ShopStockChanges.Count, 4)));
+            await Refused(ShopStocks.NotCounted, () => ChangeStock(quay, new ShopStockChange(loaf, ShopStockChanges.Add, 4, Reason: ShopStockReasons.Received)));
+            await Refused(ShopStocks.AlreadyCounted, () => ChangeStock(mill, new ShopStockChange(loaf, ShopStockChanges.Count, 4)));
+            await Refused(ShopStocks.NoSuchVariant, () => ChangeStock(mill, new ShopStockChange(Guid.NewGuid(), ShopStockChanges.Count, 4)));
+
+            // The switches are each location's own, and leave its count alone
+            Task<ShopStockModel> Switch(Guid location, params ShopStockInput[] rows) =>
+                new SaveShopStockCommandHandler(host.Context).Handle(new SaveShopStockCommand(location, rows), CancellationToken.None);
+            await Switch(quay, new ShopStockInput(loaf, null, false, true));
+            var switched = (await Switch(mill, new ShopStockInput(loaf, null, true, false), new ShopStockInput(jam, null, true, false))).Rows;
+            Assert.All(switched, r => Assert.True(r.SoldOut));
+            Assert.Equal(9, switched.Single(r => r.VariantId == loaf).Available);
+            var there = (await new GetShopStockQueryHandler(host.Context).Handle(new GetShopStockQuery(quay), CancellationToken.None)).Rows.Single(r => r.VariantId == loaf);
             Assert.Equal(((int?)null, true), (there.Available, there.NotSold));
-            Assert.Equal(9, (await new GetShopStockQueryHandler(host.Context).Handle(new GetShopStockQuery(mill), CancellationToken.None)).Rows.Single(r => r.VariantId == loafVariant).Available);
 
-            var unknown = await Assert.ThrowsAsync<CustomValidationException>(() => Save(mill, new ShopStockInput(Guid.NewGuid(), 1, false, false)));
-            Assert.Equal(ShopStocks.NoSuchVariant, Assert.Single(unknown.Errors).Value.Single());
+            await Refused(ShopStocks.NoSuchVariant, () => Switch(mill, new ShopStockInput(Guid.NewGuid(), null, false, false)));
             var validator = new SaveShopStockCommandValidator();
             Assert.False(validator.Validate(new SaveShopStockCommand(mill, [])).IsValid);
-            Assert.False(validator.Validate(new SaveShopStockCommand(mill, [new(loafVariant, -1, false, false)])).IsValid);
-            Assert.False(validator.Validate(new SaveShopStockCommand(mill, [new(loafVariant, 1, false, false), new(loafVariant, 2, false, false)])).IsValid);
+            Assert.False(validator.Validate(new SaveShopStockCommand(mill, [new(loaf, 9, false, false)])).IsValid);
+            Assert.False(validator.Validate(new SaveShopStockCommand(mill, [new(loaf, null, false, false), new(loaf, null, true, false)])).IsValid);
+        }
+
+        [Fact]
+        public async Task Stock_is_added_taken_set_aside_and_expected_with_a_reason_for_each()
+        {
+            var mill = await LocationAsync();
+            var loaf = await CountedAsync("Sourdough loaf");
+            async Task<ShopStockRow> Do(string kind, int quantity, string? reason = null, DateOnly? on = null) =>
+                (await ChangeStock(mill, new ShopStockChange(loaf, kind, quantity, Reason: reason, On: on))).Rows.Single();
+            await Do(ShopStockChanges.Count, 10);
+
+            var due = new DateOnly(2027, 1, 8);
+            var row = await Do(ShopStockChanges.Expect, 24, on: due);
+            Assert.Equal((10, 24, due), (row.Available, row.Incoming, row.IncomingOn));
+            // Some of it comes: the rest is still on its way. A thing brought back was never on the way.
+            row = await Do(ShopStockChanges.Add, 20, ShopStockReasons.Received);
+            Assert.Equal((30, 4, due), (row.Available, row.Incoming, row.IncomingOn));
+            row = await Do(ShopStockChanges.Add, 1, ShopStockReasons.BroughtBack);
+            Assert.Equal((31, 4), (row.Available, row.Incoming));
+            row = await Do(ShopStockChanges.Add, 6, ShopStockReasons.Received);
+            Assert.Equal((37, 0, (DateOnly?)null), (row.Available, row.Incoming, row.IncomingOn));
+
+            // Set aside is still there, and not for sale
+            row = await Do(ShopStockChanges.SetAside, 7);
+            Assert.Equal((30, 7, 37), (row.Available, row.SetAside, row.OnHand));
+            await Refused(ShopStocks.TooManyAside, () => Do(ShopStockChanges.SetAside, 31));
+            await Refused(ShopStocks.TooManyBack, () => Do(ShopStockChanges.PutBack, 8));
+            row = await Do(ShopStockChanges.PutBack, 5);
+            Assert.Equal((35, 2, 37), (row.Available, row.SetAside, row.OnHand));
+
+            row = await Do(ShopStockChanges.Take, 5, ShopStockReasons.SoldInPerson);
+            Assert.Equal((30, 32), (row.Available, row.OnHand));
+            await Refused(ShopStocks.TooManyTaken, () => Do(ShopStockChanges.Take, 31, ShopStockReasons.Lost));
+
+            // The same press again changes nothing
+            ShopStockChange[] three = [new(loaf, ShopStockChanges.Add, 3, Reason: ShopStockReasons.Received)];
+            Assert.Equal(33, (await ChangeStock(mill, "the-very-same-press", three, "  From the  Tuesday van ")).Rows.Single().Available);
+            Assert.Equal(33, (await ChangeStock(mill, "the-very-same-press", three)).Rows.Single().Available);
+
+            var history = await new GetShopStockHistoryQueryHandler(host.Context).Handle(new GetShopStockHistoryQuery(mill), CancellationToken.None);
+            // Setting aside is one line, not two; and a delivery that was on the way is one line too
+            Assert.Equal(
+                [ShopStockReasons.Received, ShopStockReasons.SoldInPerson, ShopStockReasons.PutBack, ShopStockReasons.SetAside, ShopStockReasons.Received, ShopStockReasons.BroughtBack,
+                    ShopStockReasons.Received, ShopStockReasons.Expected, ShopStockReasons.Counted],
+                history.Lines.Select(l => l.Reason));
+            Assert.Equal(("From the Tuesday van", 33, 3, "Sourdough loaf"), (history.Lines[0].Note, history.Lines[0].After, history.Lines[0].Quantity, history.Lines[0].ItemName));
+            Assert.False(history.More);
+
+            row = await Do(ShopStockChanges.Stop, 0);
+            Assert.Equal(((int?)null, (int?)null, 0), (row.Available, row.OnHand, row.SetAside));
+
+            var validator = new ChangeShopStockCommandValidator();
+            bool Valid(ShopStockChange change, string? key = "a-perfectly-good-key") => validator.Validate(new ChangeShopStockCommand(mill, key, [change])).IsValid;
+            Assert.True(Valid(new(loaf, ShopStockChanges.Add, 1, Reason: ShopStockReasons.Received)));
+            Assert.False(Valid(new(loaf, ShopStockChanges.Add, 1, Reason: ShopStockReasons.Received), key: null));
+            Assert.False(Valid(new(loaf, ShopStockChanges.Add, 1)));
+            Assert.False(Valid(new(loaf, ShopStockChanges.Add, 1, Reason: ShopStockReasons.Damaged)));
+            Assert.False(Valid(new(loaf, ShopStockChanges.Take, 0, Reason: ShopStockReasons.Damaged)));
+            Assert.False(Valid(new(loaf, ShopStockChanges.Count, -1)));
+            Assert.False(Valid(new(loaf, "bogus", 1)));
+        }
+
+        [Fact]
+        public async Task What_is_promised_is_what_has_not_left_the_shop()
+        {
+            var mill = await LocationAsync();
+            var loaf = await CountedAsync("Sourdough loaf");
+            await ChangeStock(mill, new ShopStockChange(loaf, ShopStockChanges.Count, 10));
+            void Order(string status, string method, int quantity, bool held = true, int refunded = 0) => host.Context.ShopOrders.Add(new ShopOrder
+            {
+                ShopOrderId = Guid.NewGuid(), Number = 1000 + host.Context.ShopOrders.Local.Count, BusinessLocationId = mill, LocationName = "Mill", TimeZone = "UTC", Status = status, Method = method,
+                CustomerName = "Ada", CustomerEmail = "ada@example.com", Currency = "usd", HoldEndsAt = DateTimeOffset.UtcNow,
+                Lines = [new ShopOrderLine { ShopOrderLineId = Guid.NewGuid(), ShopVariantId = loaf, Name = "Loaf", Quantity = quantity, RefundedQuantity = refunded, StockHeld = held }],
+            });
+            Order(ShopOrderStatuses.Pending, ShopMethods.Pickup, 1);
+            Order(ShopOrderStatuses.New, ShopMethods.Shipping, 2);
+            Order(ShopOrderStatuses.Preparing, ShopMethods.Delivery, 5, refunded: 1);
+            Order(ShopOrderStatuses.Ready, ShopMethods.Pickup, 8);
+            // Gone, or never counted
+            Order(ShopOrderStatuses.Ready, ShopMethods.Shipping, 100);
+            Order(ShopOrderStatuses.Ready, ShopMethods.Delivery, 100);
+            Order(ShopOrderStatuses.Completed, ShopMethods.Pickup, 100);
+            Order(ShopOrderStatuses.Cancelled, ShopMethods.Pickup, 100);
+            Order(ShopOrderStatuses.Expired, ShopMethods.Pickup, 100);
+            Order(ShopOrderStatuses.New, ShopMethods.Pickup, 100, held: false);
+            await host.Context.SaveChangesAsync();
+
+            var row = (await host.Context.ShopStockAsync(mill, default)).Rows.Single();
+
+            Assert.Equal((10, 15, 25), (row.Available, row.Promised, row.OnHand));
+            // Broken after it was promised: the shop is short, and says so
+            row = (await ChangeStock(mill, new ShopStockChange(loaf, ShopStockChanges.Take, 12, Reason: ShopStockReasons.Damaged))).Rows.Single();
+            Assert.Equal((-2, 13), (row.Available, row.OnHand));
         }
     }
 }

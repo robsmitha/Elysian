@@ -39,7 +39,7 @@ namespace Elysian.Application.Features.Shop
         public async Task TakeAsync(ShopOrder order, ShopCart cart, IReadOnlyList<object> extras, CancellationToken cancellationToken)
         {
             var location = order.BusinessLocationId;
-            var counted = cart.Lines.Where(l => l.Counted).GroupBy(l => l.Variant.ShopVariantId).Select(g => new ShopReturn(g.Key, g.Sum(l => l.Quantity))).ToList();
+            var counted = cart.Lines.Where(l => l.Counted).GroupBy(l => l.Variant.ShopVariantId).Select(g => new ShopReturn(g.Key, g.Sum(l => l.Quantity))).OrderBy(r => r.VariantId).ToList();
             var limit = cart.Rules?.PerSlot ?? 0;
 
             // The rows the guarded updates work on have to be there first, and making one is never part of
