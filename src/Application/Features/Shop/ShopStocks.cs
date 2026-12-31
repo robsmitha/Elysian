@@ -74,6 +74,17 @@ namespace Elysian.Application.Features.Shop
             o.Status == ShopOrderStatuses.Pending || o.Status == ShopOrderStatuses.New || o.Status == ShopOrderStatuses.Preparing
             || (o.Status == ShopOrderStatuses.Ready && o.Method == ShopMethods.Pickup));
 
+        /// <summary>The first count of something this location has never had a row for, with its line in the history</summary>
+        public static void CountNew(this ElysianContext context, Guid variantId, Guid locationId, int quantity, string reason, string? by, DateTimeOffset at)
+        {
+            context.ShopStock.Add(new ShopStock { ShopStockId = Guid.NewGuid(), ShopVariantId = variantId, BusinessLocationId = locationId, Available = quantity });
+            context.ShopStockMoves.Add(new ShopStockMove
+            {
+                ShopStockMoveId = Guid.NewGuid(), ShopVariantId = variantId, BusinessLocationId = locationId, Bucket = ShopStockBuckets.Sell, Quantity = quantity, After = quantity,
+                Reason = reason, By = by, At = at,
+            });
+        }
+
         /// <summary>How many of each combination a location has promised to orders</summary>
         public static async Task<Dictionary<Guid, int>> PromisedAsync(this ElysianContext context, Guid locationId, IReadOnlyList<Guid>? variants, CancellationToken cancellationToken)
         {
@@ -87,9 +98,9 @@ namespace Elysian.Application.Features.Shop
                 .ToDictionaryAsync(g => g.Key, g => g.Count, cancellationToken);
         }
 
-        public static async Task<ShopStockModel> ShopStockAsync(this ElysianContext context, Guid locationId, CancellationToken cancellationToken)
+        public static async Task<ShopStockModel> ShopStockAsync(this ElysianContext context, Guid locationId, CancellationToken cancellationToken, Guid? itemId = null)
         {
-            var items = await context.ShopItems.AsNoTracking().Include(i => i.Variants).Where(i => i.Kind == ShopItemKinds.Good)
+            var items = await context.ShopItems.AsNoTracking().Include(i => i.Variants).Where(i => i.Kind == ShopItemKinds.Good && (itemId == null || i.ShopItemId == itemId))
                 .OrderBy(i => i.SortOrder).ThenBy(i => i.Name).ThenBy(i => i.ShopItemId).ToListAsync(cancellationToken);
             var stock = (await context.ShopStock.AsNoTracking().Where(s => s.BusinessLocationId == locationId).ToListAsync(cancellationToken))
                 .ToDictionary(s => s.ShopVariantId);
@@ -115,15 +126,16 @@ namespace Elysian.Application.Features.Shop
     }
 
     /// <summary>What one location has of everything: the counts, and its own "sold out" and "not sold here" switches</summary>
+    /// <param name="ItemId">Only this item's rows, for its own page</param>
     [Authorize(Policy = PolicyNames.OrderRead)]
-    public record GetShopStockQuery(Guid LocationId) : IRequest<ShopStockModel>;
+    public record GetShopStockQuery(Guid LocationId, Guid? ItemId = null) : IRequest<ShopStockModel>;
 
     public class GetShopStockQueryHandler(ElysianContext context) : IRequestHandler<GetShopStockQuery, ShopStockModel>
     {
         public async Task<ShopStockModel> Handle(GetShopStockQuery request, CancellationToken cancellationToken)
         {
             var location = await context.BusinessLocationAsync(request.LocationId, cancellationToken);
-            return await context.ShopStockAsync(location.BusinessLocationId, cancellationToken);
+            return await context.ShopStockAsync(location.BusinessLocationId, cancellationToken, request.ItemId);
         }
     }
 

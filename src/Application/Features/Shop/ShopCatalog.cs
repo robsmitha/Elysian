@@ -246,7 +246,14 @@ namespace Elysian.Application.Features.Shop
     /// <param name="SoldOut">Nothing of it can be bought: every combination on offer is marked sold out</param>
     /// <param name="Variants">How many combinations it is offered in</param>
     public sealed record ShopItemSummaryModel(Guid Id, string Slug, string Name, Guid? CategoryId, string Kind, string Status, long FromCents, bool Varies,
-        bool SoldOut, int Variants, StayPhotoModel? Photo, int Photos, DateTimeOffset ModifiedAt);
+        bool SoldOut, int Variants, StayPhotoModel? Photo, int Photos, DateTimeOffset ModifiedAt)
+    {
+        /// <summary>Every SKU and barcode of it, so the list can be searched by one</summary>
+        public IReadOnlyList<string> Codes { get; init; } = [];
+    }
+
+    /// <summary>One of the shop's locations, for a page that asks how many each has</summary>
+    public sealed record ShopLocationName(Guid Id, string Name);
 
     /// <summary>The limits the catalogue's screens work within, and what they offer to choose from</summary>
     public sealed record ShopCatalogLimits(int MaxItems, int MaxCategories, int MaxPhotos, int MaxOptionGroups, int MaxOptionValues, int MaxVariants,
@@ -261,11 +268,15 @@ namespace Elysian.Application.Features.Shop
     {
         /// <summary>The site can book services: the catalogue offers to add one</summary>
         public bool Services { get; init; }
+
+        /// <summary>Where the shop sells from, in its own order</summary>
+        public IReadOnlyList<ShopLocationName> Locations { get; init; } = [];
     }
 
     /// <param name="Label">The combination in words: "Large, Red"; empty for an item with nothing to choose</param>
     /// <param name="PriceCents">A price of its own; null when it costs what the item does</param>
-    public sealed record ShopVariantModel(Guid Id, string Key, string Label, long? PriceCents, string? Sku, bool Hidden, bool SoldOut);
+    /// <param name="CostCents">What it cost the shop. Only ever in what an owner or an editor is sent.</param>
+    public sealed record ShopVariantModel(Guid Id, string Key, string Label, long? PriceCents, string? Sku, bool Hidden, bool SoldOut, string? Barcode = null, long? CostCents = null);
 
     /// <param name="SiteAddress">The site's address, for a link to the item's page, or null for a site with none</param>
     public sealed record ShopItemModel(Guid Id, string Slug, string Name, string? Summary, string? Description, Guid? CategoryId, string Kind, string Status,
@@ -281,6 +292,9 @@ namespace Elysian.Application.Features.Shop
         /// <summary>For a service: what is paid online to book it, when that is less than its price. Null when it is paid for in full.</summary>
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public long? DepositCents { get; init; }
+
+        /// <summary>Where the shop sells from, in its own order</summary>
+        public IReadOnlyList<ShopLocationName> Locations { get; init; } = [];
     }
 
     public static partial class ShopCatalogs
@@ -293,6 +307,7 @@ namespace Elysian.Application.Features.Shop
         public const string TooManyCategories = "Your shop has 40 categories, which is the most it can hold. Delete one before adding another.";
         public const string SlugTaken = "Something else already has that address. Choose a different one.";
         public const string NoSuchPhoto = "One of those photos isn't in your library any more. Choose another or remove it.";
+        public const string NoSuchLocation = "One of those locations isn't here any more. Reload the page and try again.";
         public const string NoSuchCategory = "That category isn't here any more. Choose another.";
         public const string NeedsPrice = "Give this item a price before putting it on your site.";
         public const string NeedsWay = "Say at least one way a customer can get this item: pickup, delivery or shipping.";
@@ -380,7 +395,8 @@ namespace Elysian.Application.Features.Shop
         }
 
         public static ShopVariantModel ToModel(this ShopVariant variant, IReadOnlyList<ShopOptionGroup> groups) =>
-            new(variant.ShopVariantId, variant.Key, ShopOptions.Label(groups, variant.Key), variant.PriceCents, variant.Sku, variant.IsHidden, variant.IsSoldOut);
+            new(variant.ShopVariantId, variant.Key, ShopOptions.Label(groups, variant.Key), variant.PriceCents, variant.Sku, variant.IsHidden, variant.IsSoldOut,
+                variant.Barcode, variant.CostCents);
 
         public static ShopItemSummaryModel ToSummary(this ShopItem item, IEnumerable<StayPhotoModel> photos)
         {
@@ -388,7 +404,13 @@ namespace Elysian.Application.Features.Shop
             var prices = offered.Select(v => v.Price(item)).DefaultIfEmpty(item.PriceCents).ToList();
             var shown = photos.ToList();
             return new(item.ShopItemId, item.Slug, item.Name, item.ShopCategoryId, item.Kind, item.Status, prices.Min(), prices.Max() > prices.Min(),
-                offered.Count > 0 && offered.All(v => v.IsSoldOut), offered.Count, shown.FirstOrDefault(), shown.Count, item.ModifiedAt);
+                offered.Count > 0 && offered.All(v => v.IsSoldOut), offered.Count, shown.FirstOrDefault(), shown.Count, item.ModifiedAt)
+            {
+                Codes = [.. item.Variants.Where(v => !v.IsDeleted).OrderBy(v => v.SortOrder).SelectMany(v => new[] { v.Sku, v.Barcode }).OfType<string>().Distinct()],
+            };
         }
+
+        public static async Task<IReadOnlyList<ShopLocationName>> ShopLocationNamesAsync(this ElysianContext context, CancellationToken cancellationToken) =>
+            await context.BusinessLocations.AsNoTracking().OrderBy(l => l.SortOrder).ThenBy(l => l.Name).Select(l => new ShopLocationName(l.BusinessLocationId, l.Name)).ToListAsync(cancellationToken);
     }
 }
