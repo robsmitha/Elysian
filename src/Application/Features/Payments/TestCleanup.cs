@@ -147,10 +147,10 @@ namespace Elysian.Application.Features.Payments
                 {
                     slot.Taken--;
                 }
-                if (order.ShopDiscountId is { } discountId
-                    && await context.ShopDiscounts.FirstOrDefaultAsync(d => d.ShopDiscountId == discountId && d.Uses > 0, cancellationToken) is { } discount)
+                var offers = order.Held();
+                if (offers.Count > 0)
                 {
-                    discount.Uses--;
+                    (await context.ShopDiscounts.Where(d => offers.Contains(d.ShopDiscountId) && d.Uses > 0).ToListAsync(cancellationToken)).ForEach(d => d.Uses--);
                 }
             }
 
@@ -175,6 +175,7 @@ namespace Elysian.Application.Features.Payments
                     }
                 }
             }
+            context.ShopOfferUses.RemoveRange(await context.ShopOfferUses.Where(u => ids.Contains(u.ShopOrderId)).ToListAsync(cancellationToken));
             context.ShopReturnCases.RemoveRange(await context.ShopReturnCases.Include(r => r.Lines).Where(r => ids.Contains(r.ShopOrderId)).ToListAsync(cancellationToken));
             context.ShopOrderChanges.RemoveRange(await context.ShopOrderChanges.Where(c => ids.Contains(c.ShopOrderId)).ToListAsync(cancellationToken));
             context.ShopParcels.RemoveRange(await context.ShopParcels.Include(p => p.Lines).Where(p => ids.Contains(p.ShopOrderId)).ToListAsync(cancellationToken));

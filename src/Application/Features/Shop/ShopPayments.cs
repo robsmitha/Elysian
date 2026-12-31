@@ -359,13 +359,9 @@ namespace Elysian.Application.Features.Shop
                 line.StockHeld = false;
             }
 
-            var (slot, code) = (order.ShopSlotId, discount ? order.ShopDiscountId : null);
+            var (slot, offers) = (order.ShopSlotId, discount ? order.LetGo() : null);
             order.ShopSlotId = null;
-            if (discount)
-            {
-                order.ShopDiscountId = null;
-            }
-            return await holds.SaveGivingBackAsync(order, returns, reason, slot, code, by, cancellationToken, appointment: order.Method == ShopMethods.Service);
+            return await holds.SaveGivingBackAsync(order, returns, reason, slot, offers, by, cancellationToken, appointment: order.Method == ShopMethods.Service);
         }
 
         public async Task<List<ShopOrderLine>> LinesAsync(ShopOrder order, CancellationToken cancellationToken)

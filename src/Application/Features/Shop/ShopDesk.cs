@@ -100,6 +100,10 @@ namespace Elysian.Application.Features.Shop
         /// <summary>What has been sent so far, for an order that is shipped</summary>
         public IReadOnlyList<ShopParcelModel> Parcels { get; init; } = [];
 
+        /// <summary>What took something off, by name, when it was more than one code</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<ShopOfferLine>? Offers { get; init; }
+
         /// <summary>What has come back or is coming back, newest first</summary>
         public IReadOnlyList<ShopReturnModel> Returns { get; init; } = [];
 
@@ -182,7 +186,7 @@ namespace Elysian.Application.Features.Shop
                 DueLaterCents = o.DepositCents is { } deposit && ShopOrderStatuses.Paid.Contains(o.Status) ? Math.Max(0, o.TotalCents - deposit) : null,
                 Parcels = ShopParcels.Models(o, parcels, hasReturn, now), CanChange = change == null && ShopOrderChanges.WhyNot(o) == null,
                 Change = change == null ? null : ShopOrderChanges.ToModel(o, change),
-                Returns = [.. returns.Select(r => ShopReturns.ToModel(o, r))],
+                Returns = [.. returns.Select(r => ShopReturns.ToModel(o, r))], Offers = o.Named(),
                 CanReturn = o.InvoiceId == null && o.Method != ShopMethods.Service && ShopOrderStatuses.Paid.Contains(o.Status) && o.AnySent() && returns.All(r => r.Status != ShopReturnStatuses.Waiting),
             };
         }

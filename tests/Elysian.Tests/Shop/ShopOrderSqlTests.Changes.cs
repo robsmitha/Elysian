@@ -199,5 +199,43 @@ namespace Elysian.Tests.Shop
             Assert.Equal((1, 0, 2), (line.SentQuantity, line.RefundedQuantity, await Shelf()));
             Assert.Empty(gateway.OrderRefunds);
         }
+
+        [Fact]
+        public async Task An_offer_each_customer_has_once_is_had_once_by_eight_presses_at_once_and_given_back_when_nobody_pays()
+        {
+            if (!SqlTestDatabase.Available) return;
+            var shop = await Open(TenantA, stock: 50);
+            var seed = sql.Context(TenantA);
+            seed.ShopDiscounts.AddRange(
+                new ShopDiscount { ShopDiscountId = Guid.NewGuid(), Name = "First order", Value = 10, OncePerCustomer = true, IsRunning = true, Combines = true },
+                new ShopDiscount { ShopDiscountId = Guid.NewGuid(), Code = "FIVE", Kind = ShopDiscountKinds.Amount, Value = 500, Combines = true, MaxUses = 5 });
+            await seed.SaveChangesAsync();
+
+            // $40 less $5 less 10% of the rest, and tax: one customer, pressing in eight windows
+            var answers = await AtOnce(8, async i =>
+            {
+                var context = sql.Context(TenantA);
+                var payments = Payments(context, TenantA);
+                return (await new CreateShopOrderCommandHandler(context, new ShopCarts(context, payments, Options.Create(new ShopPlatformSettings()), clock), payments, new ShopHolds(context, clock),
+                    human.Object, clock, Microsoft.Extensions.Logging.Abstractions.NullLogger<CreateShopOrderCommandHandler>.Instance)
+                    .Handle(new CreateShopOrderCommand([new ShopCartLineInput(shop.Item, shop.Variant, null, 1, null)], ShopMethods.Pickup, shop.Location, null, null, "FIVE", null, null, First,
+                        "Ana", "ana@example.com", null, null, null, null, null, null, null, false, null, 3371, $"window-{i:D4}-request-0001", "turnstile-token", null), default)).Outcome;
+            });
+
+            Assert.Equal(1, answers.Count(a => a == ShopOrderOutcomes.Pay));
+            var after = sql.Context(TenantA);
+            Assert.Equal((1, 1, 49), (await after.ShopOrders.CountAsync(), await after.ShopOfferUses.CountAsync(), await Shelf()));
+            Assert.Equal([1, 1], await after.ShopDiscounts.Select(d => d.Uses).ToListAsync());
+
+            gateway.CheckoutStates["cs_test_1"] = CheckoutStatus.Expired;
+            await AtOnce(3, async _ =>
+            {
+                var context = sql.Context(TenantA);
+                return await Payments(context, TenantA).ReleaseAsync(await context.ShopOrders.Include(o => o.Lines).SingleAsync(), false, null, default);
+            });
+            after = sql.Context(TenantA);
+            Assert.Equal((0, 50), (await after.ShopOfferUses.CountAsync(), await Shelf()));
+            Assert.Equal([0, 0], await after.ShopDiscounts.Select(d => d.Uses).ToListAsync());
+        }
     }
 }

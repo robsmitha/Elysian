@@ -29,6 +29,8 @@ namespace Elysian.Application.Features.Shop
     {
         public const string SoldOut = "Someone just bought the last of something in your cart. Please look at your cart again.";
         public const string CodeUsedUp = "That code has just been used as many times as it can be.";
+        public const string OfferUsedUp = "An offer in your cart has just been used as many times as it can be.";
+        public const string OfferHad = "An offer in your cart can be used once by each customer, and you've used it already.";
 
         /// <summary>
         /// Writes a new order with everything it holds, or nothing at all. Throws <see cref="ShopTakenException"/>
@@ -53,12 +55,19 @@ namespace Elysian.Application.Features.Shop
             await EnsureSequenceAsync(cancellationToken);
             order.ShopSlotId = slot?.ShopSlotId;
             order.ShopDiscountId = cart.Discount?.ShopDiscountId;
+            // In one order always, so two carts with the same two offers never wait for each other
+            var offers = cart.Offers.OrderBy(o => o.ShopDiscountId).ToList();
+            string UsedUp(ShopDiscount offer) => offer.Code != null ? CodeUsedUp : OfferUsedUp;
 
             var now = timeProvider.GetUtcNow();
             void Add()
             {
                 context.ShopOrders.Add(order);
                 context.AddRange(extras);
+                context.ShopOfferUses.AddRange(offers.Where(o => o.OncePerCustomer).Select(o => new ShopOfferUse
+                {
+                    ShopOfferUseId = Guid.NewGuid(), ShopDiscountId = o.ShopDiscountId, ShopOrderId = order.ShopOrderId, Email = order.CustomerEmail, At = now,
+                }));
                 context.ShopStockMoves.AddRange(counted.Select(c => new ShopStockMove
                 {
                     ShopStockMoveId = Guid.NewGuid(), ShopVariantId = c.VariantId, BusinessLocationId = location, Quantity = -c.Quantity,
@@ -70,7 +79,8 @@ namespace Elysian.Application.Features.Shop
             {
                 var ids = counted.Select(c => c.VariantId).ToList();
                 var stock = await context.ShopStock.Where(s => s.BusinessLocationId == location && ids.Contains(s.ShopVariantId)).ToListAsync(cancellationToken);
-                var discount = cart.Discount == null ? null : await context.ShopDiscounts.FirstOrDefaultAsync(d => d.ShopDiscountId == cart.Discount.ShopDiscountId, cancellationToken);
+                var offerIds = offers.Select(o => o.ShopDiscountId).ToList();
+                var discounts = await context.ShopDiscounts.Where(d => offerIds.Contains(d.ShopDiscountId)).ToListAsync(cancellationToken);
                 var sequence = await context.ShopSequences.FirstAsync(s => s.Name == ShopSequence.Orders, cancellationToken);
                 // Everything is checked before anything is changed
                 if (counted.Any(c => stock.FirstOrDefault(s => s.ShopVariantId == c.VariantId) is { Available: { } left } && left < c.Least))
@@ -81,9 +91,16 @@ namespace Elysian.Application.Features.Shop
                 {
                     throw new ShopTakenException(ShopQuoteProblems.Window, ShopCarts.TimeGone);
                 }
-                if (cart.Discount != null && discount is not { IsActive: true } || (discount is { MaxUses: { } most } && discount.Uses >= most))
+                foreach (var offer in offers)
                 {
-                    throw new ShopTakenException(ShopQuoteProblems.Amount, CodeUsedUp);
+                    if (discounts.FirstOrDefault(d => d.ShopDiscountId == offer.ShopDiscountId) is not { IsActive: true } row || (row.MaxUses is { } most && row.Uses >= most))
+                    {
+                        throw new ShopTakenException(ShopQuoteProblems.Amount, UsedUp(offer));
+                    }
+                    if (offer.OncePerCustomer && await context.ShopOfferUses.AnyAsync(u => u.ShopDiscountId == offer.ShopDiscountId && u.Email == order.CustomerEmail, cancellationToken))
+                    {
+                        throw new ShopTakenException(ShopQuoteProblems.Amount, OfferHad);
+                    }
                 }
 
                 foreach (var take in counted)
@@ -100,7 +117,7 @@ namespace Elysian.Application.Features.Shop
                 }
 
                 if (slot != null) { slot.Taken++; }
-                if (discount != null) { discount.Uses++; }
+                discounts.ForEach(d => d.Uses++);
                 order.Number = sequence.Next++;
                 Add();
                 if (service != null)
@@ -150,13 +167,13 @@ namespace Elysian.Application.Features.Shop
                     }
                 }
 
-                if (cart.Discount != null)
+                foreach (var offer in offers)
                 {
-                    var discountId = cart.Discount.ShopDiscountId;
+                    var discountId = offer.ShopDiscountId;
                     if (await context.ShopDiscounts.Where(d => d.ShopDiscountId == discountId && d.IsActive && (d.MaxUses == null || d.Uses < d.MaxUses))
                             .ExecuteUpdateAsync(set => set.SetProperty(d => d.Uses, d => d.Uses + 1), cancellationToken) == 0)
                     {
-                        throw new ShopTakenException(ShopQuoteProblems.Amount, CodeUsedUp);
+                        throw new ShopTakenException(ShopQuoteProblems.Amount, UsedUp(offer));
                     }
                 }
 
@@ -197,6 +214,10 @@ namespace Elysian.Application.Features.Shop
             catch (Exception ex)
             {
                 Forget();
+                if (ex is DbUpdateException { InnerException: Microsoft.Data.SqlClient.SqlException { Number: 2601 or 2627 } twice } && twice.Message.Contains(ShopOfferUse.OnceIndex, StringComparison.Ordinal))
+                {
+                    throw new ShopTakenException(ShopQuoteProblems.Amount, OfferHad);
+                }
                 if (service != null && (IsTimeTaken(ex) || Stays.StayNights.IsDeadlock(ex)))
                 {
                     throw new ShopTakenException(ShopQuoteProblems.Window, ShopCarts.TimeGone);
@@ -418,9 +439,9 @@ namespace Elysian.Application.Features.Shop
         /// </summary>
         /// <param name="returns">What goes back on the shelf at the order's location</param>
         /// <param name="slotId">The time to free, when there is one to free</param>
-        /// <param name="discountId">The discount code whose use is given back, when the order never happened</param>
+        /// <param name="offers">The offers whose use is given back, when the order never happened</param>
         /// <param name="appointment">The order is over, and was for a service: its time on its lane is free again</param>
-        public async Task<bool> SaveGivingBackAsync(ShopOrder order, IReadOnlyList<ShopReturn> returns, string reason, Guid? slotId, Guid? discountId, string? by,
+        public async Task<bool> SaveGivingBackAsync(ShopOrder order, IReadOnlyList<ShopReturn> returns, string reason, Guid? slotId, IReadOnlyList<Guid>? offers, string? by,
             CancellationToken cancellationToken, bool appointment = false)
         {
             var orderId = order.ShopOrderId;
@@ -445,9 +466,10 @@ namespace Elysian.Application.Features.Shop
                     {
                         slot.Taken--;
                     }
-                    if (discountId != null && await context.ShopDiscounts.FirstOrDefaultAsync(d => d.ShopDiscountId == discountId && d.Uses > 0, cancellationToken) is { } discount)
+                    if (offers != null)
                     {
-                        discount.Uses--;
+                        (await context.ShopDiscounts.Where(d => offers.Contains(d.ShopDiscountId) && d.Uses > 0).ToListAsync(cancellationToken)).ForEach(d => d.Uses--);
+                        context.ShopOfferUses.RemoveRange(await context.ShopOfferUses.Where(u => u.ShopOrderId == orderId).ToListAsync(cancellationToken));
                     }
                     if (appointment)
                     {
@@ -475,10 +497,14 @@ namespace Elysian.Application.Features.Shop
                         await context.ShopSlots.Where(s => s.ShopSlotId == freed && s.Taken > 0)
                             .ExecuteUpdateAsync(set => set.SetProperty(s => s.Taken, s => s.Taken - 1), cancellationToken);
                     }
-                    if (discountId is { } unused)
+                    if (offers != null)
                     {
-                        await context.ShopDiscounts.Where(d => d.ShopDiscountId == unused && d.Uses > 0)
-                            .ExecuteUpdateAsync(set => set.SetProperty(d => d.Uses, d => d.Uses - 1), cancellationToken);
+                        foreach (var unused in offers.Order())
+                        {
+                            await context.ShopDiscounts.Where(d => d.ShopDiscountId == unused && d.Uses > 0)
+                                .ExecuteUpdateAsync(set => set.SetProperty(d => d.Uses, d => d.Uses - 1), cancellationToken);
+                        }
+                        await context.ShopOfferUses.Where(u => u.ShopOrderId == orderId).ExecuteDeleteAsync(cancellationToken);
                     }
                     if (appointment)
                     {

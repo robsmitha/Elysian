@@ -80,6 +80,10 @@ namespace Elysian.Application.Features.Shop
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public IReadOnlyList<ShopCustomerParcel>? Parcels { get; init; }
 
+        /// <summary>What took something off, by name, when it was more than one code</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<ShopOfferLine>? Offers { get; init; }
+
         /// <summary>The shop's own words on returns, when it has written any</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? ReturnsText { get; init; }
@@ -179,6 +183,7 @@ namespace Elysian.Application.Features.Shop
                 order.TrackingCarrier, order.TrackingNumber, ShopLinks.Tracking(order.TrackingCarrier, order.TrackingNumber), order.IsTest, order.Currency)
             {
                 DepositCents = order.DepositCents, ServiceAt = order.ServiceAt, ReadyFrom = ShopEmails.ReadyFrom(order), Parcels = parcels,
+                Offers = order.Named(),
                 ReturnsText = order.Method != ShopMethods.Service && ShopOrderStatuses.Paid.Contains(order.Status) ? setting.ReturnsText : null,
                 Returns = returns.Count == 0 ? null : [.. returns.Select(ShopReturns.ForCustomer)],
                 ToCome = parcels != null && order.PartlySent() ? ShopParcels.ToCome(order) : null,
@@ -461,7 +466,8 @@ namespace Elysian.Application.Features.Shop
                 return new ShopOrderStartModel(ShopOrderOutcomes.Unavailable, Message: ShopCarts.NotOpen);
             }
 
-            var cart = await carts.ResolveAsync(request, request.TestKey, cancellationToken);
+            var email = request.Email!.Trim().ToLowerInvariant();
+            var cart = await carts.ResolveAsync(request, request.TestKey, cancellationToken, email);
             if (!cart.Quote.Ok)
             {
                 return new ShopOrderStartModel(cart.Quote.ProblemCode == ShopQuoteProblems.Closed ? ShopOrderOutcomes.Unavailable : ShopOrderOutcomes.Problem,
@@ -489,7 +495,8 @@ namespace Elysian.Application.Features.Shop
             // Nobody is charged a total they weren't shown
             if (cart.Sums!.TotalCents != request.ExpectedTotalCents)
             {
-                return new ShopOrderStartModel(ShopOrderOutcomes.Changed, Message: ShopOrders.TotalChanged, Quote: cart.Quote);
+                return new ShopOrderStartModel(ShopOrderOutcomes.Changed,
+                    Message: cart.Quote.DiscountProblem == ShopDiscounts.AlreadyHad ? ShopDiscounts.AlreadyHad : ShopOrders.TotalChanged, Quote: cart.Quote);
             }
             // Nor waits longer than they were told. Sooner is a different day too, and they may want another time for it.
             if (cart.Quote.ReadyFrom != request.ExpectedReadyFrom)
@@ -516,7 +523,7 @@ namespace Elysian.Application.Features.Shop
                 Status = ShopOrderStatuses.Pending,
                 Method = method,
                 CustomerName = SiteTestimonials.CleanLine(request.Name)!,
-                CustomerEmail = request.Email!.Trim().ToLowerInvariant(),
+                CustomerEmail = email,
                 CustomerPhone = SiteTestimonials.CleanLine(request.Phone),
                 WindowStart = cart.Window?.Start,
                 WindowEnd = cart.Window?.End,
@@ -536,6 +543,7 @@ namespace Elysian.Application.Features.Shop
                 SubtotalCents = sums.SubtotalCents,
                 DiscountCents = sums.DiscountCents,
                 DiscountCode = cart.Discount?.Code,
+                OffersJson = ShopOffers.Write(cart.OfferLines),
                 FeeCents = sums.FeeCents,
                 TaxCents = sums.TaxCents,
                 TaxRate = cart.TaxRate,
@@ -589,7 +597,7 @@ namespace Elysian.Application.Features.Shop
             catch (ShopTakenException taken)
             {
                 // Someone else got the last one, or the last place at that time: show the cart as it now is
-                var fresh = await carts.ResolveAsync(request, request.TestKey, cancellationToken);
+                var fresh = await carts.ResolveAsync(request, request.TestKey, cancellationToken, email);
                 return new ShopOrderStartModel(ShopOrderOutcomes.Problem, Message: taken.Message,
                     Quote: fresh.Quote.Ok ? fresh.Quote with { Ok = false, ProblemCode = taken.Code, Problem = taken.Message } : fresh.Quote);
             }

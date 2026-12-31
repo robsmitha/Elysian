@@ -91,6 +91,9 @@ namespace Elysian.Application.Features.Shop
             /// <summary>The shop's own words on returns, when it has written any</summary>
             public string? Returns { get; init; }
 
+            /// <summary>What took something off, by name, when it was more than one code</summary>
+            public IReadOnlyList<ShopOfferLine> Offers { get; init; } = [];
+
             public bool IsService => Method == ShopMethods.Service;
 
             /// <summary>What it is called to the people it is for: an order, or a booking</summary>
@@ -103,7 +106,7 @@ namespace Elysian.Application.Features.Shop
                 order.SubtotalCents, order.DiscountCents, order.DiscountCode, order.FeeCents, order.TaxCents, order.TipCents, order.TotalCents, order.TrackingCarrier,
                 order.TrackingNumber)
             {
-                ServiceAt = order.ServiceAt, DepositCents = order.DepositCents, ReadyFrom = ShopEmails.ReadyFrom(order),
+                ServiceAt = order.ServiceAt, DepositCents = order.DepositCents, ReadyFrom = ShopEmails.ReadyFrom(order), Offers = order.Offers(),
             };
 
             // Keeps the customer's details out of logs
@@ -176,7 +179,9 @@ namespace Elysian.Application.Features.Shop
         private static IEnumerable<(string Label, string Value)> Sums(Details o)
         {
             yield return (o.IsService ? "Price" : "Items", Money(o.SubtotalCents));
-            if (o.DiscountCents > 0) { yield return (o.DiscountCode == null ? "Discount" : $"Discount ({o.DiscountCode})", $"-{Money(o.DiscountCents)}"); }
+            var offers = o.Offers.Select(x => x.Name).DefaultIfEmpty(o.DiscountCode).Where(x => x != null).ToList();
+            if (o.DiscountCents > 0) { yield return (offers.Count == 0 ? "Discount" : $"Discount ({string.Join(", ", offers)})", $"-{Money(o.DiscountCents)}"); }
+            if (o.FeeCents == 0 && o.DiscountCents == 0 && o.Offers.Count > 0) { yield return (o.Method == ShopMethods.Shipping ? "Shipping" : "Delivery", $"Free ({string.Join(", ", offers)})"); }
             if (o.FeeCents > 0) { yield return (o.Method == ShopMethods.Shipping ? "Shipping" : "Delivery", Money(o.FeeCents)); }
             if (o.TaxCents > 0) { yield return ("Tax", Money(o.TaxCents)); }
             if (o.TipCents > 0) { yield return ("Tip", Money(o.TipCents)); }

@@ -37,6 +37,9 @@ namespace Elysian.Application.Features.Shop
 
         /// <summary>None are left, and it can be ordered for this day. Left out for anything else.</summary>
         public DateOnly? PreorderFrom { get; init; }
+
+        /// <summary>"Buy 2, get 1 free". Left out when no such offer is on it.</summary>
+        public string? Offer { get; init; }
     }
 
     /// <summary>
@@ -89,6 +92,9 @@ namespace Elysian.Application.Features.Shop
         /// keeps a line for it and asks (<c>GetShopItemNowQuery</c>). Left out for one with nothing to say, whose page asks nothing.
         /// </summary>
         public bool? Asks { get; init; }
+
+        /// <summary>"Buy 2, get 1 free". Left out when no such offer is on it.</summary>
+        public string? Offer { get; init; }
     }
 
     /// <summary>One item's page as the edge holds it: under which mark, and whether the edge already has it</summary>
@@ -160,6 +166,9 @@ namespace Elysian.Application.Features.Shop
             var past = items.Where(i => i.TracksStock && i.WhenOut != ShopWhenOut.Stop).ToDictionary(i => i.ShopItemId, i => i.PastZero(today));
             var gone = past.Count == 0 ? [] : await context.NoneLeftAsync(past.Where(p => p.Value != null).Select(p => p.Key).ToList(), cancellationToken);
 
+            // Offers that work by themselves on certain items: some are their price, and some a line of words beside it
+            var offers = (await context.RunningOffersAsync(cancellationToken)).Where(o => o.IsShown()).ToList();
+
             var cards = new List<PublishedItemCard>(items.Count);
             var documents = new List<PublishedItemDocument>(items.Count);
             foreach (var item in items)
@@ -167,9 +176,13 @@ namespace Elysian.Application.Features.Shop
                 var offered = item.Offered();
                 var category = item.ShopCategoryId is { } id && shownCategories.TryGetValue(id, out var found) ? found : null;
                 var shown = byItem[item.ShopItemId].Where(photos.ContainsKey).Select(p => photos[p]).Take(ShopItem.MaxPhotos).ToList();
-                var prices = offered.Select(v => v.PriceNow(item)).ToList();
+                long Now(ShopVariant v) => offers.Count == 0 ? v.PriceNow(item)
+                    : ShopOffers.Price(offers, item.ShopItemId, item.ShopCategoryId, v.PriceNow(item), v.PriceBefore(item) != null);
+                long? Was(ShopVariant v) => Now(v) < v.Price(item) ? v.Price(item) : null;
+                var prices = offered.Select(Now).ToList();
                 var before = offered.Select(v => v.Price(item)).ToList();
-                bool? onSale = offered.Any(v => v.PriceBefore(item) != null) ? true : null;
+                bool? onSale = offered.Any(v => Was(v) != null) ? true : null;
+                var words = offers.Count == 0 ? null : ShopOffers.WordsFor(offers, item.ShopItemId, item.ShopCategoryId, onSale == true);
                 long? was = onSale == true && prices.Distinct().Count() == 1 && before.Distinct().Count() == 1 ? before[0] : null;
                 var promise = gone.Contains(item.ShopItemId) ? past[item.ShopItemId] : null;
                 var preorderFrom = promise is { Preorder: true } ? promise.ReadyFrom : null;
@@ -177,7 +190,7 @@ namespace Elysian.Application.Features.Shop
                 var note = item.NoteLabel == null ? null : new PublishedItemNote(item.NoteLabel, item.NoteRequired);
                 var document = new PublishedShopItem(item.ShopItemId, item.Slug, item.Name, item.Summary, item.Description, category?.Slug, category?.Name,
                     item.Kind, prices.Min(), ShopMoney.Currency, shown, ShopOptions.Read(item.OptionsJson),
-                    [.. offered.Select(v => new PublishedVariant(v.ShopVariantId, v.Key, v.PriceNow(item), v.IsSoldOut ? true : null) { WasCents = v.PriceBefore(item), Gtin = v.Barcode })],
+                    [.. offered.Select(v => new PublishedVariant(v.ShopVariantId, v.Key, Now(v), v.IsSoldOut ? true : null) { WasCents = Was(v), Gtin = v.Barcode })],
                     ShopOptions.ReadAddOns(item.AddOnsJson), note, item.Pickup, item.Delivery, item.Shipping, item.TracksStock ? true : null,
                     item.PrepMinutes, item.DurationMinutes)
                 {
@@ -185,6 +198,7 @@ namespace Elysian.Application.Features.Shop
                     DepositCents = item.Kind == ShopItemKinds.Service && item.DepositCents is { } deposit && deposit < prices.Min() ? deposit : null,
                     PreorderFrom = soldOut ? null : preorderFrom,
                     Backorder = !soldOut && promise is { Preorder: false } ? true : null,
+                    Offer = words,
                     Asks = item.TracksStock && !soldOut && (fewLeft || past.GetValueOrDefault(item.ShopItemId) != null) ? true : null,
                 };
                 var json = JsonSerializer.Serialize(document, Json);
@@ -192,7 +206,7 @@ namespace Elysian.Application.Features.Shop
                 documents.Add(new PublishedItemDocument(item.ShopItemId, rev, json, item.EdgeRev));
                 cards.Add(new PublishedItemCard(item.ShopItemId, item.Slug, item.Name, item.Summary, category?.Slug, prices.Min(),
                     prices.Max() > prices.Min() ? true : null, soldOut ? true : null, item.Kind == ShopItemKinds.Service ? item.Kind : null,
-                    shown.FirstOrDefault(), rev) { DurationMinutes = item.Kind == ShopItemKinds.Service ? item.DurationMinutes : null, OnSale = onSale, WasCents = was, PreorderFrom = soldOut ? null : preorderFrom });
+                    shown.FirstOrDefault(), rev) { DurationMinutes = item.Kind == ShopItemKinds.Service ? item.DurationMinutes : null, OnSale = onSale, WasCents = was, PreorderFrom = soldOut ? null : preorderFrom, Offer = words });
             }
 
             // Only the headings with something under them have a page
