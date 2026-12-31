@@ -95,6 +95,9 @@ namespace Elysian.Application.Features.Shop
 
         /// <summary>"Buy 2, get 1 free". Left out when no such offer is on it.</summary>
         public string? Offer { get; init; }
+
+        /// <summary>The shop switched off "Tell me when it's back". Left out when its page may ask.</summary>
+        public bool? NoTell { get; init; }
     }
 
     /// <summary>One item's page as the edge holds it: under which mark, and whether the edge already has it</summary>
@@ -161,7 +164,8 @@ namespace Elysian.Application.Features.Shop
             var byItem = links.ToLookup(l => l.ShopItemId, l => l.PhotoId);
 
             // Only an item that does something when it runs out is looked at here: any other says the same whatever is left
-            var fewLeft = items.Any(i => i.TracksStock) && (await context.ShopSettingAsync(cancellationToken)).ShowFewLeft;
+            var setting = await context.ShopSettingAsync(cancellationToken);
+            var fewLeft = items.Any(i => i.TracksStock) && setting.ShowFewLeft;
             var today = items.Any(i => i.TracksStock && i.WhenOut != ShopWhenOut.Stop) ? await context.ShopTodayAsync(clock ?? TimeProvider.System, cancellationToken) : default;
             var past = items.Where(i => i.TracksStock && i.WhenOut != ShopWhenOut.Stop).ToDictionary(i => i.ShopItemId, i => i.PastZero(today));
             var gone = past.Count == 0 ? [] : await context.NoneLeftAsync(past.Where(p => p.Value != null).Select(p => p.Key).ToList(), cancellationToken);
@@ -199,6 +203,7 @@ namespace Elysian.Application.Features.Shop
                     PreorderFrom = soldOut ? null : preorderFrom,
                     Backorder = !soldOut && promise is { Preorder: false } ? true : null,
                     Offer = words,
+                    NoTell = setting.TellWhenBack || item.Kind == ShopItemKinds.Service ? null : true,
                     Asks = item.TracksStock && !soldOut && (fewLeft || past.GetValueOrDefault(item.ShopItemId) != null) ? true : null,
                 };
                 var json = JsonSerializer.Serialize(document, Json);

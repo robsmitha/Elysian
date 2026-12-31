@@ -438,6 +438,8 @@ namespace Elysian.Application.Features.Shop
 
             long given = 0;
             Guid? first = null;
+            // Whether it is for things of the order, which come off what was sold, and not an amount given for its own sake
+            var ofThings = picked.Count > 0 || (requestId != null && new[] { ChangePrefix, ReturnPrefix, LatePrefix }.Any(p => requestId.StartsWith(p, StringComparison.Ordinal)));
             foreach (var payment in payments.Where(p => LeftOf(p) > 0))
             {
                 var part = Math.Min(amount - given, LeftOf(payment));
@@ -450,7 +452,7 @@ namespace Elysian.Application.Features.Shop
                     ShopRefundId = Guid.NewGuid(), ShopOrderId = order.ShopOrderId, ShopPaymentId = payment.ShopPaymentId, AmountCents = part,
                     PlatformFeeCents = ShopQuoteCalculator.Share(payment.ApplicationFeeCents, part, payment.AmountCents),
                     // The first of them carries what it was for and the press's own name; a second payment's is the rest of the same refund
-                    LinesJson = picked.Count == 0 || first != null ? null : JsonSerializer.Serialize(picked.Select(p => new ShopRefundLine(p.Line.ShopOrderLineId, p.Quantity)), Json),
+                    LinesJson = first == null && picked.Count > 0 ? JsonSerializer.Serialize(picked.Select(p => new ShopRefundLine(p.Line.ShopOrderLineId, p.Quantity)), Json) : ofThings ? "[]" : null,
                     Restocked = restock, Reason = reason, Status = ShopRefundStatuses.Pending, ClientRequestId = first == null ? requestId : null, ByName = byName,
                     RequestedAt = timeProvider.GetUtcNow(),
                 };

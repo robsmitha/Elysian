@@ -1252,7 +1252,7 @@ namespace Elysian.Domain.Data
         /// <summary>The platform's share that came back with it, in proportion</summary>
         public long PlatformFeeCents { get; set; }
 
-        /// <summary>Which lines and how many of each: [{ lineId, quantity }]; null for an amount not tied to lines</summary>
+        /// <summary>Which lines and how many of each: [{ lineId, quantity }]; empty for things that are said elsewhere (a change to the order, or the refund before it); null for an amount not tied to lines</summary>
         public string? LinesJson { get; set; }
 
         /// <summary>Whether what was refunded went back on the shelf</summary>

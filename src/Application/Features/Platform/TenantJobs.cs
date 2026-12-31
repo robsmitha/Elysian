@@ -226,6 +226,12 @@ namespace Elysian.Application.Features.Platform
         /// <summary>The host's timer for <see cref="ShopLowStock"/>, in UTC: 11:35, first thing in the morning in New York</summary>
         public const string ShopLowStockCron = "0 35 11 * * *";
 
+        /// <summary>Tells people that what they waited for in a shop is back (<see cref="ShopBackInStockCron"/>)</summary>
+        public const string ShopBackInStock = "shop-back-in-stock";
+
+        /// <summary>The host's timer for <see cref="ShopBackInStock"/>, in UTC: every quarter of an hour, between the runs that keep orders level</summary>
+        public const string ShopBackInStockCron = "0 9-59/15 * * * *";
+
         /// <summary>Brings a shop's record of refunds level with Stripe</summary>
         public const string ShopRefundCheck = "shop-refund-check";
 
@@ -283,6 +289,7 @@ namespace Elysian.Application.Features.Platform
             new(ShopImportTidy, ModuleNames.Shop, () => new Shop.TidyShopImportsCommand()),
             new(ShopDates, ModuleNames.Shop, () => new Shop.RunShopDatesCommand()),
             new(ShopLowStock, ModuleNames.Shop, () => new Shop.TellShopLowStockCommand()),
+            new(ShopBackInStock, ModuleNames.Shop, () => new Shop.TellShopBackInStockCommand()),
             new(ShopOrderSettle, ModuleNames.Shop, () => new Shop.SettleShopOrdersCommand(), OnRequest: true),
             new(ShopRefundCheck, ModuleNames.Shop, () => new Shop.CheckShopRefundsCommand(), OnRequest: true),
             new(ShopDisputeCheck, ModuleNames.Shop, () => new Shop.CheckShopDisputesCommand(), OnRequest: true),

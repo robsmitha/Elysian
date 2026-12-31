@@ -367,6 +367,20 @@ namespace Elysian.Application.Features.Shop
             return new(to, lines.Count == 1 ? $"Running low: {shown[0].Name}" : $"Running low: {lines.Count} things", html, text, From: BookingEmails.FromAddress(settings));
         }
 
+        /// <summary>A thing somebody asked to be told of is back. The only email they get about it.</summary>
+        /// <param name="stop">Stops the others they asked for; null when this was the only one</param>
+        public static OutgoingEmail BackInStock(string siteName, string item, string? options, string link, string? stop, string to, Guid watchId, BookingSettings settings)
+        {
+            var name = $"{item}{(string.IsNullOrEmpty(options) ? "" : $" ({options})")}";
+            const string soon = "Others asked about it too, so it may sell out again.";
+            const string why = "You asked us to tell you when this was back. It's the only email you'll get about it, and we've deleted your address from that list.";
+            const string others = "You're still waiting to hear about something else from us.";
+            var text = $"{name} is back.\n\nSee it here: {link}\n\n{soon}\n\n{why}{(stop == null ? "" : $"\n\n{others} Don't email me about that: {stop}")}\n\n{siteName}";
+            var html = $"<h2 style=\"{H}\">It's back</h2><p style=\"{P}\">{Encode(name)} can be ordered again. {soon}</p>{Link(link, "See it in the shop")}<p style=\"{P}\">{why}</p>"
+                + $"{(stop == null ? "" : $"<p style=\"{P}\">{others} <a href=\"{Encode(stop)}\">Don't email me about that</a></p>")}<p style=\"{P}\">{Encode(siteName)}</p>";
+            return new(to, $"{name} is back", html, text, ReplyTo: NullIfEmpty(settings.ContactEmailAddress), From: BookingEmails.FromAddress(settings)) { IdempotencyKey = $"shop-back-{watchId:N}" };
+        }
+
         /// <summary>Ready to collect, on its way, or sent: whichever the order's way makes it</summary>
         public static OutgoingEmail CustomerReady(Details o, Guid orderId, string? link, BookingSettings settings)
         {

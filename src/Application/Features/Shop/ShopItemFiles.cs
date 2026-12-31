@@ -74,7 +74,7 @@ namespace Elysian.Application.Features.Shop
 
         public static string Row(IEnumerable<string?> cells) => string.Join(',', cells.Select(StudioContactFiles.Cell)) + "\r\n";
 
-        private static string? Money(long? cents) => cents is { } c ? (c / 100m).ToString("0.00", CultureInfo.InvariantCulture) : null;
+        internal static string? Money(long? cents) => cents is { } c ? (c / 100m).ToString("0.00", CultureInfo.InvariantCulture) : null;
 
         private static string YesNo(bool value) => value ? "Yes" : "No";
 

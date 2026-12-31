@@ -162,7 +162,7 @@ namespace Elysian.Application.Features.Shop
         {
             var ways = await context.OrderWaysAsync(cancellationToken);
             return [.. ways, .. (await context.TipWaysAsync(ways, cancellationToken)).Select(way => $"tip:{way}"),
-                .. (await context.ShopSettingAsync(cancellationToken)).ShowFewLeft ? new[] { "few-left" } : []];
+                .. (await context.ShopSettingAsync(cancellationToken)) is var s && s.ShowFewLeft ? new[] { "few-left" } : [], .. s.TellWhenBack ? [] : new[] { "no-tell" }];
         }
 
         /// <summary>Whether the site has any way of ordering: it draws its cart or it doesn't</summary>

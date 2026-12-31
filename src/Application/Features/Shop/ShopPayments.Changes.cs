@@ -181,7 +181,7 @@ namespace Elysian.Application.Features.Shop
             string? part = null;
             if (owed > 0)
             {
-                var (given, cents, said) = await GiveOnceAsync(order, owed, $"change-{change.ShopOrderChangeId:N}", "The order was changed", byName, cancellationToken);
+                var (given, cents, said) = await GiveOnceAsync(order, owed, $"{ChangePrefix}{change.ShopOrderChangeId:N}", "The order was changed", byName, cancellationToken);
                 if (given == Given.Unknown)
                 {
                     throw new ConflictException(NoAnswer);
@@ -405,7 +405,10 @@ namespace Elysian.Application.Features.Shop
             return (Given.No, 0, null);
         }
 
-        private static string ReturnKey(ShopReturnCase returned) => $"return-{returned.ShopReturnCaseId:N}";
+        /// <summary>What the names of the refunds made here begin with</summary>
+        private const string ChangePrefix = "change-", ReturnPrefix = "return-", LatePrefix = "late-";
+
+        private static string ReturnKey(ShopReturnCase returned) => $"{ReturnPrefix}{returned.ShopReturnCaseId:N}";
 
         /// <summary>Before a return is exchanged: its money didn't go back at an earlier try whose answer was lost</summary>
         public async Task NoMoneyForAsync(ShopOrder order, ShopReturnCase returned, CancellationToken cancellationToken)
@@ -500,7 +503,7 @@ namespace Elysian.Application.Features.Shop
         /// <summary>Money that came in for a change that couldn't be made goes back by itself, and both are told</summary>
         private async Task GiveLateBackAsync(ShopOrder order, ShopPayment payment, CancellationToken cancellationToken)
         {
-            var (given, cents, _) = await GiveOnceAsync(order, payment.AmountCents, $"late-{payment.ShopPaymentId:N}", "Paid for a change that wasn't made", null, cancellationToken);
+            var (given, cents, _) = await GiveOnceAsync(order, payment.AmountCents, $"{LatePrefix}{payment.ShopPaymentId:N}", "Paid for a change that wasn't made", null, cancellationToken);
             if (given == Given.Yes)
             {
                 order.PaidCents -= cents;
