@@ -200,6 +200,15 @@ namespace Elysian.Application.Features.Testimonials
                 var json = await context.WithExtrasAsync(contentJson, cancellationToken);
                 if (SiteExtras.Same(json, live.Json))
                 {
+                    // Saved as this before, and the edge never got it: the write failed part way. Given to it again.
+                    var behind = await platform.Tenants.FirstOrDefaultAsync(t => t.Id == tenant.Id && t.ContentVersion < live.Version, cancellationToken);
+                    if (behind != null)
+                    {
+                        await edge.WriteVersionWithExtrasAsync(context, tenant.Identifier!, live.Version, live.TemplateKey, live.TemplateVersion, live.Json, cancellationToken);
+                        await edge.PointToVersionAsync(tenant.Identifier!, live.Version, cancellationToken);
+                        behind.ContentVersion = live.Version;
+                        await platform.SaveChangesAsync(cancellationToken);
+                    }
                     return true;
                 }
                 if (json.Length > SiteContentDocument.MaxLength)

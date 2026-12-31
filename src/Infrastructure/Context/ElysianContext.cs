@@ -124,6 +124,9 @@ namespace Elysian.Infrastructure.Context
         public DbSet<ShopDeliveryZone> ShopDeliveryZones { get; set; }
         public DbSet<ShopStock> ShopStock { get; set; }
         public DbSet<ShopStockMove> ShopStockMoves { get; set; }
+        public DbSet<ShopImport> ShopImports { get; set; }
+        public DbSet<ShopImportRow> ShopImportRows { get; set; }
+        public DbSet<ShopImportPhoto> ShopImportPhotos { get; set; }
         public DbSet<ShopSlot> ShopSlots { get; set; }
         public DbSet<ShopAppointmentSlot> ShopAppointmentSlots { get; set; }
         public DbSet<ShopDiscount> ShopDiscounts { get; set; }

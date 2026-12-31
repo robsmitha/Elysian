@@ -870,6 +870,26 @@ namespace Elysian.Infrastructure
             services.TryAddScoped<Elysian.Application.Features.Shop.ShopCarts>();
             services.TryAddScoped<Elysian.Application.Features.Shop.ShopOrderActions>();
 
+            // Bringing a shop's items in from a file, and their photos from the addresses in it
+            services.TryAddSingleton<Elysian.Application.Features.Shop.ShopImportSources>();
+            services.TryAddScoped<Elysian.Application.Features.Shop.ShopImportReader>();
+            services.TryAddScoped<Elysian.Application.Features.Shop.ShopImportRunner>();
+            services.TryAddSingleton<IShopImportQueue>(new AzureShopImportQueue(configuration));
+            services.Configure<ShopImportSettings>(configuration.GetSection(ShopImportSettings.SectionName));
+            services.Configure<AnthropicSettings>(configuration.GetSection("Anthropic"));
+            services.TryAddSingleton<Elysian.Application.Features.Shop.IShopImportAssistant, AnthropicShopImportAssistant>();
+            services.TryAddScoped<Elysian.Application.Features.Shop.ShopImportAssistance>();
+            services.AddHttpClient<IShopPhotoFetcher, ShopPhotoFetcher>().ConfigurePrimaryHttpMessageHandler(StayFeedFetcher.NewHandler);
+
+            // Copying them from a Square account. Its tokens are kept encrypted with the key bank connections are
+            // (PlaidSettings:TokenEncryptionKey, from AddFinancialFeatures): with no key, or no Square app, it isn't
+            // offered. The app's secret and the tokens ride in these requests, so the factory's loggers are dropped.
+            services.Configure<SquareSettings>(configuration.GetSection(SquareSettings.SectionName));
+            services.AddMemoryCache();
+            services.TryAddSingleton<IAccessTokenProtector, AccessTokenProtector>();
+            services.AddHttpClient<ISquareClient, SquareClient>(httpClient => httpClient.Timeout = TimeSpan.FromSeconds(30)).RemoveAllLoggers();
+            services.TryAddScoped<Elysian.Application.Features.Shop.SquareAccounts>();
+
             return services;
         }
     }

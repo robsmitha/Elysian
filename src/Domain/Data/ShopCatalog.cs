@@ -69,6 +69,21 @@ namespace Elysian.Domain.Data
         public static readonly IReadOnlyList<string> All = [Hidden, Active];
     }
 
+    /// <summary>What happens when a location has none of a thing left to sell</summary>
+    public static class ShopWhenOut
+    {
+        /// <summary>It is sold out: how every item begins</summary>
+        public const string Stop = "stop";
+
+        /// <summary>Orders are still taken, and take longer to be ready</summary>
+        public const string Continue = "continue";
+
+        /// <summary>Orders are taken for a day to come</summary>
+        public const string Preorder = "preorder";
+
+        public static readonly IReadOnlyList<string> All = [Stop, Continue, Preorder];
+    }
+
     /// <summary>Where a service is done</summary>
     public static class ShopServicePlaces
     {
@@ -200,6 +215,39 @@ namespace Elysian.Domain.Data
         /// <summary>Paid extras, as JSON (ShopAddOns): null for an item with none</summary>
         public string? AddOnsJson { get; set; }
 
+        // ---- On sale
+
+        /// <summary>What it costs while it is on sale, in whole cents; null for an item with no sale price</summary>
+        public long? SalePriceCents { get; set; }
+
+        /// <summary>The first and last day of the sale, on the shop's own calendar; null for one that has begun, or that has no end</summary>
+        public DateOnly? SaleStartsOn { get; set; }
+        public DateOnly? SaleEndsOn { get; set; }
+
+        /// <summary>
+        /// The sale is on now. The page and the cart both read this and never the dates, so they can't disagree:
+        /// a page is kept at the edge, and only a publish changes it. Set when the item is saved, and by the
+        /// job that watches for the days (<c>RunShopDatesCommand</c>).
+        /// </summary>
+        public bool SaleOn { get; set; }
+
+        // ---- When it runs out
+
+        /// <summary>One of <see cref="ShopWhenOut"/>: what happens once a location has none left to sell</summary>
+        public string WhenOut { get; set; } = ShopWhenOut.Stop;
+
+        /// <summary>For one that keeps taking orders: how many days one of those takes to be ready</summary>
+        public int? LeadDays { get; set; }
+
+        /// <summary>For a preorder: the day it is ready from. Once the day comes it stops at nought like anything else.</summary>
+        public DateOnly? AvailableOn { get; set; }
+
+        /// <summary>The most each location sells beyond what it has; null for no limit</summary>
+        public int? MostPastZero { get; set; }
+
+        /// <summary>At this many or fewer it is running low; null for the shop's own number</summary>
+        public int? LowStockAt { get; set; }
+
         public int SortOrder { get; set; }
 
         /// <summary>
@@ -229,6 +277,7 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.NoteLabel).HasMaxLength(MaxNoteLabelLength);
                 builder.Property(e => e.EdgeRev).HasMaxLength(32);
                 builder.Property(e => e.ServicePlace).HasMaxLength(16);
+                builder.Property(e => e.WhenOut).IsRequired().HasMaxLength(16).HasDefaultValue(ShopWhenOut.Stop);
 
                 builder.HasIndex(["TenantId", nameof(Slug)]).IsUnique().HasFilter("[IsDeleted] = 0").HasDatabaseName("AK_ShopItem_Slug");
                 builder.HasIndex(["TenantId", nameof(ShopCategoryId), nameof(SortOrder)]).HasDatabaseName("IX_ShopItem_Category");
@@ -247,6 +296,7 @@ namespace Elysian.Domain.Data
     public class ShopVariant : AuditableEntity
     {
         public const int MaxSkuLength = 64;
+        public const int MaxBarcodeLength = 14;
 
         public Guid ShopVariantId { get; set; }
 
@@ -268,6 +318,15 @@ namespace Elysian.Domain.Data
         /// <summary>The shop's own code for it</summary>
         public string? Sku { get; set; }
 
+        /// <summary>The number under its barcode (UPC, EAN or GTIN), as digits with its check digit right</summary>
+        public string? Barcode { get; set; }
+
+        /// <summary>What it cost the shop, in whole cents. Only for those who manage the catalogue: never published, and never sent to staff.</summary>
+        public long? CostCents { get; set; }
+
+        /// <summary>What it costs while the item is on sale, for one with a price of its own; null to stay at that price</summary>
+        public long? SalePriceCents { get; set; }
+
         /// <summary>Not offered: the site doesn't show the combination at all</summary>
         public bool IsHidden { get; set; }
 
@@ -286,9 +345,12 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.ShopVariantId).ValueGeneratedNever();
                 builder.Property(e => e.Key).IsRequired().HasMaxLength(64);
                 builder.Property(e => e.Sku).HasMaxLength(MaxSkuLength);
+                builder.Property(e => e.Barcode).HasMaxLength(MaxBarcodeLength);
 
                 builder.HasOne(e => e.Item).WithMany(i => i.Variants).HasForeignKey(e => e.ShopItemId).OnDelete(DeleteBehavior.Cascade);
                 builder.HasIndex(["TenantId", nameof(ShopItemId), nameof(Key)]).IsUnique().HasFilter("[IsDeleted] = 0").HasDatabaseName("AK_ShopVariant_Key");
+                builder.HasIndex(["TenantId", nameof(Sku)]).HasFilter("[Sku] IS NOT NULL").HasDatabaseName("IX_ShopVariant_Sku");
+                builder.HasIndex(["TenantId", nameof(Barcode)]).HasFilter("[Barcode] IS NOT NULL").HasDatabaseName("IX_ShopVariant_Barcode");
 
                 builder.IsMultiTenant();
                 builder.ToTable("ShopVariant");

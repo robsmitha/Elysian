@@ -20,7 +20,7 @@ namespace Elysian.Application.Features.Shop
     /// </summary>
     public class ShopCatalogReader(ElysianContext context, IPhotoStorage photoStorage,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, SiteExtrasPublisher? publisher = null,
-        Samples.SampleEdge? samples = null, ITenantModuleService? modules = null)
+        Samples.SampleEdge? samples = null, ITenantModuleService? modules = null, TimeProvider? clock = null)
     {
         /// <summary>Whether the site books services at all: it has the module for them</summary>
         public async Task<bool> ServesAsync(CancellationToken cancellationToken) =>
@@ -85,11 +85,27 @@ namespace Elysian.Application.Features.Shop
                 .OrderBy(i => i.SortOrder).ThenBy(i => i.Name).ThenBy(i => i.ShopItemId)
                 .ToListAsync(cancellationToken);
             var photos = await PhotosAsync([.. items.Select(i => i.ShopItemId)], cancellationToken);
-            return new ShopCatalogModel(await CategoriesAsync(cancellationToken), [.. items.Select(i => i.ToSummary(photos[i.ShopItemId]))],
+            var low = items.Any(i => i.TracksStock) ? await context.LowItemsAsync(cancellationToken) : [];
+            return new ShopCatalogModel(await CategoriesAsync(cancellationToken), [.. items.Select(i => i.ToSummary(photos[i.ShopItemId], low.Contains(i.ShopItemId)))],
                 onSite ?? await IsCurrentAsync(cancellationToken), await context.PrimaryUrlAsync(cancellationToken), ShopCatalogs.Limits)
             {
                 Services = await ServesAsync(cancellationToken),
+                Locations = await context.ShopLocationNamesAsync(cancellationToken),
             };
+        }
+
+        private async Task<ShopItemWhenOutModel> RunningOutAsync(ShopItem item, CancellationToken cancellationToken)
+        {
+            ShopItemWaiting? waiting = null;
+            var orders = await context.WaitingFor(item.ShopItemId).CountAsync(cancellationToken);
+            if (orders > 0)
+            {
+                // Only a day still to come is one to tell anybody
+                var day = item.WhenOut == ShopWhenOut.Preorder && item.AvailableOn > await context.ShopTodayAsync(clock ?? TimeProvider.System, cancellationToken) ? item.AvailableOn : null;
+                waiting = new ShopItemWaiting(orders, day is { } moved ? await context.PromisedAnotherDay(item.ShopItemId, moved).CountAsync(cancellationToken) : 0);
+            }
+            return new ShopItemWhenOutModel(item.WhenOut, item.LeadDays, item.AvailableOn, item.MostPastZero, item.LowStockAt,
+                (await context.ShopSettingAsync(cancellationToken)).LowStockAt, waiting);
         }
 
         /// <param name="onSite">What is already known about the live site; left out, it is looked at</param>
@@ -107,12 +123,19 @@ namespace Elysian.Application.Features.Shop
             {
                 ServicePlace = item.Kind == ShopItemKinds.Service ? item.ServicePlace ?? ShopServicePlaces.Shop : null,
                 DepositCents = item.Kind == ShopItemKinds.Service ? item.DepositCents : null,
+                Sale = item.HasSale() ? new ShopItemSaleModel(item.SalePriceCents, item.SaleStartsOn, item.SaleEndsOn, item.SaleOn) : null,
+                RunningOut = item.Kind == ShopItemKinds.Service ? null : await RunningOutAsync(item, cancellationToken),
+                Locations = await context.ShopLocationNamesAsync(cancellationToken),
             };
         }
     }
 
     public static class ShopCatalogRules
     {
+        public static void Photos<T>(IRuleBuilderInitial<T, IReadOnlyList<Guid>?> rule) => rule
+            .Must(ids => (ids?.Count ?? 0) <= ShopItem.MaxPhotos).WithMessage($"An item can show up to {ShopItem.MaxPhotos} photos.")
+            .Must(ids => ids == null || ids.Distinct().Count() == ids.Count).WithMessage("A photo can only be on an item once.");
+
         public static void Name<T>(IRuleBuilderInitial<T, string?> rule, string what, int max) => rule
             .Must(t => SiteTestimonials.CleanLine(t) != null).WithMessage($"Give the {what} a name.")
             .Must(t => (SiteTestimonials.CleanLine(t)?.Length ?? 0) <= max).WithMessage($"A name must be {max} characters or fewer.")
@@ -257,13 +280,19 @@ namespace Elysian.Application.Features.Shop
             await reader.ModelAsync(await context.ShopItemAsync(request.Id, cancellationToken), null, cancellationToken);
     }
 
+    /// <param name="Quantity">How many are there; an item with a number for any location is counted</param>
+    public sealed record ShopNewCount(Guid LocationId, int Quantity);
+
     /// <summary>
-    /// Adds an item from its name. It starts hidden, last under its heading, with nothing to choose and the
-    /// price given (or none yet): its owner fills in the rest and then puts it on the site.
+    /// Adds an item, last under its heading, with nothing to choose: everything given is saved together, or
+    /// nothing is. It starts hidden unless it is asked for on the site, which needs a price.
     /// </summary>
-    [Authorize(Policy = PolicyNames.ProductWrite)]
     /// <param name="Kind">"service" for something booked for a time; left out, something sold</param>
-    public record CreateShopItemCommand(string? Name, Guid? CategoryId = null, long PriceCents = 0, string? Kind = null) : IRequest<ShopItemModel>;
+    /// <param name="PhotoIds">Photos already in the site's library, in order</param>
+    /// <param name="Counts">How many each location has; left out, the item isn't counted</param>
+    [Authorize(Policy = PolicyNames.ProductWrite)]
+    public record CreateShopItemCommand(string? Name, Guid? CategoryId = null, long PriceCents = 0, string? Kind = null, string? Description = null,
+        IReadOnlyList<Guid>? PhotoIds = null, IReadOnlyList<ShopNewCount>? Counts = null, string? Barcode = null, string? Sku = null, bool OnSite = false) : IRequest<ShopItemModel>;
 
     public class CreateShopItemCommandValidator : AbstractValidator<CreateShopItemCommand>
     {
@@ -272,10 +301,18 @@ namespace Elysian.Application.Features.Shop
             ShopCatalogRules.Name(RuleFor(v => v.Name), "item", ShopItem.MaxNameLength);
             ShopCatalogRules.Price(RuleFor(v => v.PriceCents));
             RuleFor(v => v.Kind).Must(k => k is null or ShopItemKinds.Good or ShopItemKinds.Service).WithMessage("Choose something you sell or a service you book.");
+            ShopCatalogRules.Lines(RuleFor(v => v.Description), "A description", ShopItem.MaxDescriptionLength);
+            ShopCatalogRules.Photos(RuleFor(v => v.PhotoIds));
+            RuleFor(v => v.Sku).Must(s => (SiteTestimonials.CleanLine(s)?.Length ?? 0) <= ShopVariant.MaxSkuLength).WithMessage($"A code must be {ShopVariant.MaxSkuLength} characters or fewer.");
+            RuleFor(v => v.Barcode).Must(b => ShopBarcodes.Problem(b) == null).WithMessage(v => ShopBarcodes.Problem(v.Barcode)!);
+            RuleFor(v => v.Counts)
+                .Must(c => (c ?? []).All(x => x.Quantity is >= 0 and <= ShopStock.MaxCount)).WithMessage($"Type a whole number between 0 and {ShopStock.MaxCount:N0}.")
+                .Must(c => (c ?? []).Select(x => x.LocationId).Distinct().Count() == (c?.Count ?? 0)).WithMessage("Something is in the list twice.");
         }
     }
 
-    public class CreateShopItemCommandHandler(ElysianContext context, ShopCatalogReader reader) : IRequestHandler<CreateShopItemCommand, ShopItemModel>
+    public class CreateShopItemCommandHandler(ElysianContext context, ShopCatalogReader reader, IClaimsPrincipalAccessor? user = null, TimeProvider? timeProvider = null)
+        : IRequestHandler<CreateShopItemCommand, ShopItemModel>
     {
         public async Task<ShopItemModel> Handle(CreateShopItemCommand request, CancellationToken cancellationToken)
         {
@@ -294,6 +331,22 @@ namespace Elysian.Application.Features.Shop
             {
                 throw new ConflictException(ShopCatalogs.NoServices);
             }
+            if (request.OnSite && request.PriceCents == 0)
+            {
+                throw new CustomValidationException([new FluentValidation.Results.ValidationFailure(nameof(request.PriceCents), ShopCatalogs.NeedsPrice)]);
+            }
+            var photos = request.PhotoIds ?? [];
+            if (photos.Count > 0 && await context.Photos.CountAsync(p => photos.Contains(p.PhotoId), cancellationToken) != photos.Count)
+            {
+                throw new ConflictException(ShopCatalogs.NoSuchPhoto);
+            }
+            // Nothing of a service is counted: its time is what is held
+            var counts = service ? [] : request.Counts ?? [];
+            var places = counts.Select(c => c.LocationId).ToList();
+            if (await context.BusinessLocations.CountAsync(l => places.Contains(l.BusinessLocationId), cancellationToken) != places.Count)
+            {
+                throw new ConflictException(ShopCatalogs.NoSuchLocation);
+            }
 
             var name = SiteTestimonials.CleanLine(request.Name)!;
             var last = await context.ShopItems.AsNoTracking().Select(i => (int?)i.SortOrder).MaxAsync(cancellationToken);
@@ -304,6 +357,9 @@ namespace Elysian.Application.Features.Shop
                 Slug = await context.UniqueItemSlugAsync(ShopCatalogs.SlugFrom(name, "item"), cancellationToken),
                 ShopCategoryId = request.CategoryId,
                 PriceCents = request.PriceCents,
+                Description = StayProperties.CleanText(request.Description),
+                Status = request.OnSite ? ShopItemStatuses.Active : ShopItemStatuses.Hidden,
+                TracksStock = counts.Count > 0,
                 SortOrder = (last ?? -1) + 1,
             };
             if (service)
@@ -313,10 +369,18 @@ namespace Elysian.Application.Features.Shop
                 (item.Pickup, item.Delivery, item.Shipping) = (false, false, false);
             }
             item.Reconcile([]);
+            var only = item.Variants.Single();
+            (only.Sku, only.Barcode) = (SiteTestimonials.CleanLine(request.Sku), ShopBarcodes.Clean(request.Barcode));
             context.ShopItems.Add(item);
+            context.ShopItemPhotos.AddRange(photos.Select((id, i) => new ShopItemPhoto { ShopItemPhotoId = Guid.NewGuid(), ShopItemId = item.ShopItemId, PhotoId = id, SortOrder = i }));
+            var now = (timeProvider ?? TimeProvider.System).GetUtcNow();
+            foreach (var count in counts)
+            {
+                context.CountNew(only.ShopVariantId, count.LocationId, count.Quantity, ShopStockReasons.Counted, SiteTestimonials.CleanLine(user?.UserName), now);
+            }
             await context.SaveChangesAsync(cancellationToken);
 
-            return await reader.ModelAsync(item, null, cancellationToken);
+            return await reader.ModelAsync(item, await reader.PublishAsync(request.OnSite, cancellationToken), cancellationToken);
         }
     }
 
@@ -486,7 +550,8 @@ namespace Elysian.Application.Features.Shop
     }
 
     /// <param name="PriceCents">A price of its own; left out, it costs what the item does</param>
-    public sealed record ShopVariantInput(Guid Id, long? PriceCents, string? Sku, bool Hidden = false, bool SoldOut = false);
+    /// <param name="CostCents">What it cost the shop; left out, nothing is kept</param>
+    public sealed record ShopVariantInput(Guid Id, long? PriceCents, string? Sku, bool Hidden = false, bool SoldOut = false, string? Barcode = null, long? CostCents = null);
 
     /// <summary>Saves each combination's own price, code, and whether it is offered or sold out. One that isn't named is left as it is.</summary>
     [Authorize(Policy = PolicyNames.ProductWrite)]
@@ -501,6 +566,10 @@ namespace Elysian.Application.Features.Shop
                 .Must(list => list == null || list.Select(v => v.Id).Distinct().Count() == list.Count).WithMessage("A combination is listed twice.")
                 .Must(list => list == null || list.All(v => v.PriceCents is null or (>= 0 and <= ShopItem.MaxPriceCents)))
                 .WithMessage($"A price is between nothing and {ShopMoney.Format(ShopItem.MaxPriceCents)}.")
+                .Must(list => list == null || list.All(v => v.CostCents is null or (>= 0 and <= ShopItem.MaxPriceCents)))
+                .WithMessage($"What it cost you is between nothing and {ShopMoney.Format(ShopItem.MaxPriceCents)}.")
+                .Must(list => list == null || list.All(v => ShopBarcodes.Problem(v.Barcode) == null))
+                .WithMessage(v => ShopBarcodes.Problem(v.Variants!.First(x => ShopBarcodes.Problem(x.Barcode) != null).Barcode)!)
                 .Must(list => list == null || list.All(v => (SiteTestimonials.CleanLine(v.Sku)?.Length ?? 0) <= ShopVariant.MaxSkuLength))
                 .WithMessage($"A code must be {ShopVariant.MaxSkuLength} characters or fewer.");
         }
@@ -539,6 +608,8 @@ namespace Elysian.Application.Features.Shop
                 var variant = current[input.Id];
                 variant.PriceCents = input.PriceCents;
                 variant.Sku = SiteTestimonials.CleanLine(input.Sku);
+                variant.Barcode = ShopBarcodes.Clean(input.Barcode);
+                variant.CostCents = input.CostCents;
                 variant.IsHidden = input.Hidden;
                 variant.IsSoldOut = input.SoldOut;
             }
@@ -588,9 +659,7 @@ namespace Elysian.Application.Features.Shop
     {
         public SetShopItemPhotosCommandValidator()
         {
-            RuleFor(v => v.PhotoIds)
-                .Must(ids => (ids?.Count ?? 0) <= ShopItem.MaxPhotos).WithMessage($"An item can show up to {ShopItem.MaxPhotos} photos.")
-                .Must(ids => ids == null || ids.Distinct().Count() == ids.Count).WithMessage("A photo can only be on an item once.");
+            ShopCatalogRules.Photos(RuleFor(v => v.PhotoIds));
         }
     }
 

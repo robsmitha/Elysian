@@ -43,7 +43,14 @@ namespace Elysian.Application.Features.Shop
         int MaxLeadMinutes, int MaxDaysAhead, int MaxCancelHours);
 
     public sealed record ShopSiteSettingsModel(bool AcceptByHand, bool TipsOnPickup, bool TipsOnDelivery, bool TipsOnShipping, bool TaxDeliveryFee,
-        bool ShippingEnabled, long ShippingRateCents, long? ShippingFreeOverCents, Guid? ShipFromLocationId, int ShippingDays);
+        bool ShippingEnabled, long ShippingRateCents, long? ShippingFreeOverCents, Guid? ShipFromLocationId, int ShippingDays)
+    {
+        /// <summary>At this many or fewer a thing is running low; null for a shop that doesn't want to be told</summary>
+        public int? LowStockAt { get; init; }
+
+        /// <summary>An item's page says "Only 4 left" once it is running low</summary>
+        public bool ShowFewLeft { get; init; }
+    }
 
     public sealed record ShopOrderingLimits(IReadOnlyList<int> SlotLengths, int MaxPrepMinutes, int MaxPerSlot, int MaxDaysAhead, int MaxZones, long MaxFeeCents,
         long MaxShippingCents, int MaxShippingDays, decimal MaxTaxRate, int AcceptMinutes);
@@ -140,12 +147,13 @@ namespace Elysian.Application.Features.Shop
 
         /// <summary>
         /// Everything about ordering a published page is drawn from, as one list to compare before and after a
-        /// change: the ways, then the ways that ask for a tip
+        /// change: the ways, the ways that ask for a tip, and whether its items say how few are left
         /// </summary>
         public static async Task<IReadOnlyList<string>> OrderMarkAsync(this ElysianContext context, CancellationToken cancellationToken)
         {
             var ways = await context.OrderWaysAsync(cancellationToken);
-            return [.. ways, .. (await context.TipWaysAsync(ways, cancellationToken)).Select(way => $"tip:{way}")];
+            return [.. ways, .. (await context.TipWaysAsync(ways, cancellationToken)).Select(way => $"tip:{way}"),
+                .. (await context.ShopSettingAsync(cancellationToken)).ShowFewLeft ? new[] { "few-left" } : []];
         }
 
         /// <summary>Whether the site has any way of ordering: it draws its cart or it doesn't</summary>
@@ -162,7 +170,10 @@ namespace Elysian.Application.Features.Shop
             location.ServiceLeadMinutes, location.ServiceDaysAhead);
 
         public static ShopSiteSettingsModel ToModel(this ShopSetting s) => new(s.AcceptByHand, s.TipsOnPickup, s.TipsOnDelivery, s.TipsOnShipping, s.TaxDeliveryFee,
-            s.ShippingEnabled, s.ShippingRateCents, s.ShippingFreeOverCents, s.ShipFromLocationId, s.ShippingDays);
+            s.ShippingEnabled, s.ShippingRateCents, s.ShippingFreeOverCents, s.ShipFromLocationId, s.ShippingDays)
+        {
+            LowStockAt = s.LowStockAt, ShowFewLeft = s.ShowFewLeft,
+        };
 
         public static TimeOnly? Cutoff(string? clock) => BusinessHours.Minutes(clock) is { } minutes and < BusinessHours.MinutesInDay
             ? TimeOnly.FromTimeSpan(TimeSpan.FromMinutes(minutes)) : null;
@@ -688,115 +699,6 @@ namespace Elysian.Application.Features.Shop
             context.ShopDiscounts.Remove(discount);
             await context.SaveChangesAsync(cancellationToken);
             return await context.ShopDiscountsAsync(cancellationToken);
-        }
-    }
-
-    /// <summary>One combination of one item at one location, as the stock page's table shows it</summary>
-    /// <param name="Available">How many are left; null when this location doesn't count it</param>
-    /// <param name="SoldOutEverywhere">The item's own switch, which no location can undo</param>
-    public sealed record ShopStockRow(Guid ItemId, string ItemName, Guid VariantId, string Label, bool Counted, int? Available, bool SoldOut, bool NotSold,
-        bool SoldOutEverywhere, bool OnSite);
-
-    public sealed record ShopStockModel(Guid LocationId, IReadOnlyList<ShopStockRow> Rows);
-
-    public static class ShopStocks
-    {
-        public const string NoSuchVariant = "One of those isn't in your shop any more. Reload the page and try again.";
-
-        public static async Task<ShopStockModel> ShopStockAsync(this ElysianContext context, Guid locationId, CancellationToken cancellationToken)
-        {
-            var items = await context.ShopItems.AsNoTracking().Include(i => i.Variants).Where(i => i.Kind == ShopItemKinds.Good)
-                .OrderBy(i => i.SortOrder).ThenBy(i => i.Name).ThenBy(i => i.ShopItemId).ToListAsync(cancellationToken);
-            var stock = (await context.ShopStock.AsNoTracking().Where(s => s.BusinessLocationId == locationId).ToListAsync(cancellationToken))
-                .ToDictionary(s => s.ShopVariantId);
-            var rows = new List<ShopStockRow>();
-            foreach (var item in items)
-            {
-                var groups = ShopOptions.Read(item.OptionsJson);
-                foreach (var variant in item.Variants.Where(v => !v.IsDeleted && !v.IsHidden).OrderBy(v => v.SortOrder).ThenBy(v => v.ShopVariantId))
-                {
-                    var row = stock.GetValueOrDefault(variant.ShopVariantId);
-                    rows.Add(new ShopStockRow(item.ShopItemId, item.Name, variant.ShopVariantId, ShopOptions.Label(groups, variant.Key), item.TracksStock,
-                        item.TracksStock ? row?.Available : null, row?.IsSoldOut ?? false, row?.NotSold ?? false, variant.IsSoldOut, item.Status == ShopItemStatuses.Active));
-                }
-            }
-            return new ShopStockModel(locationId, rows);
-        }
-    }
-
-    /// <summary>What one location has of everything: the counts, and its own "sold out" and "not sold here" switches</summary>
-    [Authorize(Policy = PolicyNames.OrderRead)]
-    public record GetShopStockQuery(Guid LocationId) : IRequest<ShopStockModel>;
-
-    public class GetShopStockQueryHandler(ElysianContext context) : IRequestHandler<GetShopStockQuery, ShopStockModel>
-    {
-        public async Task<ShopStockModel> Handle(GetShopStockQuery request, CancellationToken cancellationToken)
-        {
-            var location = await context.BusinessLocationAsync(request.LocationId, cancellationToken);
-            return await context.ShopStockAsync(location.BusinessLocationId, cancellationToken);
-        }
-    }
-
-    /// <param name="Available">The count as it now is; null to stop counting it here. Left as it was when the item isn't counted at all.</param>
-    public sealed record ShopStockInput(Guid VariantId, int? Available, bool SoldOut, bool NotSold);
-
-    /// <summary>
-    /// Sets what one location has, for the rows given: a new count, sold out, not sold here. The order desk's
-    /// own switch too ("we've run out of the lemon ones"), so whoever is behind the counter can use it. A
-    /// count typed here replaces the old one, and the difference is written in the item's history.
-    /// </summary>
-    [Authorize(Policy = PolicyNames.OrderWrite)]
-    public record SaveShopStockCommand(Guid LocationId, IReadOnlyList<ShopStockInput>? Rows) : IRequest<ShopStockModel>;
-
-    public class SaveShopStockCommandValidator : AbstractValidator<SaveShopStockCommand>
-    {
-        public SaveShopStockCommandValidator()
-        {
-            RuleFor(v => v.Rows).NotEmpty().WithMessage("Nothing was changed.")
-                .Must(r => (r?.Count ?? 0) <= ShopItem.MaxPerSite * 4).WithMessage("That is too many at once. Save a few at a time.")
-                .Must(r => (r ?? []).All(x => x.Available is null or (>= 0 and <= ShopStock.MaxCount))).WithMessage($"A count must be between 0 and {ShopStock.MaxCount:N0}.")
-                .Must(r => (r ?? []).Select(x => x.VariantId).Distinct().Count() == (r?.Count ?? 0)).WithMessage("Something is in the list twice.");
-        }
-    }
-
-    public class SaveShopStockCommandHandler(ElysianContext context, Interfaces.IClaimsPrincipalAccessor user, TimeProvider timeProvider)
-        : IRequestHandler<SaveShopStockCommand, ShopStockModel>
-    {
-        public async Task<ShopStockModel> Handle(SaveShopStockCommand request, CancellationToken cancellationToken)
-        {
-            var location = await context.BusinessLocationAsync(request.LocationId, cancellationToken);
-            var rows = request.Rows!;
-            var ids = rows.Select(r => r.VariantId).ToList();
-            var variants = await context.ShopVariants.AsNoTracking().Where(v => ids.Contains(v.ShopVariantId)).Select(v => new { v.ShopVariantId, v.Item.TracksStock })
-                .ToDictionaryAsync(v => v.ShopVariantId, v => v.TracksStock, cancellationToken);
-            if (variants.Count != ids.Count)
-            {
-                throw new CustomValidationException([new ValidationFailure(nameof(request.Rows), ShopStocks.NoSuchVariant)]);
-            }
-
-            var stock = await context.ShopStock.Where(s => s.BusinessLocationId == location.BusinessLocationId && ids.Contains(s.ShopVariantId))
-                .ToDictionaryAsync(s => s.ShopVariantId, cancellationToken);
-            var now = timeProvider.GetUtcNow();
-            foreach (var input in rows)
-            {
-                if (!stock.TryGetValue(input.VariantId, out var row))
-                {
-                    row = new ShopStock { ShopStockId = Guid.NewGuid(), ShopVariantId = input.VariantId, BusinessLocationId = location.BusinessLocationId };
-                    context.ShopStock.Add(row);
-                }
-                (row.IsSoldOut, row.NotSold) = (input.SoldOut, input.NotSold);
-                if (variants[input.VariantId] && row.Available != input.Available)
-                {
-                    context.ShopStockMoves.Add(new ShopStockMove
-                    {
-                        ShopStockMoveId = Guid.NewGuid(), ShopVariantId = input.VariantId, BusinessLocationId = location.BusinessLocationId,
-                        Quantity = (input.Available ?? 0) - (row.Available ?? 0), Reason = ShopStockReasons.Counted, By = SiteTestimonials.CleanLine(user.UserName), At = now,
-                    });
-                    row.Available = input.Available;
-                }
-            }
-            await context.SaveChangesAsync(cancellationToken);
-            return await context.ShopStockAsync(location.BusinessLocationId, cancellationToken);
         }
     }
 }

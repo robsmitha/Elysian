@@ -28,6 +28,15 @@ namespace Elysian.Application.Features.Shop
     {
         /// <summary>For a service: how long it takes, for its card to say. Left out for goods.</summary>
         public int? DurationMinutes { get; init; }
+
+        /// <summary>Some of it is on sale. Left out when none is.</summary>
+        public bool? OnSale { get; init; }
+
+        /// <summary>What it cost before the sale, when it is one price now and was one price before. Left out otherwise.</summary>
+        public long? WasCents { get; init; }
+
+        /// <summary>None are left, and it can be ordered for this day. Left out for anything else.</summary>
+        public DateOnly? PreorderFrom { get; init; }
     }
 
     /// <summary>
@@ -41,7 +50,14 @@ namespace Elysian.Application.Features.Shop
 
     /// <param name="Key">The ids of the option values it is made of, joined with "."; empty when there is nothing to choose</param>
     /// <param name="SoldOut">Left out when it can be bought</param>
-    public sealed record PublishedVariant(Guid Id, string Key, long PriceCents, bool? SoldOut);
+    public sealed record PublishedVariant(Guid Id, string Key, long PriceCents, bool? SoldOut)
+    {
+        /// <summary>What it cost before the sale it is in. Left out when it isn't on sale.</summary>
+        public long? WasCents { get; init; }
+
+        /// <summary>The number under its barcode, for search engines. Left out when it has none.</summary>
+        public string? Gtin { get; init; }
+    }
 
     public sealed record PublishedItemNote(string Label, bool Required);
 
@@ -61,6 +77,18 @@ namespace Elysian.Application.Features.Shop
 
         /// <summary>For a service booked with a deposit: what is paid online. Left out when it is paid for in full.</summary>
         public long? DepositCents { get; init; }
+
+        /// <summary>None were left anywhere when this was published, and it can be ordered for this day. Left out for anything else.</summary>
+        public DateOnly? PreorderFrom { get; init; }
+
+        /// <summary>None were left anywhere when this was published, and orders are still taken. Left out for anything else.</summary>
+        public bool? Backorder { get; init; }
+
+        /// <summary>
+        /// There may be more to say of it once the page is drawn: that few are left, or when it is ready. The page
+        /// keeps a line for it and asks (<c>GetShopItemNowQuery</c>). Left out for one with nothing to say, whose page asks nothing.
+        /// </summary>
+        public bool? Asks { get; init; }
     }
 
     /// <summary>One item's page as the edge holds it: under which mark, and whether the edge already has it</summary>
@@ -89,7 +117,7 @@ namespace Elysian.Application.Features.Shop
         /// something on offer, and is not under a hidden heading. A photo that has been deleted or isn't ready
         /// is left out, so a page never shows a broken image. A site with no items costs one small read.
         /// </summary>
-        public static async Task<ShopPublication> PublishedShopAsync(this ElysianContext context, CancellationToken cancellationToken)
+        public static async Task<ShopPublication> PublishedShopAsync(this ElysianContext context, CancellationToken cancellationToken, TimeProvider? clock = null)
         {
             var items = await context.ShopItems.AsNoTracking()
                 .Where(i => i.Status == ShopItemStatuses.Active)
@@ -126,6 +154,12 @@ namespace Elysian.Application.Features.Shop
                 .ToDictionary(p => p.PhotoId, p => new PublishedPhoto(p.PhotoId, p.Version, [.. p.VariantWidths.Order()], p.Width!.Value, p.Height!.Value, p.AltText));
             var byItem = links.ToLookup(l => l.ShopItemId, l => l.PhotoId);
 
+            // Only an item that does something when it runs out is looked at here: any other says the same whatever is left
+            var fewLeft = items.Any(i => i.TracksStock) && (await context.ShopSettingAsync(cancellationToken)).ShowFewLeft;
+            var today = items.Any(i => i.TracksStock && i.WhenOut != ShopWhenOut.Stop) ? await context.ShopTodayAsync(clock ?? TimeProvider.System, cancellationToken) : default;
+            var past = items.Where(i => i.TracksStock && i.WhenOut != ShopWhenOut.Stop).ToDictionary(i => i.ShopItemId, i => i.PastZero(today));
+            var gone = past.Count == 0 ? [] : await context.NoneLeftAsync(past.Where(p => p.Value != null).Select(p => p.Key).ToList(), cancellationToken);
+
             var cards = new List<PublishedItemCard>(items.Count);
             var documents = new List<PublishedItemDocument>(items.Count);
             foreach (var item in items)
@@ -133,24 +167,32 @@ namespace Elysian.Application.Features.Shop
                 var offered = item.Offered();
                 var category = item.ShopCategoryId is { } id && shownCategories.TryGetValue(id, out var found) ? found : null;
                 var shown = byItem[item.ShopItemId].Where(photos.ContainsKey).Select(p => photos[p]).Take(ShopItem.MaxPhotos).ToList();
-                var prices = offered.Select(v => v.Price(item)).ToList();
+                var prices = offered.Select(v => v.PriceNow(item)).ToList();
+                var before = offered.Select(v => v.Price(item)).ToList();
+                bool? onSale = offered.Any(v => v.PriceBefore(item) != null) ? true : null;
+                long? was = onSale == true && prices.Distinct().Count() == 1 && before.Distinct().Count() == 1 ? before[0] : null;
+                var promise = gone.Contains(item.ShopItemId) ? past[item.ShopItemId] : null;
+                var preorderFrom = promise is { Preorder: true } ? promise.ReadyFrom : null;
                 var soldOut = offered.All(v => v.IsSoldOut);
                 var note = item.NoteLabel == null ? null : new PublishedItemNote(item.NoteLabel, item.NoteRequired);
                 var document = new PublishedShopItem(item.ShopItemId, item.Slug, item.Name, item.Summary, item.Description, category?.Slug, category?.Name,
                     item.Kind, prices.Min(), ShopMoney.Currency, shown, ShopOptions.Read(item.OptionsJson),
-                    [.. offered.Select(v => new PublishedVariant(v.ShopVariantId, v.Key, v.Price(item), v.IsSoldOut ? true : null))],
+                    [.. offered.Select(v => new PublishedVariant(v.ShopVariantId, v.Key, v.PriceNow(item), v.IsSoldOut ? true : null) { WasCents = v.PriceBefore(item), Gtin = v.Barcode })],
                     ShopOptions.ReadAddOns(item.AddOnsJson), note, item.Pickup, item.Delivery, item.Shipping, item.TracksStock ? true : null,
                     item.PrepMinutes, item.DurationMinutes)
                 {
                     ServicePlace = item.Kind == ShopItemKinds.Service ? item.ServicePlace ?? ShopServicePlaces.Shop : null,
                     DepositCents = item.Kind == ShopItemKinds.Service && item.DepositCents is { } deposit && deposit < prices.Min() ? deposit : null,
+                    PreorderFrom = soldOut ? null : preorderFrom,
+                    Backorder = !soldOut && promise is { Preorder: false } ? true : null,
+                    Asks = item.TracksStock && !soldOut && (fewLeft || past.GetValueOrDefault(item.ShopItemId) != null) ? true : null,
                 };
                 var json = JsonSerializer.Serialize(document, Json);
                 var rev = Mark(json);
                 documents.Add(new PublishedItemDocument(item.ShopItemId, rev, json, item.EdgeRev));
                 cards.Add(new PublishedItemCard(item.ShopItemId, item.Slug, item.Name, item.Summary, category?.Slug, prices.Min(),
                     prices.Max() > prices.Min() ? true : null, soldOut ? true : null, item.Kind == ShopItemKinds.Service ? item.Kind : null,
-                    shown.FirstOrDefault(), rev) { DurationMinutes = item.Kind == ShopItemKinds.Service ? item.DurationMinutes : null });
+                    shown.FirstOrDefault(), rev) { DurationMinutes = item.Kind == ShopItemKinds.Service ? item.DurationMinutes : null, OnSale = onSale, WasCents = was, PreorderFrom = soldOut ? null : preorderFrom });
             }
 
             // Only the headings with something under them have a page
@@ -160,6 +202,19 @@ namespace Elysian.Application.Features.Shop
                     [.. categories.Where(c => !c.IsHidden && used.Contains(c.Slug)).Select(c => new PublishedShopCategory(c.ShopCategoryId, c.Slug, c.Name, c.Description))],
                     cards),
                 documents);
+        }
+
+        /// <summary>Of these items, the ones no shown location has any of: every combination on offer is counted everywhere it is sold, and at nought</summary>
+        private static async Task<HashSet<Guid>> NoneLeftAsync(this ElysianContext context, IReadOnlyList<Guid> items, CancellationToken cancellationToken)
+        {
+            var places = await context.BusinessLocations.AsNoTracking().Where(l => !l.IsHidden).Select(l => l.BusinessLocationId).ToListAsync(cancellationToken);
+            var variants = await context.ShopVariants.AsNoTracking().Where(v => items.Contains(v.ShopItemId) && !v.IsHidden && !v.IsSoldOut)
+                .Select(v => new { v.ShopItemId, v.ShopVariantId }).ToListAsync(cancellationToken);
+            var ids = variants.Select(v => v.ShopVariantId).ToList();
+            var stock = (await context.ShopStock.AsNoTracking().Where(s => ids.Contains(s.ShopVariantId)).ToListAsync(cancellationToken))
+                .ToDictionary(s => (s.ShopVariantId, s.BusinessLocationId));
+            bool None(Guid variant) => places.Count > 0 && places.All(p => stock.GetValueOrDefault((variant, p)) is { } s && (s.NotSold || s.IsSoldOut || s.Available <= 0));
+            return [.. variants.GroupBy(v => v.ShopItemId).Where(g => g.All(v => None(v.ShopVariantId))).Select(g => g.Key)];
         }
 
         /// <summary>
@@ -214,12 +269,9 @@ namespace Elysian.Application.Features.Shop
             }
 
             var changed = shop.Items.Where(i => i.Rev != i.Written).ToList();
-            foreach (var item in changed)
-            {
-                await edge.WriteShopItemAsync(tenantIdentifier, item.Id, item.Rev, item.Json, cancellationToken);
-            }
             if (changed.Count > 0)
             {
+                await edge.WriteShopItemsAsync(tenantIdentifier, [.. changed.Select(i => (i.Id, i.Rev, i.Json))], cancellationToken);
                 // Noted only once the edge has them: cut off before this, the next publish writes them again
                 var ids = changed.Select(i => i.Id).ToList();
                 var marks = changed.ToDictionary(i => i.Id, i => i.Rev);

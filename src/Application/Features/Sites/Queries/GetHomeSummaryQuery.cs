@@ -30,7 +30,8 @@ namespace Elysian.Application.Features.Sites.Queries
     /// <param name="New">Paid for and not yet started on</param>
     /// <param name="Open">Paid for and not finished, the new ones among them</param>
     /// <param name="NeedALook">Money was taken for an order that isn't going ahead, and hasn't gone back</param>
-    public sealed record HomeShopModel(int New, int Open, int NeedALook);
+    /// <param name="Low">Things running low at some location; 0 for a shop that hasn't said how few is low</param>
+    public sealed record HomeShopModel(int New, int Open, int NeedALook, int Low = 0);
 
     /// <summary>What is waiting on the owner of a stays site. Each is a count the database makes.</summary>
     /// <param name="Requests">Guests who asked to book and are waiting for an answer</param>
@@ -231,7 +232,8 @@ namespace Elysian.Application.Features.Sites.Queries
                 shop = new HomeShopModel(
                     await orders.CountAsync(o => o.Status == ShopOrderStatuses.New, cancellationToken),
                     await orders.CountAsync(o => o.Status == ShopOrderStatuses.New || o.Status == ShopOrderStatuses.Preparing || o.Status == ShopOrderStatuses.Ready, cancellationToken),
-                    await orders.CountAsync(o => (o.Status == ShopOrderStatuses.Expired || o.Status == ShopOrderStatuses.Cancelled) && o.PaidCents > o.RefundedCents, cancellationToken));
+                    await orders.CountAsync(o => (o.Status == ShopOrderStatuses.Expired || o.Status == ShopOrderStatuses.Cancelled) && o.PaidCents > o.RefundedCents, cancellationToken),
+                    await Shop.ShopLowStock.LowCountAsync(context, cancellationToken));
             }
 
             return new HomeSummaryModel(template?.Name, website, bookings, galleries, checklist, stays, shop);

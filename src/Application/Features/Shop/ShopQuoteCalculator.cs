@@ -38,8 +38,9 @@ namespace Elysian.Application.Features.Shop
         /// </summary>
         /// <param name="extraPrepMinutes">The longest any item in the cart takes by itself, when that is longer than the location's own time</param>
         /// <param name="taken">How many orders each time already has, by its start</param>
+        /// <param name="notBefore">Something in the cart isn't ready until this day: no time before it</param>
         public static IReadOnlyList<ShopWindow> Offer(IReadOnlyList<HoursWindow> week, IReadOnlyList<SpecialDay> special, TimeZoneInfo zone, ShopWindowRules rules,
-            DateTimeOffset now, IReadOnlyDictionary<DateTimeOffset, int>? taken = null, int extraPrepMinutes = 0)
+            DateTimeOffset now, IReadOnlyDictionary<DateTimeOffset, int>? taken = null, int extraPrepMinutes = 0, DateOnly? notBefore = null)
         {
             var slot = Math.Clamp(rules.SlotMinutes, LeastMinutes, BusinessHours.MinutesInDay);
             var prep = Math.Clamp(Math.Max(rules.PrepMinutes, extraPrepMinutes), 0, ShopLocation.MaxPrepMinutes);
@@ -51,6 +52,10 @@ namespace Elysian.Application.Features.Shop
                 // Too late for today: nothing before tomorrow begins, however quick the order
                 var tomorrow = Utc(today.AddDays(1), 0, zone);
                 earliest = tomorrow > earliest ? tomorrow : earliest;
+            }
+            if (notBefore is { } ready && Utc(ready, 0, zone) is var begins && begins > earliest)
+            {
+                earliest = begins;
             }
 
             var windows = new List<ShopWindow>();

@@ -241,6 +241,44 @@ namespace Elysian.Tests.Sites
             Assert.Empty(http.Requests);
         }
 
+        [Fact]
+        public async Task Many_keys_go_in_one_request_and_the_ones_left_out_go_again()
+        {
+            var http = new RecordingHandler(HttpStatusCode.OK);
+            http.Bodies.Enqueue("""{"success":true,"errors":[],"messages":[],"result":{"successful_key_count":2,"unsuccessful_keys":["item:b"]}}""");
+            http.Bodies.Enqueue("""{"success":true,"errors":[],"messages":[],"result":{"successful_key_count":1,"unsuccessful_keys":[]}}""");
+            await Kv(http).PutManyAsync([new("item:a", "{\"n\":1}"), new("item:b", "{\"n\":\"é\"}"), new("item:c", "{}")], CancellationToken.None);
+
+            Assert.All(http.Requests, r => Assert.Equal(("PUT https://api.example.com/client/v4/accounts/acct/storage/kv/namespaces/ns/bulk", "Bearer secret-token"), (r.Line, r.Authorization)));
+            Assert.Equal([["item:a", "item:b", "item:c"], ["item:b"]], http.Requests.Select(r => Json(r.Body!).EnumerateArray().Select(e => e.GetProperty("key").GetString()!).ToArray()));
+            Assert.Equal("{\"n\":\"é\"}", Json(http.Requests[1].Body!)[0].GetProperty("value").GetString());
+
+            // Named every time: it is said, not passed over
+            var never = new RecordingHandler(HttpStatusCode.OK);
+            for (var i = 0; i < 3; i++) never.Bodies.Enqueue("""{"success":true,"result":{"unsuccessful_keys":["item:a"]}}""");
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Kv(never).PutManyAsync([new("item:a", "{}"), new("item:b", "{}")], CancellationToken.None));
+            Assert.Equal(3, never.Requests.Count);
+        }
+
+        [Fact]
+        public async Task Many_keys_are_split_when_there_are_too_many_for_one_request_and_a_refusal_stops_them()
+        {
+            var http = new RecordingHandler(HttpStatusCode.OK);
+            await Kv(http).PutManyAsync([.. Enumerable.Range(1, 1100).Select(i => KeyValuePair.Create($"item:{i}", "{}"))], CancellationToken.None);
+            Assert.Equal([500, 500, 100], http.Requests.Select(r => Json(r.Body!).GetArrayLength()));
+
+            await Kv(http).PutManyAsync([], CancellationToken.None);
+            await Kv(http).PutManyAsync([new("item:one", "{}")], CancellationToken.None);
+            Assert.Equal(4, http.Requests.Count);
+            Assert.EndsWith("/values/item%3Aone", http.Requests[3].Line);
+
+            var refused = new RecordingHandler(HttpStatusCode.Forbidden);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Kv(refused).PutManyAsync([new("item:a", "{}"), new("item:b", "{}")], CancellationToken.None));
+            Assert.Single(refused.Requests);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Kv(refused).PutManyAsync([new("item:a", "{}"), new("bad key", "{}")], CancellationToken.None));
+            Assert.Single(refused.Requests);
+        }
+
         // ---- Helpers
 
         private static JsonElement Json(string json) => JsonDocument.Parse(json).RootElement;
@@ -288,13 +326,14 @@ namespace Elysian.Tests.Sites
         private sealed class RecordingHandler(params HttpStatusCode[] answers) : HttpMessageHandler
         {
             private readonly Queue<HttpStatusCode> answers = new(answers);
+            public Queue<string> Bodies { get; } = [];
             public List<(string Line, string? Authorization, string? Body)> Requests { get; } = [];
 
             protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
                 Requests.Add(($"{request.Method} {request.RequestUri!.AbsoluteUri}", request.Headers.Authorization?.ToString(),
                     request.Content == null ? null : await request.Content.ReadAsStringAsync(cancellationToken)));
-                return new HttpResponseMessage(answers.Count > 1 ? answers.Dequeue() : answers.Peek());
+                return new HttpResponseMessage(answers.Count > 1 ? answers.Dequeue() : answers.Peek()) { Content = new StringContent(Bodies.Count > 0 ? Bodies.Dequeue() : string.Empty) };
             }
         }
     }

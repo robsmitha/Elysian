@@ -39,7 +39,10 @@ namespace Elysian.Application.Features.Shop
         public async Task TakeAsync(ShopOrder order, ShopCart cart, IReadOnlyList<object> extras, CancellationToken cancellationToken)
         {
             var location = order.BusinessLocationId;
-            var counted = cart.Lines.Where(l => l.Counted).GroupBy(l => l.Variant.ShopVariantId).Select(g => new ShopReturn(g.Key, g.Sum(l => l.Quantity))).ToList();
+            // Least: how many a location must have for these to be taken. Beyond what is there only when the customer was shown the day it is ready from.
+            var counted = cart.Lines.Where(l => l.Counted).GroupBy(l => l.Variant.ShopVariantId)
+                .Select(g => (VariantId: g.Key, Quantity: g.Sum(l => l.Quantity), Least: ShopPromises.LeastToTake(g.Sum(l => l.Quantity), g.First().Promise, g.First().Item.MostPastZero)))
+                .OrderBy(r => r.VariantId).ToList();
             var limit = cart.Rules?.PerSlot ?? 0;
 
             // The rows the guarded updates work on have to be there first, and making one is never part of
@@ -70,7 +73,7 @@ namespace Elysian.Application.Features.Shop
                 var discount = cart.Discount == null ? null : await context.ShopDiscounts.FirstOrDefaultAsync(d => d.ShopDiscountId == cart.Discount.ShopDiscountId, cancellationToken);
                 var sequence = await context.ShopSequences.FirstAsync(s => s.Name == ShopSequence.Orders, cancellationToken);
                 // Everything is checked before anything is changed
-                if (counted.Any(c => stock.FirstOrDefault(s => s.ShopVariantId == c.VariantId) is { Available: { } left } && left < c.Quantity))
+                if (counted.Any(c => stock.FirstOrDefault(s => s.ShopVariantId == c.VariantId) is { Available: { } left } && left < c.Least))
                 {
                     throw new ShopTakenException(ShopQuoteProblems.Lines, SoldOut);
                 }
@@ -126,9 +129,9 @@ namespace Elysian.Application.Features.Shop
                 await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
                 foreach (var take in counted)
                 {
-                    var (variant, quantity) = (take.VariantId, take.Quantity);
+                    var (variant, quantity, least) = take;
                     var took = await context.ShopStock
-                        .Where(s => s.BusinessLocationId == location && s.ShopVariantId == variant && s.Available != null && s.Available >= quantity)
+                        .Where(s => s.BusinessLocationId == location && s.ShopVariantId == variant && s.Available != null && s.Available >= least)
                         .ExecuteUpdateAsync(set => set.SetProperty(s => s.Available, s => s.Available - quantity), cancellationToken);
                     // Nothing changed: there weren't enough, unless the owner stopped counting it a moment ago
                     if (took == 0 && await context.ShopStock.AnyAsync(s => s.BusinessLocationId == location && s.ShopVariantId == variant && s.Available != null, cancellationToken))

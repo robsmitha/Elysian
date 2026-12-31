@@ -110,6 +110,31 @@ namespace Elysian.Tests.Shop
         }
 
         [Fact]
+        public async Task Items_deleted_together_come_back_on_their_own_site_and_nobody_can_bring_back_anothers()
+        {
+            if (!SqlTestDatabase.Available) return;
+
+            var (loaf, roll) = (await Add(TenantA, "Loaf"), await Add(TenantA, "Roll"));
+            var (a, readerA) = As(TenantA);
+            var done = await new BulkShopItemsCommandHandler(a, readerA).Handle(new BulkShopItemsCommand([loaf.Id, roll.Id], ShopBulkActions.Delete), default);
+            Assert.Equal((2, 0), (done.Changed, done.Catalog!.Items.Count));
+
+            // Another site that somehow had the list finds nothing to bring back
+            var (b, readerB) = As(TenantB);
+            var refused = await new UndoShopItemsCommandHandler(b, readerB).Handle(new UndoShopItemsCommand(done.Undo), default);
+            Assert.Equal((0, 2), (refused.Changed, refused.Skipped.Count));
+
+            // As the page sends it back: through JSON, and from another connection, the moment it was changed still matches
+            var sent = System.Text.Json.JsonSerializer.Deserialize<List<ShopItemWas>>(System.Text.Json.JsonSerializer.Serialize(done.Undo));
+            (a, readerA) = As(TenantA);
+            var undone = await new UndoShopItemsCommandHandler(a, readerA).Handle(new UndoShopItemsCommand(sent), default);
+            Assert.Equal((2, 0), (undone.Changed, undone.Skipped.Count));
+            var back = await new GetShopItemQueryHandler(a, readerA).Handle(new GetShopItemQuery(loaf.Id), default);
+            // Its two sizes, and not the one it was bought in before it had any
+            Assert.Equal((loaf.Slug, 2, 1), (back.Slug, back.Variants.Count, back.Photos.Count));
+        }
+
+        [Fact]
         public async Task The_indexes_hold_what_the_handlers_check()
         {
             if (!SqlTestDatabase.Available) return;

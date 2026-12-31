@@ -6,6 +6,10 @@ namespace Elysian.Application.Interfaces
         /// Short-lived, create/write-only SAS URL for a single original blob
         /// </summary>
         Task<Uri> CreateOriginalUploadUriAsync(string blobName, CancellationToken cancellationToken = default);
+        /// <summary>
+        /// Stores an original this app fetched itself. Like one a browser uploads, landing is what starts it being made ready.
+        /// </summary>
+        Task UploadOriginalAsync(string blobName, byte[] content, CancellationToken cancellationToken = default);
         Task<Stream> OpenOriginalAsync(string blobName, CancellationToken cancellationToken = default);
         Task DeleteOriginalAsync(string blobName, CancellationToken cancellationToken = default);
 
