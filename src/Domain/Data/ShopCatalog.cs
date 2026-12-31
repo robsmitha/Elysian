@@ -248,6 +248,9 @@ namespace Elysian.Domain.Data
         /// <summary>At this many or fewer it is running low; null for the shop's own number</summary>
         public int? LowStockAt { get; set; }
 
+        /// <summary>Who the shop buys it from</summary>
+        public Guid? ShopSupplierId { get; set; }
+
         public int SortOrder { get; set; }
 
         /// <summary>
@@ -324,6 +327,9 @@ namespace Elysian.Domain.Data
         /// <summary>What it cost the shop, in whole cents. Only for those who manage the catalogue: never published, and never sent to staff.</summary>
         public long? CostCents { get; set; }
 
+        /// <summary>The supplier's own code for it</summary>
+        public string? SupplierCode { get; set; }
+
         /// <summary>What it costs while the item is on sale, for one with a price of its own; null to stay at that price</summary>
         public long? SalePriceCents { get; set; }
 
@@ -346,6 +352,7 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.Key).IsRequired().HasMaxLength(64);
                 builder.Property(e => e.Sku).HasMaxLength(MaxSkuLength);
                 builder.Property(e => e.Barcode).HasMaxLength(MaxBarcodeLength);
+                builder.Property(e => e.SupplierCode).HasMaxLength(ShopSupplier.MaxCodeLength);
 
                 builder.HasOne(e => e.Item).WithMany(i => i.Variants).HasForeignKey(e => e.ShopItemId).OnDelete(DeleteBehavior.Cascade);
                 builder.HasIndex(["TenantId", nameof(ShopItemId), nameof(Key)]).IsUnique().HasFilter("[IsDeleted] = 0").HasDatabaseName("AK_ShopVariant_Key");

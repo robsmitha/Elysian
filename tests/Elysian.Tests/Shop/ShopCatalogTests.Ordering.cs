@@ -194,7 +194,7 @@ namespace Elysian.Tests.Shop
             // With one location there is nothing to choose
             var mill = await LocationAsync();
             var model = await SaveSiteAsync(settings);
-            Assert.Equal(new ShopSiteSettingsModel(true, true, false, false, true, true, 895, 7500, mill, 3), model.Site);
+            Assert.Equal(new ShopSiteSettingsModel(true, true, false, false, true, true, 895, 7500, mill, 3) { ReorderWeeks = 4, TellWhenBack = true }, model.Site);
             Assert.True(model.TakesOrders);
 
             var quay = await LocationAsync("Quay Road");

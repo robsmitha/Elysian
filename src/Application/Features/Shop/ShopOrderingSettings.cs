@@ -50,6 +50,15 @@ namespace Elysian.Application.Features.Shop
 
         /// <summary>An item's page says "Only 4 left" once it is running low</summary>
         public bool ShowFewLeft { get; init; }
+
+        /// <summary>How many weeks past a supplier's own days an order should last</summary>
+        public int ReorderWeeks { get; init; }
+
+        /// <summary>Something sold out offers to email whoever asks when it is back</summary>
+        public bool TellWhenBack { get; init; }
+
+        /// <summary>What the shop says about returns, on a customer's order page and in its emails</summary>
+        public string? ReturnsText { get; init; }
     }
 
     public sealed record ShopOrderingLimits(IReadOnlyList<int> SlotLengths, int MaxPrepMinutes, int MaxPerSlot, int MaxDaysAhead, int MaxZones, long MaxFeeCents,
@@ -153,7 +162,7 @@ namespace Elysian.Application.Features.Shop
         {
             var ways = await context.OrderWaysAsync(cancellationToken);
             return [.. ways, .. (await context.TipWaysAsync(ways, cancellationToken)).Select(way => $"tip:{way}"),
-                .. (await context.ShopSettingAsync(cancellationToken)).ShowFewLeft ? new[] { "few-left" } : []];
+                .. (await context.ShopSettingAsync(cancellationToken)) is var s && s.ShowFewLeft ? new[] { "few-left" } : [], .. s.TellWhenBack ? [] : new[] { "no-tell" }];
         }
 
         /// <summary>Whether the site has any way of ordering: it draws its cart or it doesn't</summary>
@@ -172,7 +181,7 @@ namespace Elysian.Application.Features.Shop
         public static ShopSiteSettingsModel ToModel(this ShopSetting s) => new(s.AcceptByHand, s.TipsOnPickup, s.TipsOnDelivery, s.TipsOnShipping, s.TaxDeliveryFee,
             s.ShippingEnabled, s.ShippingRateCents, s.ShippingFreeOverCents, s.ShipFromLocationId, s.ShippingDays)
         {
-            LowStockAt = s.LowStockAt, ShowFewLeft = s.ShowFewLeft,
+            LowStockAt = s.LowStockAt, ShowFewLeft = s.ShowFewLeft, ReorderWeeks = s.ReorderWeeks, TellWhenBack = s.TellWhenBack, ReturnsText = s.ReturnsText,
         };
 
         public static TimeOnly? Cutoff(string? clock) => BusinessHours.Minutes(clock) is { } minutes and < BusinessHours.MinutesInDay
@@ -566,139 +575,6 @@ namespace Elysian.Application.Features.Shop
             (row.ShippingEnabled, row.ShippingRateCents, row.ShippingFreeOverCents, row.ShipFromLocationId, row.ShippingDays) =
                 (request.ShippingEnabled, request.ShippingRateCents, request.ShippingFreeOverCents, from, request.ShippingDays);
             return await reader.SaveAsync(took, cancellationToken);
-        }
-    }
-
-    public sealed record ShopDiscountModel(Guid Id, string Code, string Kind, long Value, long MinimumCents, DateOnly? StartsOn, DateOnly? EndsOn, int? MaxUses,
-        int Uses, bool Active);
-
-    public static partial class ShopDiscounts
-    {
-        public const string NotFound = "That discount isn't here any more.";
-        public const string CodeTaken = "Another discount already has that code.";
-        public const string TooMany = "Your shop has 100 discount codes, which is the most it can hold. Delete one before adding another.";
-
-        [GeneratedRegex("^[A-Z0-9][A-Z0-9-]{1,23}$")]
-        public static partial Regex Code();
-
-        /// <summary>A code as it is kept and compared: capitals, with nothing around it</summary>
-        public static string? Clean(string? typed)
-        {
-            var code = (typed ?? string.Empty).Trim().ToUpperInvariant();
-            return Code().IsMatch(code) ? code : null;
-        }
-
-        public static ShopDiscountModel ToModel(this ShopDiscount d) => new(d.ShopDiscountId, d.Code, d.Kind, d.Value, d.MinimumCents, d.StartsOn, d.EndsOn, d.MaxUses, d.Uses, d.IsActive);
-
-        public static async Task<IReadOnlyList<ShopDiscountModel>> ShopDiscountsAsync(this ElysianContext context, CancellationToken cancellationToken) =>
-            [.. (await context.ShopDiscounts.AsNoTracking().OrderByDescending(d => d.IsActive).ThenBy(d => d.Code).ToListAsync(cancellationToken)).Select(d => d.ToModel())];
-
-        /// <summary>
-        /// Why a code can't be used on an order, in words for the customer; null when it can. Checked when a
-        /// cart is priced and again as the order is made.
-        /// </summary>
-        /// <param name="today">Today's date where the order's location is</param>
-        public static string? Problem(ShopDiscount? discount, long subtotalCents, DateOnly today)
-        {
-            if (discount is not { IsActive: true } || (discount.StartsOn is { } starts && today < starts))
-            {
-                return "That code isn't one we know.";
-            }
-            if (discount.EndsOn is { } ends && today > ends)
-            {
-                return "That code has ended.";
-            }
-            if (discount.MaxUses is { } most && discount.Uses >= most)
-            {
-                return "That code has been used as many times as it can be.";
-            }
-            if (subtotalCents < discount.MinimumCents)
-            {
-                return $"That code is for orders of {ShopMoney.Format(discount.MinimumCents)} or more.";
-            }
-            return null;
-        }
-    }
-
-    [Authorize(Policy = PolicyNames.ProductRead)]
-    public record GetShopDiscountsQuery : IRequest<IReadOnlyList<ShopDiscountModel>>;
-
-    public class GetShopDiscountsQueryHandler(ElysianContext context) : IRequestHandler<GetShopDiscountsQuery, IReadOnlyList<ShopDiscountModel>>
-    {
-        public Task<IReadOnlyList<ShopDiscountModel>> Handle(GetShopDiscountsQuery request, CancellationToken cancellationToken) => context.ShopDiscountsAsync(cancellationToken);
-    }
-
-    /// <summary>Makes a discount code, or changes one. An order already made with it keeps what it was given.</summary>
-    /// <param name="Value">A whole percentage (1 to 100), or cents off</param>
-    [Authorize(Policy = PolicyNames.ProductWrite)]
-    public record SaveShopDiscountCommand(Guid? Id, string? Code, string? Kind, long Value, long MinimumCents, DateOnly? StartsOn, DateOnly? EndsOn, int? MaxUses,
-        bool Active = true) : IRequest<IReadOnlyList<ShopDiscountModel>>;
-
-    public class SaveShopDiscountCommandValidator : AbstractValidator<SaveShopDiscountCommand>
-    {
-        public SaveShopDiscountCommandValidator()
-        {
-            RuleFor(v => v.Code).Must(c => ShopDiscounts.Clean(c) != null)
-                .WithMessage($"A code is 2 to {ShopDiscount.MaxCodeLength} letters, numbers and hyphens, starting with a letter or a number.");
-            RuleFor(v => v.Kind).Must(k => ShopDiscountKinds.All.Contains(k)).WithMessage("Choose a percentage or an amount.");
-            RuleFor(v => v.Value).InclusiveBetween(1, 100).When(v => v.Kind == ShopDiscountKinds.Percent).WithMessage("A percentage must be between 1 and 100.");
-            RuleFor(v => v.Value).InclusiveBetween(1, ShopItem.MaxPriceCents).When(v => v.Kind == ShopDiscountKinds.Amount).WithMessage("Say how much comes off.");
-            RuleFor(v => v.MinimumCents).InclusiveBetween(0, ShopItem.MaxPriceCents).WithMessage("The smallest order isn't an amount.");
-            RuleFor(v => v.EndsOn).Must((v, ends) => ends == null || v.StartsOn == null || ends >= v.StartsOn).WithMessage("The last day must be on or after the first.");
-            RuleFor(v => v.MaxUses).Must(m => m is null or (>= 1 and <= 1_000_000)).WithMessage("Say how many orders can use it, or leave it empty for no limit.");
-        }
-    }
-
-    public class SaveShopDiscountCommandHandler(ElysianContext context) : IRequestHandler<SaveShopDiscountCommand, IReadOnlyList<ShopDiscountModel>>
-    {
-        public async Task<IReadOnlyList<ShopDiscountModel>> Handle(SaveShopDiscountCommand request, CancellationToken cancellationToken)
-        {
-            var code = ShopDiscounts.Clean(request.Code)!;
-            if (await context.ShopDiscounts.AnyAsync(d => d.Code == code && d.ShopDiscountId != request.Id, cancellationToken))
-            {
-                throw new CustomValidationException([new ValidationFailure(nameof(request.Code), ShopDiscounts.CodeTaken)]);
-            }
-
-            ShopDiscount discount;
-            if (request.Id is { } id)
-            {
-                discount = await context.ShopDiscounts.FirstOrDefaultAsync(d => d.ShopDiscountId == id, cancellationToken) ?? throw new NotFoundException(ShopDiscounts.NotFound);
-            }
-            else
-            {
-                if (await context.ShopDiscounts.CountAsync(cancellationToken) >= ShopDiscount.MaxPerSite)
-                {
-                    throw new ConflictException(ShopDiscounts.TooMany);
-                }
-                discount = new ShopDiscount { ShopDiscountId = Guid.NewGuid() };
-                context.ShopDiscounts.Add(discount);
-            }
-
-            (discount.Code, discount.Kind, discount.Value, discount.MinimumCents) = (code, request.Kind!, request.Value, request.MinimumCents);
-            (discount.StartsOn, discount.EndsOn, discount.MaxUses, discount.IsActive) = (request.StartsOn, request.EndsOn, request.MaxUses, request.Active);
-            try
-            {
-                await context.SaveChangesAsync(cancellationToken);
-            }
-            catch (DbUpdateException)
-            {
-                throw new CustomValidationException([new ValidationFailure(nameof(request.Code), ShopDiscounts.CodeTaken)]);
-            }
-            return await context.ShopDiscountsAsync(cancellationToken);
-        }
-    }
-
-    [Authorize(Policy = PolicyNames.ProductWrite)]
-    public record DeleteShopDiscountCommand(Guid Id) : IRequest<IReadOnlyList<ShopDiscountModel>>;
-
-    public class DeleteShopDiscountCommandHandler(ElysianContext context) : IRequestHandler<DeleteShopDiscountCommand, IReadOnlyList<ShopDiscountModel>>
-    {
-        public async Task<IReadOnlyList<ShopDiscountModel>> Handle(DeleteShopDiscountCommand request, CancellationToken cancellationToken)
-        {
-            var discount = await context.ShopDiscounts.FirstOrDefaultAsync(d => d.ShopDiscountId == request.Id, cancellationToken) ?? throw new NotFoundException(ShopDiscounts.NotFound);
-            context.ShopDiscounts.Remove(discount);
-            await context.SaveChangesAsync(cancellationToken);
-            return await context.ShopDiscountsAsync(cancellationToken);
         }
     }
 }

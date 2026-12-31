@@ -88,6 +88,12 @@ namespace Elysian.Application.Features.Shop
             /// <summary>The owner's notes for this location, by email (<see cref="NotedEmails"/>)</summary>
             public IReadOnlyDictionary<string, string> Notes { get; init; } = EmailNotes.None;
 
+            /// <summary>The shop's own words on returns, when it has written any</summary>
+            public string? Returns { get; init; }
+
+            /// <summary>What took something off, by name, when it was more than one code</summary>
+            public IReadOnlyList<ShopOfferLine> Offers { get; init; } = [];
+
             public bool IsService => Method == ShopMethods.Service;
 
             /// <summary>What it is called to the people it is for: an order, or a booking</summary>
@@ -100,7 +106,7 @@ namespace Elysian.Application.Features.Shop
                 order.SubtotalCents, order.DiscountCents, order.DiscountCode, order.FeeCents, order.TaxCents, order.TipCents, order.TotalCents, order.TrackingCarrier,
                 order.TrackingNumber)
             {
-                ServiceAt = order.ServiceAt, DepositCents = order.DepositCents, ReadyFrom = ShopEmails.ReadyFrom(order),
+                ServiceAt = order.ServiceAt, DepositCents = order.DepositCents, ReadyFrom = ShopEmails.ReadyFrom(order), Offers = order.Offers(),
             };
 
             // Keeps the customer's details out of logs
@@ -142,7 +148,7 @@ namespace Elysian.Application.Features.Shop
         public static string? ReadyFrom(ShopOrder order) =>
             order.ReadyFrom is { } day && order.ReadyAt == null ? ShopPromises.Say(day, DateOnly.FromDateTime(order.CreatedAt.UtcDateTime)) : null;
 
-        public static string? Waits(ShopOrderLine line, ShopOrder order) => order.ReadyAt == null && line.Quantity > line.RefundedQuantity
+        public static string? Waits(ShopOrderLine line, ShopOrder order) => order.ReadyAt == null && line.ToSend() > 0
             ? ShopPromises.Words(line.ReadyFrom, line.Preorder, DateOnly.FromDateTime(order.CreatedAt.UtcDateTime)) : null;
 
         public static string? AddressOf(ShopOrder order) => order.AddressLine1 == null ? null
@@ -173,7 +179,9 @@ namespace Elysian.Application.Features.Shop
         private static IEnumerable<(string Label, string Value)> Sums(Details o)
         {
             yield return (o.IsService ? "Price" : "Items", Money(o.SubtotalCents));
-            if (o.DiscountCents > 0) { yield return (o.DiscountCode == null ? "Discount" : $"Discount ({o.DiscountCode})", $"-{Money(o.DiscountCents)}"); }
+            var offers = o.Offers.Select(x => x.Name).DefaultIfEmpty(o.DiscountCode).Where(x => x != null).ToList();
+            if (o.DiscountCents > 0) { yield return (offers.Count == 0 ? "Discount" : $"Discount ({string.Join(", ", offers)})", $"-{Money(o.DiscountCents)}"); }
+            if (o.FeeCents == 0 && o.DiscountCents == 0 && o.Offers.Count > 0) { yield return (o.Method == ShopMethods.Shipping ? "Shipping" : "Delivery", $"Free ({string.Join(", ", offers)})"); }
             if (o.FeeCents > 0) { yield return (o.Method == ShopMethods.Shipping ? "Shipping" : "Delivery", Money(o.FeeCents)); }
             if (o.TaxCents > 0) { yield return ("Tax", Money(o.TaxCents)); }
             if (o.TipCents > 0) { yield return ("Tip", Money(o.TipCents)); }
@@ -255,7 +263,7 @@ namespace Elysian.Application.Features.Shop
 
                 {lead} {next}
 
-                {Text(o, false)}{o.Notes.Text(note, o.SiteName)}
+                {Text(o, false)}{o.Notes.Text(note, o.SiteName)}{ReturnsWords(o.Returns)}
                 {LinkText(link, see)}
                 If anything needs changing, just reply to this email.
 
@@ -264,7 +272,7 @@ namespace Elysian.Application.Features.Shop
             var html = $"""
                 <h2 style="{H}">Thank you, {Encode(o.CustomerName)}</h2>
                 <p style="{P}">{lead} {next}</p>
-                {Html(o, false)}{o.Notes.Html(note, o.SiteName)}
+                {Html(o, false)}{o.Notes.Html(note, o.SiteName)}{ReturnsHtml(o.Returns)}
                 {Link(link, see)}
                 <p style="{P}">If anything needs changing, just reply to this email.</p>
                 <p style="{P}">{Encode(o.SiteName)}</p>
@@ -359,6 +367,20 @@ namespace Elysian.Application.Features.Shop
             return new(to, lines.Count == 1 ? $"Running low: {shown[0].Name}" : $"Running low: {lines.Count} things", html, text, From: BookingEmails.FromAddress(settings));
         }
 
+        /// <summary>A thing somebody asked to be told of is back. The only email they get about it.</summary>
+        /// <param name="stop">Stops the others they asked for; null when this was the only one</param>
+        public static OutgoingEmail BackInStock(string siteName, string item, string? options, string link, string? stop, string to, Guid watchId, BookingSettings settings)
+        {
+            var name = $"{item}{(string.IsNullOrEmpty(options) ? "" : $" ({options})")}";
+            const string soon = "Others asked about it too, so it may sell out again.";
+            const string why = "You asked us to tell you when this was back. It's the only email you'll get about it, and we've deleted your address from that list.";
+            const string others = "You're still waiting to hear about something else from us.";
+            var text = $"{name} is back.\n\nSee it here: {link}\n\n{soon}\n\n{why}{(stop == null ? "" : $"\n\n{others} Don't email me about that: {stop}")}\n\n{siteName}";
+            var html = $"<h2 style=\"{H}\">It's back</h2><p style=\"{P}\">{Encode(name)} can be ordered again. {soon}</p>{Link(link, "See it in the shop")}<p style=\"{P}\">{why}</p>"
+                + $"{(stop == null ? "" : $"<p style=\"{P}\">{others} <a href=\"{Encode(stop)}\">Don't email me about that</a></p>")}<p style=\"{P}\">{Encode(siteName)}</p>";
+            return new(to, $"{name} is back", html, text, ReplyTo: NullIfEmpty(settings.ContactEmailAddress), From: BookingEmails.FromAddress(settings)) { IdempotencyKey = $"shop-back-{watchId:N}" };
+        }
+
         /// <summary>Ready to collect, on its way, or sent: whichever the order's way makes it</summary>
         public static OutgoingEmail CustomerReady(Details o, Guid orderId, string? link, BookingSettings settings)
         {
@@ -386,6 +408,200 @@ namespace Elysian.Application.Features.Shop
                 <p style="{P}">{Encode(o.SiteName)}</p>
                 """;
             return ToCustomer(o, subject, html, text, settings, "ready", orderId);
+        }
+
+        private static string Listed(IEnumerable<ShopParcelLineModel> lines) =>
+            string.Join("\n", lines.Select(l => $"{l.Quantity} x {l.Name}{(l.Options == null ? "" : $" ({l.Options})")}"));
+
+        private static string ListedHtml(IEnumerable<ShopParcelLineModel> lines) => $"<table cellpadding=\"6\" style=\"{P}\">"
+            + string.Concat(lines.Select(l => $"<tr><td valign=\"top\">{l.Quantity} &times;</td><td>{Encode(l.Name)}"
+                + (l.Options == null ? "" : $"<br><span style=\"color: #555555;\">{Encode(l.Options)}</span>") + "</td></tr>")) + "</table>";
+
+        /// <summary>One parcel of an order that goes out in several: what is in it, how to follow it, and what is still to come. No prices, as it may be a gift.</summary>
+        public static OutgoingEmail CustomerParcel(Details o, Guid orderId, ShopParcel parcel, IReadOnlyList<ShopParcelLineModel> toCome, string? link, BookingSettings settings)
+        {
+            var tracking = ShopLinks.Tracking(parcel.Carrier, parcel.TrackingNumber);
+            var carrier = parcel.Carrier != null && ShopLinks.CarrierNames.TryGetValue(parcel.Carrier, out var name) ? name : null;
+            var last = toCome.Count == 0;
+            var heading = last ? "The last of your order has been sent" : "Part of your order has been sent";
+            var body = $"{(last ? "The last of your order" : "Part of your order")} has been sent{(carrier == null ? "" : $" with {carrier}")}."
+                + (parcel.TrackingNumber == null ? "" : $" Its tracking number is {parcel.TrackingNumber}.");
+            IReadOnlyList<ShopParcelLineModel> things = [.. parcel.Lines.Select(l => new ShopParcelLineModel(l.Name, l.Options, l.Quantity))];
+            const string rest = "Still to come. We'll email you when it has been sent:";
+            var text = $"""
+                Hi {o.CustomerName},
+
+                {body}
+
+                In this parcel:
+                {Listed(things)}
+                {(last ? "" : $"\n{rest}\n{Listed(toCome)}\n")}
+                {LinkText(tracking, "Follow your parcel")}{LinkText(link, "See your order")}
+                {o.SiteName}
+                """;
+            var html = $"""
+                <h2 style="{H}">{heading}, {Encode(o.CustomerName)}</h2>
+                <p style="{P}">{Encode(body)}</p>
+                <p style="{P}">In this parcel:</p>
+                {ListedHtml(things)}
+                {(last ? "" : $"<p style=\"{P}\">{rest}</p>{ListedHtml(toCome)}")}
+                {Link(tracking, "Follow your parcel")}
+                {Link(link, "See your order")}
+                <p style="{P}">{Encode(o.SiteName)}</p>
+                """;
+            return ToCustomer(o, $"{(last ? "The last of your order" : "Part of your order")} #{o.Number} has been sent", html, text, settings, $"parcel-{parcel.ShopParcelId:N}", orderId);
+        }
+
+        private static string ReturnsWords(string? words) => string.IsNullOrWhiteSpace(words) ? "" : $"\n\nReturns\n{words}";
+
+        private static string ReturnsHtml(string? words) => string.IsNullOrWhiteSpace(words) ? "" : $"<p style=\"{P} white-space: pre-wrap;\"><strong>Returns</strong><br>{Encode(words)}</p>";
+
+        public static OutgoingEmail CustomerReturnStarted(Details o, Guid orderId, ShopReturnCase returned, string? words, string? link, BookingSettings settings)
+        {
+            var things = ShopReturns.Things(returned);
+            var body = $"We've started a return for your order #{o.Number}.";
+            var next = returned.Wants == ShopReturnWants.Money ? "Once we have it back and have looked at it, we'll refund your card." : "Once we have it back and have looked at it, we'll sort out the exchange.";
+            var text = $"Hi {o.CustomerName},\n\n{body} You're sending back:\n{Listed(things)}\n\n{next}{ReturnsWords(words)}\n{LinkText(link, "See your order")}\n"
+                + $"If you have a question, just reply to this email.\n\n{o.SiteName}";
+            var html = $"<h2 style=\"{H}\">Your return</h2><p style=\"{P}\">{Encode(body)} You're sending back:</p>{ListedHtml(things)}<p style=\"{P}\">{Encode(next)}</p>{ReturnsHtml(words)}"
+                + $"{Link(link, "See your order")}<p style=\"{P}\">If you have a question, just reply to this email.</p><p style=\"{P}\">{Encode(o.SiteName)}</p>";
+            return ToCustomer(o, $"Your return for order #{o.Number}", html, text, settings, $"return-{returned.ShopReturnCaseId:N}", orderId);
+        }
+
+        /// <summary>The money for a return, and what was kept back and why</summary>
+        public static OutgoingEmail CustomerReturnRefunded(Details o, Guid orderId, ShopReturnCase returned, string? link, BookingSettings settings)
+        {
+            var body = returned.RefundedCents > 0
+                ? $"{Money(returned.RefundedCents)} for your return from order #{o.Number} is going back to the card you paid with. It usually arrives within 5 to 10 working days."
+                : $"Your return from order #{o.Number} is finished.";
+            var kept = returned.KeptCents > 0 ? $"{Money(returned.KeptCents)} was kept back: {returned.KeptWhy}" : "";
+            var text = $"Hi {o.CustomerName},\n\n{body}{(kept.Length == 0 ? "" : $"\n\n{kept}")}\n{LinkText(link, "See your order")}\nIf you have a question, just reply to this email.\n\n{o.SiteName}";
+            var html = $"<h2 style=\"{H}\">Your return</h2><p style=\"{P}\">{Encode(body)}</p>{(kept.Length == 0 ? "" : $"<p style=\"{P}\">{Encode(kept)}</p>")}{Link(link, "See your order")}"
+                + $"<p style=\"{P}\">If you have a question, just reply to this email.</p><p style=\"{P}\">{Encode(o.SiteName)}</p>";
+            return ToCustomer(o, $"Your return for order #{o.Number}: {(returned.RefundedCents > 0 ? "your refund" : "finished")}", html, text, settings, $"return-money-{returned.ShopReturnCaseId:N}", orderId);
+        }
+
+        public static OutgoingEmail CustomerAnother(Details o, Guid orderId, ShopReturnCase returned, string? link, BookingSettings settings)
+        {
+            var things = ShopReturns.Things(returned);
+            var body = $"We're getting another ready for you from order #{o.Number}, at no charge. We'll email you when it's {o.Method switch
+            {
+                ShopMethods.Pickup => "ready to collect",
+                ShopMethods.Delivery => "on its way",
+                _ => "been sent",
+            }}.".Replace("when it's been sent", "when it has been sent", StringComparison.Ordinal);
+            var text = $"Hi {o.CustomerName},\n\n{body}\n\n{Listed(things)}\n{LinkText(link, "See your order")}\nIf you have a question, just reply to this email.\n\n{o.SiteName}";
+            var html = $"<h2 style=\"{H}\">Another is on its way to you</h2><p style=\"{P}\">{Encode(body)}</p>{ListedHtml(things)}{Link(link, "See your order")}"
+                + $"<p style=\"{P}\">If you have a question, just reply to this email.</p><p style=\"{P}\">{Encode(o.SiteName)}</p>";
+            return ToCustomer(o, $"Your exchange for order #{o.Number}", html, text, settings, $"another-{returned.ShopReturnCaseId:N}", orderId);
+        }
+
+        /// <summary>When a waiting change is let go, on the order's own clock: "Friday, January 1, 9:50 AM"</summary>
+        public static string Until(ShopOrder order, ShopOrderChange change)
+        {
+            var zone = TimeZoneInfo.TryFindSystemTimeZoneById(order.TimeZone, out var found) ? found : TimeZoneInfo.Utc;
+            return TimeZoneInfo.ConvertTime(change.HoldEndsAt ?? change.RequestedAt, zone).ToString("dddd, MMMM d, h:mm tt", Culture);
+        }
+
+        /// <summary>A change they have talked about costs more: what it is, and where to pay. Nothing is changed until they have.</summary>
+        public static OutgoingEmail CustomerChangeToPay(Details o, Guid orderId, ShopOrderChange change, IReadOnlyList<ShopParcelLineModel> outs, IReadOnlyList<ShopParcelLineModel> ins,
+            string until, string? link, BookingSettings settings)
+        {
+            var body = $"We've put together the change to your order #{o.Number}. It comes to {Money(change.DifferenceCents)} more, so your new total would be {Money(o.TotalCents + change.DifferenceCents)}.";
+            var next = $"Your order stays as it is until you pay the difference. We'll hold this for you until {until}.";
+            var why = string.IsNullOrWhiteSpace(change.Reason) ? "" : change.Reason;
+            var text = $"""
+                Hi {o.CustomerName},
+
+                {body}
+                {(why.Length == 0 ? "" : $"\n{why}\n")}{(ins.Count == 0 ? "" : $"\nAdded:\n{Listed(ins)}\n")}{(outs.Count == 0 ? "" : $"\nTaken out:\n{Listed(outs)}\n")}
+                {next}
+                {LinkText(link, "See the change and pay")}
+                If this isn't what you wanted, just reply to this email.
+
+                {o.SiteName}
+                """;
+            var html = $"""
+                <h2 style="{H}">A change to your order</h2>
+                <p style="{P}">{Encode(body)}</p>
+                {(why.Length == 0 ? "" : $"<p style=\"{P} white-space: pre-wrap;\">{Encode(why)}</p>")}
+                {(ins.Count == 0 ? "" : $"<p style=\"{P}\"><strong>Added</strong></p>{ListedHtml(ins)}")}
+                {(outs.Count == 0 ? "" : $"<p style=\"{P}\"><strong>Taken out</strong></p>{ListedHtml(outs)}")}
+                <p style="{P}">{Encode(next)}</p>
+                {Link(link, "See the change and pay")}
+                <p style="{P}">If this isn't what you wanted, just reply to this email.</p>
+                <p style="{P}">{Encode(o.SiteName)}</p>
+                """;
+            return ToCustomer(o, $"A change to your order #{o.Number}: {Money(change.DifferenceCents)} to pay", html, text, settings, $"change-{change.ShopOrderChangeId:N}", orderId);
+        }
+
+        /// <summary>The order as it is after a change</summary>
+        public static OutgoingEmail CustomerChanged(Details o, Guid orderId, ShopOrderChange change, long refundedCents, string? link, BookingSettings settings)
+        {
+            var body = $"Your order #{o.Number} has been changed. This is what it is now."
+                + (refundedCents > 0 ? $" {Money(refundedCents)} is going back to the card you paid with. It usually arrives within 5 to 10 working days."
+                    : ShopPayments.Asks(change) ? $" Thank you: the difference of {Money(change.DifferenceCents)} is paid." : "");
+            var text = $"""
+                Hi {o.CustomerName},
+
+                {body}
+
+                {Text(o, false)}
+                {LinkText(link, "See your order")}
+                If something isn't right, just reply to this email.
+
+                {o.SiteName}
+                """;
+            var html = $"""
+                <h2 style="{H}">Your order has been changed</h2>
+                <p style="{P}">{Encode(body)}</p>
+                {Html(o, false)}
+                {Link(link, "See your order")}
+                <p style="{P}">If something isn't right, just reply to this email.</p>
+                <p style="{P}">{Encode(o.SiteName)}</p>
+                """;
+            return ToCustomer(o, $"Your order #{o.Number} has been changed", html, text, settings, $"changed-{change.ShopOrderChangeId:N}", orderId);
+        }
+
+        /// <summary>Its time, or where it goes, was changed by the shop</summary>
+        public static OutgoingEmail CustomerDetailsChanged(Details o, Guid orderId, string what, string body, string key, string? link, BookingSettings settings)
+        {
+            var text = $"Hi {o.CustomerName},\n\n{body}\n{LinkText(link, "See your order")}\nIf that isn't right, just reply to this email.\n\n{o.SiteName}";
+            var html = $"<h2 style=\"{H}\">{Encode(what)}</h2><p style=\"{P}\">{Encode(body)}</p>{Link(link, "See your order")}"
+                + $"<p style=\"{P}\">If that isn't right, just reply to this email.</p><p style=\"{P}\">{Encode(o.SiteName)}</p>";
+            return ToCustomer(o, $"{what} for your order #{o.Number}", html, text, settings, key, orderId);
+        }
+
+        public static OutgoingEmail OwnerChangePaid(Details o, Guid orderId, ShopOrderChange change, string to, BookingSettings settings)
+        {
+            var body = $"{o.CustomerName} paid the difference of {Money(change.DifferenceCents)}, so order #{o.Number} is changed. This is what it is now.";
+            return ToShop(to, $"Order #{o.Number} is changed: the difference was paid", $"<h2 style=\"{H}\">The difference was paid</h2><p style=\"{P}\">{Encode(body)}</p>{Html(o, true)}",
+                $"{body}\n\n{Text(o, true)}", settings, $"change-paid-{change.ShopOrderChangeId:N}", orderId, o.CustomerEmail);
+        }
+
+        public static OutgoingEmail OwnerChangeNotPaid(Details o, Guid orderId, ShopOrderChange change, string to, BookingSettings settings)
+        {
+            var body = $"{o.CustomerName} didn't pay the difference of {Money(change.DifferenceCents)} in time, so order #{o.Number} stays as it was. What the change held is back on sale. "
+                + "You can make the change again from the order in the admin app.";
+            return ToShop(to, $"The change to order #{o.Number} wasn't paid for", $"<h2 style=\"{H}\">A change wasn't paid for</h2><p style=\"{P}\">{Encode(body)}</p>", body, settings,
+                $"change-unpaid-{change.ShopOrderChangeId:N}", orderId, o.CustomerEmail);
+        }
+
+        public static OutgoingEmail CustomerLateChange(Details o, Guid orderId, Guid paymentId, long cents, string? link, BookingSettings settings)
+        {
+            var body = $"Your payment of {Money(cents)} arrived after the change to your order #{o.Number} was called off, so it is going back to your card. Your order is as it was. "
+                + "The money usually arrives within 5 to 10 working days.";
+            return ToCustomer(o, $"Your payment for order #{o.Number} is going back to you",
+                $"<h2 style=\"{H}\">Your payment is going back to you</h2><p style=\"{P}\">{Encode(body)}</p>{Link(link, "See your order")}<p style=\"{P}\">{Encode(o.SiteName)}</p>",
+                $"Hi {o.CustomerName},\n\n{body}\n{LinkText(link, "See your order")}\n{o.SiteName}", settings, $"late-{paymentId:N}", orderId);
+        }
+
+        public static OutgoingEmail OwnerLateChange(Details o, Guid orderId, Guid paymentId, long cents, bool returned, string to, BookingSettings settings)
+        {
+            var body = $"{o.CustomerName} paid {Money(cents)} for a change to order #{o.Number} that could no longer be made. "
+                + (returned ? "It was sent back to their card, and the order is as it was." : "It couldn't be sent back by itself: refund that amount from the order in the admin app.");
+            return ToShop(to, $"A late payment for order #{o.Number}{(returned ? " was sent back" : " needs a look")}", $"<h2 style=\"{H}\">A late payment</h2><p style=\"{P}\">{Encode(body)}</p>",
+                body, settings, $"late-{paymentId:N}", orderId, o.CustomerEmail);
         }
 
         /// <param name="refundedCents">What is going back to the customer's card; 0 for none</param>

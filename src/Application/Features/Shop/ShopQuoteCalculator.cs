@@ -116,6 +116,11 @@ namespace Elysian.Application.Features.Shop
     public sealed record ShopPricedLine(long UnitCents, int Quantity, bool Taxable)
     {
         public long TotalCents => UnitCents * Quantity;
+
+        /// <summary>What an offer on this thing takes off it, before anything is taken off the whole order</summary>
+        public long OffCents { get; init; }
+
+        public long NetCents => TotalCents - Math.Clamp(OffCents, 0, TotalCents);
     }
 
     /// <param name="Kind">One of <see cref="ShopDiscountKinds"/></param>
@@ -155,18 +160,15 @@ namespace Elysian.Application.Features.Shop
         public static ShopSums Sum(IReadOnlyList<ShopPricedLine> lines, ShopSumTerms terms)
         {
             var subtotal = lines.Sum(l => l.TotalCents);
-            var taxable = lines.Where(l => l.Taxable).Sum(l => l.TotalCents);
-            var discount = terms.Discount switch
-            {
-                { Kind: ShopDiscountKinds.Percent } d => Share(subtotal, Math.Clamp(d.Value, 0, 100), 100),
-                { Kind: ShopDiscountKinds.Amount } d => Math.Max(0, d.Value),
-                _ => 0,
-            };
-            discount = Math.Min(discount, subtotal);
-            var goods = subtotal - discount;
+            // What is left once each thing's own offer has come off it: the rest is worked out from that
+            var net = lines.Sum(l => l.NetCents);
+            var taxable = lines.Where(l => l.Taxable).Sum(l => l.NetCents);
+            var off = OffWhole(net, terms.Discount);
+            var goods = net - off;
+            var discount = subtotal - goods;
 
             // The discount's part that fell on taxable goods
-            var taxableAfter = subtotal == 0 ? 0 : taxable - Share(discount, taxable, subtotal);
+            var taxableAfter = net == 0 ? 0 : taxable - Share(off, taxable, net);
             var fee = Math.Max(0, terms.FeeCents);
             var taxBase = taxableAfter + (terms.TaxFee ? fee : 0);
             var tax = terms.TaxRate <= 0 ? 0 : (long)Math.Round(taxBase * terms.TaxRate / 100m, MidpointRounding.AwayFromZero);
@@ -177,6 +179,50 @@ namespace Elysian.Application.Features.Shop
 
             var platform = terms.PlatformFeeBps <= 0 ? 0 : Share(goods, Math.Min(terms.PlatformFeeBps, 10_000), 10_000);
             return new ShopSums(subtotal, discount, fee, tax, tip, goods + fee + tax + tip, platform);
+        }
+
+        /// <summary>What comes off a whole order of goods worth <paramref name="net"/>; never more than they are worth</summary>
+        public static long OffWhole(long net, ShopDiscountTerms? terms) => Math.Min(net, terms switch
+        {
+            { Kind: ShopDiscountKinds.Percent } d => Share(net, Math.Clamp(d.Value, 0, 100), 100),
+            { Kind: ShopDiscountKinds.Amount } d => Math.Max(0, d.Value),
+            _ => 0,
+        });
+
+        /// <summary>
+        /// Each line's own part of everything taken off an order: its offer, and its share of what came off the
+        /// whole order. The parts add up to the discount <see cref="Sum"/> gives, and the parts on taxed goods to
+        /// exactly what it took off before tax, so an order's lines and its sums never disagree by a cent.
+        /// </summary>
+        public static IReadOnlyList<long> Spread(IReadOnlyList<ShopPricedLine> lines, ShopDiscountTerms? terms)
+        {
+            var parts = lines.Select(l => l.TotalCents - l.NetCents).ToArray();
+            var net = lines.Sum(l => l.NetCents);
+            var off = OffWhole(net, terms);
+            if (off > 0)
+            {
+                var onTaxed = Share(off, lines.Where(l => l.Taxable).Sum(l => l.NetCents), net);
+                Give(onTaxed, true);
+                Give(off - onTaxed, false);
+            }
+            return parts;
+
+            // Whole cents to each line in proportion, and the cents left over to the lines that lost most by the rounding
+            void Give(long cents, bool taxed)
+            {
+                var group = Enumerable.Range(0, lines.Count).Where(i => lines[i].Taxable == taxed && lines[i].NetCents > 0).ToList();
+                var worth = group.Sum(i => lines[i].NetCents);
+                if (cents <= 0 || worth <= 0)
+                {
+                    return;
+                }
+                var shares = group.Select(i => (Index: i, Whole: (long)((decimal)cents * lines[i].NetCents / worth), Lost: (decimal)cents * lines[i].NetCents % worth)).ToList();
+                var over = cents - shares.Sum(s => s.Whole);
+                foreach (var (share, place) in shares.OrderByDescending(s => s.Lost).ThenBy(s => s.Index).Select((s, i) => (s, i)))
+                {
+                    parts[share.Index] += share.Whole + (place < over ? 1 : 0);
+                }
+            }
         }
 
         /// <summary><paramref name="amount"/> times <paramref name="part"/> over <paramref name="whole"/>, rounded half up</summary>
@@ -195,6 +241,30 @@ namespace Elysian.Application.Features.Shop
             var taxed = taxableLineCents - Share(discountCents, taxableLineCents, subtotalCents);
             var tax = taxRate <= 0 ? 0 : (long)Math.Round(taxed * taxRate / 100m, MidpointRounding.AwayFromZero);
             return Math.Clamp(goods + tax, 0, Math.Max(0, leftCents));
+        }
+
+        /// <summary>What so many of a line came to after its discount, before tax: the first of them, then the next, so that all of them come to the whole</summary>
+        public static long NetOf(ShopOrderLine line, int quantity) =>
+            (line.UnitCents * quantity) - Share(line.DiscountCents ?? 0, quantity, line.Quantity);
+
+        /// <summary>
+        /// What goes back for some of an order's lines: what was really paid for them, and the tax on it. Counted
+        /// from what has already gone back, so refunding an order thing by thing comes to exactly what its things
+        /// and their tax came to. An order made before each line kept its discount is worked out as it was then.
+        /// </summary>
+        public static long RefundFor(ShopOrder order, IReadOnlyCollection<ShopOrderLine> lines, IReadOnlyList<(ShopOrderLine Line, int Quantity)> picked, long leftCents)
+        {
+            if (lines.Any(l => l.DiscountCents == null))
+            {
+                return RefundFor(picked.Sum(p => p.Line.UnitCents * p.Quantity), picked.Where(p => p.Line.Taxable).Sum(p => p.Line.UnitCents * p.Quantity),
+                    order.SubtotalCents, order.DiscountCents, order.TaxRate, leftCents);
+            }
+
+            long Tax(long cents) => order.TaxRate <= 0 ? 0 : (long)Math.Round(cents * order.TaxRate / 100m, MidpointRounding.AwayFromZero);
+            var goods = picked.Sum(p => NetOf(p.Line, p.Line.RefundedQuantity + p.Quantity) - NetOf(p.Line, p.Line.RefundedQuantity));
+            var before = lines.Where(l => l.Taxable).Sum(l => NetOf(l, l.RefundedQuantity));
+            var now = picked.Where(p => p.Line.Taxable).Sum(p => NetOf(p.Line, p.Line.RefundedQuantity + p.Quantity) - NetOf(p.Line, p.Line.RefundedQuantity));
+            return Math.Clamp(goods + Tax(before + now) - Tax(before), 0, Math.Max(0, leftCents));
         }
     }
 }

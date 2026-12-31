@@ -228,6 +228,10 @@ namespace Elysian.Application.Features.Shop
                 item = await context.ShopItemAsync(draft.Same!.Value, cancellationToken);
             }
             var made = ShopImportWriter.Fill(item, draft, adding, reader.Today);
+            if (draft.Supplier is { } supplier)
+            {
+                item.ShopSupplierId = await SupplierAsync(supplier, cancellationToken) ?? item.ShopSupplierId;
+            }
             if (draft.Category is { } category)
             {
                 item.ShopCategoryId = await CategoryAsync(category, cancellationToken) ?? item.ShopCategoryId;
@@ -304,6 +308,23 @@ namespace Elysian.Application.Features.Shop
                     row.Available = quantity;
                 }
             }
+        }
+
+        /// <summary>A supplier by name, made when there is none and there is room for one</summary>
+        private async Task<Guid?> SupplierAsync(string name, CancellationToken cancellationToken)
+        {
+            var all = await context.ShopSuppliers.Select(s => new { s.ShopSupplierId, s.Name }).ToListAsync(cancellationToken);
+            if (all.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase)) is { } found)
+            {
+                return found.ShopSupplierId;
+            }
+            if (all.Count >= ShopSupplier.MaxPerSite)
+            {
+                return null;
+            }
+            var made = new ShopSupplier { ShopSupplierId = Guid.NewGuid(), Name = name };
+            context.ShopSuppliers.Add(made);
+            return made.ShopSupplierId;
         }
 
         /// <summary>A category by its name, made when there is none and there is room for one</summary>
@@ -483,6 +504,7 @@ namespace Elysian.Application.Features.Shop
                 await context.RemoveImportRowsAsync(id, cancellationToken);
             }
             await context.SaveChangesAsync(cancellationToken);
+            await context.CloseOldCountsAsync(now, cancellationToken);
 
             var stopped = now - GetShopImportQueryHandler.Stopped;
             foreach (var id in await context.ShopImports.AsNoTracking().Where(i => ShopImportStatuses.Busy.Contains(i.Status) && i.StepAt < stopped).Select(i => i.ShopImportId).ToListAsync(cancellationToken))

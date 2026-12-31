@@ -88,6 +88,7 @@ namespace Elysian.Application.Features.Shop
                 .. Choices("choice{0}", "option{0}"),
                 (ShopImportFields.Key(ShopItemFiles.Sku), ShopImportFields.Sku), (ShopImportFields.Key(ShopItemFiles.Barcode), ShopImportFields.Barcode),
                 (ShopImportFields.Key(ShopItemFiles.Cost), ShopImportFields.Cost), (ShopImportFields.Key(ShopItemFiles.HowMany), ShopImportFields.Count),
+                (ShopImportFields.Key(ShopItemFiles.Supplier), ShopImportFields.Supplier), (ShopImportFields.Key(ShopItemFiles.SupplierCode), ShopImportFields.SupplierCode),
                 (ShopImportFields.Key(ShopItemFiles.Photos), ShopImportFields.Photo), (ShopImportFields.Key(ShopItemFiles.OnSite), ShopImportFields.OnSite),
                 (ShopImportFields.Key(ShopItemFiles.Tax), ShopImportFields.Tax), (ShopImportFields.Key(ShopItemFiles.Pickup), ShopImportFields.Pickup),
                 (ShopImportFields.Key(ShopItemFiles.Delivery), ShopImportFields.Delivery), (ShopImportFields.Key(ShopItemFiles.Shipping), ShopImportFields.Shipping),

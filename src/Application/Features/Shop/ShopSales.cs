@@ -108,7 +108,7 @@ namespace Elysian.Application.Features.Shop
     }
 
     /// <summary>
-    /// What the days change by themselves: a sale begins or ends, and a preorder whose day has come goes back to
+    /// What the days change by themselves: a sale or an offer begins or ends, and a preorder whose day has come goes back to
     /// stopping when it runs out. Run every quarter of an hour. The site's pages are drawn from what was
     /// published, so this publishes; when that fails everything is put back as it was, the old price stays on both
     /// the page and the cart, and the next run tries again.
@@ -135,23 +135,26 @@ namespace Elysian.Application.Features.Shop
                 item.SaleOn = sale;
                 item.WhenOut = came ? ShopWhenOut.Stop : item.WhenOut;
             }
-            if (before.Count == 0)
+            var offers = (await context.ShopDiscounts.Where(d => d.Code == null).ToListAsync(cancellationToken)).Where(d => d.IsRunning != d.Runs(today)).ToList();
+            offers.ForEach(o => o.IsRunning = !o.IsRunning);
+            if (before.Count == 0 && offers.Count == 0)
             {
                 return "nothing to change";
             }
             await context.SaveChangesAsync(cancellationToken);
 
-            var shown = before.Any(b => b.Item.Status == ShopItemStatuses.Active);
+            var shown = before.Any(b => b.Item.Status == ShopItemStatuses.Active) || offers.Any(o => o.IsShown());
             if (await reader.PublishAsync(shown, cancellationToken) == false && await context.SiteContentVersions.AsNoTracking().AnyAsync(cancellationToken))
             {
                 foreach (var (item, saleOn, whenOut) in before)
                 {
                     (item.SaleOn, item.WhenOut) = (saleOn, whenOut);
                 }
+                offers.ForEach(o => o.IsRunning = !o.IsRunning);
                 await context.SaveChangesAsync(cancellationToken);
                 throw new InvalidOperationException("The site couldn't be published, so the day's changes to its shop were put back. The next run tries again.");
             }
-            return $"{before.Count} changed";
+            return $"{before.Count + offers.Count} changed";
         }
     }
 }
