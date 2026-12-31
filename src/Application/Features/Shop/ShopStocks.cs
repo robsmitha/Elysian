@@ -74,6 +74,9 @@ namespace Elysian.Application.Features.Shop
             o.Status == ShopOrderStatuses.Pending || o.Status == ShopOrderStatuses.New || o.Status == ShopOrderStatuses.Preparing
             || (o.Status == ShopOrderStatuses.Ready && o.Method == ShopMethods.Pickup));
 
+        /// <summary>How many of a line are still to leave the shop</summary>
+        public static int ToSend(this ShopOrderLine line) => Math.Max(0, line.Quantity - line.RefundedQuantity - line.SentQuantity);
+
         /// <summary>The first count of something this location has never had a row for, with its line in the history</summary>
         public static void CountNew(this ElysianContext context, Guid variantId, Guid locationId, int quantity, string reason, string? by, DateTimeOffset at)
         {
@@ -94,7 +97,7 @@ namespace Elysian.Application.Features.Shop
             {
                 lines = lines.Where(l => variants.Contains(l.ShopVariantId));
             }
-            return await lines.GroupBy(l => l.ShopVariantId).Select(g => new { g.Key, Count = g.Sum(l => l.Quantity - l.RefundedQuantity) })
+            return await lines.GroupBy(l => l.ShopVariantId).Select(g => new { g.Key, Count = g.Sum(l => l.Quantity - l.RefundedQuantity - l.SentQuantity) })
                 .ToDictionaryAsync(g => g.Key, g => g.Count, cancellationToken);
         }
 

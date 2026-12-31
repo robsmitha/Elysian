@@ -128,6 +128,9 @@ namespace Elysian.Application.Features.Invoices
             var phone = await context.StudioContacts.AsNoTracking().Where(c => c.ContactId == invoice.ContactId).Select(c => c.Phone).FirstOrDefaultAsync(cancellationToken);
             var now = timeProvider.GetUtcNow();
             var sums = invoice.SumsOf();
+            var lines = Invoices.LinesOf(invoice).ToList();
+            var off = ShopQuoteCalculator.Spread([.. lines.Select(l => new ShopPricedLine(l.UnitAmount, l.Quantity, l.Taxed != false))],
+                sums.Discount > 0 ? new ShopDiscountTerms(ShopDiscountKinds.Amount, sums.Discount) : null);
             var order = new ShopOrder
             {
                 ShopOrderId = Guid.NewGuid(), InvoiceId = invoice.InvoiceId, BusinessLocationId = invoice.BusinessLocationId!.Value, LocationName = invoice.LocationName ?? string.Empty,
@@ -140,11 +143,11 @@ namespace Elysian.Application.Features.Invoices
                 // What it comes to, so the slip that goes with it reads right. What was paid stays on the invoice.
                 SubtotalCents = sums.Subtotal, DiscountCents = sums.Discount, FeeCents = sums.Delivery, TaxCents = sums.Tax, TaxRate = invoice.TaxRate ?? 0,
                 FeeTaxed = invoice.DeliveryTaxed, TotalCents = sums.Total, IsTest = invoice.IsTest,
-                Lines = [.. Invoices.LinesOf(invoice).Select((l, i) => new ShopOrderLine
+                Lines = [.. lines.Select((l, i) => new ShopOrderLine
                 {
                     // Written by hand, so nothing in the catalogue: no item, no stock, and nothing to put back
                     ShopOrderLineId = Guid.NewGuid(), Name = l.Description, UnitCents = l.UnitAmount, Quantity = l.Quantity, TotalCents = l.UnitAmount * l.Quantity,
-                    Taxable = l.Taxed != false, StockHeld = false, SortOrder = i,
+                    DiscountCents = off[i], Taxable = l.Taxed != false, StockHeld = false, SortOrder = i,
                 })],
             };
             await holds.TakeNumberAsync(order, [new ShopOrderEvent

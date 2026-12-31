@@ -191,7 +191,7 @@ namespace Elysian.Application.Features.Shop
             long refunded = 0;
             if (refund && order.PaidCents - order.RefundedCents > 0)
             {
-                refunded = (await payments.RefundAsync(order, null, null, restock: false, reason, null, byName, tell: false, cancellationToken))?.AmountCents ?? 0;
+                refunded = await payments.RefundAsync(order, null, null, restock: false, reason, null, byName, tell: false, cancellationToken);
             }
 
             var now = timeProvider.GetUtcNow();
@@ -471,6 +471,9 @@ namespace Elysian.Application.Features.Shop
                     Note = l.Note,
                     NoteLabel = l.Note == null ? null : l.Item.NoteLabel,
                     TotalCents = l.UnitCents * l.Quantity,
+                    DiscountCents = cart.LineDiscounts[i],
+                    // As it is now: what it costs next month says nothing about what this sale made
+                    UnitCostCents = l.Variant.CostCents,
                     Taxable = l.Item.Taxable,
                     StockHeld = l.Counted,
                     ReadyFrom = l.Promise?.ReadyFrom,

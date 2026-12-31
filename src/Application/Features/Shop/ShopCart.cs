@@ -156,6 +156,9 @@ namespace Elysian.Application.Features.Shop
         public ShopWindow? Window { get; init; }
         public ShopDiscount? Discount { get; init; }
         public ShopSums? Sums { get; init; }
+
+        /// <summary>What each of <see cref="Lines"/> has taken off it, in the same order. Together they are the discount.</summary>
+        public IReadOnlyList<long> LineDiscounts { get; init; } = [];
         public decimal TaxRate { get; init; }
         public bool FeeTaxed { get; init; }
         public bool Test { get; init; }
@@ -403,9 +406,10 @@ namespace Elysian.Application.Features.Shop
             // The service being booked, when that is what this is. A deposit is part of the price, so no tip is asked with one.
             var booked = method == ShopMethods.Service && checkedLines[0].Line?.Item is { Kind: ShopItemKinds.Service } service ? service : null;
             var feeTaxed = setting.TaxDeliveryFee && fee > 0;
-            ShopSums Sum(bool withTip) => ShopQuoteCalculator.Sum(
-                [.. checkedLines.Where(l => l.Line != null).Select(l => new ShopPricedLine(l.Line!.UnitCents, l.Line.Quantity, l.Line.Item.Taxable))],
-                new ShopSumTerms(taxRate, fee, feeTaxed, discount == null ? null : new ShopDiscountTerms(discount.Kind, discount.Value),
+            List<ShopPricedLine> priced = [.. checkedLines.Where(l => l.Line != null).Select(l => new ShopPricedLine(l.Line!.UnitCents, l.Line.Quantity, l.Line.Item.Taxable))];
+            var off = discount == null ? null : new ShopDiscountTerms(discount.Kind, discount.Value);
+            ShopSums Sum(bool withTip) => ShopQuoteCalculator.Sum(priced,
+                new ShopSumTerms(taxRate, fee, feeTaxed, off,
                     withTip && input.TipCents == null ? input.TipPercent : null, withTip ? input.TipCents : null, test ? 0 : platform.Value.Fee));
 
             // ---- A service: where it is done, how long it takes and what is paid for it now
@@ -534,6 +538,7 @@ namespace Elysian.Application.Features.Shop
                 Window = window,
                 Discount = discount,
                 Sums = sums,
+                LineDiscounts = ShopQuoteCalculator.Spread(priced, off),
                 TaxRate = taxRate,
                 FeeTaxed = feeTaxed,
                 Test = test,

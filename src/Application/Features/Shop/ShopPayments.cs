@@ -349,7 +349,8 @@ namespace Elysian.Application.Features.Shop
             var returns = new List<ShopReturn>();
             foreach (var line in lines.Where(l => l.StockHeld))
             {
-                var left = line.Quantity - line.RefundedQuantity;
+                // What has been sent is with the customer: calling the order off doesn't bring it back
+                var left = line.ToSend();
                 if (restock && left > 0)
                 {
                     returns.Add(new ShopReturn(line.ShopVariantId, left));
@@ -389,28 +390,35 @@ namespace Elysian.Application.Features.Shop
         /// <param name="restock">Whether the things refunded go back on the shelf</param>
         /// <param name="requestId">Made up by the admin app for one press of the button</param>
         /// <param name="tell">Whether the customer is emailed; a cancelled order's own email says it instead</param>
-        public async Task<ShopRefund?> RefundAsync(ShopOrder order, long? cents, IReadOnlyList<ShopRefundLine>? lines, bool restock, string? reason, string? requestId,
+        /// <returns>The cents that went back; for a request that was made before, what went back then</returns>
+        public async Task<long> RefundAsync(ShopOrder order, long? cents, IReadOnlyList<ShopRefundLine>? lines, bool restock, string? reason, string? requestId,
             string? byName, bool tell, CancellationToken cancellationToken)
         {
             if (requestId != null && await context.ShopRefunds.FirstOrDefaultAsync(r => r.ClientRequestId == requestId, cancellationToken) is { } before)
             {
-                return before;
+                return before.AmountCents;
             }
 
             var door = Door(order);
             var live = door.IsLive;
-            var payment = await context.ShopPayments
+            // An order that was changed to cost more was paid for twice. Money goes back to the newest payment first.
+            var payments = await context.ShopPayments
                 .Where(p => p.ShopOrderId == order.ShopOrderId && p.Status == ShopPaymentStatuses.Paid && p.StripePaymentId != null && p.IsLive == live)
-                .OrderByDescending(p => p.Attempt).FirstOrDefaultAsync(cancellationToken)
-                ?? throw new ConflictException(NothingToRefund);
+                .OrderByDescending(p => p.Attempt).ToListAsync(cancellationToken);
+            if (payments.Count == 0)
+            {
+                throw new ConflictException(NothingToRefund);
+            }
 
-            if (await context.ShopRefunds.AnyAsync(r => r.ShopOrderId == order.ShopOrderId && r.Status != ShopRefundStatuses.Done, cancellationToken))
+            var unsettled = await context.ShopRefunds.Where(r => r.ShopOrderId == order.ShopOrderId && r.Status != ShopRefundStatuses.Done)
+                .Select(r => r.ShopPaymentId).Distinct().ToListAsync(cancellationToken);
+            foreach (var payment in payments.Where(p => unsettled.Contains(p.ShopPaymentId)))
             {
                 await LevelWithStripeAsync(order, payment, cancellationToken);
             }
 
             var orderLines = await LinesAsync(order, cancellationToken);
-            var left = Math.Max(0, payment.AmountCents - payment.RefundedCents);
+            var left = payments.Sum(LeftOf);
             var picked = new List<(ShopOrderLine Line, int Quantity)>();
             foreach (var asked in lines ?? [])
             {
@@ -422,10 +430,7 @@ namespace Elysian.Application.Features.Shop
                 picked.Add((line, asked.Quantity));
             }
 
-            var forLines = picked.Sum(p => p.Line.UnitCents * p.Quantity);
-            var amount = cents ?? (picked.Count == 0 ? left
-                : ShopQuoteCalculator.RefundFor(forLines, picked.Where(p => p.Line.Taxable).Sum(p => p.Line.UnitCents * p.Quantity), order.SubtotalCents, order.DiscountCents,
-                    order.TaxRate, left));
+            var amount = cents ?? (picked.Count == 0 ? left : ShopQuoteCalculator.RefundFor(order, orderLines, picked, left));
             if (left <= 0 || amount <= 0)
             {
                 throw new ConflictException(NothingToRefund);
@@ -435,49 +440,69 @@ namespace Elysian.Application.Features.Shop
                 throw new CustomValidationException([new FluentValidation.Results.ValidationFailure("AmountCents", TooMuch)]);
             }
 
-            var now = timeProvider.GetUtcNow();
-            var refund = new ShopRefund
+            long given = 0;
+            Guid? first = null;
+            foreach (var payment in payments.Where(p => LeftOf(p) > 0))
             {
-                ShopRefundId = Guid.NewGuid(), ShopOrderId = order.ShopOrderId, ShopPaymentId = payment.ShopPaymentId, AmountCents = amount,
-                PlatformFeeCents = ShopQuoteCalculator.Share(payment.ApplicationFeeCents, amount, payment.AmountCents),
-                LinesJson = picked.Count == 0 ? null : JsonSerializer.Serialize(picked.Select(p => new ShopRefundLine(p.Line.ShopOrderLineId, p.Quantity)), Json),
-                Restocked = restock, Reason = reason, Status = ShopRefundStatuses.Pending, ClientRequestId = requestId, ByName = byName, RequestedAt = now,
-            };
-            context.ShopRefunds.Add(refund);
-            try
-            {
-                // Written down before Stripe is asked
-                await context.SaveChangesAsync(cancellationToken);
-            }
-            catch (DbUpdateException) when (requestId != null)
-            {
-                context.Entry(refund).State = EntityState.Detached;
-                // The same press, arriving twice at once: the other one's refund is the refund
-                return await context.ShopRefunds.AsNoTracking().FirstOrDefaultAsync(r => r.ClientRequestId == requestId, cancellationToken)
-                    ?? throw new ConflictException(RefundFailed);
+                var part = Math.Min(amount - given, LeftOf(payment));
+                if (part <= 0)
+                {
+                    break;
+                }
+                var refund = new ShopRefund
+                {
+                    ShopRefundId = Guid.NewGuid(), ShopOrderId = order.ShopOrderId, ShopPaymentId = payment.ShopPaymentId, AmountCents = part,
+                    PlatformFeeCents = ShopQuoteCalculator.Share(payment.ApplicationFeeCents, part, payment.AmountCents),
+                    // The first of them carries what it was for and the press's own name; a second payment's is the rest of the same refund
+                    LinesJson = picked.Count == 0 || first != null ? null : JsonSerializer.Serialize(picked.Select(p => new ShopRefundLine(p.Line.ShopOrderLineId, p.Quantity)), Json),
+                    Restocked = restock, Reason = reason, Status = ShopRefundStatuses.Pending, ClientRequestId = first == null ? requestId : null, ByName = byName,
+                    RequestedAt = timeProvider.GetUtcNow(),
+                };
+                context.ShopRefunds.Add(refund);
+                try
+                {
+                    // Written down before Stripe is asked
+                    await context.SaveChangesAsync(cancellationToken);
+                }
+                catch (DbUpdateException) when (first == null && requestId != null)
+                {
+                    context.Entry(refund).State = EntityState.Detached;
+                    // The same press, arriving twice at once: the other one's refund is the refund
+                    return (await context.ShopRefunds.AsNoTracking().FirstOrDefaultAsync(r => r.ClientRequestId == requestId, cancellationToken)
+                        ?? throw new ConflictException(RefundFailed)).AmountCents;
+                }
+
+                try
+                {
+                    await door.RefundOrderAsync(payment.StripeAccountId, payment.StripePaymentId!, part, $"shop-refund-{refund.ShopRefundId:N}",
+                        payment.ApplicationFeeCents > 0, cancellationToken);
+                }
+                catch (PaymentGatewayException ex)
+                {
+                    logger.LogError(ex, "Stripe wouldn't refund order {Number}", order.Number);
+                    refund.Status = ShopRefundStatuses.Failed;
+                    await holds.SaveAsync(cancellationToken);
+                    if (first == null)
+                    {
+                        throw new ConflictException(RefundFailed);
+                    }
+                    break;
+                }
+
+                first ??= refund.ShopRefundId;
+                given += part;
+                var now = timeProvider.GetUtcNow();
+                (refund.Status, refund.CompletedAt) = (ShopRefundStatuses.Done, now);
+                payment.RefundedCents += part;
+                payment.RefundedAt ??= now;
+                order.RefundedCents += part;
             }
 
-            try
-            {
-                await door.RefundOrderAsync(payment.StripeAccountId, payment.StripePaymentId!, amount, $"shop-refund-{refund.ShopRefundId:N}",
-                    payment.ApplicationFeeCents > 0, cancellationToken);
-            }
-            catch (PaymentGatewayException ex)
-            {
-                logger.LogError(ex, "Stripe wouldn't refund order {Number}", order.Number);
-                refund.Status = ShopRefundStatuses.Failed;
-                await holds.SaveAsync(cancellationToken);
-                throw new ConflictException(RefundFailed);
-            }
-
-            refund.Status = ShopRefundStatuses.Done;
-            refund.CompletedAt = now;
-            payment.RefundedCents += amount;
-            payment.RefundedAt ??= now;
-            order.RefundedCents += amount;
             var returns = new List<ShopReturn>();
             foreach (var (line, quantity) in picked)
             {
+                // What hasn't left yet is what is given up first: the rest was with the customer, and isn't any more
+                line.SentQuantity -= Math.Clamp(quantity - line.ToSend(), 0, line.SentQuantity);
                 line.RefundedQuantity += quantity;
                 line.RefundedCents += line.UnitCents * quantity;
                 if (restock && line.StockHeld)
@@ -485,19 +510,27 @@ namespace Elysian.Application.Features.Shop
                     returns.Add(new ShopReturn(line.ShopVariantId, quantity));
                 }
             }
-            Note(order, ShopOrderEventKinds.Refund, $"{ShopEmails.Money(amount)} refunded{(string.IsNullOrWhiteSpace(reason) ? "" : $": {reason}")}", ShopActors.Shop, byName);
+            var all = given == amount;
+            Note(order, ShopOrderEventKinds.Refund, $"{ShopEmails.Money(given)} refunded{(string.IsNullOrWhiteSpace(reason) ? "" : $": {reason}")}"
+                + (all ? "" : $". {ShopEmails.Money(amount - given)} more couldn't be sent just then, and is still to refund."), ShopActors.Shop, byName);
             // Money has gone back, whatever happens to this save: one that loses to another change is made again on what was really saved
             if (!await holds.SaveGivingBackAsync(order, returns, ShopStockReasons.Returned, null, null, byName, cancellationToken))
             {
-                await LevelWithStripeAsync(order, payment, cancellationToken);
+                foreach (var payment in payments)
+                {
+                    await LevelWithStripeAsync(order, payment, cancellationToken);
+                }
             }
 
-            if (tell)
+            if (tell || !all)
             {
-                await TellAsync(order, (o, link) => ShopEmails.CustomerRefunded(o, order.ShopOrderId, refund.ShopRefundId, amount, link, mailer.Settings), null, cancellationToken);
+                await TellAsync(order, (o, link) => ShopEmails.CustomerRefunded(o, order.ShopOrderId, first!.Value, given, link, mailer.Settings), null, cancellationToken);
             }
-            return refund;
+            return all ? given : throw new ConflictException(
+                $"{ShopEmails.Money(given)} was refunded. The other {ShopEmails.Money(amount - given)} couldn't be sent just now: refund that amount in a moment.");
         }
+
+        private static long LeftOf(ShopPayment payment) => Math.Max(0, payment.AmountCents - payment.RefundedCents);
 
         private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
