@@ -20,7 +20,7 @@ namespace Elysian.Application.Features.Shop
     /// </summary>
     public class ShopCatalogReader(ElysianContext context, IPhotoStorage photoStorage,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, SiteExtrasPublisher? publisher = null,
-        Samples.SampleEdge? samples = null, ITenantModuleService? modules = null)
+        Samples.SampleEdge? samples = null, ITenantModuleService? modules = null, TimeProvider? clock = null)
     {
         /// <summary>Whether the site books services at all: it has the module for them</summary>
         public async Task<bool> ServesAsync(CancellationToken cancellationToken) =>
@@ -85,12 +85,27 @@ namespace Elysian.Application.Features.Shop
                 .OrderBy(i => i.SortOrder).ThenBy(i => i.Name).ThenBy(i => i.ShopItemId)
                 .ToListAsync(cancellationToken);
             var photos = await PhotosAsync([.. items.Select(i => i.ShopItemId)], cancellationToken);
-            return new ShopCatalogModel(await CategoriesAsync(cancellationToken), [.. items.Select(i => i.ToSummary(photos[i.ShopItemId]))],
+            var low = items.Any(i => i.TracksStock) ? await context.LowItemsAsync(cancellationToken) : [];
+            return new ShopCatalogModel(await CategoriesAsync(cancellationToken), [.. items.Select(i => i.ToSummary(photos[i.ShopItemId], low.Contains(i.ShopItemId)))],
                 onSite ?? await IsCurrentAsync(cancellationToken), await context.PrimaryUrlAsync(cancellationToken), ShopCatalogs.Limits)
             {
                 Services = await ServesAsync(cancellationToken),
                 Locations = await context.ShopLocationNamesAsync(cancellationToken),
             };
+        }
+
+        private async Task<ShopItemWhenOutModel> RunningOutAsync(ShopItem item, CancellationToken cancellationToken)
+        {
+            ShopItemWaiting? waiting = null;
+            var orders = await context.WaitingFor(item.ShopItemId).CountAsync(cancellationToken);
+            if (orders > 0)
+            {
+                // Only a day still to come is one to tell anybody
+                var day = item.WhenOut == ShopWhenOut.Preorder && item.AvailableOn > await context.ShopTodayAsync(clock ?? TimeProvider.System, cancellationToken) ? item.AvailableOn : null;
+                waiting = new ShopItemWaiting(orders, day is { } moved ? await context.PromisedAnotherDay(item.ShopItemId, moved).CountAsync(cancellationToken) : 0);
+            }
+            return new ShopItemWhenOutModel(item.WhenOut, item.LeadDays, item.AvailableOn, item.MostPastZero, item.LowStockAt,
+                (await context.ShopSettingAsync(cancellationToken)).LowStockAt, waiting);
         }
 
         /// <param name="onSite">What is already known about the live site; left out, it is looked at</param>
@@ -108,6 +123,8 @@ namespace Elysian.Application.Features.Shop
             {
                 ServicePlace = item.Kind == ShopItemKinds.Service ? item.ServicePlace ?? ShopServicePlaces.Shop : null,
                 DepositCents = item.Kind == ShopItemKinds.Service ? item.DepositCents : null,
+                Sale = item.HasSale() ? new ShopItemSaleModel(item.SalePriceCents, item.SaleStartsOn, item.SaleEndsOn, item.SaleOn) : null,
+                RunningOut = item.Kind == ShopItemKinds.Service ? null : await RunningOutAsync(item, cancellationToken),
                 Locations = await context.ShopLocationNamesAsync(cancellationToken),
             };
         }

@@ -43,7 +43,14 @@ namespace Elysian.Application.Features.Shop
         int MaxLeadMinutes, int MaxDaysAhead, int MaxCancelHours);
 
     public sealed record ShopSiteSettingsModel(bool AcceptByHand, bool TipsOnPickup, bool TipsOnDelivery, bool TipsOnShipping, bool TaxDeliveryFee,
-        bool ShippingEnabled, long ShippingRateCents, long? ShippingFreeOverCents, Guid? ShipFromLocationId, int ShippingDays);
+        bool ShippingEnabled, long ShippingRateCents, long? ShippingFreeOverCents, Guid? ShipFromLocationId, int ShippingDays)
+    {
+        /// <summary>At this many or fewer a thing is running low; null for a shop that doesn't want to be told</summary>
+        public int? LowStockAt { get; init; }
+
+        /// <summary>An item's page says "Only 4 left" once it is running low</summary>
+        public bool ShowFewLeft { get; init; }
+    }
 
     public sealed record ShopOrderingLimits(IReadOnlyList<int> SlotLengths, int MaxPrepMinutes, int MaxPerSlot, int MaxDaysAhead, int MaxZones, long MaxFeeCents,
         long MaxShippingCents, int MaxShippingDays, decimal MaxTaxRate, int AcceptMinutes);
@@ -140,12 +147,13 @@ namespace Elysian.Application.Features.Shop
 
         /// <summary>
         /// Everything about ordering a published page is drawn from, as one list to compare before and after a
-        /// change: the ways, then the ways that ask for a tip
+        /// change: the ways, the ways that ask for a tip, and whether its items say how few are left
         /// </summary>
         public static async Task<IReadOnlyList<string>> OrderMarkAsync(this ElysianContext context, CancellationToken cancellationToken)
         {
             var ways = await context.OrderWaysAsync(cancellationToken);
-            return [.. ways, .. (await context.TipWaysAsync(ways, cancellationToken)).Select(way => $"tip:{way}")];
+            return [.. ways, .. (await context.TipWaysAsync(ways, cancellationToken)).Select(way => $"tip:{way}"),
+                .. (await context.ShopSettingAsync(cancellationToken)).ShowFewLeft ? new[] { "few-left" } : []];
         }
 
         /// <summary>Whether the site has any way of ordering: it draws its cart or it doesn't</summary>
@@ -162,7 +170,10 @@ namespace Elysian.Application.Features.Shop
             location.ServiceLeadMinutes, location.ServiceDaysAhead);
 
         public static ShopSiteSettingsModel ToModel(this ShopSetting s) => new(s.AcceptByHand, s.TipsOnPickup, s.TipsOnDelivery, s.TipsOnShipping, s.TaxDeliveryFee,
-            s.ShippingEnabled, s.ShippingRateCents, s.ShippingFreeOverCents, s.ShipFromLocationId, s.ShippingDays);
+            s.ShippingEnabled, s.ShippingRateCents, s.ShippingFreeOverCents, s.ShipFromLocationId, s.ShippingDays)
+        {
+            LowStockAt = s.LowStockAt, ShowFewLeft = s.ShowFewLeft,
+        };
 
         public static TimeOnly? Cutoff(string? clock) => BusinessHours.Minutes(clock) is { } minutes and < BusinessHours.MinutesInDay
             ? TimeOnly.FromTimeSpan(TimeSpan.FromMinutes(minutes)) : null;

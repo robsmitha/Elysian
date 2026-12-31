@@ -211,6 +211,21 @@ namespace Elysian.Application.Features.Platform
         /// <summary>The host's timer for <see cref="ShopImportTidy"/>, in UTC</summary>
         public const string ShopImportTidyCron = "0 25 9 * * *";
 
+        /// <summary>
+        /// Begins and ends a shop's sales, and ends its preorders, on their days (<see cref="ShopDatesCron"/>). Its
+        /// pages are kept at the edge, so this is what puts a sale's price on them and in the cart together.
+        /// </summary>
+        public const string ShopDates = "shop-dates";
+
+        /// <summary>The host's timer for <see cref="ShopDates"/>, in UTC: every quarter of an hour, a minute past, so midnight anywhere is soon after</summary>
+        public const string ShopDatesCron = "0 1-59/15 * * * *";
+
+        /// <summary>Emails a shop what has begun to run low, once a day at most (<see cref="ShopLowStockCron"/>)</summary>
+        public const string ShopLowStock = "shop-low-stock";
+
+        /// <summary>The host's timer for <see cref="ShopLowStock"/>, in UTC: 11:35, first thing in the morning in New York</summary>
+        public const string ShopLowStockCron = "0 35 11 * * *";
+
         /// <summary>Brings a shop's record of refunds level with Stripe</summary>
         public const string ShopRefundCheck = "shop-refund-check";
 
@@ -266,6 +281,8 @@ namespace Elysian.Application.Features.Platform
             new(StaySweep, ModuleNames.Stays, () => new Stays.RunStaySweepCommand()),
             new(StayFeeds, ModuleNames.Stays, () => new Stays.ReadStayFeedsCommand()),
             new(ShopImportTidy, ModuleNames.Shop, () => new Shop.TidyShopImportsCommand()),
+            new(ShopDates, ModuleNames.Shop, () => new Shop.RunShopDatesCommand()),
+            new(ShopLowStock, ModuleNames.Shop, () => new Shop.TellShopLowStockCommand()),
             new(ShopOrderSettle, ModuleNames.Shop, () => new Shop.SettleShopOrdersCommand(), OnRequest: true),
             new(ShopRefundCheck, ModuleNames.Shop, () => new Shop.CheckShopRefundsCommand(), OnRequest: true),
             new(ShopDisputeCheck, ModuleNames.Shop, () => new Shop.CheckShopDisputesCommand(), OnRequest: true),

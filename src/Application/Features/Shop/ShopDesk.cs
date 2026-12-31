@@ -31,6 +31,10 @@ namespace Elysian.Application.Features.Shop
         /// <summary>For an order that came from an invoice: which, and what is still owed on it</summary>
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public ShopOrderInvoice? Invoice { get; init; }
+
+        /// <summary>Something in it wasn't there when it was ordered: the day the whole order is ready from. Left out once it is ready.</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public DateOnly? ReadyFrom { get; init; }
     }
 
     /// <summary>The invoice an order is from, as the desk says it. What is owed and nothing more: the rest is for those who can open the invoice.</summary>
@@ -58,7 +62,12 @@ namespace Elysian.Application.Features.Shop
         IReadOnlyList<ShopDeskLocation> Locations);
 
     public sealed record ShopOrderLineModel(Guid Id, string Name, string? Options, IReadOnlyList<ShopQuoteAddOn> AddOns, long UnitCents, int Quantity, long TotalCents,
-        string? NoteLabel, string? Note, bool Taxable, int RefundedQuantity);
+        string? NoteLabel, string? Note, bool Taxable, int RefundedQuantity)
+    {
+        /// <summary>It wasn't there when it was ordered: "Preorder, ready from March 3"</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? Waits { get; init; }
+    }
 
     public sealed record ShopOrderEventModel(DateTimeOffset At, string Kind, string? Detail, string By, string? ByName);
 
@@ -114,6 +123,7 @@ namespace Elysian.Application.Features.Shop
         {
             What = o.Method == ShopMethods.Service ? o.Lines.OrderBy(l => l.SortOrder).Select(l => l.Name).FirstOrDefault() : null,
             ServiceAt = o.ServiceAt,
+            ReadyFrom = o.ReadyAt == null && ShopOrderStatuses.Open.Contains(o.Status) ? o.ReadyFrom : null,
             Invoice = o.InvoiceId is { } invoice ? invoices?.GetValueOrDefault(invoice) : null,
         };
 
@@ -126,7 +136,7 @@ namespace Elysian.Application.Features.Shop
             return new ShopOrderModel(o.ToSummary(open, await context.InvoicesOfAsync([o], cancellationToken)), o.CustomerEmail, o.CustomerPhone, ShopEmails.AddressOf(o), o.RecipientName, o.RecipientPhone, o.CardMessage,
                 o.HidePrices, o.Instructions,
                 [.. o.Lines.OrderBy(l => l.SortOrder).Select(l => new ShopOrderLineModel(l.ShopOrderLineId, l.Name, l.Options, ShopEmails.AddOns(l.AddOnsJson), l.UnitCents,
-                    l.Quantity, l.TotalCents, l.NoteLabel, l.Note, l.Taxable, l.RefundedQuantity))],
+                    l.Quantity, l.TotalCents, l.NoteLabel, l.Note, l.Taxable, l.RefundedQuantity) { Waits = ShopEmails.Waits(l, o) })],
                 o.SubtotalCents, o.DiscountCents, o.DiscountCode, o.FeeCents, o.TaxCents, o.TipCents, o.PaidCents, Math.Max(0, o.PaidCents - o.RefundedCents),
                 [.. ShopOrderStatuses.All.Where(s => ShopOrderStatuses.CanMove(o.Status, s, o.Method))],
                 o.Status == ShopOrderStatuses.Pending || ShopOrderStatuses.Open.Contains(o.Status), o.CancelReason, o.CancelledBy, o.TrackingCarrier, o.TrackingNumber,

@@ -65,7 +65,11 @@ namespace Elysian.Application.Features.Shop
         private const string P = "font-family: Arial, sans-serif; font-size: 14px;";
         private const string H = "font-family: Georgia, serif; font-weight: normal;";
 
-        public sealed record Line(string Name, string? Options, IReadOnlyList<ShopQuoteAddOn> AddOns, int Quantity, long TotalCents, string? NoteLabel, string? Note);
+        public sealed record Line(string Name, string? Options, IReadOnlyList<ShopQuoteAddOn> AddOns, int Quantity, long TotalCents, string? NoteLabel, string? Note)
+        {
+            /// <summary>It wasn't there when it was ordered: "Preorder, ready from March 3"</summary>
+            public string? Waits { get; init; }
+        }
 
         public sealed record Details(string SiteName, int Number, string Method, string LocationName, string? When, string CustomerName, string CustomerEmail,
             string? CustomerPhone, string? Address, string? RecipientName, string? RecipientPhone, string? CardMessage, string? Instructions, IReadOnlyList<Line> Lines,
@@ -78,6 +82,9 @@ namespace Elysian.Application.Features.Shop
             /// <summary>For a service booked with a deposit: what was paid online. The rest is paid in person.</summary>
             public long? DepositCents { get; init; }
 
+            /// <summary>The day the whole order is ready from, in words; null when nothing in it is waited for</summary>
+            public string? ReadyFrom { get; init; }
+
             /// <summary>The owner's notes for this location, by email (<see cref="NotedEmails"/>)</summary>
             public IReadOnlyDictionary<string, string> Notes { get; init; } = EmailNotes.None;
 
@@ -89,11 +96,11 @@ namespace Elysian.Application.Features.Shop
             public static Details From(ShopOrder order, string siteName) => new(siteName, order.Number, order.Method, order.LocationName, ShopEmails.When(order),
                 order.CustomerName, order.CustomerEmail, order.CustomerPhone, AddressOf(order), order.RecipientName, order.RecipientPhone, order.CardMessage,
                 order.Instructions,
-                [.. order.Lines.OrderBy(l => l.SortOrder).Select(l => new Line(l.Name, l.Options, AddOns(l.AddOnsJson), l.Quantity, l.TotalCents, l.NoteLabel, l.Note))],
+                [.. order.Lines.OrderBy(l => l.SortOrder).Select(l => new Line(l.Name, l.Options, AddOns(l.AddOnsJson), l.Quantity, l.TotalCents, l.NoteLabel, l.Note) { Waits = ShopEmails.Waits(l, order) })],
                 order.SubtotalCents, order.DiscountCents, order.DiscountCode, order.FeeCents, order.TaxCents, order.TipCents, order.TotalCents, order.TrackingCarrier,
                 order.TrackingNumber)
             {
-                ServiceAt = order.ServiceAt, DepositCents = order.DepositCents,
+                ServiceAt = order.ServiceAt, DepositCents = order.DepositCents, ReadyFrom = ShopEmails.ReadyFrom(order),
             };
 
             // Keeps the customer's details out of logs
@@ -131,6 +138,13 @@ namespace Elysian.Application.Features.Shop
                 : $"{day}, {from.ToString("h:mm tt", Culture)}";
         }
 
+        /// <summary>"March 3": the day an order that waits for something is ready from. Null once it is ready, or when there is nothing to wait for.</summary>
+        public static string? ReadyFrom(ShopOrder order) =>
+            order.ReadyFrom is { } day && order.ReadyAt == null ? ShopPromises.Say(day, DateOnly.FromDateTime(order.CreatedAt.UtcDateTime)) : null;
+
+        public static string? Waits(ShopOrderLine line, ShopOrder order) => order.ReadyAt == null && line.Quantity > line.RefundedQuantity
+            ? ShopPromises.Words(line.ReadyFrom, line.Preorder, DateOnly.FromDateTime(order.CreatedAt.UtcDateTime)) : null;
+
         public static string? AddressOf(ShopOrder order) => order.AddressLine1 == null ? null
             : string.Join(", ", new[] { order.AddressLine1, order.AddressLine2, order.City, $"{order.Region} {order.PostalCode}".Trim() }.Where(s => !string.IsNullOrWhiteSpace(s)));
 
@@ -149,6 +163,7 @@ namespace Elysian.Application.Features.Shop
             yield return (o.IsService ? "Booking" : "Order", $"#{o.Number}");
             yield return (o.IsService ? "Where" : "How", Way(o, forShop));
             if (o.When != null) { yield return ("When", o.When); }
+            if (o.ReadyFrom != null) { yield return ("Ready from", o.ReadyFrom); }
             if (o.Address != null) { yield return (o.IsService ? "Address" : o.Method == ShopMethods.Shipping ? "Ship to" : "Deliver to", o.Address); }
             if (o.RecipientName != null) { yield return ("For", o.RecipientPhone == null ? o.RecipientName : $"{o.RecipientName}, {o.RecipientPhone}"); }
             if (forShop && o.CardMessage != null) { yield return ("Card message", o.CardMessage); }
@@ -175,7 +190,8 @@ namespace Elysian.Application.Features.Shop
             var what = l.Options == null ? l.Name : $"{l.Name} ({l.Options})";
             var extras = l.AddOns.Count == 0 ? "" : $" + {string.Join(", ", l.AddOns.Select(a => a.Name))}";
             var note = l.Note == null ? "" : $"\n    {l.NoteLabel ?? "Note"}: {l.Note}";
-            return $"{l.Quantity} x {what}{extras}: {Money(l.TotalCents)}{note}";
+            var waits = l.Waits == null ? "" : $"\n    {l.Waits}";
+            return $"{l.Quantity} x {what}{extras}: {Money(l.TotalCents)}{waits}{note}";
         }
 
         private static string Text(Details o, bool forShop) =>
@@ -192,6 +208,7 @@ namespace Elysian.Application.Features.Shop
                 $"<tr><td valign=\"top\">{l.Quantity} &times;</td><td>{Encode(l.Name)}"
                 + (l.Options == null ? "" : $"<br><span style=\"color: #555555;\">{Encode(l.Options)}</span>")
                 + (l.AddOns.Count == 0 ? "" : $"<br><span style=\"color: #555555;\">+ {Encode(string.Join(", ", l.AddOns.Select(a => a.Name)))}</span>")
+                + (l.Waits == null ? "" : $"<br><strong>{Encode(l.Waits)}</strong>")
                 + (l.Note == null ? "" : $"<br><span style=\"color: #555555; white-space: pre-wrap;\">{Encode(l.NoteLabel ?? "Note")}: {Encode(l.Note)}</span>")
                 + $"</td><td valign=\"top\" align=\"right\">{Money(l.TotalCents)}</td></tr>"))
             + string.Concat(Sums(o).Select(r => $"<tr><td></td><td align=\"right\"><strong>{Encode(r.Label)}</strong></td><td align=\"right\">{Encode(r.Value)}</td></tr>"))
@@ -220,6 +237,10 @@ namespace Elysian.Application.Features.Shop
                 _ => "We'll email you when it has been sent.",
             };
             var lead = waits ? "Thank you. We have your order and your payment, and we'll confirm it shortly." : "Thank you. We have your order and your payment.";
+            if (o.ReadyFrom != null)
+            {
+                next = $"Something in it isn't ready yet, so your order is ready from {o.ReadyFrom}, all together. {next}";
+            }
             if (o.IsService)
             {
                 lead = "Thank you. Your appointment is booked.";
@@ -280,6 +301,62 @@ namespace Elysian.Application.Features.Shop
                 <p style="{P}">{todo}</p>
                 """;
             return ToShop(to, $"New {o.Noun} #{o.Number}: {Way(o, true)}{(o.When == null ? "" : $", {o.When}")}", html, text, settings, "new", orderId, o.CustomerEmail);
+        }
+
+        /// <summary>
+        /// The day something they paid for is ready from has moved: the new day, and that they can cancel for all
+        /// their money back. A shop that sells ahead of what it has must offer that, so the way to do it is always here.
+        /// </summary>
+        /// <param name="was">The day they were given before</param>
+        /// <param name="order">As it now stands: until the shop starts on it, its own page has the button to cancel</param>
+        public static OutgoingEmail CustomerDayMoved(Details o, Guid orderId, string item, DateOnly? was, DateOnly day, ShopOrder order, string? link, BookingSettings settings)
+        {
+            var from = DateOnly.FromDateTime(order.CreatedAt.UtcDateTime);
+            var ready = order.ReadyFrom ?? day;
+            var later = was is not { } before || ready >= before;
+            var body = $"{item}, in your order #{o.Number}, is now ready from {ShopPromises.Say(day, from)}{(ready != day ? $", and your whole order from {ShopPromises.Say(ready, from)}" : "")}."
+                + (later ? " We're sorry for the wait." : " That is sooner than we told you.");
+            // The time they chose may be before it is there. Only the two of them can agree another.
+            var zone = TimeZoneInfo.TryFindSystemTimeZoneById(order.TimeZone, out var found) ? found : TimeZoneInfo.Utc;
+            var time = order.WindowStart is { } start && DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(start, zone).DateTime) < ready
+                ? $" The time you chose ({o.When}) is before then, so please reply to this email and we'll agree another." : "";
+            var cancel = link != null && order.Status == ShopOrderStatuses.New && order.InvoiceId == null
+                ? "If you'd rather not wait, you can cancel for a full refund: open your order below and choose Cancel, or just reply to this email."
+                : "If you'd rather not wait, reply to this email and we'll cancel it for a full refund.";
+            var text = $"""
+                Hi {o.CustomerName},
+
+                {body}{time}
+
+                {cancel}
+                {LinkText(link, "See your order")}
+                {o.SiteName}
+                """;
+            var html = $"""
+                <h2 style="{H}">A new date for your order</h2>
+                <p style="{P}">{Encode(body)}{Encode(time)}</p>
+                <p style="{P}">{Encode(cancel)}</p>
+                {Link(link, "See your order")}
+                <p style="{P}">{Encode(o.SiteName)}</p>
+                """;
+            return ToCustomer(o, $"A new date for your order #{o.Number}", html, text, settings, $"day-{day:yyyyMMdd}-{orderId.ToString("N")[..8]}", orderId);
+        }
+
+        /// <summary>What has begun to run low since the shop was last told</summary>
+        /// <param name="places">The shop has several locations, so each line says which</param>
+        public static OutgoingEmail OwnerLowStock(string siteName, IReadOnlyList<ShopLowLine> lines, bool places, DateOnly today, string to, BookingSettings settings)
+        {
+            static string Left(int left) => left > 0 ? $"{left} left" : left == 0 ? "none left" : $"{-left} short";
+            string Name(ShopLowLine l) => $"{l.Name}{(l.Options == null ? "" : $" ({l.Options})")}{(places ? $", {l.Location}" : "")}";
+            var shown = lines.Take(TellShopLowStockCommandHandler.MaxListed).ToList();
+            var rest = lines.Count > shown.Count ? $"And {lines.Count - shown.Count} more." : "";
+            var lead = lines.Count == 1 ? "This is running low:" : $"{lines.Count} things are running low:";
+            const string foot = "All of what is low is in the admin app, under Orders, Stock. You're told once a day at most, and only of something new.";
+            var text = $"{lead}\n\n{string.Join("\n", shown.Select(l => $"{Name(l)}: {Left(l.Left)}"))}\n{rest}\n\n{foot}";
+            var html = $"<h2 style=\"{H}\">Running low at {Encode(siteName)}</h2><p style=\"{P}\">{lead}</p><table cellpadding=\"6\" style=\"{P}\">"
+                + string.Concat(shown.Select(l => $"<tr><td>{Encode(Name(l))}</td><td align=\"right\"><strong>{Left(l.Left)}</strong></td></tr>"))
+                + $"</table><p style=\"{P}\">{rest}</p><p style=\"{P}\">{foot}</p>";
+            return new(to, lines.Count == 1 ? $"Running low: {shown[0].Name}" : $"Running low: {lines.Count} things", html, text, From: BookingEmails.FromAddress(settings));
         }
 
         /// <summary>Ready to collect, on its way, or sent: whichever the order's way makes it</summary>

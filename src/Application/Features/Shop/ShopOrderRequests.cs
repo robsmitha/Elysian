@@ -46,7 +46,12 @@ namespace Elysian.Application.Features.Shop
     }
 
     public sealed record ShopCustomerLine(string Name, string? Options, IReadOnlyList<ShopQuoteAddOn> AddOns, int Quantity, long TotalCents, string? NoteLabel, string? Note,
-        int RefundedQuantity);
+        int RefundedQuantity)
+    {
+        /// <summary>It wasn't there when it was ordered: "Preorder, ready from March 3"</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Waits { get; init; }
+    }
 
     /// <summary>An order as its customer's own page shows it</summary>
     /// <param name="When">Its time in words, on the location's own clock</param>
@@ -67,6 +72,10 @@ namespace Elysian.Application.Features.Shop
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? ServiceAt { get; init; }
 
+        /// <summary>The day the whole order is ready from, in words. Left out for one with nothing to wait for, and once it is ready.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? ReadyFrom { get; init; }
+
         public override string ToString() => $"{nameof(ShopCustomerOrderModel)} {{ Number = {Number}, Status = {Status} }}";
     }
 
@@ -79,6 +88,7 @@ namespace Elysian.Application.Features.Shop
         public const string Over = "This order is already finished.";
         public const string ChangedMeanwhile = "Something else changed this order a moment ago. Look at it again.";
         public const string TotalChanged = "Something in your order changed while you were filling this in. Please look at the total again before you pay.";
+        public const string DayChanged = "Something in your order is ready on a different day now. Please look at it again before you pay.";
         public const string FromInvoice = "This order was arranged with us directly, so it can't be cancelled here. Please get in touch and we'll help.";
         public const string MoneyOnInvoice = "This order's money is on its invoice. Payments, receipts and refunds are all there.";
         public const string TooClose = "It's too close to your appointment to cancel it here. Please get in touch and we'll help.";
@@ -136,13 +146,13 @@ namespace Elysian.Application.Features.Shop
             return new ShopCustomerOrderModel(order.Number, order.Status, order.Method, order.LocationName, string.IsNullOrEmpty(address) ? null : address, location?.Phone,
                 order.WindowStart, order.WindowEnd, order.TimeZone, ShopEmails.When(order), order.CustomerName, ShopEmails.AddressOf(order), order.RecipientName,
                 [.. order.Lines.OrderBy(l => l.SortOrder).Select(l => new ShopCustomerLine(l.Name, l.Options, ShopEmails.AddOns(l.AddOnsJson), l.Quantity, l.TotalCents,
-                    l.NoteLabel, l.Note, l.RefundedQuantity))],
+                    l.NoteLabel, l.Note, l.RefundedQuantity) { Waits = ShopEmails.Waits(l, order) })],
                 order.SubtotalCents, order.DiscountCents, order.DiscountCode, order.FeeCents, order.TaxCents, order.TipCents, order.TotalCents, order.RefundedCents,
                 order.Status == ShopOrderStatuses.Pending ? payUrl : null, order.Status == ShopOrderStatuses.Pending ? order.HoldEndsAt : null,
                 order.Status == ShopOrderStatuses.New && order.AcceptedAt == null, mayCancel,
                 order.TrackingCarrier, order.TrackingNumber, ShopLinks.Tracking(order.TrackingCarrier, order.TrackingNumber), order.IsTest, order.Currency)
             {
-                DepositCents = order.DepositCents, ServiceAt = order.ServiceAt,
+                DepositCents = order.DepositCents, ServiceAt = order.ServiceAt, ReadyFrom = ShopEmails.ReadyFrom(order),
             };
         }
     }
@@ -272,6 +282,9 @@ namespace Elysian.Application.Features.Shop
         string? TurnstileToken, string? Website)
         : ShopCartInput(Lines, Method, LocationId, PostalCode, Region, DiscountCode, TipPercent, TipCents, WindowStart), IRequest<ShopOrderStartModel>
     {
+        /// <summary>The day the customer was told the whole order is ready from; null when nothing in it was waited for</summary>
+        public DateOnly? ExpectedReadyFrom { get; init; }
+
         /// <summary>Caller's IP, passed to the verification provider. Set by the host, never read from the request body.</summary>
         [JsonIgnore]
         public string? RemoteIp { get; init; }
@@ -386,6 +399,11 @@ namespace Elysian.Application.Features.Shop
             {
                 return new ShopOrderStartModel(ShopOrderOutcomes.Changed, Message: ShopOrders.TotalChanged, Quote: cart.Quote);
             }
+            // Nor waits longer than they were told. Sooner is a different day too, and they may want another time for it.
+            if (cart.Quote.ReadyFrom != request.ExpectedReadyFrom)
+            {
+                return new ShopOrderStartModel(ShopOrderOutcomes.Changed, Message: ShopOrders.DayChanged, Quote: cart.Quote);
+            }
 
             var account = await payments.AccountAsync(cart.Test, cancellationToken);
             if (account == null)
@@ -410,6 +428,7 @@ namespace Elysian.Application.Features.Shop
                 CustomerPhone = SiteTestimonials.CleanLine(request.Phone),
                 WindowStart = cart.Window?.Start,
                 WindowEnd = cart.Window?.End,
+                ReadyFrom = cart.Quote.ReadyFrom,
                 AddressLine1 = away ? SiteTestimonials.CleanLine(request.AddressLine1) : null,
                 AddressLine2 = away ? SiteTestimonials.CleanLine(request.AddressLine2) : null,
                 City = away ? SiteTestimonials.CleanLine(request.City) : null,
@@ -454,6 +473,8 @@ namespace Elysian.Application.Features.Shop
                     TotalCents = l.UnitCents * l.Quantity,
                     Taxable = l.Item.Taxable,
                     StockHeld = l.Counted,
+                    ReadyFrom = l.Promise?.ReadyFrom,
+                    Preorder = l.Promise?.Preorder == true,
                     SortOrder = i,
                 })],
             };

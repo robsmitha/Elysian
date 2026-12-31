@@ -250,6 +250,13 @@ namespace Elysian.Application.Features.Shop
     {
         /// <summary>Every SKU and barcode of it, so the list can be searched by one</summary>
         public IReadOnlyList<string> Codes { get; init; } = [];
+
+        /// <summary>It is running low at some location</summary>
+        public bool Low { get; init; }
+
+        /// <summary>It is on sale now, from this much; null when it isn't</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public long? SaleFromCents { get; init; }
     }
 
     /// <summary>One of the shop's locations, for a page that asks how many each has</summary>
@@ -276,7 +283,22 @@ namespace Elysian.Application.Features.Shop
     /// <param name="Label">The combination in words: "Large, Red"; empty for an item with nothing to choose</param>
     /// <param name="PriceCents">A price of its own; null when it costs what the item does</param>
     /// <param name="CostCents">What it cost the shop. Only ever in what an owner or an editor is sent.</param>
-    public sealed record ShopVariantModel(Guid Id, string Key, string Label, long? PriceCents, string? Sku, bool Hidden, bool SoldOut, string? Barcode = null, long? CostCents = null);
+    public sealed record ShopVariantModel(Guid Id, string Key, string Label, long? PriceCents, string? Sku, bool Hidden, bool SoldOut, string? Barcode = null, long? CostCents = null)
+    {
+        /// <summary>What it costs while the item is on sale, for one with a price of its own</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public long? SalePriceCents { get; init; }
+    }
+
+    /// <summary>An item's sale, whether or not it has begun</summary>
+    /// <param name="On">The site and the cart have the sale price now</param>
+    public sealed record ShopItemSaleModel(long? PriceCents, DateOnly? StartsOn, DateOnly? EndsOn, bool On);
+
+    /// <summary>What an item does when it runs out, and at how many it is running low</summary>
+    /// <param name="LowStockAt">Its own number; null for the shop's</param>
+    /// <param name="ShopLowStockAt">The shop's number; null when it has none</param>
+    /// <param name="Waiting">For a preorder: the customers waiting for it; null when nobody is</param>
+    public sealed record ShopItemWhenOutModel(string WhenOut, int? LeadDays, DateOnly? AvailableOn, int? MostPastZero, int? LowStockAt, int? ShopLowStockAt, ShopItemWaiting? Waiting);
 
     /// <param name="SiteAddress">The site's address, for a link to the item's page, or null for a site with none</param>
     public sealed record ShopItemModel(Guid Id, string Slug, string Name, string? Summary, string? Description, Guid? CategoryId, string Kind, string Status,
@@ -292,6 +314,14 @@ namespace Elysian.Application.Features.Shop
         /// <summary>For a service: what is paid online to book it, when that is less than its price. Null when it is paid for in full.</summary>
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public long? DepositCents { get; init; }
+
+        /// <summary>Its sale price and days. Null for an item that has none.</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public ShopItemSaleModel? Sale { get; init; }
+
+        /// <summary>Null for a service, which has no stock</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public ShopItemWhenOutModel? RunningOut { get; init; }
 
         /// <summary>Where the shop sells from, in its own order</summary>
         public IReadOnlyList<ShopLocationName> Locations { get; init; } = [];
@@ -396,9 +426,9 @@ namespace Elysian.Application.Features.Shop
 
         public static ShopVariantModel ToModel(this ShopVariant variant, IReadOnlyList<ShopOptionGroup> groups) =>
             new(variant.ShopVariantId, variant.Key, ShopOptions.Label(groups, variant.Key), variant.PriceCents, variant.Sku, variant.IsHidden, variant.IsSoldOut,
-                variant.Barcode, variant.CostCents);
+                variant.Barcode, variant.CostCents) { SalePriceCents = variant.SalePriceCents };
 
-        public static ShopItemSummaryModel ToSummary(this ShopItem item, IEnumerable<StayPhotoModel> photos)
+        public static ShopItemSummaryModel ToSummary(this ShopItem item, IEnumerable<StayPhotoModel> photos, bool low = false)
         {
             var offered = item.Offered();
             var prices = offered.Select(v => v.Price(item)).DefaultIfEmpty(item.PriceCents).ToList();
@@ -406,6 +436,8 @@ namespace Elysian.Application.Features.Shop
             return new(item.ShopItemId, item.Slug, item.Name, item.ShopCategoryId, item.Kind, item.Status, prices.Min(), prices.Max() > prices.Min(),
                 offered.Count > 0 && offered.All(v => v.IsSoldOut), offered.Count, shown.FirstOrDefault(), shown.Count, item.ModifiedAt)
             {
+                Low = low,
+                SaleFromCents = offered.Any(v => v.PriceBefore(item) != null) ? offered.Min(v => v.PriceNow(item)) : null,
                 Codes = [.. item.Variants.Where(v => !v.IsDeleted).OrderBy(v => v.SortOrder).SelectMany(v => new[] { v.Sku, v.Barcode }).OfType<string>().Distinct()],
             };
         }

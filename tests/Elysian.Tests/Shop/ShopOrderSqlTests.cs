@@ -153,6 +153,72 @@ namespace Elysian.Tests.Shop
             return order;
         }
 
+        // ---- Selling past nought
+
+        private async Task<ElysianContext> Past(Shop shop, string whenOut, int? lead, int? most)
+        {
+            var context = sql.Context(shop.Tenant);
+            var item = await context.ShopItems.SingleAsync();
+            (item.WhenOut, item.LeadDays, item.MostPastZero) = (whenOut, lead, most);
+            await context.SaveChangesAsync();
+            return context;
+        }
+
+        [Fact]
+        public async Task Of_many_buyers_at_once_only_the_most_to_take_get_one_past_nought()
+        {
+            if (!SqlTestDatabase.Available) return;
+
+            var shop = await Open(TenantA, stock: 0);
+            await Past(shop, ShopWhenOut.Continue, null, 3);
+            var placed = await AtOnce(8, n => Order(shop, n));
+
+            Assert.Equal(3, placed.Count(p => p.Outcome == ShopOrderOutcomes.Pay));
+            Assert.Equal(-3, (await sql.Context(TenantA).ShopStock.AsNoTracking().SingleAsync()).Available);
+        }
+
+        [Fact]
+        public async Task Two_after_the_last_one_on_the_shelf_the_second_is_shown_the_day_and_never_moved_to_it_unasked()
+        {
+            if (!SqlTestDatabase.Available) return;
+
+            var shop = await Open(TenantA, stock: 1);
+            await Past(shop, ShopWhenOut.Continue, 5, null);
+            var placed = await AtOnce(2, n => Order(shop, n));
+
+            Assert.Single(placed, p => p.Outcome == ShopOrderOutcomes.Pay);
+            var other = Assert.Single(placed, p => p.Outcome != ShopOrderOutcomes.Pay);
+            Assert.Equal(new DateOnly(2026, 12, 29), other.Quote!.ReadyFrom);
+            Assert.Equal(0, (await sql.Context(TenantA).ShopStock.AsNoTracking().SingleAsync()).Available);
+        }
+
+        [Fact]
+        public async Task What_is_running_low_and_who_is_waiting_can_be_asked_of_the_database()
+        {
+            if (!SqlTestDatabase.Available) return;
+
+            var shop = await Open(TenantA, stock: 2);
+            await Open(TenantB, stock: 1);
+            var context = sql.Context(TenantA);
+            Assert.Equal(0, await context.LowCountAsync(default));
+            context.ShopSettings.Add(new ShopSetting { ShopSettingId = Guid.NewGuid(), LowStockAt = 2, ShowFewLeft = true });
+            await context.SaveChangesAsync();
+            Assert.Equal(1, await context.LowCountAsync(default));
+            Assert.Equal([shop.Item], await context.LowItemsAsync(default));
+            Assert.Equal(2, Assert.Single((await new GetShopItemNowQueryHandler(sql.Context(TenantA), clock).Handle(new GetShopItemNowQuery(shop.Item), default)).Variants).Left);
+            Assert.Equal(0, await context.WaitingFor(shop.Item).CountAsync());
+            Assert.Equal(0, await context.PromisedAnotherDay(shop.Item, new DateOnly(2027, 1, 5)).CountAsync());
+
+            var payments = Payments(context, TenantA);
+            var mailer = new BookingMailer(context, email.Object, new FixedTenantSettings<BookingSettings>(new BookingSettings()),
+                new FixedTenantSettings<ResendSettings>(new ResendSettings { ToEmailAddress = "owner@a.example.com" }), NullLogger<BookingMailer>.Instance);
+            var handler = new TellShopLowStockCommandHandler(context, mailer, payments, clock, NullLogger<TellShopLowStockCommandHandler>.Instance);
+            await handler.Handle(new TellShopLowStockCommand(), default);
+            await handler.Handle(new TellShopLowStockCommand(), default);
+            Assert.Single(sent);
+            Assert.Equal("nothing to change", await new RunShopDatesCommandHandler(context, null!, clock).Handle(new RunShopDatesCommand(), default));
+        }
+
         // ---- Counting while the shop is selling
 
         private Task<ShopStockModel> Change(Shop shop, string key, params ShopStockChange[] changes) =>

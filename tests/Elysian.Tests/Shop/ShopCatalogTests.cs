@@ -77,6 +77,7 @@ namespace Elysian.Tests.Shop
                 typeof(GetShopQuoteQuery), typeof(CreateShopOrderCommand), typeof(GetShopOrderQuery), typeof(CancelShopOrderCommand),
                 typeof(SettleShopOrdersCommand), typeof(CheckShopRefundsCommand), typeof(CheckShopDisputesCommand),
                 typeof(RunShopImportCommand), typeof(TidyShopImportsCommand),
+                typeof(GetShopItemNowQuery), typeof(RunShopDatesCommand), typeof(TellShopLowStockCommand),
             ];
             Assert.All(open, r => Assert.Null(r.GetCustomAttribute<AuthorizeAttribute>()));
             Assert.All(requests.Except(open), r => Assert.NotNull(r.GetCustomAttribute<AuthorizeAttribute>()?.Policy));
@@ -548,8 +549,15 @@ namespace Elysian.Tests.Shop
             public Dictionary<int, string> Catalogs { get; } = [];
             public Dictionary<(Guid Id, string Rev), string> Items { get; } = [];
 
+            /// <summary>Nothing can be written</summary>
+            public bool Down { get; set; }
+
             public Task WriteVersionAsync(string tenantIdentifier, int version, string templateKey, int templateVersion, string json, CancellationToken cancellationToken)
             {
+                if (Down)
+                {
+                    throw new HttpRequestException("The edge is down");
+                }
                 Calls.Add($"write:{version}");
                 Written[version] = json;
                 return Task.CompletedTask;

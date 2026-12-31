@@ -39,7 +39,19 @@ namespace Elysian.Application.Features.Shop
     /// <param name="Options">What was chosen, in words: "Large, Red"</param>
     /// <param name="Problem">Why this line can't be ordered as it is, in words for the customer; null when it can</param>
     public sealed record ShopQuoteLine(Guid ItemId, Guid VariantId, string Name, string? Options, IReadOnlyList<ShopQuoteAddOn> AddOns, long UnitCents, int Quantity,
-        long TotalCents, string? Note, string? Problem);
+        long TotalCents, string? Note, string? Problem)
+    {
+        /// <summary>None are there: it is ready from this day</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public DateOnly? ReadyFrom { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? Preorder { get; init; }
+
+        /// <summary>What one cost before the sale it is in, extras included. Left out when it isn't on sale.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public long? WasCents { get; init; }
+    }
 
     public sealed record ShopQuoteWindow(DateTimeOffset Start, DateTimeOffset End, bool Full);
 
@@ -112,6 +124,10 @@ namespace Elysian.Application.Features.Shop
         /// <summary>For a service: how many hours before it the customer can still call it off themselves</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public int? CancelHours { get; init; }
+
+        /// <summary>Something in the cart isn't there yet: the whole order is ready from this day, and no earlier time is offered. Left out when nothing is waited for.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public DateOnly? ReadyFrom { get; init; }
     }
 
     /// <summary>What booking a service takes: its length, where it is done, and how many the location serves at once</summary>
@@ -122,6 +138,9 @@ namespace Elysian.Application.Features.Shop
     {
         /// <summary>Its count at the order's location is lowered when the order is made</summary>
         public bool Counted { get; init; }
+
+        /// <summary>It is sold beyond what the location has: what its customer is promised. Null for one that is there.</summary>
+        public ShopPromise? Promise { get; init; }
     }
 
     /// <summary>
@@ -316,6 +335,7 @@ namespace Elysian.Application.Features.Shop
                     .Where(s => s.BusinessLocationId == location.BusinessLocationId && variantIds.Contains(s.ShopVariantId)).ToListAsync(cancellationToken))
                 .ToDictionary(s => s.ShopVariantId);
             var wanted = lines.Where(l => l.Line != null).GroupBy(l => l.Line!.Variant.ShopVariantId).ToDictionary(g => g.Key, g => g.Sum(l => l.Line!.Quantity));
+            var today = location.Today(timeProvider);
             var checkedLines = new List<(ShopCartLine? Line, ShopQuoteLine Shown)>();
             foreach (var (line, shownLine) in lines)
             {
@@ -328,6 +348,10 @@ namespace Elysian.Application.Features.Shop
                 var here = stock.GetValueOrDefault(line.Variant.ShopVariantId);
                 var counted = line.Item.TracksStock && here?.Available != null;
                 var isService = line.Item.Kind == ShopItemKinds.Service;
+                // More than are there: whether it can be sold all the same, and how many of it
+                var want = wanted[line.Variant.ShopVariantId];
+                var promise = counted && want > here!.Available ? line.Item.PastZero(today) : null;
+                var most = !counted ? null : promise == null ? here!.Available : line.Item.RoomPastZero(here!.Available!.Value);
                 var way = method switch
                 {
                     ShopMethods.Pickup => !isService && line.Item.Pickup,
@@ -345,16 +369,18 @@ namespace Elysian.Application.Features.Shop
                     // An appointment is one service, once: its time is its own
                     : method == ShopMethods.Service && (checkedLines.Count > 0 || line.Quantity != 1) ? OneAtATime
                     : here?.NotSold == true ? $"{location.Name} doesn't sell this."
-                    : here?.IsSoldOut == true || (counted && here!.Available <= 0) ? "Sold out."
-                    : counted && wanted[line.Variant.ShopVariantId] > here!.Available ? $"Only {here.Available} left."
+                    : here?.IsSoldOut == true || most <= 0 ? "Sold out."
+                    : want > most ? $"Only {most} left."
                     : null;
-                checkedLines.Add((line with { Counted = counted }, shownLine with { Problem = problem }));
+                checkedLines.Add((line with { Counted = counted, Promise = promise },
+                    shownLine with { Problem = problem, ReadyFrom = problem == null ? promise?.ReadyFrom : null, Preorder = problem == null && promise?.Preorder == true ? true : null }));
             }
             var quoteLines = checkedLines.Select(l => l.Shown).ToList();
+            // The order goes as a whole, so it waits for the last of its things
+            var readyFrom = quoteLines.Max(l => l.ReadyFrom);
 
             // ---- What it comes to
             var subtotal = quoteLines.Sum(l => l.TotalCents);
-            var today = location.Today(timeProvider);
             var code = ShopDiscounts.Clean(input.DiscountCode);
             var discount = code == null ? null : await context.ShopDiscounts.AsNoTracking().FirstOrDefaultAsync(d => d.Code == code, cancellationToken);
             var discountProblem = string.IsNullOrWhiteSpace(input.DiscountCode) ? null : ShopDiscounts.Problem(discount, subtotal, today);
@@ -400,7 +426,7 @@ namespace Elysian.Application.Features.Shop
             DateOnly? day = null;
 
             // What a service's quote says beside the sums, whether or not it can be booked as it stands
-            ShopCart Dress(ShopCart cart) => booked == null ? cart : cart with
+            ShopCart Dress(ShopCart cart) => booked == null ? readyFrom == null ? cart : cart with { Quote = cart.Quote with { ReadyFrom = readyFrom } } : cart with
             {
                 Quote = cart.Quote with
                 {
@@ -478,7 +504,7 @@ namespace Elysian.Application.Features.Shop
                     .Where(s => s.BusinessLocationId == location.BusinessLocationId && s.Method == method && s.Start >= now && s.Taken > 0)
                     .ToDictionaryAsync(s => s.Start, s => s.Taken, cancellationToken);
                 offered = ShopWindows.Offer(BusinessHours.ReadWeek(location.HoursJson), BusinessHours.ReadSpecial(location.SpecialDaysJson), location.Zone(), rules, now,
-                    taken, checkedLines.Max(l => l.Line?.Item.PrepMinutes ?? 0));
+                    taken, checkedLines.Max(l => l.Line?.Item.PrepMinutes ?? 0), readyFrom);
                 var windows = offered.Select(w => new ShopQuoteWindow(w.Start, w.End, w.Full)).ToList();
                 if (offered.All(w => w.Full))
                 {
@@ -576,11 +602,14 @@ namespace Elysian.Application.Features.Shop
                     : (note?.Length ?? 0) > ShopOrder.MaxNoteLength ? $"\"{item.NoteLabel}\" must be {ShopOrder.MaxNoteLength} characters or fewer."
                     : null;
 
-                var unit = variant.Price(item) + extras.Sum(e => e.PriceCents);
+                var unit = variant.PriceNow(item) + extras.Sum(e => e.PriceCents);
                 var label = ShopOptions.Label(ShopOptions.Read(item.OptionsJson), variant.Key);
                 var options = label.Length == 0 ? null : label;
                 lines.Add((new ShopCartLine(item, variant, extras, unit, quantity, note, options),
-                    new ShopQuoteLine(item.ShopItemId, variant.ShopVariantId, item.Name, options, extras, unit, quantity, unit * quantity, note, problem)));
+                    new ShopQuoteLine(item.ShopItemId, variant.ShopVariantId, item.Name, options, extras, unit, quantity, unit * quantity, note, problem)
+                    {
+                        WasCents = variant.PriceBefore(item) is { } before ? before + extras.Sum(e => e.PriceCents) : null,
+                    }));
             }
             return lines;
         }
