@@ -123,7 +123,8 @@ namespace Elysian.Tests.Sites
             Assert.NotNull(every.Galleries);
             // Everything a photographer's site can have, and nothing of a stays site's or a local business's
             Assert.Equal(HomeChecklistKeys.All.Where(k => k is not (HomeChecklistKeys.StayProperty or HomeChecklistKeys.StayPayments or HomeChecklistKeys.BusinessDetails
-                    or HomeChecklistKeys.ShopItems or HomeChecklistKeys.ShopOrdering or HomeChecklistKeys.ShopPayments)),
+                    or HomeChecklistKeys.ShopItems or HomeChecklistKeys.ShopOrdering or HomeChecklistKeys.ShopPayments or HomeChecklistKeys.PaymentsLive
+                    or HomeChecklistKeys.ShopTestOrder)),
                 every.Checklist.Select(i => i.Key));
         }
 
@@ -211,6 +212,81 @@ namespace Elysian.Tests.Sites
             Assert.Equal(new HomeStaysModel(Requests: 2, DepositsToReturn: 1, BookedTwice: 4, BalancesOverdue: 3), (await Summary(mine, stays)).Stays);
         }
 
+        private PaymentConnections Connections(GalleryKit kit, bool live = false, DateTimeOffset? asked = null, bool sandbox = true)
+        {
+            var tenant = Accessor(kit).MultiTenantContext.TenantInfo! with { PaymentsMode = live ? PaymentsModes.Live : PaymentsModes.Sandbox, PaymentsLiveRequestedAt = asked };
+            var accessor = Mock.Of<IMultiTenantContextAccessor<ElysianTenantInfo>>(a => a.MultiTenantContext == Mock.Of<IMultiTenantContext<ElysianTenantInfo>>(c => c.TenantInfo == tenant));
+            var gateway = new FakePaymentGateway();
+            var stripe = new StripeSettings { SecretKey = "sk_test_placeholder", Tenants = "*", SandboxAccountId = "acct_practice" };
+            return new PaymentConnections(kit.Context, gateway, Options.Create(stripe), accessor, world.Clock, new FakePaymentGateways(gateway, sandbox ? new FakePaymentGateway { IsLive = false } : null));
+        }
+
+        [Fact]
+        public async Task A_shop_is_told_whether_it_can_take_orders_and_what_is_in_the_way()
+        {
+            string[] modules = [ModuleNames.Business, ModuleNames.Shop];
+            var start = await Summary(mine, modules, connections: Connections(mine));
+            Assert.Empty(start.Shop!.Ways!);
+            Assert.Equal(new HomePaymentsModel(true, false, false, true, null), start.Payments);
+            Assert.Equal([HomeChecklistKeys.BusinessDetails, HomeChecklistKeys.ShopItems, HomeChecklistKeys.ShopOrdering, HomeChecklistKeys.ShopPayments, HomeChecklistKeys.PaymentsLive,
+                HomeChecklistKeys.ShopTestOrder], start.Checklist.Select(i => i.Key).TakeLast(6));
+            Assert.All(start.Checklist.TakeLast(6), i => Assert.False(i.Done));
+
+            BusinessLocation Place(string name, int order, bool hours = true) => new()
+            {
+                BusinessLocationId = Guid.NewGuid(), Slug = name.ToLowerInvariant(), Name = name, TimeZone = "America/New_York", SortOrder = order,
+                HoursJson = hours ? "[{\"day\":1,\"open\":\"09:00\",\"close\":\"17:00\"}]" : null,
+            };
+            var (main, lake, shut) = (Place("Main", 1), Place("Lake", 2), Place("Shut", 3, hours: false));
+            mine.Context.BusinessLocations.AddRange(main, lake, shut);
+            ShopLocation Row(BusinessLocation at) => new() { ShopLocationId = Guid.NewGuid(), BusinessLocationId = at.BusinessLocationId, PickupEnabled = true };
+            var (mainRow, lakeRow, shutRow) = (Row(main), Row(lake), Row(shut));
+            // Nothing can be collected where there are no hours, so whether it is paused says nothing
+            shutRow.IsPaused = true;
+            lakeRow.IsPaused = true;
+            mine.Context.ShopLocations.AddRange(mainRow, lakeRow, shutRow);
+            var account = new PaymentAccount { StripeAccountId = "acct_mine", CanTakePayments = true };
+            mine.Context.PaymentAccounts.Add(account);
+            await mine.Context.SaveChangesAsync();
+
+            // Everything of the owner's is done, and customers still can't pay: that is said, not hidden
+            var asked = await Summary(mine, modules, connections: Connections(mine, asked: Now));
+            Assert.Equal(["pickup"], asked.Shop!.Ways!);
+            Assert.Equal(["Main"], asked.Shop.TakingAt!);
+            Assert.Equal(["Lake"], asked.Shop.PausedAt!);
+            Assert.Equal(new HomePaymentsModel(true, false, true, true, Now), asked.Payments);
+            Assert.True(Done(asked, HomeChecklistKeys.ShopOrdering));
+            Assert.True(Done(asked, HomeChecklistKeys.ShopPayments));
+            Assert.False(Done(asked, HomeChecklistKeys.PaymentsLive));
+            Assert.False(Done(asked, HomeChecklistKeys.ShopTestOrder));
+
+            mainRow.IsPaused = true;
+            await mine.Context.SaveChangesAsync();
+            var live = await Summary(mine, modules, connections: Connections(mine, live: true, asked: Now));
+            Assert.Empty(live.Shop!.TakingAt!);
+            Assert.Equal(["Main", "Lake"], live.Shop.PausedAt!);
+            Assert.Equal(new HomePaymentsModel(true, true, true, false, null), live.Payments);
+            Assert.True(Done(live, HomeChecklistKeys.PaymentsLive));
+            Assert.True(Done(live, HomeChecklistKeys.ShopTestOrder));
+
+            // A disconnected account takes nothing, whatever it could do before
+            account.DisconnectedAt = Now;
+            await mine.Context.SaveChangesAsync();
+            var gone = await Summary(mine, modules, connections: Connections(mine, live: true));
+            Assert.False(gone.Payments!.Ready);
+            Assert.False(Done(gone, HomeChecklistKeys.ShopPayments));
+        }
+
+        [Fact]
+        public async Task Only_a_site_that_sells_online_is_told_about_card_payments()
+        {
+            Assert.Null((await Summary(mine, Every, connections: Connections(mine))).Payments);
+            var stays = await Summary(mine, [ModuleNames.Stays], connections: Connections(mine));
+            Assert.NotNull(stays.Payments);
+            Assert.Contains(stays.Checklist, i => i.Key == HomeChecklistKeys.PaymentsLive);
+            Assert.DoesNotContain(stays.Checklist, i => i.Key == HomeChecklistKeys.ShopTestOrder);
+        }
+
         [Fact]
         public async Task A_site_with_its_own_code_has_no_template_and_no_template_steps()
         {
@@ -220,7 +296,7 @@ namespace Elysian.Tests.Sites
 
             Assert.Null(summary.Template);
             // Its own manifest has no reserved images on a home page here, so that step doesn't apply either
-            Assert.Equal([HomeChecklistKeys.Calendar, HomeChecklistKeys.Availability, HomeChecklistKeys.FirstGallery], summary.Checklist.Select(i => i.Key));
+            Assert.Equal([HomeChecklistKeys.Calendar, HomeChecklistKeys.Availability, HomeChecklistKeys.BookableSession, HomeChecklistKeys.FirstGallery], summary.Checklist.Select(i => i.Key));
         }
 
         [Fact]
@@ -511,6 +587,23 @@ namespace Elysian.Tests.Sites
             Assert.True(Done(await Summary(mine, Every), HomeChecklistKeys.FirstGallery));
         }
 
+        [Fact]
+        public async Task A_session_counts_once_it_can_be_booked_and_isnt_a_sample()
+        {
+            var session = await AddSession(mine);
+            session.IsSample = true;
+            await mine.Context.SaveChangesAsync();
+            Assert.False(Done(await Summary(mine, Every), HomeChecklistKeys.BookableSession));
+
+            (session.IsSample, session.IsBookable) = (false, false);
+            await mine.Context.SaveChangesAsync();
+            Assert.False(Done(await Summary(mine, Every), HomeChecklistKeys.BookableSession));
+
+            session.IsBookable = true;
+            await mine.Context.SaveChangesAsync();
+            Assert.True(Done(await Summary(mine, Every), HomeChecklistKeys.BookableSession));
+        }
+
         // ---- Keeping sites apart
 
         [Fact]
@@ -547,6 +640,7 @@ namespace Elysian.Tests.Sites
             await Connect(kit, "refresh");
             kit.Context.TenantSettings.Add(new TenantSetting { Section = BookingSettings.SectionName, Json = """{"StartWindows":[]}""" });
             await kit.Context.SaveChangesAsync();
+            await AddSession(kit);
             await AddBooking(kit, now.AddDays(2), SessionBookingStatuses.AwaitingDeposit);
 
             var (gallery, media) = await kit.Published(title: "Theirs");
@@ -555,6 +649,19 @@ namespace Elysian.Tests.Sites
             await AddList(kit, gallery.Id, now.AddDays(-1));
             await AddViews(kit, gallery.Id, DateOnly.FromDateTime(now.UtcDateTime), 5);
             await kit.AddActivity(gallery.Id, ClientGalleryActivityKinds.Invited);
+        }
+
+        private static async Task<ProductSession> AddSession(GalleryKit kit)
+        {
+            var product = new Product { Name = "Portraits", SerialNumber = "portraits", Description = "An hour", Grade = "", Code = "", Sku = "", LookupCode = "", ProductTypeId = (int)ProductTypes.Session, PriceTypeId = (int)PriceTypes.Fixed,
+                UnitTypeId = (int)UnitTypes.Quantity,
+                Merchant = new Merchant { MerchantIdentifier = $"home-{Guid.NewGuid():N}", Name = "Test", Description = "Test", WebsiteUrl = "https://example.com", MerchantTypeId = (int)MerchantTypes.Portfolio } };
+            kit.Context.Products.Add(product);
+            await kit.Context.SaveChangesAsync();
+            var session = new ProductSession { ProductId = product.ProductId, DurationMinutes = 60, Collection = "Portraits", Location = "", IsBookable = true };
+            kit.Context.ProductSessions.Add(session);
+            await kit.Context.SaveChangesAsync();
+            return session;
         }
 
         /// <summary>The tenant each kit acts as, for the handler to be given the same one</summary>
@@ -570,17 +677,17 @@ namespace Elysian.Tests.Sites
 
         private IMultiTenantContextAccessor<ElysianTenantInfo> Accessor(GalleryKit kit) => accessors[kit];
 
-        private Task<HomeSummaryModel> Summary(GalleryKit kit, string[]? modules = null, Deposits? deposits = null) =>
-            Handler(kit.Context, Accessor(kit), cache, catalog, world.Clock, modules ?? [], deposits).Handle(new GetHomeSummaryQuery(), default);
+        private Task<HomeSummaryModel> Summary(GalleryKit kit, string[]? modules = null, Deposits? deposits = null, PaymentConnections? connections = null) =>
+            Handler(kit.Context, Accessor(kit), cache, catalog, world.Clock, modules ?? [], deposits, connections).Handle(new GetHomeSummaryQuery(), default);
 
         internal static GetHomeSummaryQueryHandler Handler(ElysianContext context, IMultiTenantContextAccessor<ElysianTenantInfo> accessor, IMemoryCache cache,
-            SiteTemplateCatalog catalog, TimeProvider clock, string[] modules, Deposits? deposits = null)
+            SiteTemplateCatalog catalog, TimeProvider clock, string[] modules, Deposits? deposits = null, PaymentConnections? connections = null)
         {
             var active = new Mock<ITenantModuleService>();
             active.Setup(m => m.GetActiveModulesAsync(It.IsAny<CancellationToken>()))
                 .ReturnsAsync(modules.ToHashSet(StringComparer.OrdinalIgnoreCase));
             var manifests = new SiteManifestReader(context, accessor, cache, Options.Create(new TenantSettingsOptions()), catalog);
-            return new GetHomeSummaryQueryHandler(context, active.Object, manifests, accessor, clock, catalog, deposits);
+            return new GetHomeSummaryQueryHandler(context, active.Object, manifests, accessor, clock, catalog, deposits, connections);
         }
 
         private Deposits Deposits(GalleryKit kit, string mode) => Deposits(kit.Context, Accessor(kit), world.Clock, mode);

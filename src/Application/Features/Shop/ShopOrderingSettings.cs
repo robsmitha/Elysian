@@ -74,6 +74,10 @@ namespace Elysian.Application.Features.Shop
         public ShopServiceSiteModel? Services { get; init; }
     }
 
+    /// <summary>The ways a shop takes orders, and the names of the locations it takes them at</summary>
+    /// <param name="Paused">Offered, and stopped by the order desk for now</param>
+    public sealed record ShopOrderPlaces(IReadOnlyList<string> Ways, IReadOnlyList<string> Taking, IReadOnlyList<string> Paused);
+
     public static partial class ShopOrdering
     {
         public const long MaxFeeCents = 500_00;
@@ -111,16 +115,25 @@ namespace Elysian.Application.Features.Shop
         /// That is all the published site is told. Whether an order can be taken this minute (payments ready,
         /// the location not paused) is asked when a cart is looked at.
         /// </summary>
-        public static async Task<IReadOnlyList<string>> OrderWaysAsync(this ElysianContext context, CancellationToken cancellationToken)
+        public static async Task<IReadOnlyList<string>> OrderWaysAsync(this ElysianContext context, CancellationToken cancellationToken) =>
+            (await context.OrderPlacesAsync(cancellationToken)).Ways;
+
+        /// <summary>
+        /// Those ways, and the locations they are offered at: the ones taking orders now, and the ones the order
+        /// desk has paused. A shop whose every such location is paused offers its ways and refuses every cart.
+        /// </summary>
+        public static async Task<ShopOrderPlaces> OrderPlacesAsync(this ElysianContext context, CancellationToken cancellationToken)
         {
-            var open = (await context.BusinessLocations.AsNoTracking().Where(l => !l.IsHidden).Select(l => new { l.BusinessLocationId, l.HoursJson }).ToListAsync(cancellationToken))
-                .ToDictionary(l => l.BusinessLocationId, l => BusinessHours.ReadWeek(l.HoursJson).Count > 0);
+            var shown = await context.BusinessLocations.AsNoTracking().Where(l => !l.IsHidden).OrderBy(l => l.SortOrder).ThenBy(l => l.Name)
+                .Select(l => new { l.BusinessLocationId, l.Name, l.HoursJson }).ToListAsync(cancellationToken);
+            var open = shown.ToDictionary(l => l.BusinessLocationId, l => BusinessHours.ReadWeek(l.HoursJson).Count > 0);
             if (open.Count == 0)
             {
-                return [];
+                return new ShopOrderPlaces([], [], []);
             }
 
-            var rows = await context.ShopLocations.AsNoTracking().Where(l => l.PickupEnabled || l.DeliveryEnabled || l.ServicesEnabled).ToListAsync(cancellationToken);
+            var all = await context.ShopLocations.AsNoTracking().ToListAsync(cancellationToken);
+            var rows = all.Where(l => l.PickupEnabled || l.DeliveryEnabled || l.ServicesEnabled).ToList();
             var timed = rows.Where(l => open.GetValueOrDefault(l.BusinessLocationId)).ToList();
             var zoned = (await context.ShopDeliveryZones.AsNoTracking().Select(z => z.BusinessLocationId).Distinct().ToListAsync(cancellationToken)).ToHashSet();
             var setting = await context.ShopSettingAsync(cancellationToken);
@@ -130,7 +143,15 @@ namespace Elysian.Application.Features.Shop
             if (setting.ShippingEnabled && (open.Count == 1 || (setting.ShipFromLocationId is { } from && open.ContainsKey(from)))) { ways.Add(ShopMethods.Shipping); }
             // A service is booked where a shown location with opening hours takes bookings
             if (timed.Any(l => l.ServicesEnabled)) { ways.Add(ShopMethods.Service); }
-            return ways;
+
+            var used = timed.Where(l => l.PickupEnabled || l.ServicesEnabled || (l.DeliveryEnabled && zoned.Contains(l.BusinessLocationId))).Select(l => l.BusinessLocationId).ToHashSet();
+            if (ways.Contains(ShopMethods.Shipping))
+            {
+                used.Add(setting.ShipFromLocationId is { } chosen && open.ContainsKey(chosen) ? chosen : shown[0].BusinessLocationId);
+            }
+            var paused = all.Where(l => l.IsPaused).Select(l => l.BusinessLocationId).ToHashSet();
+            var places = shown.Where(l => used.Contains(l.BusinessLocationId)).ToLookup(l => paused.Contains(l.BusinessLocationId), l => l.Name);
+            return new ShopOrderPlaces(ways, [.. places[false]], [.. places[true]]);
         }
 
         /// <summary>
