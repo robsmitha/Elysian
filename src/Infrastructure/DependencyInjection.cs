@@ -513,6 +513,10 @@ namespace Elysian.Infrastructure
             services.TryAddScoped<SiteExtrasPublisher>();
             // A stays site's properties are published the same way, beside the content
             services.TryAddScoped<Elysian.Application.Features.Stays.StayPropertyReader>();
+            // The picture of a property's area. The key rides in the address, so the factory's loggers are dropped.
+            services.Configure<MapSettings>(configuration.GetSection(MapSettings.SectionName));
+            services.AddHttpClient<IMapPictures, GeoapifyMapPictures>().RemoveAllLoggers();
+            services.TryAddScoped<Elysian.Application.Features.Stays.StayMaps>();
             // A local business's locations and hours, the same way
             services.TryAddScoped<Elysian.Application.Features.Business.BusinessLocationReader>();
             services.TryAddScoped<Elysian.Application.Features.Shop.ShopCatalogReader>();
@@ -860,6 +864,18 @@ namespace Elysian.Infrastructure
             services.AddHttpClient<IStayFeedFetcher, StayFeedFetcher>().ConfigurePrimaryHttpMessageHandler(StayFeedFetcher.NewHandler);
             services.TryAddScoped<Elysian.Application.Features.Stays.StayFeeds>();
             services.Configure<StaySettings>(configuration.GetSection(StaySettings.SectionName));
+            // A stay after it is booked: changing it, everything about it on one page, cleans, reviews and the hour's work
+            services.TryAddScoped<Elysian.Application.Features.Stays.StayChanges>();
+            services.TryAddScoped<Elysian.Application.Features.Stays.StayReservations>();
+            services.TryAddScoped<Elysian.Application.Features.Stays.StayCleans>();
+            services.TryAddScoped<Elysian.Application.Features.Stays.StayReviewWork>();
+            services.TryAddScoped<Elysian.Application.Features.Stays.StaySweeps>();
+            // Claude reading a pasted listing and putting photos with their rooms
+            services.Configure<StayAssistantSettings>(configuration.GetSection(StayAssistantSettings.SectionName));
+            services.Configure<AnthropicSettings>(configuration.GetSection("Anthropic"));
+            services.AddHttpClient(AnthropicStayAssistant.PictureClient, httpClient => httpClient.Timeout = TimeSpan.FromSeconds(15));
+            services.TryAddSingleton<Elysian.Application.Features.Stays.IStayAssistant, AnthropicStayAssistant>();
+            services.TryAddScoped<Elysian.Application.Features.Stays.StayAssistance>();
 
             // A shop's orders: what a cart comes to, what an order holds while it is paid for, and the payment itself
             services.Configure<ShopPlatformSettings>(configuration.GetSection(ShopPlatformSettings.SectionName));

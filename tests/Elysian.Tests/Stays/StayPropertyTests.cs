@@ -24,7 +24,7 @@ namespace Elysian.Tests.Stays
     /// A stays site's properties: written as drafts, put on the site with their photos, and published to the
     /// edge beside the content with nothing private in them
     /// </summary>
-    public class StayPropertyTests : IDisposable
+    public partial class StayPropertyTests : IDisposable
     {
         private static readonly DateTimeOffset Now = new(2026, 12, 24, 15, 0, 0, TimeSpan.Zero);
         private static readonly ElysianTenantInfo Site = TestHost.Tenant with { Platform = PlatformNames.Stays, Runtime = RuntimeNames.Cloud, TemplateKey = "haven", TemplateVersion = 1 };
@@ -76,19 +76,23 @@ namespace Elysian.Tests.Stays
             Assert.All(requests, r => Assert.Equal(ModuleNames.Stays, RequestModules.For(typeof(GetStayPropertiesQuery).Assembly.GetType("Elysian.Application.Features.Stays." + r.Key)!)));
             // What a visitor's own page asks: which nights are free and what a stay would cost; booking one, and
             // their own booking by its key, which also lets them pay what it owes or call it off. The
-            // calendar file other sites read, found by the secret in its address. And the five jobs only
-            // the queue runs. Nothing else is open.
+            // calendar file other sites read, found by the secret in its address. What a guest does with their
+            // stay by the same key: writing to the host, saying when they arrive, asking for a change, leaving
+            // a review. What a cleaner does by the key in their email. And the five jobs only the queue runs.
+            // Nothing else is open.
             string[] open = [nameof(GetStayAvailabilityQuery), nameof(GetStayQuoteQuery), nameof(CreateStayBookingCommand), nameof(GetStayBookingStatusQuery),
                 nameof(ReleaseStayBookingCommand), nameof(StartStayPaymentCommand), nameof(CancelOwnStayBookingCommand), nameof(SettleStayPaymentsCommand), nameof(CheckStayRefundsCommand),
-                nameof(RefreshStaySiteCommand), nameof(RunStaySweepCommand), nameof(ReadStayFeedsCommand), nameof(GetStayCalendarFileQuery)];
+                nameof(RefreshStaySiteCommand), nameof(RunStaySweepCommand), nameof(ReadStayFeedsCommand), nameof(GetStayCalendarFileQuery),
+                nameof(WriteToStayHostCommand), nameof(SetStayArrivingCommand), nameof(AskStayChangeCommand), nameof(LeaveStayReviewCommand),
+                nameof(GetStayCleanPageQuery), nameof(UpdateStayCleanCommand), nameof(AddStayCleanPhotoCommand)];
             // When guests are charged, and how much, is the owner's alone to set
             string[] owners = [nameof(SaveStaySettingsCommand)];
             Assert.All(owners, name => Assert.Equal(PolicyNames.MemberWrite, requests[name]));
             Assert.All(open, name => Assert.Null(requests[name]));
             Assert.Equal(open.Length, requests.Count(r => r.Value == null));
-            Assert.All(requests.Where(r => r.Key.StartsWith("Get") && !open.Contains(r.Key)), r => Assert.Equal(PolicyNames.ProductRead, r.Value));
+            Assert.All(requests.Where(r => r.Key.EndsWith("Query") && !open.Contains(r.Key)), r => Assert.Equal(PolicyNames.ProductRead, r.Value));
             Assert.Equal(PolicyNames.ProductDelete, requests[nameof(DeleteStayPropertyCommand)]);
-            Assert.All(requests.Where(r => !r.Key.StartsWith("Get") && r.Key != nameof(DeleteStayPropertyCommand) && !open.Contains(r.Key) && !owners.Contains(r.Key)),
+            Assert.All(requests.Where(r => !r.Key.EndsWith("Query") && r.Key != nameof(DeleteStayPropertyCommand) && !open.Contains(r.Key) && !owners.Contains(r.Key)),
                 r => Assert.Equal(PolicyNames.ProductWrite, r.Value));
         }
 

@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Elysian.Application.Exceptions;
 using Elysian.Domain.Data;
 using Elysian.Application.Interfaces;
@@ -22,9 +23,24 @@ namespace Elysian.Application.Features.Stays
     /// <param name="CheckInDays">Days of the week (0 is Sunday) a stay may start on; empty for any</param>
     /// <param name="Taken">The nights that can't be booked, between today and the last check-out</param>
     /// <param name="IsTest">The visitor holds the site's test link: a booking made now is a test booking, and the page says so</param>
+    /// <param name="CheckOutDays">Days of the week a stay may end on; left out for any</param>
+    /// <param name="Pets">"yes" or "ask" where a guest can say they are bringing one; left out where they can't</param>
+    /// <param name="Extras">What a guest can add; left out where there is nothing</param>
+    /// <param name="TakesCodes">The site has a code somebody could type; left out where it has none</param>
+    /// <param name="Rules">The house rules and what is asked of a guest before they leave, to read before booking; left out where nothing is said</param>
     public sealed record StayAvailabilityModel(string Slug, bool Bookable, DateOnly Today, DateOnly FirstCheckIn, DateOnly LastCheckOut, int MinNights, int MaxNights,
         int MaxGuests, IReadOnlyList<int> CheckInDays, IReadOnlyList<DateOnly> Taken, long? FromCents, string Currency, bool CanBook = false,
-        string Mode = StayConfirmModes.Request, bool IsTest = false);
+        string Mode = StayConfirmModes.Request, bool IsTest = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<int>? CheckOutDays = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Pets = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaxPets = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<StayExtraOffer>? Extras = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? TakesCodes = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Rules = null);
+
+    /// <summary>Something a guest can add to a stay</summary>
+    /// <param name="Per">One of <see cref="StayPer"/></param>
+    public sealed record StayExtraOffer(Guid Id, string Name, string? Note, long Cents, string Per);
 
     /// <param name="Problem">One of <see cref="StayQuoteProblems"/> when there is no quote</param>
     /// <param name="Payment">
@@ -40,7 +56,8 @@ namespace Elysian.Application.Features.Stays
     /// </param>
     /// <param name="IsTest">The visitor holds the site's test link: booking now makes a test booking, paid with a test card. The page says so.</param>
     public sealed record StayQuoteModel(bool Ok, StayQuote? Quote, string? Problem, string? Message, StayPayPlan? Payment = null, long SecurityDepositCents = 0,
-        int DepositReturnDays = 0, IReadOnlyList<string>? CancelTerms = null, bool PayOnline = true, bool IsTest = false);
+        int DepositReturnDays = 0, IReadOnlyList<string>? CancelTerms = null, bool PayOnline = true, bool IsTest = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CodeProblem = null);
 
     public static class StayPublic
     {
@@ -71,7 +88,7 @@ namespace Elysian.Application.Features.Stays
         public async Task<StayAvailabilityModel> Handle(GetStayAvailabilityQuery request, CancellationToken cancellationToken)
         {
             var property = await context.ListedStayAsync(request.Slug, cancellationToken);
-            var pricing = property.Pricing();
+            var pricing = await context.PricingNowAsync(property, timeProvider, cancellationToken);
             var today = property.Today(timeProvider);
             var last = pricing.LastCheckOut(today);
 
@@ -81,6 +98,15 @@ namespace Elysian.Application.Features.Stays
                 .OrderBy(n => n.Night)
                 .Select(n => n.Night)
                 .ToListAsync(cancellationToken);
+            if (property.GapNights > 0)
+            {
+                // The nights just before somebody arrives would leave none free in between, so nobody can sleep there either
+                var arrivals = await context.SomebodySleeps(property.StayPropertyId).AsNoTracking().Where(n => n.Night >= today && n.Night < last).Select(n => n.Night).ToListAsync(cancellationToken);
+                taken = [.. taken.Concat(arrivals.SelectMany(n => StayNights.Between(n.AddDays(-property.GapNights), n))).Where(n => n >= today).Distinct().Order()];
+            }
+            var rules = property.Rules();
+            var extras = await context.ExtrasForAsync(property.StayPropertyId, cancellationToken);
+            var ruleLines = property.RuleLines();
 
             return new StayAvailabilityModel(property.Slug, pricing.Bookable, today, pricing.FirstCheckIn(today), last, pricing.MinNights, pricing.MaxNights,
                 pricing.MaxGuests, [.. pricing.CheckInDays.Order()], taken,
@@ -88,7 +114,11 @@ namespace Elysian.Application.Features.Stays
                 pricing.Bookable,
                 pricing.Bookable && payments != null && StayConfirmModes.Normalize(settings?.Value.ConfirmMode) == StayConfirmModes.Instant
                     && await payments.CanBookAsync(test, cancellationToken) ? StayConfirmModes.Instant : StayConfirmModes.Request,
-                test);
+                test, pricing.CheckOutDays.Count == 0 ? null : [.. pricing.CheckOutDays.Order()], rules.Pets is StayRules.Yes or StayRules.Ask ? rules.Pets : null,
+                rules.Pets is StayRules.Yes or StayRules.Ask ? rules.MaxPets : null,
+                extras.Count == 0 ? null : [.. extras.Select(e => new StayExtraOffer(e.StayExtraId, e.Name, e.Note, e.Cents, e.Per))],
+                await context.StayCodes.AnyAsync(c => !c.IsOff && (c.LastDay == null || c.LastDay >= today) && (c.StayPropertyId == null || c.StayPropertyId == property.StayPropertyId), cancellationToken) ? true : null,
+                ruleLines.Count == 0 ? null : ruleLines);
         }
     }
 
@@ -97,7 +127,10 @@ namespace Elysian.Application.Features.Stays
     /// here from the property's own rates; nothing a browser sends but the dates and the number of guests is used.
     /// </summary>
     /// <param name="TestKey">As on <see cref="GetStayAvailabilityQuery"/></param>
-    public record GetStayQuoteQuery(string Slug, DateOnly CheckIn, DateOnly CheckOut, int Guests, string? TestKey = null) : IRequest<StayQuoteModel>
+    /// <param name="Extras">The ids of what they would add</param>
+    /// <param name="Code">What they typed as a code</param>
+    public record GetStayQuoteQuery(string Slug, DateOnly CheckIn, DateOnly CheckOut, int Guests, string? TestKey = null, int Pets = 0, IReadOnlyList<Guid>? Extras = null,
+        string? Code = null) : IRequest<StayQuoteModel>
     {
         // Keeps the key out of logging
         public override string ToString() => $"{nameof(GetStayQuoteQuery)} {{ Slug = {Slug}, CheckIn = {CheckIn:O}, CheckOut = {CheckOut:O} }}";
@@ -122,13 +155,15 @@ namespace Elysian.Application.Features.Stays
         {
             var property = await context.ListedStayAsync(request.Slug, cancellationToken);
             var today = property.Today(timeProvider);
-            var result = StayQuoteCalculator.Quote(property.Pricing(), await context.SeasonsAsync(property.StayPropertyId, cancellationToken),
-                request.CheckIn, request.CheckOut, request.Guests, today);
+            var (code, codeProblem) = await context.CodeForAsync(request.Code, property.StayPropertyId, request.CheckIn, request.CheckOut, today, cancellationToken);
+            var result = StayQuoteCalculator.Quote(await context.PricingNowAsync(property, timeProvider, cancellationToken), await context.SeasonsAsync(property.StayPropertyId, cancellationToken),
+                request.CheckIn, request.CheckOut, request.Guests, today,
+                ask: new StayAsk(Math.Max(0, request.Pets), await context.PickExtrasAsync(property.StayPropertyId, request.Extras, cancellationToken), code?.ToTerms()));
             if (!result.Ok)
             {
                 return new StayQuoteModel(false, null, result.Problem, result.Message);
             }
-            if (await context.AnyTakenAsync(property.StayPropertyId, request.CheckIn, request.CheckOut, cancellationToken))
+            if (await context.AnyTakenAsync(property.StayPropertyId, request.CheckIn, request.CheckOut, cancellationToken, property.GapNights))
             {
                 return new StayQuoteModel(false, null, StayQuoteProblems.Taken, NotAvailable);
             }
@@ -139,7 +174,7 @@ namespace Elysian.Application.Features.Stays
             return new StayQuoteModel(true, result.Quote, null, null,
                 online ? StayPayPlan.For(site, result.Quote!.TotalCents, request.CheckIn, today, property.SecurityDepositCents) : null, property.SecurityDepositCents,
                 Math.Clamp(site.DepositReturnDays, StaySettings.MinDepositReturnDays, StaySettings.MaxDepositReturnDays),
-                StayCancelTerms.Describe(StayCancelTerms.For(site.CancelPolicy)), online, test);
+                StayCancelTerms.Describe(StayCancelTerms.For(site.CancelPolicy)), online, test, codeProblem);
         }
     }
 }

@@ -54,6 +54,7 @@ namespace Elysian.Application.Features.Stays
         public const int RefundWindowDays = 180;
 
         public const string Busy = "The page this guest may be paying on couldn't be closed just now. Try again in a moment.";
+        public const string RefundStopped = "Stripe returned part of it and then stopped, so the stay wasn't changed. What went back is written on the stay. Look at it again, then return the rest.";
         public const string RefundFailed = "The refund couldn't be made just now, so nothing was changed. Try again in a moment, or refund it in your Stripe dashboard and cancel here without a refund.";
         public const string PaidJustNow = "This guest paid a moment ago, so the stay is confirmed. Look at it again before you cancel it.";
         public const string BalancePaidJustNow = "This guest paid by card a moment ago. Look at the stay again.";
@@ -114,6 +115,14 @@ namespace Elysian.Application.Features.Stays
                 online: booking.OwedCents() <= 0 || booking.Status == StayBookingStatuses.Held || await CanBookAsync(booking.IsTest, cancellationToken));
 
         /// <summary>
+        /// Makes the page a change of a stay is paid on, and records it. The stay is changed the moment Stripe
+        /// says it was paid. Null when it can't be: the same reasons as <see cref="StartAsync"/>.
+        /// </summary>
+        public async Task<string?> StartChangeAsync(StayBooking booking, StayChange change, PaymentAccount account, string site, CancellationToken cancellationToken) =>
+            change.Status == StayChangeStatuses.Waiting && change.ExpiresAt > timeProvider.GetUtcNow() && Payable(change.PayCents)
+                ? await OpenPageAsync(booking, account, site, (change.PayCents, StayPaymentKinds.Change, 0), change, cancellationToken) : null;
+
+        /// <summary>
         /// Makes the page a stay's next payment is made on, and records it: the first part, the rest, or
         /// everything, as <see cref="StayPayPlan.DueFrom"/> says. A held stay's page lasts as long as its hold;
         /// any other lasts half an hour. Null when nothing is owed, the amount isn't one a card can be
@@ -126,15 +135,22 @@ namespace Elysian.Application.Features.Stays
             {
                 return null;
             }
+            return await OpenPageAsync(booking, account, site, due, null, cancellationToken);
+        }
 
+        private async Task<string?> OpenPageAsync(StayBooking booking, PaymentAccount account, string site, (long Cents, string Kind, long SecurityDepositCents) due, StayChange? change,
+            CancellationToken cancellationToken)
+        {
             var now = timeProvider.GetUtcNow();
             var expires = booking.Status == StayBookingStatuses.Held && booking.HoldEndsAt is { } held ? held : now.AddMinutes(HoldMinutes);
             var attempt = await context.StayPayments.CountAsync(p => p.StayBookingId == booking.StayBookingId, cancellationToken);
-            var nights = booking.CheckOut.DayNumber - booking.CheckIn.DayNumber;
+            var (checkIn, checkOut, guests) = change == null ? (booking.CheckIn, booking.CheckOut, booking.Guests) : (change.CheckIn, change.CheckOut, change.Adults + change.Children);
+            var nights = checkOut.DayNumber - checkIn.DayNumber;
             var what = due.Kind switch
             {
                 StayPaymentKinds.Deposit => "First payment for ",
                 StayPaymentKinds.Balance => "The rest of the payment for ",
+                StayPaymentKinds.Change => "The difference in price for ",
                 _ => "",
             };
             var withDeposit = due.SecurityDepositCents > 0 ? $" Includes a refundable security deposit of {StayEmails.Money(due.SecurityDepositCents)}." : "";
@@ -144,8 +160,8 @@ namespace Elysian.Application.Features.Stays
             {
                 // The guest's token is in neither address: their browser keeps it for the tab while they are away
                 page = await Door(booking).CreateCheckoutAsync(new NewCheckout(account.StripeAccountId, booking.StayBookingId, connections.Tenant.Identifier!,
-                    (int)due.Cents, $"{booking.PropertyName}: {StayEmails.Range(booking.CheckIn, booking.CheckOut)}",
-                    $"{what}{StayEmails.Count(nights, "night", "nights")}, {StayEmails.Count(booking.Guests, "guest", "guests")}. Booking {booking.Reference} with {connections.Tenant.Name}.{withDeposit}",
+                    (int)due.Cents, $"{booking.PropertyName}: {StayEmails.Range(checkIn, checkOut)}",
+                    $"{what}{StayEmails.Count(nights, "night", "nights")}, {StayEmails.Count(guests, "guest", "guests")}. Booking {booking.Reference} with {connections.Tenant.Name}.{withDeposit}",
                     booking.GuestEmail, $"{site}{StayLinks.BookingPath}?{StayLinks.PaidParameter}=1", $"{site}{StayLinks.BookingPath}?{StayLinks.CancelledParameter}=1",
                     expires, attempt, NewCheckout.StayPurpose, booking.IsTest), cancellationToken);
             }
@@ -159,6 +175,7 @@ namespace Elysian.Application.Features.Stays
             {
                 StayPaymentId = Guid.NewGuid(),
                 StayBookingId = booking.StayBookingId,
+                StayChangeId = change?.StayChangeId,
                 Kind = due.Kind,
                 AmountCents = due.Cents,
                 SecurityDepositCents = due.SecurityDepositCents,
@@ -175,6 +192,10 @@ namespace Elysian.Application.Features.Stays
             if (booking.Status == StayBookingStatuses.Approved && (booking.HoldEndsAt == null || booking.HoldEndsAt < expires))
             {
                 booking.HoldEndsAt = expires;
+            }
+            if (change != null && change.ExpiresAt < expires)
+            {
+                change.ExpiresAt = expires;
             }
             try
             {
@@ -230,7 +251,7 @@ namespace Elysian.Application.Features.Stays
                 var state = await Door(booking).GetCheckoutAsync(payment.StripeAccountId, payment.CheckoutSessionId, cancellationToken);
                 if (state.Status == CheckoutStatus.Paid)
                 {
-                    Confirm(booking, payment, state);
+                    await ConfirmAsync(booking, payment, state, cancellationToken);
                     paid.Add(payment);
                 }
                 else if (state.Status == CheckoutStatus.Expired)
@@ -287,7 +308,7 @@ namespace Elysian.Application.Features.Stays
                     var state = await Door(booking).ExpireCheckoutAsync(payment.StripeAccountId, payment.CheckoutSessionId, cancellationToken);
                     if (state.Status == CheckoutStatus.Paid)
                     {
-                        Confirm(booking, payment, state);
+                        await ConfirmAsync(booking, payment, state, cancellationToken);
                         paid.Add(payment);
                     }
                     else
@@ -339,56 +360,145 @@ namespace Elysian.Application.Features.Stays
         /// </summary>
         /// <param name="cents">How much; left out, everything that is left. Never more than is left.</param>
         /// <param name="reason">One of <see cref="StayRefundReasons"/></param>
-        public async Task<long> RefundAsync(StayBooking booking, long? cents, string reason, CancellationToken cancellationToken)
+        /// <param name="keepDeposit">The stay stands: its security deposit, or what was kept of it, is left where it is</param>
+        /// <param name="only">Take it from this payment and no other</param>
+        public async Task<long> RefundAsync(StayBooking booking, long? cents, string reason, CancellationToken cancellationToken, bool keepDeposit = false, StayPayment? only = null)
         {
-            var live = Door(booking).IsLive;
-            var payments = await context.StayPayments
-                .Where(p => p.StayBookingId == booking.StayBookingId && p.Status == StayPaymentStatuses.Paid && p.StripePaymentId != null && p.IsLive == live)
-                .OrderByDescending(p => p.Attempt)
-                .ToListAsync(cancellationToken);
-
-            var left = payments.Sum(p => Math.Max(0, p.AmountCents - (p.RefundedCents ?? 0)));
-            var want = Math.Clamp(cents ?? left, 0, left);
-            var now = timeProvider.GetUtcNow();
             long refunded = 0;
-            foreach (var payment in payments)
+            foreach (var piece in await PiecesAsync(booking, cents, keepDeposit, only, cancellationToken))
             {
-                var before = payment.RefundedCents ?? 0;
-                var piece = Math.Min(payment.AmountCents - before, want - refunded);
-                if (piece <= 0)
-                {
-                    continue;
-                }
-
                 try
                 {
-                    // Named for the payment as it stands here: asked again before anything was written down (a
-                    // save that failed, a press repeated), it is the same refund and nothing more goes back
-                    await Door(booking).RefundAmountAsync(payment.StripeAccountId, payment.StripePaymentId!, piece,
-                        $"stay-refund-{payment.StayPaymentId:N}-{before}-{piece}", cancellationToken);
+                    await SendAsync(booking, piece, cancellationToken);
                 }
                 catch (PaymentGatewayException ex)
                 {
                     logger.LogError(ex, "Stripe wouldn't refund a payment for stay {Reference}", booking.Reference);
                     throw new ConflictException(RefundFailed);
                 }
+                WriteDown(booking, [piece], reason);
+                refunded += piece.Cents;
+            }
+            return refunded;
+        }
 
-                payment.RefundedCents = before + piece;
+        /// <summary>
+        /// Gives money back together with what it is for, on a stay that stands. Everything is saved first and
+        /// only kept once Stripe has taken it, so the nights can't turn out to be gone, or the stay changed by
+        /// somebody else, after the money has left. Two at once for one stay: the second is refused before
+        /// Stripe is asked.
+        /// </summary>
+        /// <param name="writeAndSave">Given the cents going back: puts the change on the stay and saves it. Throws <see cref="ConflictException"/> when it can't be.</param>
+        /// <param name="partly">Given the stay as it is and the cents that did go back, when Stripe stopped part way: puts only that on the stay</param>
+        public async Task<long> RefundAndSaveAsync(StayBooking booking, long? cents, string reason, Func<long, Task> writeAndSave, Action<StayBooking, long> partly,
+            CancellationToken cancellationToken, bool keepDeposit = false, StayPayment? only = null)
+        {
+            if (!context.Database.IsRelational())
+            {
+                // Nothing to undo a save with: the money first
+                var sent = await RefundAsync(booking, cents, reason, cancellationToken, keepDeposit, only);
+                await writeAndSave(sent);
+                return sent;
+            }
+
+            await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+            // Takes the stay's row until this is over, if it is still as it was read
+            var (id, status, total, paid, returned, refunded) = (booking.StayBookingId, booking.Status, booking.TotalCents, booking.PaidCents, booking.ReturnedCents, booking.RefundedCents);
+            if (await context.StayBookings.Where(b => b.StayBookingId == id && b.Status == status && b.TotalCents == total && b.PaidCents == paid && b.ReturnedCents == returned && b.RefundedCents == refunded)
+                .ExecuteUpdateAsync(set => set.SetProperty(b => b.TotalCents, b => b.TotalCents), cancellationToken) == 0)
+            {
+                throw new ConflictException(StayBookings.Changed);
+            }
+
+            var pieces = await PiecesAsync(booking, cents, keepDeposit, only, cancellationToken);
+            var back = pieces.Sum(p => p.Cents);
+            WriteDown(booking, pieces, reason);
+            await writeAndSave(back);
+
+            var gone = new List<RefundPiece>();
+            try
+            {
+                foreach (var piece in pieces)
+                {
+                    await SendAsync(booking, piece, cancellationToken);
+                    gone.Add(piece);
+                }
+            }
+            catch (PaymentGatewayException ex)
+            {
+                logger.LogError(ex, "Stripe wouldn't refund a payment for stay {Reference}", booking.Reference);
+                await transaction.RollbackAsync(CancellationToken.None);
+                // What is tracked is what was just undone
+                context.ChangeTracker.Clear();
+                if (gone.Count == 0)
+                {
+                    throw new ConflictException(RefundFailed);
+                }
+                var asItIs = await context.StayBookings.SingleAsync(b => b.StayBookingId == id, CancellationToken.None);
+                var ids = gone.Select(p => p.Payment.StayPaymentId).ToList();
+                var payments = await context.StayPayments.Where(p => ids.Contains(p.StayPaymentId)).ToListAsync(CancellationToken.None);
+                WriteDown(asItIs, [.. gone.Select(p => p with { Payment = payments.Single(x => x.StayPaymentId == p.Payment.StayPaymentId) })], reason);
+                partly(asItIs, gone.Sum(p => p.Cents));
+                await context.SaveChangesAsync(CancellationToken.None);
+                throw new ConflictException(RefundStopped);
+            }
+            await transaction.CommitAsync(CancellationToken.None);
+            return back;
+        }
+
+        /// <param name="Before">What had gone back of the payment before this</param>
+        private sealed record RefundPiece(StayPayment Payment, long Before, long Cents);
+
+        private async Task<List<RefundPiece>> PiecesAsync(StayBooking booking, long? cents, bool keepDeposit, StayPayment? only, CancellationToken cancellationToken)
+        {
+            var live = Door(booking).IsLive;
+            var payments = await context.StayPayments
+                .Where(p => p.StayBookingId == booking.StayBookingId && p.Status == StayPaymentStatuses.Paid && p.StripePaymentId != null && p.IsLive == live)
+                .OrderByDescending(p => p.Attempt)
+                .ToListAsync(cancellationToken);
+            if (only != null)
+            {
+                payments.RemoveAll(p => p.StayPaymentId != only.StayPaymentId);
+            }
+
+            long LeftOf(StayPayment p) => Math.Max(0, p.AmountCents - (p.RefundedCents ?? 0)
+                - (!keepDeposit || p.SecurityDepositCents == 0 ? 0 : booking.DepositReturnedAt == null ? p.SecurityDepositCents : booking.DepositKeptCents));
+            var left = payments.Sum(LeftOf);
+            var want = Math.Clamp(cents ?? left, 0, left);
+            var pieces = new List<RefundPiece>();
+            foreach (var payment in payments)
+            {
+                var piece = Math.Min(LeftOf(payment), want);
+                if (piece > 0)
+                {
+                    pieces.Add(new RefundPiece(payment, payment.RefundedCents ?? 0, piece));
+                    want -= piece;
+                }
+            }
+            return pieces;
+        }
+
+        // Named for the payment as it stood: asked again before anything was written down (a save that failed,
+        // a press repeated), it is the same refund and nothing more goes back
+        private Task SendAsync(StayBooking booking, RefundPiece piece, CancellationToken cancellationToken) =>
+            Door(booking).RefundAmountAsync(piece.Payment.StripeAccountId, piece.Payment.StripePaymentId!, piece.Cents,
+                $"stay-refund-{piece.Payment.StayPaymentId:N}-{piece.Before}-{piece.Cents}", cancellationToken);
+
+        private void WriteDown(StayBooking booking, IReadOnlyList<RefundPiece> pieces, string reason)
+        {
+            var now = timeProvider.GetUtcNow();
+            foreach (var (payment, before, cents) in pieces)
+            {
+                payment.RefundedCents = before + cents;
                 payment.RefundedAt ??= now;
-                refunded += piece;
+                booking.RefundedCents = (booking.RefundedCents ?? 0) + cents;
+                booking.RefundedAt ??= now;
                 context.StayRefunds.Add(new StayRefund
                 {
-                    StayRefundId = Guid.NewGuid(), StayBookingId = booking.StayBookingId, StayPaymentId = payment.StayPaymentId, AmountCents = piece, Reason = reason,
+                    StayRefundId = Guid.NewGuid(), StayBookingId = booking.StayBookingId, StayPaymentId = payment.StayPaymentId, AmountCents = cents, Reason = reason,
                     Status = StayRefundStatuses.Done, RequestedAt = now, CompletedAt = now,
                 });
             }
-
-            if (refunded > 0)
-            {
-                booking.RefundedCents = (booking.RefundedCents ?? 0) + refunded;
-                booking.RefundedAt ??= now;
-            }
-            return refunded;
         }
 
         /// <summary>
@@ -662,6 +772,67 @@ namespace Elysian.Application.Features.Stays
                 .ToListAsync(cancellationToken);
         }
 
+        /// <summary>
+        /// Gives back what was paid for a change that could no longer be made: its nights had been let go, or
+        /// the stay called off. Run after such a payment is found, and every hour in case it couldn't be then.
+        /// One the owner returned in their Stripe dashboard first is only written down, so that it stops
+        /// counting as paid towards the stay.
+        /// </summary>
+        public async Task<int> ReturnLateChangesAsync(CancellationToken cancellationToken)
+        {
+            var late = await context.StayPayments
+                .Where(p => p.Kind == StayPaymentKinds.Change && p.Status == StayPaymentStatuses.Paid
+                    && !context.StayRefunds.Any(r => r.StayPaymentId == p.StayPaymentId && r.Reason == StayRefundReasons.TooLate)
+                    && context.StayChanges.Any(c => c.StayChangeId == p.StayChangeId && c.Status != StayChangeStatuses.Made && c.Status != StayChangeStatuses.Waiting))
+                .Take(50).ToListAsync(cancellationToken);
+            var returned = 0;
+            foreach (var payment in late)
+            {
+                if (await context.StayBookings.FirstOrDefaultAsync(b => b.StayBookingId == payment.StayBookingId, cancellationToken) is not { } booking || Door(booking).IsLive != payment.IsLive)
+                {
+                    continue;
+                }
+                try
+                {
+                    var already = payment.RefundedCents ?? 0;
+                    var back = already + await RefundAndSaveAsync(booking, null, StayRefundReasons.TooLate, async sent =>
+                    {
+                        booking.ReturnedCents += already + sent;
+                        if (already > 0)
+                        {
+                            context.StayRefunds.Add(new StayRefund
+                            {
+                                StayRefundId = Guid.NewGuid(), StayBookingId = booking.StayBookingId, StayPaymentId = payment.StayPaymentId, AmountCents = already,
+                                Reason = StayRefundReasons.TooLate, Status = StayRefundStatuses.Done, RequestedAt = timeProvider.GetUtcNow(), CompletedAt = timeProvider.GetUtcNow(),
+                            });
+                        }
+                        if (!await SaveAsync(cancellationToken))
+                        {
+                            throw new ConflictException(StayBookings.Changed);
+                        }
+                    }, (_, _) => { }, cancellationToken, only: payment);
+                    returned++;
+                    await TellAsync(booking, (stay, link) => StayEmails.GuestChangeTooLate(stay, link, back, mailer.Settings),
+                        (stay, to) => StayEmails.OwnerChangeTooLate(stay, back, to, mailer.Settings), cancellationToken);
+                }
+                catch (ConflictException)
+                {
+                    logger.LogCritical("What a guest paid for a change to stay {Reference} too late couldn't be given back yet; it is tried again within the hour", booking.Reference);
+                }
+            }
+            return returned;
+        }
+
+        private async Task ConfirmAsync(StayBooking booking, StayPayment payment, CheckoutState state, CancellationToken cancellationToken)
+        {
+            Confirm(booking, payment, state);
+            if (payment.StayChangeId is { } changeId)
+            {
+                // In the same save as the payment, or not at all: false leaves the change as it was, and the money goes back
+                await StayChanges.MakePaidAsync(context, booking, changeId, timeProvider, cancellationToken);
+            }
+        }
+
         private void Confirm(StayBooking booking, StayPayment payment, CheckoutState state)
         {
             var now = timeProvider.GetUtcNow();
@@ -680,7 +851,7 @@ namespace Elysian.Application.Features.Stays
                 booking.ConfirmedAt = now;
                 booking.HoldEndsAt = null;
             }
-            if (booking.PaidCents >= booking.TotalCents)
+            if (booking.NetPaidCents() >= booking.TotalCents)
             {
                 booking.BalanceOverdueAt = null;
             }
@@ -725,6 +896,23 @@ namespace Elysian.Application.Features.Stays
         /// <summary>Tells the guest and the owner. The record is already saved, so nothing here can undo it or throws.</summary>
         private async Task AfterPaidAsync(StayBooking booking, StayPayment payment, CancellationToken cancellationToken)
         {
+            if (payment.StayChangeId is { } changeId)
+            {
+                var change = await context.StayChanges.AsNoTracking().FirstOrDefaultAsync(c => c.StayChangeId == changeId, cancellationToken);
+                if (change?.Status != StayChangeStatuses.Made)
+                {
+                    await ReturnLateChangesAsync(cancellationToken);
+                    return;
+                }
+                if (await context.StayProperties.AsNoTracking().FirstOrDefaultAsync(p => p.StayPropertyId == booking.StayPropertyId, cancellationToken) is { } property)
+                {
+                    await StayChanges.AfterAsync(context, booking, property, timeProvider, logger, cancellationToken);
+                }
+                await TellAsync(booking, (stay, link) => StayEmails.GuestChanged(stay, link, change.Before, $"Your {StayEmails.Money(payment.AmountCents)} payment was received. Thank you.", null, mailer.Settings),
+                    (stay, to) => StayEmails.OwnerChangePaid(stay, change.Before, payment.AmountCents, to, mailer.Settings), cancellationToken);
+                return;
+            }
+
             if (booking.Status != StayBookingStatuses.Confirmed)
             {
                 logger.LogCritical("Stay {Reference} was paid ({Cents} cents) after its dates had been let go", booking.Reference, payment.AmountCents);

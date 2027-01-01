@@ -38,7 +38,11 @@ namespace Elysian.Application.Features.Sites.Queries
     /// <param name="DepositsToReturn">Security deposits that couldn't be returned by themselves and need the owner</param>
     /// <param name="BookedTwice">Reservations read from another site's calendar that cross a stay booked here</param>
     /// <param name="BalancesOverdue">Confirmed stays whose second payment is past its day and still owed</param>
-    public sealed record HomeStaysModel(int Requests, int DepositsToReturn, int BookedTwice, int BalancesOverdue);
+    /// <param name="Messages">Stays with a message from their guest nobody has opened</param>
+    /// <param name="ChangesAsked">Stays whose guest asked for other dates or guests</param>
+    /// <param name="CleansDeclined">Jobs whose cleaner can't</param>
+    /// <param name="ReviewsWaiting">Guests' reviews nobody has looked at</param>
+    public sealed record HomeStaysModel(int Requests, int DepositsToReturn, int BookedTwice, int BalancesOverdue, int Messages = 0, int ChangesAsked = 0, int CleansDeclined = 0, int ReviewsWaiting = 0);
 
     /// <summary>The photos module: what visitors see</summary>
     /// <param name="Photos">Photos in the site's collections; a story's photos are its own and aren't counted</param>
@@ -150,7 +154,12 @@ namespace Elysian.Application.Features.Sites.Queries
                 await bookings.CountAsync(b => b.DepositNeedsOwnerAt != null && b.DepositReturnedAt == null, cancellationToken),
                 await context.StayBlocks.AsNoTracking().CountAsync(b => b.ConflictAt != null, cancellationToken),
                 // Marked by the hourly job on the day after it was due, in the property's own day, and cleared when it is paid
-                await bookings.CountAsync(b => b.Status == StayBookingStatuses.Confirmed && b.BalanceOverdueAt != null, cancellationToken));
+                await bookings.CountAsync(b => b.Status == StayBookingStatuses.Confirmed && b.BalanceOverdueAt != null, cancellationToken),
+                await context.StayMessages.AsNoTracking().Where(m => m.FromGuest && m.ReadAt == null && bookings.Any(b => b.StayBookingId == m.StayBookingId))
+                    .Select(m => m.StayBookingId).Distinct().CountAsync(cancellationToken),
+                await context.StayChanges.AsNoTracking().CountAsync(c => c.Status == StayChangeStatuses.Asked, cancellationToken),
+                await context.StayCleans.AsNoTracking().CountAsync(c => c.Status == StayCleanStatuses.Declined, cancellationToken),
+                await context.StayReviews.AsNoTracking().CountAsync(r => r.Status == StayReviewStatuses.Waiting, cancellationToken));
         }
 
         public async Task<HomeSummaryModel> Handle(GetHomeSummaryQuery request, CancellationToken cancellationToken)

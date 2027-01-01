@@ -76,6 +76,15 @@ namespace Elysian.Domain.Data
 
         /// <summary>The security deposit going back after the guest left</summary>
         public const string Deposit = "deposit";
+
+        /// <summary>The stay was made shorter or cheaper</summary>
+        public const string Change = "change";
+
+        /// <summary>The owner gave some of it back, and the stay stands</summary>
+        public const string Goodwill = "goodwill";
+
+        /// <summary>A change was paid for after its nights had been let go</summary>
+        public const string TooLate = "too-late";
     }
 
     public static class StayRefundStatuses

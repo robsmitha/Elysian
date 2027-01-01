@@ -89,5 +89,10 @@ namespace Elysian.Infrastructure.Settings
 
         /// <summary>The email before check-in waits until the guest has signed their agreement. It holds nothing else: not the confirmation, nor anything about money.</summary>
         public bool HoldArrivalUntilSigned { get; set; }
+
+        public const int MostReplies = 20;
+
+        /// <summary>Answers the owner writes often, to start a message from</summary>
+        public List<string> SavedReplies { get; set; } = [];
     }
 }

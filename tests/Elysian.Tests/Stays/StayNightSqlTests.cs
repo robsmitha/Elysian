@@ -261,13 +261,153 @@ namespace Elysian.Tests.Stays
             return new StayPayments(context, gateway, connections, mailer, TimeProvider.System, NullLogger<StayPayments>.Instance);
         }
 
-        private Task<StayBookingStartModel> GuestBooksAsync(ElysianTenantInfo tenant, DateOnly checkIn, DateOnly checkOut, string requestId, StaySettings? settings = null)
+        private Task<StayBookingStartModel> GuestBooksAsync(ElysianTenantInfo tenant, DateOnly checkIn, DateOnly checkOut, string requestId, StaySettings? settings = null, string? code = null)
         {
             var context = Context(tenant);
             var human = Mock.Of<IHumanVerificationService>(h => h.VerifyAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()) == Task.FromResult(true));
             return new CreateStayBookingCommandHandler(context, Payments(context, tenant), human, new FixedTenantSettings<StaySettings>(settings ?? new StaySettings()), TimeProvider.System,
                 NullLogger<CreateStayBookingCommandHandler>.Instance)
-                .Handle(new CreateStayBookingCommand(checkIn, checkOut, 2, "Ana Reyes", "ana@example.com", null, null, requestId, "turnstile-token", null) { Slug = "lake-cabin" }, default);
+                .Handle(new CreateStayBookingCommand(checkIn, checkOut, 2, "Ana Reyes", "ana@example.com", null, null, requestId, "turnstile-token", null, Code: code) { Slug = "lake-cabin" }, default);
+        }
+
+        /// <summary>Three nights, $600, paid by card</summary>
+        private async Task<Guid> PaidStayAsync()
+        {
+            await PayableAsync(TenantA);
+            var booked = await GuestBooksAsync(TenantA, Day(4), Day(7), "request-000000000001");
+            gateway.CheckoutStates["cs_test_1"] = CheckoutStatus.Paid;
+            await StatusAsync(TenantA, booked.Token);
+            var stay = await Context(TenantA).StayBookings.SingleAsync();
+            Assert.Equal((StayBookingStatuses.Confirmed, 60000L), (stay.Status, stay.PaidCents));
+            return stay.StayBookingId;
+        }
+
+        private async Task ShortenAsync(Guid id)
+        {
+            var context = Context(TenantA);
+            var property = (await context.StayProperties.AsNoTracking().SingleAsync()).StayPropertyId;
+            var changes = new StayChanges(context, Payments(context, TenantA), TimeProvider.System, NullLogger<StayChanges>.Instance);
+            await new ChangeStayCommandHandler(context, changes, TimeProvider.System)
+                .Handle(new ChangeStayCommand(id, property, Day(4), Day(5), 2, DifferenceCents: -40000, Way: StayChangeWays.Refund), default);
+        }
+
+        [Fact]
+        public async Task A_change_that_costs_less_is_kept_only_with_its_refund_and_the_refund_only_with_the_change()
+        {
+            if (Server == null) return;
+            var id = await PaidStayAsync();
+
+            gateway.FailRefunds = true;
+            Assert.Equal(StayPayments.RefundFailed, (await Assert.ThrowsAsync<ConflictException>(() => ShortenAsync(id))).Message);
+            var check = Context(TenantA);
+            var stay = await check.StayBookings.SingleAsync();
+            Assert.Equal((Day(7), 60000L, 0L, (long?)null), (stay.CheckOut, stay.TotalCents, stay.ReturnedCents, stay.RefundedCents));
+            Assert.Equal((3, 0, 0), (await check.StayNights.CountAsync(), await check.StayRefunds.CountAsync(), await check.StayChanges.CountAsync()));
+
+            gateway.FailRefunds = false;
+            await ShortenAsync(id);
+            check = Context(TenantA);
+            stay = await check.StayBookings.SingleAsync();
+            Assert.Equal((Day(5), 20000L, 40000L, 40000L), (stay.CheckOut, stay.TotalCents, stay.ReturnedCents, stay.RefundedCents));
+            Assert.Equal((1, 1), (await check.StayNights.CountAsync(), await check.StayRefunds.CountAsync()));
+            Assert.Equal(40000, Assert.Single(gateway.PartRefunds).Cents);
+        }
+
+        [Fact]
+        public async Task Of_a_change_and_refunds_made_at_once_one_sends_money_and_the_rest_send_none()
+        {
+            if (Server == null) return;
+            var id = await PaidStayAsync();
+
+            using var start = new SemaphoreSlim(0);
+            var attempts = Enumerable.Range(0, 6).Select(i => Task.Run(async () =>
+            {
+                await start.WaitAsync();
+                try
+                {
+                    if (i == 0)
+                    {
+                        await ShortenAsync(id);
+                    }
+                    else
+                    {
+                        // Each a different amount, so that Stripe would take every one of them for a refund of its own
+                        var context = Context(TenantA);
+                        var payments = Payments(context, TenantA);
+                        var reservations = new StayReservations(context, payments, Mock.Of<IPhotoStorage>(), new FixedTenantAccessor(TenantA), new FixedTenantSettings<StaySettings>(new StaySettings()), TimeProvider.System);
+                        await new GiveBackStayCommandHandler(context, payments, reservations).Handle(new GiveBackStayCommand(id, "Sorry", 1000 + i, 0), default);
+                    }
+                    return true;
+                }
+                catch (ConflictException)
+                {
+                    return false;
+                }
+            })).ToList();
+            start.Release(attempts.Count);
+            var results = await Task.WhenAll(attempts);
+
+            // Whatever went at Stripe is on the stay, once
+            var stay = await Context(TenantA).StayBookings.SingleAsync();
+            var gone = gateway.PartRefunds.Sum(r => r.Cents);
+            Assert.Equal((gone, gone), (stay.RefundedCents ?? 0, stay.ReturnedCents));
+            Assert.Equal(results.Count(r => r), gateway.PartRefunds.Count);
+            Assert.Equal(stay.TotalCents, stay.NetPaidCents());
+            Assert.Contains(true, results);
+            Assert.Contains(false, results);
+        }
+
+        [Fact]
+        public async Task A_refund_from_two_payments_that_stops_half_way_is_written_down_as_far_as_it_went()
+        {
+            if (Server == null) return;
+            var id = await PaidStayAsync();
+            var context = Context(TenantA);
+            var first = await context.StayPayments.SingleAsync();
+            context.StayPayments.Add(new StayPayment
+            {
+                StayPaymentId = Guid.NewGuid(), StayBookingId = id, Kind = StayPaymentKinds.Balance, AmountCents = 15000, IsLive = first.IsLive, StripeAccountId = first.StripeAccountId,
+                CheckoutSessionId = "cs_more", StripePaymentId = "pi_more", Status = StayPaymentStatuses.Paid, Attempt = first.Attempt + 1, ExpiresAt = first.ExpiresAt, PaidAt = first.PaidAt,
+            });
+            var stay = await context.StayBookings.SingleAsync();
+            first.AmountCents = 45000;
+            await context.SaveChangesAsync();
+
+            gateway.FailRefundsAfter = 1;
+            Assert.Equal(StayPayments.RefundStopped, (await Assert.ThrowsAsync<ConflictException>(() => ShortenAsync(id))).Message);
+            stay = await Context(TenantA).StayBookings.SingleAsync();
+            Assert.Equal((Day(7), 60000L, 15000L, 15000L), (stay.CheckOut, stay.TotalCents, stay.ReturnedCents, stay.RefundedCents));
+
+            // Tried again, only the rest goes
+            gateway.FailRefundsAfter = null;
+            await ShortenAsync(id);
+            Assert.Equal([15000L, 25000L], gateway.PartRefunds.Select(r => r.Cents));
+            stay = await Context(TenantA).StayBookings.SingleAsync();
+            Assert.Equal((20000L, 20000L), (stay.TotalCents, stay.NetPaidCents()));
+        }
+
+        [Fact]
+        public async Task Of_many_guests_with_the_last_use_of_a_code_at_once_one_has_it()
+        {
+            if (Server == null) return;
+            await PayableAsync(TenantA);
+            var context = Context(TenantA);
+            context.StayCodes.Add(new StayCode { StayCodeId = Guid.NewGuid(), Code = "WINTER", Percent = 10, MostUses = 1 });
+            await context.SaveChangesAsync();
+
+            using var start = new SemaphoreSlim(0);
+            var attempts = Enumerable.Range(0, 6).Select(i => Task.Run(async () =>
+            {
+                await start.WaitAsync();
+                // Nights of their own: nothing but the code is wanted by two
+                return await GuestBooksAsync(TenantA, Day(4 + (i * 4)), Day(7 + (i * 4)), $"request-{i:D12}", code: "WINTER");
+            })).ToList();
+            start.Release(attempts.Count);
+            var results = await Task.WhenAll(attempts);
+
+            Assert.Single(results, r => r.Outcome == StayBookingOutcomes.Pay);
+            Assert.All(results.Where(r => r.Outcome != StayBookingOutcomes.Pay), r => Assert.Equal(StayQuoteProblems.Code, r.Problem));
+            Assert.Equal((1, 3), (await Context(TenantA).StayBookings.CountAsync(), await Context(TenantA).StayNights.CountAsync()));
         }
 
         private Task<StayGuestBookingModel> StatusAsync(ElysianTenantInfo tenant, string? token)
