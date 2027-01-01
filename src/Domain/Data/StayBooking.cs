@@ -37,7 +37,14 @@ namespace Elysian.Domain.Data
         /// <summary>The day the guest leaves. Its night is not taken, so another guest can arrive that day.</summary>
         public DateOnly CheckOut { get; set; }
 
+        /// <summary>Everyone who is coming, children too</summary>
         public int Guests { get; set; }
+
+        /// <summary>How many of them are children. 0 where nobody said.</summary>
+        public int Children { get; set; }
+
+        /// <summary>A service animal isn't one, and is never counted</summary>
+        public int Pets { get; set; }
 
         public string GuestName { get; set; }
 
@@ -172,6 +179,36 @@ namespace Elysian.Domain.Data
 
         public DateTimeOffset? RefundedAt { get; set; }
 
+        /// <summary>
+        /// Lines of <see cref="StayCharge"/> that ask for more after the stay was agreed, in cents. Part of
+        /// <see cref="TotalCents"/>, and never a reason to keep a guest from the door code.
+        /// </summary>
+        public long LaterCents { get; set; }
+
+        /// <summary>
+        /// What was given back while the stay stands: a shorter stay, a broken heater. No longer paid towards it,
+        /// so what is owed and what comes back on cancelling are worked out without it.
+        /// </summary>
+        public long ReturnedCents { get; set; }
+
+        /// <summary>The code used to book it</summary>
+        public Guid? StayCodeId { get; set; }
+
+        /// <summary>This guest's own way in, in place of the property's code. As private as that is.</summary>
+        public string? DoorCode { get; set; }
+
+        /// <summary>When the guest says they will arrive, on the property's own clock</summary>
+        public TimeOnly? ArrivingAt { get; set; }
+
+        /// <summary>When the guest was told how to get in is on their page</summary>
+        public DateTimeOffset? ArrivalToldAt { get; set; }
+
+        /// <summary>When the guest was asked for a review, so they are asked once</summary>
+        public DateTimeOffset? ReviewAskedAt { get; set; }
+
+        /// <summary>When its dates, guests or property last changed</summary>
+        public DateTimeOffset? ChangedAt { get; set; }
+
         public class Configuration : AuditableEntityConfiguration<StayBooking>
         {
             public const string RequestIndex = "AK_StayBooking_Request";
@@ -212,6 +249,7 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.CancelPolicy).HasMaxLength(16);
                 builder.Property(e => e.CancelTermsJson).HasMaxLength(400);
                 builder.Property(e => e.CancelledBy).HasMaxLength(16);
+                builder.Property(e => e.DoorCode).HasMaxLength(60);
 
                 builder.HasIndex(["TenantId", nameof(Reference)]).IsUnique().HasDatabaseName("AK_StayBooking_Reference");
                 builder.HasIndex(["TenantId", nameof(StayPropertyId), nameof(CheckIn)]).HasDatabaseName("IX_StayBooking_Property");
@@ -372,6 +410,9 @@ namespace Elysian.Domain.Data
         /// <summary>When the owner was emailed about it, so they are told once</summary>
         public DateTimeOffset? ConflictToldAt { get; set; }
 
+        /// <summary>What a reservation from another site brought in, as its owner typed it: that site's calendar never says</summary>
+        public long? EarnedCents { get; set; }
+
         public class Configuration : AuditableEntityConfiguration<StayBlock>
         {
             public override void Configure(EntityTypeBuilder<StayBlock> builder)
@@ -429,6 +470,15 @@ namespace Elysian.Domain.Data
         public Guid? StayBookingId { get; set; }
 
         public Guid? StayBlockId { get; set; }
+
+        /// <summary>
+        /// Nobody sleeps here this night: it is kept free after the stay or reservation it belongs to. A guest
+        /// can't have it; the owner and another site's reservation can.
+        /// </summary>
+        public bool IsGap { get; set; }
+
+        /// <summary>Held for a change of the stay that hasn't been paid for yet. The stay has it only once it has.</summary>
+        public Guid? StayChangeId { get; set; }
 
         public class Configuration : IEntityTypeConfiguration<StayNight>
         {

@@ -67,7 +67,7 @@ namespace Elysian.Application.Features.Stays
             var percent = PercentBack(tiers, booking.CheckIn, today);
             // Whole cents, rounded in the guest's favour
             var kept = booking.TotalCents - (booking.TotalCents * percent + 99) / 100;
-            var back = Math.Max(0, booking.PaidCents - Math.Max(0, kept)) + Math.Max(0, booking.DepositPaidCents - booking.DepositKeptCents);
+            var back = Math.Max(0, booking.NetPaidCents() - Math.Max(0, kept)) + Math.Max(0, booking.DepositPaidCents - booking.DepositKeptCents);
             return Math.Clamp(back, 0, booking.RefundableCents());
         }
 

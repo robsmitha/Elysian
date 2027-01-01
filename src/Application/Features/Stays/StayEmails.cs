@@ -13,7 +13,7 @@ namespace Elysian.Application.Features.Stays
     /// The emails about a stay. Everything a guest typed (their name, phone, note) and everything an owner typed
     /// (a place's name, a reason) is HTML-encoded, and no guest's words go in a subject line.
     /// </summary>
-    public static class StayEmails
+    public static partial class StayEmails
     {
         private static readonly CultureInfo Culture = CultureInfo.GetCultureInfo("en-US");
         private const string P = "font-family: Arial, sans-serif; font-size: 14px;";
@@ -38,7 +38,7 @@ namespace Elysian.Application.Features.Stays
 
             /// <param name="payOnline">False when the site can't take a card right now: a security deposit not yet taken is then the host's to arrange</param>
             public static Details From(StayBooking booking, StayProperty? property, string siteName, bool payOnline = true) => new(siteName, booking.PropertyName, booking.CheckIn, booking.CheckOut,
-                property?.CheckInTime, property?.CheckOutTime, booking.Guests, booking.Reference, booking.TotalCents, booking.PaidCents, booking.GuestName, booking.GuestEmail,
+                property?.CheckInTime, property?.CheckOutTime, booking.Guests, booking.Reference, booking.TotalCents, booking.NetPaidCents(), booking.GuestName, booking.GuestEmail,
                 booking.GuestPhone, booking.GuestNote, booking.BalanceDueOn, booking.SecurityDepositCents, booking.DepositPaidCents, booking.DepositReturnOn, payOnline);
 
             // A guest's details stay out of logs

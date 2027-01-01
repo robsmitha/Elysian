@@ -39,13 +39,18 @@ namespace Elysian.Application.Features.Stays
     /// <param name="Address">Where the place is, a line each, once the stay is confirmed and until it is over. Null otherwise: the site's pages give the town, never the door.</param>
     /// <param name="ArrivalInstructions">The host's words on getting in (a door code, where the key is): only once nothing is owed, and only until check-out day</param>
     /// <param name="IsTest">A test booking, made through the site's test link: no stay is booked and no money moves. The page says so.</param>
+    /// <param name="Place">What they need while they are there, once the stay is confirmed and paid for, and until the day they leave</param>
+    /// <param name="Change">A change that waits: for them to pay, or for the host to answer</param>
     /// <param name="Agreement">Their rental agreement, once it has been sent: to read and sign, or as they signed it. Only where the page is read, not where it is changed.</param>
     public sealed record StayGuestBookingModel(string Status, string Reference, string PropertyName, string PropertySlug, DateOnly CheckIn, DateOnly CheckOut,
         int Nights, int Guests, long TotalCents, long PaidCents, long? RefundedCents, string Currency, string? PayUrl, DateTimeOffset? HoldEndsAt,
         string? CheckInTime, string? CheckOutTime, string GuestName, long OwedCents = 0, long DueNowCents = 0, DateOnly? BalanceDueOn = null, bool CanPay = false,
         long SecurityDepositCents = 0, long DepositPaidCents = 0, DateOnly? DepositReturnOn = null, DateTimeOffset? DepositReturnedAt = null, long DepositKeptCents = 0,
         string? DepositKeptNote = null, IReadOnlyList<string>? CancelTerms = null, bool CanCancel = false, long CancelRefundCents = 0, string? CancelledBy = null,
-        IReadOnlyList<string>? Address = null, string? ArrivalInstructions = null, bool PayOnline = true, bool IsTest = false, StayGuestAgreementModel? Agreement = null)
+        IReadOnlyList<string>? Address = null, string? ArrivalInstructions = null, bool PayOnline = true, bool IsTest = false, StayGuestAgreementModel? Agreement = null,
+        int Children = 0, int Pets = 0, long ReturnedCents = 0, StayGuestPlaceModel? Place = null, StayChangeModel? Change = null, bool CanAskChange = false,
+        IReadOnlyList<StayMessageModel>? Messages = null, bool CanWrite = false, bool CanReview = false, IReadOnlyList<StayChargeModel>? Charges = null,
+        IReadOnlyList<string>? Rules = null, string? HouseRules = null, StayQuote? Quote = null)
     {
         // A guest's name and where they pay stay out of logs
         public override string ToString() => $"{nameof(StayGuestBookingModel)} {{ Reference = {Reference}, Status = {Status} }}";
@@ -90,6 +95,7 @@ namespace Elysian.Application.Features.Stays
         public const string NotOnline = "Online booking isn't available right now. Please get in touch and we'll arrange your stay together.";
         public const string PaymentNotStarted = "We couldn't start your payment just now, and your card was not charged. Please try again in a moment.";
         public const string RanOut = "The time to pay for those dates ran out, so they were released. Please choose your dates again.";
+        public const string PriceMoved = "The price of this stay changed while you were booking. Please look at it again.";
         public const string Closed = "That request is no longer open. Please choose your dates again.";
         public const string NotHuman = "We couldn't verify you're human. Please complete the verification again and resubmit.";
 
@@ -139,7 +145,7 @@ namespace Elysian.Application.Features.Stays
             var property = await context.StayProperties.AsNoTracking().FirstOrDefaultAsync(p => p.StayPropertyId == booking.StayPropertyId, cancellationToken);
             var alive = StayBookingStatuses.HasNights.Contains(booking.Status);
             var hostArranges = alive && !online && booking.DueCents() > 0;
-            var owed = !alive ? 0 : hostArranges ? Math.Max(0, booking.TotalCents - booking.PaidCents) : booking.DueCents();
+            var owed = !alive ? 0 : hostArranges ? Math.Max(0, booking.TotalCents - booking.NetPaidCents()) : booking.DueCents();
             var today = property?.Today(timeProvider) ?? DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime);
             var canPay = online && StayRequests.CanPay(booking);
             var terms = StayCancelTerms.Read(booking.CancelTermsJson);
@@ -152,16 +158,28 @@ namespace Elysian.Application.Features.Stays
             // waits until nothing is owed: a door code is not handed over ahead of the money.
             var arriving = property != null && booking.Status == StayBookingStatuses.Confirmed && today <= booking.CheckOut;
             var address = arriving ? AddressLines(property!) : null;
+            var paidUp = arriving && StayArrivals.PaidUp(booking, hostArranges);
+            var change = alive ? await context.OpenChangeAsync(booking.StayBookingId, cancellationToken) : null;
             return new StayGuestBookingModel(booking.Status, booking.Reference, booking.PropertyName, booking.PropertySlug, booking.CheckIn, booking.CheckOut,
                 booking.CheckOut.DayNumber - booking.CheckIn.DayNumber, booking.Guests, booking.TotalCents, booking.PaidCents, booking.RefundedCents, booking.Currency,
-                alive && owed > 0 ? payUrl : null, StayBookingStatuses.Waiting.Contains(booking.Status) ? booking.HoldEndsAt : null,
+                alive && (owed > 0 || change?.Status == StayChangeStatuses.Waiting) ? payUrl : null, StayBookingStatuses.Waiting.Contains(booking.Status) ? booking.HoldEndsAt : null,
                 property?.CheckInTime.ToString("HH:mm", CultureInfo.InvariantCulture), property?.CheckOutTime.ToString("HH:mm", CultureInfo.InvariantCulture),
                 booking.GuestName, owed, dueNow, owed > 0 && !hostArranges ? booking.BalanceDueOn : null, canPay, booking.SecurityDepositCents, booking.DepositPaidCents,
                 hostArranges && booking.DepositPaidCents == 0 ? null : booking.DepositReturnOn, booking.DepositReturnedAt, booking.DepositReturnedAt != null ? booking.DepositKeptCents : 0,
                 booking.DepositReturnedAt != null ? booking.DepositKeptNote : null, terms == null ? null : StayCancelTerms.Describe(terms), canCancel,
                 canCancel ? StayCancelTerms.RefundCents(terms!, booking, today) : 0, booking.CancelledBy,
-                address is { Count: > 0 } ? address : null, arriving && owed == 0 ? property!.CheckInInstructions : null, !hostArranges, booking.IsTest);
+                address is { Count: > 0 } ? address : null, paidUp ? property!.CheckInInstructions : null, !hostArranges, booking.IsTest,
+                Children: booking.Children, Pets: booking.Pets, ReturnedCents: booking.ReturnedCents,
+                Place: arriving ? StayArrivals.PlaceFor(booking, property!, paidUp, timeProvider) : null, Change: change,
+                CanAskChange: change?.Status != StayChangeStatuses.Waiting && property != null && CanAskChange(booking, today),
+                Messages: await context.StayMessagesAsync(booking.StayBookingId, cancellationToken), CanWrite: StayMessages.CanWrite(booking, today),
+                CanReview: await context.CanReviewAsync(booking, today, cancellationToken), Charges: await context.StayChargesAsync(booking.StayBookingId, cancellationToken),
+                Rules: arriving && property!.RuleLines() is { Count: > 0 } rules ? rules : null, HouseRules: arriving ? property!.HouseRules : null,
+                Quote: StayPricingRead.Quote(booking.QuoteJson));
         }
+
+        /// <summary>Whether a guest can ask for other dates or guests from their page: a confirmed stay that hasn't begun</summary>
+        public static bool CanAskChange(StayBooking booking, DateOnly today) => booking.Status == StayBookingStatuses.Confirmed && today < booking.CheckIn;
 
         /// <summary>Stored as "US" (properties are in the United States for now); a guest is shown the words</summary>
         private static string? CountryName(string? country) => string.Equals(country?.Trim(), "US", StringComparison.OrdinalIgnoreCase) ? "United States" : country;
@@ -188,8 +206,12 @@ namespace Elysian.Application.Features.Stays
     /// Made up by the guest's browser for one press of the button. The same request arriving twice is the
     /// same stay, never a second one.
     /// </param>
+    /// <param name="Guests">Everyone, children too</param>
+    /// <param name="Extras">The ids of the extras they chose; one that is no longer offered stops the booking</param>
+    /// <param name="ShownCents">The total their page showed. When it comes to something else now, nothing is booked and they are told.</param>
     public record CreateStayBookingCommand(DateOnly? CheckIn, DateOnly? CheckOut, int Guests, string? Name, string? Email, string? Phone, string? Message,
-        string? ClientRequestId, string? TurnstileToken, string? Website) : IRequest<StayBookingStartModel>
+        string? ClientRequestId, string? TurnstileToken, string? Website, int Children = 0, int Pets = 0, IReadOnlyList<Guid>? Extras = null, string? Code = null,
+        long? ShownCents = null) : IRequest<StayBookingStartModel>
     {
         /// <summary>The property's address on the site, from the route. Set by the host.</summary>
         [JsonIgnore]
@@ -223,6 +245,9 @@ namespace Elysian.Application.Features.Stays
                 RuleFor(v => v.CheckIn).NotNull().WithMessage("Choose the day you arrive.");
                 RuleFor(v => v.CheckOut).NotNull().WithMessage("Choose the day you leave.");
                 RuleFor(v => v.Guests).InclusiveBetween(1, StayProperty.MaxGuestsLimit).WithMessage("Say how many guests are coming.");
+                RuleFor(v => v.Children).Must((v, n) => n >= 0 && n < Math.Max(1, v.Guests)).WithMessage("At least one guest has to be an adult.");
+                RuleFor(v => v.Pets).InclusiveBetween(0, StayRules.MostPets).WithMessage($"Pets must be between 0 and {StayRules.MostPets}.");
+                RuleFor(v => v.Extras).Must(e => (e?.Count ?? 0) <= StayExtra.MaxPerSite).WithMessage("That is more extras than there are.");
                 RuleFor(v => v.Name)
                     .Must(n => SiteTestimonials.CleanLine(n) != null).WithMessage("Please tell us your name.")
                     .Must(n => (SiteTestimonials.CleanLine(n)?.Length ?? 0) <= 120).WithMessage("A name must be 120 characters or fewer.");
@@ -283,11 +308,25 @@ namespace Elysian.Application.Features.Stays
 
             var today = property.Today(timeProvider);
             var (checkIn, checkOut) = (request.CheckIn!.Value, request.CheckOut!.Value);
-            var quoted = StayQuoteCalculator.Quote(property.Pricing(), await context.SeasonsAsync(property.StayPropertyId, cancellationToken),
-                checkIn, checkOut, request.Guests, today);
+            var extras = await context.PickExtrasAsync(property.StayPropertyId, request.Extras, cancellationToken);
+            if ((extras?.Count ?? 0) != (request.Extras?.Distinct().Count() ?? 0))
+            {
+                return new StayBookingStartModel(StayBookingOutcomes.Problem, StayGuests.PriceMoved, StayQuoteProblems.Price);
+            }
+            var (code, codeProblem) = await context.CodeForAsync(request.Code, property.StayPropertyId, checkIn, checkOut, today, cancellationToken);
+            if (codeProblem != null)
+            {
+                return new StayBookingStartModel(StayBookingOutcomes.Problem, codeProblem, StayQuoteProblems.Code);
+            }
+            var quoted = StayQuoteCalculator.Quote(await context.PricingNowAsync(property, timeProvider, cancellationToken), await context.SeasonsAsync(property.StayPropertyId, cancellationToken),
+                checkIn, checkOut, request.Guests, today, ask: new StayAsk(request.Pets, extras, code?.ToTerms()));
             if (quoted.Quote is not { } quote)
             {
                 return new StayBookingStartModel(StayBookingOutcomes.Problem, quoted.Message, quoted.Problem);
+            }
+            if (request.ShownCents is { } shown && shown != quote.TotalCents)
+            {
+                return new StayBookingStartModel(StayBookingOutcomes.Problem, StayGuests.PriceMoved, StayQuoteProblems.Price);
             }
 
             // A guest pays at once when the site is set that way and can take the payment. Otherwise they ask
@@ -297,7 +336,9 @@ namespace Elysian.Application.Features.Stays
             // and then in the sandbox: the stay is a test from here on, and says so everywhere. Decided once, here.
             var test = payments.Tests(request.TestKey);
             var account = StayConfirmModes.Normalize(settings.Value.ConfirmMode) == StayConfirmModes.Instant ? await AccountAsync(test, cancellationToken) : null;
-            var instant = account != null && StayPayments.Payable(plan.DueNowCents);
+            // A pet the owner wants to be asked about is asked about: nothing is charged until they say yes
+            var askFirst = request.Pets > 0 && property.Rules().Pets is null or StayRules.Ask;
+            var instant = account != null && StayPayments.Payable(plan.DueNowCents) && !askFirst;
             var now = timeProvider.GetUtcNow();
 
             var booking = new StayBooking
@@ -310,6 +351,9 @@ namespace Elysian.Application.Features.Stays
                 CheckIn = checkIn,
                 CheckOut = checkOut,
                 Guests = request.Guests,
+                Children = request.Children,
+                Pets = request.Pets,
+                StayCodeId = code?.StayCodeId,
                 GuestName = SiteTestimonials.CleanLine(request.Name)!,
                 GuestEmail = request.Email!.Trim().ToLowerInvariant(),
                 GuestPhone = SiteTestimonials.CleanLine(request.Phone),
@@ -337,8 +381,19 @@ namespace Elysian.Application.Features.Stays
             var token = context.NewStayLink(booking, timeProvider);
             try
             {
-                await context.TakeNightsAsync(property.StayPropertyId, checkIn, checkOut, booking.StayBookingId, null, cancellationToken);
+                await using var transaction = code?.MostUses != null && context.Database.IsRelational() ? await context.Database.BeginTransactionAsync(cancellationToken) : null;
+                if (transaction != null && !await context.TakeUseAsync(code!, cancellationToken))
+                {
+                    Forget();
+                    return new StayBookingStartModel(StayBookingOutcomes.Problem, StayOffers.CodeOver, StayQuoteProblems.Code);
+                }
+                await context.TakeNightsAsync(property.StayPropertyId, checkIn, checkOut, booking.StayBookingId, null, cancellationToken,
+                    gapNights: Math.Clamp(property.GapNights, 0, StayDetails.MostGapNights));
                 await context.SaveNightsAsync(cancellationToken);
+                if (transaction != null)
+                {
+                    await transaction.CommitAsync(cancellationToken);
+                }
             }
             catch (ConflictException taken)
             {
@@ -465,7 +520,7 @@ namespace Elysian.Application.Features.Stays
             var booking = await context.StayByTokenAsync(request.Token, cancellationToken);
             string? url = null;
             // Wherever a page at Stripe could be open: a stay being paid for, an approved one, one with the rest still to pay
-            if (booking.Status == StayBookingStatuses.Held || StayRequests.CanPay(booking))
+            if (StayBookingStatuses.HasNights.Contains(booking.Status) && booking.Status != StayBookingStatuses.Requested)
             {
                 try
                 {

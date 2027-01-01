@@ -145,6 +145,77 @@ namespace Elysian.Domain.Data
         /// <summary>The days of the week a stay may start on (0 is Sunday). Empty for any day.</summary>
         public List<int> CheckInDays { get; set; } = [];
 
+        // ---- Kept as JSON where it is a list or a group of answers, read and written through the stays feature (StayDetails)
+
+        /// <summary>The number of a permit or licence, where the town asks for one to be shown</summary>
+        public string? PermitNumber { get; set; }
+
+        /// <summary>Its rooms with the beds in each, and its full and half bathrooms. Null until its owner has filled them in: the counts above then stand alone.</summary>
+        public string? RoomsJson { get; set; }
+
+        /// <summary>The amenities shown first, in the owner's order</summary>
+        public string? FeaturedJson { get; set; }
+
+        /// <summary>Pets, children, smoking, parties and quiet hours. <see cref="HouseRules"/> is anything else.</summary>
+        public string? RulesJson { get; set; }
+
+        /// <summary>The owner wants no map on its page</summary>
+        public bool MapOff { get; set; }
+
+        /// <summary>The name of the picture of the area it is in, once one has been drawn</summary>
+        public string? MapKey { get; set; }
+
+        /// <summary>What is close by, in the owner's words</summary>
+        public string? NearbyJson { get; set; }
+
+        /// <summary>Money off the nights for longer stays, for the last minute and for booking early</summary>
+        public string? DiscountsJson { get; set; }
+
+        /// <summary>How many guests the nightly price is for; each one past it costs <see cref="ExtraGuestCents"/> a night. Null for all of them.</summary>
+        public int? ExtraGuestAfter { get; set; }
+
+        public long ExtraGuestCents { get; set; }
+
+        public long PetFeeCents { get; set; }
+
+        /// <summary>What the pet fee is charged by, one of <see cref="StayPer"/>: the stay, the night or the pet</summary>
+        public string? PetFeePer { get; set; }
+
+        /// <summary>The time of day after which a guest has to book one day further ahead, where the property is</summary>
+        public TimeOnly? BookBy { get; set; }
+
+        /// <summary>Nights kept free after each stay</summary>
+        public int GapNights { get; set; }
+
+        /// <summary>The days of the week a stay may end on, as JSON; null for any</summary>
+        public string? CheckOutDaysJson { get; set; }
+
+        /// <summary>The latest a guest should arrive; null for any time</summary>
+        public TimeOnly? CheckInUntil { get; set; }
+
+        /// <summary>How guests get in, one of the keys of the stays feature's own list ("keypad", "lockbox")</summary>
+        public string? EntryMethod { get; set; }
+
+        /// <summary>Private: given to a guest two days before they arrive, on their own page. Never in an email, a published file or a log.</summary>
+        public string? DoorCode { get; set; }
+
+        public string? WifiName { get; set; }
+
+        /// <summary>Private, as <see cref="DoorCode"/> is</summary>
+        public string? WifiPassword { get; set; }
+
+        /// <summary>Pages about the place for whoever is staying (the wood stove, the hot tub), who to call, and what to know to be safe</summary>
+        public string? GuideJson { get; set; }
+
+        /// <summary>What a guest is asked to do before they leave, one by one. Shown before they book.</summary>
+        public string? CheckoutJson { get; set; }
+
+        /// <summary>What is ticked off when it is cleaned</summary>
+        public string? CleaningJson { get; set; }
+
+        /// <summary>Who is asked first to clean it</summary>
+        public Guid? StayCleanerId { get; set; }
+
         /// <summary>One of <see cref="StayPropertyStatuses"/></summary>
         public string Status { get; set; }
 
@@ -185,6 +256,14 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.Country).HasMaxLength(2);
                 builder.Property(e => e.TimeZone).IsRequired().HasMaxLength(64);
                 builder.Property(e => e.Status).IsRequired().HasMaxLength(16);
+                builder.Property(e => e.PermitNumber).HasMaxLength(80);
+                builder.Property(e => e.MapKey).HasMaxLength(64);
+                builder.Property(e => e.PetFeePer).HasMaxLength(8);
+                builder.Property(e => e.CheckOutDaysJson).HasMaxLength(40);
+                builder.Property(e => e.EntryMethod).HasMaxLength(16);
+                builder.Property(e => e.DoorCode).HasMaxLength(60);
+                builder.Property(e => e.WifiName).HasMaxLength(60);
+                builder.Property(e => e.WifiPassword).HasMaxLength(100);
 
                 // Among the properties that are still there: a deleted one gives its address back
                 builder.HasIndex(["TenantId", nameof(Slug)]).IsUnique().HasFilter("[IsDeleted] = 0").HasDatabaseName("AK_StayProperty_Slug");
@@ -234,6 +313,9 @@ namespace Elysian.Domain.Data
 
         public Guid PhotoId { get; set; }
 
+        /// <summary>The room it is of, one of the keys in the property's rooms; null for none in particular</summary>
+        public string? RoomKey { get; set; }
+
         public int SortOrder { get; set; }
 
         public class Configuration : IEntityTypeConfiguration<StayPropertyPhoto>
@@ -242,6 +324,7 @@ namespace Elysian.Domain.Data
             {
                 builder.HasKey(k => k.StayPropertyPhotoId);
                 builder.Property(e => e.StayPropertyPhotoId).ValueGeneratedNever();
+                builder.Property(e => e.RoomKey).HasMaxLength(40);
 
                 builder.HasIndex(["TenantId", nameof(StayPropertyId), nameof(PhotoId)]).IsUnique().HasDatabaseName("AK_StayPropertyPhoto_Photo");
                 builder.HasIndex(["TenantId", nameof(PhotoId)]).HasDatabaseName("IX_StayPropertyPhoto_Photo");

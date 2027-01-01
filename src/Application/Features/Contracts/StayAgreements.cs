@@ -148,7 +148,7 @@ namespace Elysian.Application.Features.Contracts
                 {
                     values[PropertyAddress] = string.Join(", ", address);
                 }
-                values[HouseRules] = Sentences(property.HouseRules) ?? "None.";
+                values[HouseRules] = Sentences(string.Join('\n', property.RuleLines().Append(property.HouseRules ?? string.Empty)).Trim()) ?? "None.";
             }
             if (booking.TotalCents > 0)
             {
@@ -281,7 +281,8 @@ namespace Elysian.Application.Features.Contracts
             var today = DateOnly.FromDateTime(now.UtcDateTime).AddDays(-1);
             var bookings = (await context.StayBookings.AsNoTracking()
                     .Where(b => b.Status == StayBookingStatuses.Confirmed && b.GuestEmail != null && b.CreatedAt >= since && b.CheckIn >= today
-                        && !context.Contracts.Any(c => c.StayBookingId == b.StayBookingId))
+                        // One withdrawn because the stay changed is sent again; one the owner withdrew is not
+                        && !context.Contracts.Any(c => c.StayBookingId == b.StayBookingId && !(c.Status == ContractStatuses.Void && b.ChangedAt != null && c.VoidedAt == b.ChangedAt)))
                     .OrderBy(b => b.CreatedAt).ToListAsync(cancellationToken))
                 .Where(Stands).Select(b => (Booking: b, Template: TemplateFor(templates, b))).Where(b => b.Template != null).Take(maxARun).ToList();
             var (sent, drafts, failed) = (0, 0, 0);

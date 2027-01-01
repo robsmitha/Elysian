@@ -171,7 +171,9 @@ namespace Elysian.Application.Features.Stays
             }
 
             var today = await TodayAsync(booking, cancellationToken);
-            if (!CanPay(booking) || StayPayPlan.DueFrom(booking, today) is null)
+            var change = booking.Status == StayBookingStatuses.Confirmed
+                ? await context.StayChanges.FirstOrDefaultAsync(c => c.StayBookingId == booking.StayBookingId && c.Status == StayChangeStatuses.Waiting, cancellationToken) : null;
+            if (change == null && (!CanPay(booking) || StayPayPlan.DueFrom(booking, today) is null))
             {
                 throw new ConflictException(NothingToPay);
             }
@@ -192,7 +194,9 @@ namespace Elysian.Application.Features.Stays
                 throw new ConflictException(CantPayOnline);
             }
 
-            return await payments.StartAsync(booking, account, site, today, cancellationToken) ?? throw new ConflictException(StayGuests.PaymentNotStarted);
+            // A change waiting to be paid for is only ever started on a stay with nothing else to pay
+            return await (change != null ? payments.StartChangeAsync(booking, change, account, site, cancellationToken) : payments.StartAsync(booking, account, site, today, cancellationToken))
+                ?? throw new ConflictException(StayGuests.PaymentNotStarted);
         }
 
         /// <summary>Whether a stay is one a guest can pay towards from their own page: approved and waiting, or confirmed with something left</summary>
@@ -336,8 +340,9 @@ namespace Elysian.Application.Features.Stays
     /// </summary>
     public record RunStaySweepCommand : IRequest<string>;
 
-    public class RunStaySweepCommandHandler(ElysianContext context, StayRequests requests, TimeProvider timeProvider, ILogger<RunStaySweepCommandHandler> logger)
-        : IRequestHandler<RunStaySweepCommand, string>
+    /// <param name="after">The rest of the hour's work: how to get in, changes nobody paid for, cleans, reviews</param>
+    public class RunStaySweepCommandHandler(ElysianContext context, StayRequests requests, TimeProvider timeProvider, ILogger<RunStaySweepCommandHandler> logger,
+        StaySweeps? after = null) : IRequestHandler<RunStaySweepCommand, string>
     {
         public async Task<string> Handle(RunStaySweepCommand request, CancellationToken cancellationToken)
         {
@@ -345,7 +350,7 @@ namespace Elysian.Application.Features.Stays
             // A day's slack either side of the dates, since "today" is the property's and not the clock's here
             var horizon = DateOnly.FromDateTime(now.UtcDateTime).AddDays(StaySettings.BalanceReminderDays + 1);
             var open = await context.StayBookings
-                .Where(b => b.Status == StayBookingStatuses.Confirmed && b.BalanceDueOn != null && b.BalanceDueOn <= horizon && b.PaidCents < b.TotalCents
+                .Where(b => b.Status == StayBookingStatuses.Confirmed && b.BalanceDueOn != null && b.BalanceDueOn <= horizon && b.PaidCents - b.ReturnedCents < b.TotalCents
                     && (b.BalanceRemindedAt == null || b.BalanceOverdueAt == null))
                 .OrderBy(b => b.BalanceDueOn).Take(200).ToListAsync(cancellationToken);
 
@@ -424,7 +429,23 @@ namespace Elysian.Application.Features.Stays
                     logger.LogError(ex, "The security deposit for stay {Reference} couldn't be settled", booking.Reference);
                 }
             }
-            return returned == 0 ? $"{reminded} reminded, {overdue} found overdue" : $"{reminded} reminded, {overdue} found overdue, {returned} deposits returned";
+            var said = returned == 0 ? $"{reminded} reminded, {overdue} found overdue" : $"{reminded} reminded, {overdue} found overdue, {returned} deposits returned";
+            foreach (var (what, part) in after == null ? [] : after.Parts)
+            {
+                try
+                {
+                    if (await part(cancellationToken) is > 0 and var count)
+                    {
+                        said += $", {count} {what}";
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    // One part's trouble doesn't hold up the others; it is tried again next hour
+                    logger.LogError(ex, "Part of a stays site's hourly work failed: {Part}", what);
+                }
+            }
+            return said;
         }
     }
 }

@@ -144,9 +144,12 @@ namespace Elysian.Tests.Payments
         /// <summary>Each part of a payment given back, once per key however often it was asked</summary>
         public List<(string PaymentId, long Cents, string Key)> PartRefunds { get; } = [];
 
+        /// <summary>Stripe takes this many part refunds and then no more</summary>
+        public int? FailRefundsAfter { get; set; }
+
         public Task RefundAmountAsync(string accountId, string paymentId, long amountCents, string idempotencyKey, CancellationToken cancellationToken = default)
         {
-            if (FailRefunds) throw new PaymentGatewayException("secret detail from Stripe");
+            if (FailRefunds || PartRefunds.Count >= FailRefundsAfter) throw new PaymentGatewayException("secret detail from Stripe");
             lock (PartRefunds)
             {
                 if (PartRefunds.All(r => r.Key != idempotencyKey))

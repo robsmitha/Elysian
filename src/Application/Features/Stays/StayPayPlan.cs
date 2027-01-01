@@ -52,7 +52,7 @@ namespace Elysian.Application.Features.Stays
         /// <returns>The whole amount to charge, its kind, and how much of it is the security deposit</returns>
         public static (long Cents, string Kind, long SecurityDepositCents)? DueFrom(StayBooking booking, DateOnly today)
         {
-            var owed = Math.Max(0, booking.TotalCents - booking.PaidCents);
+            var owed = Math.Max(0, booking.TotalCents - booking.NetPaidCents());
             var deposit = Math.Max(0, booking.SecurityDepositCents - booking.DepositPaidCents);
             if (owed + deposit <= 0)
             {

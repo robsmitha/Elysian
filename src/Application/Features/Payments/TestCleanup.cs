@@ -89,6 +89,10 @@ namespace Elysian.Application.Features.Payments
 
             // Their nights open again for real guests
             context.StayNights.RemoveRange(await context.StayNights.Where(n => n.StayBookingId != null && ids.Contains(n.StayBookingId.Value)).ToListAsync(cancellationToken));
+            context.StayChanges.RemoveRange(await context.StayChanges.Where(c => ids.Contains(c.StayBookingId)).ToListAsync(cancellationToken));
+            context.StayCharges.RemoveRange(await context.StayCharges.Where(c => ids.Contains(c.StayBookingId)).ToListAsync(cancellationToken));
+            context.StayMessages.RemoveRange(await context.StayMessages.Where(m => ids.Contains(m.StayBookingId)).ToListAsync(cancellationToken));
+            context.StayReviews.RemoveRange(await context.StayReviews.Where(r => r.StayBookingId != null && ids.Contains(r.StayBookingId.Value)).ToListAsync(cancellationToken));
             context.StayRefunds.RemoveRange(await context.StayRefunds.Where(r => ids.Contains(r.StayBookingId)).ToListAsync(cancellationToken));
             context.StayBookingLinks.RemoveRange(await context.StayBookingLinks.Where(l => ids.Contains(l.StayBookingId)).ToListAsync(cancellationToken));
             context.StayPayments.RemoveRange(payments);

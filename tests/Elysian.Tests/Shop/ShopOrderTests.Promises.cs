@@ -26,6 +26,9 @@ namespace Elysian.Tests.Shop
             await host.Context.SaveChangesAsync();
         }
 
+        /// <summary>A day as an order says it: with its year only when that isn't the year the order was made, which the real clock stamps</summary>
+        private static string Said(DateOnly day) => ShopPromises.Say(day, DateOnly.FromDateTime(DateTime.UtcNow));
+
         private async Task<int?> LeftNow() => (await host.OtherContext().ShopStock.SingleAsync(s => s.ShopStockId == stockRow)).Available;
 
         private ShopCatalogReader CatalogReader() => new(host.Context, new Mock<IPhotoStorage>().Object, host.TenantAccessor, clock: clock);
@@ -55,10 +58,10 @@ namespace Elysian.Tests.Shop
             Assert.Equal(-2, await LeftNow());
             Pay();
             var mine = await Mine(placed.Token);
-            Assert.Equal(("January 5, 2027", "Preorder, ready from January 5, 2027"), (mine.ReadyFrom, mine.Lines[0].Waits));
+            Assert.Equal((Said(day), $"Preorder, ready from {Said(day)}"), (mine.ReadyFrom, mine.Lines[0].Waits));
             Assert.Equal(2, sent.Count);
-            Assert.All(sent, m => Assert.Contains("Preorder, ready from January 5, 2027", m.TextBody));
-            Assert.All(sent, m => Assert.Contains("Preorder, ready from January 5, 2027", m.HtmlBody));
+            Assert.All(sent, m => Assert.Contains($"Preorder, ready from {Said(day)}", m.TextBody));
+            Assert.All(sent, m => Assert.Contains($"Preorder, ready from {Said(day)}", m.HtmlBody));
             var row = Assert.Single((await Desk()).Orders);
             Assert.Equal(day, row.ReadyFrom);
 
@@ -128,7 +131,7 @@ namespace Elysian.Tests.Shop
             Assert.Equal(new ShopItemWaiting(1, 0), told.Item.RunningOut!.Waiting);
             var mail = Assert.Single(sent);
             Assert.Equal("ana@example.com", mail.To);
-            Assert.Contains("ready from January 20, 2027", mail.TextBody);
+            Assert.Contains($"ready from {Said(later)}", mail.TextBody);
             // The time chosen is before then, and how to cancel is always said
             Assert.Contains("is before then", mail.TextBody);
             Assert.Contains("cancel for a full refund", mail.TextBody);

@@ -5,7 +5,10 @@ using Elysian.Application.Features.Studio;
 using Elysian.Application.Features.Testimonials;
 using Elysian.Domain.Data;
 using Elysian.Domain.Security;
+using Elysian.Application.Features.Sites;
+using Elysian.Application.Interfaces;
 using Elysian.Infrastructure.Context;
+using Elysian.Infrastructure.Settings;
 using FluentValidation;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
@@ -18,6 +21,10 @@ namespace Elysian.Application.Features.Stays
     /// <param name="Quote">The price as it was worked out, or null for a stay entered at a price of the owner's own</param>
     /// <param name="IsTest">A test booking, made through the site's test link while its payments were in sandbox: no stay is booked and no money moved</param>
     /// <param name="Agreement">Where its rental agreement stands; null where the site has no such part, and where nothing asked</param>
+    /// <param name="ReturnedCents">What was given back while the stay stands. Still in <paramref name="PaidCents"/>, and no longer paid towards it.</param>
+    /// <param name="ArrivingAt">When the guest says they will be there: "16:30"</param>
+    /// <param name="Unread">Messages from the guest nobody has opened</param>
+    /// <param name="ChangeStatus">"asked" when the guest wants it changed, "waiting" while a change waits for their payment; null for neither</param>
     public sealed record StayBookingModel(Guid Id, string Reference, Guid PropertyId, string PropertyName, DateOnly CheckIn, DateOnly CheckOut, int Nights, int Guests,
         string GuestName, string? GuestEmail, string? GuestPhone, string? GuestNote, string? OwnerNote, string Status, string Source, long TotalCents, string Currency,
         StayQuote? Quote, DateTimeOffset CreatedAt, DateTimeOffset? CancelledAt, string? CancelReason, DateTimeOffset? HoldEndsAt = null, long PaidCents = 0,
@@ -26,7 +33,9 @@ namespace Elysian.Application.Features.Stays
         DateTimeOffset? ApprovedAt = null, string? ConfirmMode = null, long SecurityDepositCents = 0, long DepositPaidCents = 0, DateOnly? DepositReturnOn = null,
         DateTimeOffset? DepositReturnedAt = null, long DepositKeptCents = 0, string? DepositKeptNote = null, string? CancelPolicy = null,
         IReadOnlyList<string>? CancelTerms = null, long? TermsRefundCents = null, string? CancelledBy = null, DateTimeOffset? DepositNeedsOwnerAt = null,
-        string? ConflictsWith = null, bool IsTest = false, StayAgreementState? Agreement = null)
+        string? ConflictsWith = null, bool IsTest = false, StayAgreementState? Agreement = null, int Children = 0, int Pets = 0, long ReturnedCents = 0,
+        string? ArrivingAt = null, DateTimeOffset? ArrivalToldAt = null, DateTimeOffset? ReviewAskedAt = null, DateTimeOffset? ChangedAt = null, int Unread = 0,
+        string? ChangeStatus = null)
     {
         // A guest's details stay out of logs
         public override string ToString() => $"{nameof(StayBookingModel)} {{ Reference = {Reference}, Status = {Status} }}";
@@ -86,11 +95,20 @@ namespace Elysian.Application.Features.Stays
             StayCancelTerms.Read(booking.CancelTermsJson) is { } tiers ? StayCancelTerms.Describe(tiers) : null,
             today is { } day && booking.Status == StayBookingStatuses.Confirmed && StayCancelTerms.Read(booking.CancelTermsJson) is { } terms
                 ? StayCancelTerms.RefundCents(terms, booking, day) : null,
-            booking.CancelledBy, booking.DepositNeedsOwnerAt, IsTest: booking.IsTest);
+            booking.CancelledBy, booking.DepositNeedsOwnerAt, IsTest: booking.IsTest, Children: booking.Children, Pets: booking.Pets, ReturnedCents: booking.ReturnedCents,
+            ArrivingAt: booking.ArrivingAt is { } at ? PublishedStayProperties.Clock(at) : null, ArrivalToldAt: booking.ArrivalToldAt, ReviewAskedAt: booking.ReviewAskedAt,
+            ChangedAt: booking.ChangedAt);
+
+        /// <summary>What has been paid towards the stay and not given back while it stands</summary>
+        public static long NetPaidCents(this StayBooking booking) => booking.PaidCents - booking.ReturnedCents;
+
+        /// <summary>What can go back to the card without touching a security deposit still being held, or what was kept of one</summary>
+        public static long SpareRefundableCents(this StayBooking booking) =>
+            Math.Max(0, booking.RefundableCents() - (booking.DepositReturnedAt == null ? booking.DepositPaidCents : booking.DepositKeptCents));
 
         /// <summary>What is still to pay, whatever the stay's state: the rest of its price, and a security deposit not yet taken</summary>
         public static long DueCents(this StayBooking booking) =>
-            Math.Max(0, booking.TotalCents - booking.PaidCents) + Math.Max(0, booking.SecurityDepositCents - booking.DepositPaidCents);
+            Math.Max(0, booking.TotalCents - booking.NetPaidCents()) + Math.Max(0, booking.SecurityDepositCents - booking.DepositPaidCents);
 
         /// <summary>What is still to pay on a stay that has its nights; 0 on one that is over or called off</summary>
         public static long OwedCents(this StayBooking booking) => StayBookingStatuses.HasNights.Contains(booking.Status) ? booking.DueCents() : 0;
@@ -187,7 +205,7 @@ namespace Elysian.Application.Features.Stays
                 Source = StayBlockSources.Owner,
             };
             context.StayBlocks.Add(block);
-            await context.TakeNightsAsync(property.StayPropertyId, block.Start, block.End, null, block.StayBlockId, cancellationToken, StayNights.NotFree);
+            await context.TakeNightsAsync(property.StayPropertyId, block.Start, block.End, null, block.StayBlockId, cancellationToken, StayNights.NotFree, overGaps: true);
             await context.SaveNightsAsync(cancellationToken, StayNights.NotFree);
             return block.ToModel();
         }
@@ -219,10 +237,12 @@ namespace Elysian.Application.Features.Stays
     /// guest's booking does. The rules made for guests (notice, shortest stay, which days) don't apply to the
     /// owner; the price is worked out from the property's rates unless the owner gives one.
     /// </summary>
+    /// <param name="HoldDays">Hold the dates this many days for the guest to pay by card; left out, the stay is confirmed as it is</param>
+    /// <param name="Message">The owner's words to the guest, with the link to pay</param>
     /// <param name="TotalCents">What was agreed, in cents; left out, the property's own price for those nights, or nothing when it has no rates</param>
     [Authorize(Policy = PolicyNames.ProductWrite)]
     public record CreateOwnerStayBookingCommand(Guid PropertyId, DateOnly CheckIn, DateOnly CheckOut, int Guests, string? GuestName, string? GuestEmail,
-        string? GuestPhone, string? Note, long? TotalCents = null) : IRequest<StayBookingModel>;
+        string? GuestPhone, string? Note, long? TotalCents = null, int Children = 0, int Pets = 0, int? HoldDays = null, string? Message = null) : IRequest<StayBookingModel>;
 
     public class CreateOwnerStayBookingCommandValidator : AbstractValidator<CreateOwnerStayBookingCommand>
     {
@@ -236,14 +256,25 @@ namespace Elysian.Application.Features.Stays
                 .Must(n => SiteTestimonials.CleanLine(n) != null).WithMessage("Say who is staying.")
                 .Must(n => (SiteTestimonials.CleanLine(n)?.Length ?? 0) <= 120).WithMessage("A name must be 120 characters or fewer.");
             RuleFor(v => v.GuestEmail).EmailAddress().MaximumLength(254).When(v => !string.IsNullOrWhiteSpace(v.GuestEmail)).WithMessage("That email address doesn't look right.");
+            RuleFor(v => v.Children).Must((v, n) => n >= 0 && n < Math.Max(1, v.Guests)).WithMessage("At least one guest has to be an adult.");
+            RuleFor(v => v.Pets).InclusiveBetween(0, StayRules.MostPets).WithMessage($"Pets must be between 0 and {StayRules.MostPets}.");
+            RuleFor(v => v.HoldDays).Must(d => d is null or (>= 1 and <= 7)).WithMessage("Dates can be held for one to seven days.")
+                .Must((v, d) => d == null || !string.IsNullOrWhiteSpace(v.GuestEmail)).WithMessage("They need an email address: that is where the link to pay goes.");
+            RuleFor(v => v.Message).Must(n => (StayProperties.CleanText(n)?.Length ?? 0) <= 1000).WithMessage("Your message must be 1,000 characters or fewer.");
             RuleFor(v => v.GuestPhone).Must(p => (SiteTestimonials.CleanLine(p)?.Length ?? 0) <= 40).WithMessage("A phone number must be 40 characters or fewer.");
             RuleFor(v => v.Note).Must(n => (StayProperties.CleanText(n)?.Length ?? 0) <= StayBooking.MaxNoteLength).WithMessage($"A note must be {StayBooking.MaxNoteLength:N0} characters or fewer.");
             RuleFor(v => v.TotalCents).Must(c => c == null || c is >= 0 and <= 100_000_000).WithMessage("The total must be between $0 and $1,000,000.");
         }
     }
 
-    public class CreateOwnerStayBookingCommandHandler(ElysianContext context, TimeProvider timeProvider, ILogger<CreateOwnerStayBookingCommandHandler>? logger = null) : IRequestHandler<CreateOwnerStayBookingCommand, StayBookingModel>
+    /// <param name="payments">Left out on a host that takes no payments: dates can then not be held for a guest to pay</param>
+    public class CreateOwnerStayBookingCommandHandler(ElysianContext context, TimeProvider timeProvider, ILogger<CreateOwnerStayBookingCommandHandler>? logger = null,
+        StayPayments? payments = null, ITenantSettings<StaySettings>? settings = null) : IRequestHandler<CreateOwnerStayBookingCommand, StayBookingModel>
     {
+        public const string NoCard = "To hold dates for somebody to pay, your site has to be able to take card payments. Connect them first, or add the stay as confirmed.";
+        public const string NoPrice = "Give the stay a price, so there is something for them to pay.";
+        public const string Began = "Those dates have begun already, so they can't be held for somebody to pay.";
+
         public async Task<StayBookingModel> Handle(CreateOwnerStayBookingCommand request, CancellationToken cancellationToken)
         {
             var property = await context.StayPropertyAsync(request.PropertyId, cancellationToken);
@@ -251,8 +282,28 @@ namespace Elysian.Application.Features.Stays
                 .Select(r => r.ToSeason()).ToList();
             // The owner's own price stands alone; without one the property's rates say what the stay costs
             var quote = request.TotalCents == null
-                ? StayQuoteCalculator.Quote(property.Pricing(), seasons, request.CheckIn, request.CheckOut, request.Guests, property.Today(timeProvider), forOwner: true).Quote
+                ? StayQuoteCalculator.Quote(await context.PricingNowAsync(property, timeProvider, cancellationToken), seasons, request.CheckIn, request.CheckOut, request.Guests,
+                    property.Today(timeProvider), forOwner: true, ask: new StayAsk(request.Pets)).Quote
                 : null;
+            var total = request.TotalCents ?? quote?.TotalCents ?? 0;
+            var (now, today) = (timeProvider.GetUtcNow(), property.Today(timeProvider));
+            var terms = settings?.Value ?? new StaySettings();
+            var plan = StayPayPlan.For(terms, total, request.CheckIn, today, property.SecurityDepositCents);
+            if (request.HoldDays != null)
+            {
+                if (request.CheckIn < today)
+                {
+                    throw new ConflictException(Began);
+                }
+                if (payments == null || !await payments.CanBookAsync(test: false, cancellationToken) || await context.PrimaryUrlAsync(cancellationToken) == null)
+                {
+                    throw new ConflictException(NoCard);
+                }
+                if (!StayPayments.Payable(plan.DueNowCents))
+                {
+                    throw new ConflictException(NoPrice);
+                }
+            }
 
             var booking = new StayBooking
             {
@@ -264,6 +315,8 @@ namespace Elysian.Application.Features.Stays
                 CheckIn = request.CheckIn,
                 CheckOut = request.CheckOut,
                 Guests = request.Guests,
+                Children = request.Children,
+                Pets = request.Pets,
                 GuestName = SiteTestimonials.CleanLine(request.GuestName)!,
                 GuestEmail = string.IsNullOrWhiteSpace(request.GuestEmail) ? null : request.GuestEmail.Trim().ToLowerInvariant(),
                 GuestPhone = SiteTestimonials.CleanLine(request.GuestPhone),
@@ -271,13 +324,34 @@ namespace Elysian.Application.Features.Stays
                 Status = StayBookingStatuses.Confirmed,
                 Source = StayBookingSources.Owner,
                 QuoteJson = quote == null ? null : StayPricingRead.QuoteJson(quote),
-                TotalCents = request.TotalCents ?? quote?.TotalCents ?? 0,
+                TotalCents = total,
                 Currency = StayQuoteCalculator.Currency,
             };
+            if (request.HoldDays is { } hold)
+            {
+                // As a request the owner has said yes to: the dates are theirs until they pay or the time runs out
+                (booking.Status, booking.ApprovedAt, booking.HoldEndsAt) = (StayBookingStatuses.Approved, now, now.AddDays(hold));
+                (booking.ConfirmMode, booking.DueNowCents, booking.BalanceDueOn) = (StayConfirmModes.Request, plan.StayNowCents, plan.LaterDueOn);
+                booking.SecurityDepositCents = plan.SecurityDepositCents;
+                booking.DepositReturnOn = plan.SecurityDepositCents > 0
+                    ? request.CheckOut.AddDays(Math.Clamp(terms.DepositReturnDays, StaySettings.MinDepositReturnDays, StaySettings.MaxDepositReturnDays)) : null;
+                booking.CancelPolicy = StayCancelPolicies.Normalize(terms.CancelPolicy);
+                booking.CancelTermsJson = StayCancelTerms.ToJson(StayCancelTerms.For(terms.CancelPolicy));
+            }
             context.StayBookings.Add(booking);
-            await context.TakeNightsAsync(property.StayPropertyId, booking.CheckIn, booking.CheckOut, booking.StayBookingId, null, cancellationToken, StayNights.NotFree);
+            await context.TakeNightsAsync(property.StayPropertyId, booking.CheckIn, booking.CheckOut, booking.StayBookingId, null, cancellationToken, StayNights.NotFree,
+                gapNights: Math.Clamp(property.GapNights, 0, StayDetails.MostGapNights), overGaps: true);
             await context.SaveNightsAsync(cancellationToken, StayNights.NotFree);
             await context.TrySeeGuestAsync(booking, timeProvider.GetUtcNow(), logger ?? NullLogger<CreateOwnerStayBookingCommandHandler>.Instance, cancellationToken);
+            if (request.HoldDays is { } days && payments != null)
+            {
+                var message = StayProperties.CleanText(request.Message);
+                var until = StayArrivals.When(TimeZoneInfo.ConvertTime(booking.HoldEndsAt!.Value, property.Zone()).DateTime);
+                if (!await payments.TellAsync(booking, (stay, link) => StayEmails.GuestOffered(stay, link!, plan.DueNowCents, until, message, payments.MailSettings), null, cancellationToken))
+                {
+                    logger?.LogWarning("The email offering stay {Reference} didn't leave; its owner can send the link again", booking.Reference);
+                }
+            }
             return booking.ToModel();
         }
     }
@@ -357,6 +431,7 @@ namespace Elysian.Application.Features.Stays
             booking.CancelReason = SiteTestimonials.CleanLine(request.Reason);
             booking.CancelledBy = StayCancelledBy.Owner;
             await context.FreeBookingNightsAsync(booking.StayBookingId, cancellationToken);
+            await context.DropChangesAsync(booking, booking.CancelledAt.Value, cancellationToken);
             try
             {
                 // The status is checked as it is saved, so the nights are given back once however many ask at once
@@ -406,8 +481,9 @@ namespace Elysian.Application.Features.Stays
                 throw new ConflictException(StayPayments.BalancePaidJustNow);
             }
 
-            booking.OtherPaidCents += booking.TotalCents - booking.PaidCents;
-            booking.PaidCents = booking.TotalCents;
+            var rest = Math.Max(0, booking.TotalCents - booking.NetPaidCents());
+            booking.OtherPaidCents += rest;
+            booking.PaidCents += rest;
             // A security deposit taken some other way is the owner's to hold and to give back: nothing more is asked for here
             booking.SecurityDepositCents = booking.DepositPaidCents;
             booking.PaidAt ??= timeProvider.GetUtcNow();
@@ -471,8 +547,8 @@ namespace Elysian.Application.Features.Stays
                     .OrderByDescending(b => b.CheckIn).Take(StayBookings.MaxListed).ToListAsync(cancellationToken)
                 : await query.Where(b => b.CheckOut >= today && StayBookingStatuses.HasNights.Contains(b.Status))
                     .OrderBy(b => b.CheckIn).Take(StayBookings.MaxListed).ToListAsync(cancellationToken);
-            return new StayBookingListModel(past ? Past : Upcoming, await context.WithAgreementsAsync(
-                    await context.WithConflictsAsync([.. bookings.Select(b => b.ToModel())], cancellationToken), cancellationToken),
+            return new StayBookingListModel(past ? Past : Upcoming, await context.WithOpenWorkAsync(await context.WithAgreementsAsync(
+                    await context.WithConflictsAsync([.. bookings.Select(b => b.ToModel())], cancellationToken), cancellationToken), cancellationToken),
                 await context.StayBookings.CountAsync(b => b.IsTest, cancellationToken));
         }
     }
@@ -489,12 +565,12 @@ namespace Elysian.Application.Features.Stays
                 ?? throw new NotFoundException(StayBookings.NotFound);
             if (timeProvider == null)
             {
-                return (await context.WithAgreementsAsync(await context.WithConflictsAsync([booking.ToModel()], cancellationToken), cancellationToken))[0];
+                return (await context.WithOpenWorkAsync(await context.WithAgreementsAsync(await context.WithConflictsAsync([booking.ToModel()], cancellationToken), cancellationToken), cancellationToken))[0];
             }
 
             var property = await context.StayProperties.AsNoTracking().FirstOrDefaultAsync(p => p.StayPropertyId == booking.StayPropertyId, cancellationToken);
-            return (await context.WithAgreementsAsync(await context.WithConflictsAsync(
-                [booking.ToModel(property?.Today(timeProvider) ?? DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime))], cancellationToken), cancellationToken))[0];
+            return (await context.WithOpenWorkAsync(await context.WithAgreementsAsync(await context.WithConflictsAsync(
+                [booking.ToModel(property?.Today(timeProvider) ?? DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime))], cancellationToken), cancellationToken), cancellationToken))[0];
         }
     }
 }
