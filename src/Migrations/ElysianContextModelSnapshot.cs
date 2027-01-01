@@ -1467,6 +1467,9 @@ namespace Elysian.Migrations
                     b.Property<TimeOnly>("QuietTo")
                         .HasColumnType("time");
 
+                    b.Property<bool>("ScansOn")
+                        .HasColumnType("bit");
+
                     b.Property<string>("Sections")
                         .IsRequired()
                         .HasMaxLength(400)
