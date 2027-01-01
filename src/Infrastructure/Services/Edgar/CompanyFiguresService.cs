@@ -32,7 +32,8 @@ namespace Elysian.Infrastructure.Services.Edgar
         private sealed record SavedConcept(string? N, List<SavedFact> F);
         private sealed record SavedFact(string U, DateOnly? S, DateOnly E, decimal V, string A, string F, DateOnly D);
 
-        public async Task<CompanyConcepts> GetAsync(string symbol, IReadOnlyCollection<string> concepts, CancellationToken cancellationToken)
+        public async Task<CompanyConcepts> GetAsync(string symbol, IReadOnlyCollection<string> concepts, CancellationToken cancellationToken,
+            MarketCaller caller = MarketCaller.Page)
         {
             var now = clock.GetUtcNow();
             var wanted = InvestmentMath.Normalize(symbol);
@@ -40,12 +41,12 @@ namespace Elysian.Infrastructure.Services.Edgar
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             budget.CancelAfter(Budget);
 
-            var lookup = await filings.CiksAsync([wanted], MarketCaller.Page, now, now, budget.Token, cancellationToken);
+            var lookup = await filings.CiksAsync([wanted], caller, now, now, budget.Token, cancellationToken);
             await SaveAsync(cancellationToken);
             var none = new Dictionary<string, IReadOnlyList<ConceptFact>>();
             if (!lookup.Ciks.TryGetValue(wanted, out var found))
             {
-                var retry = await limiter.TimeUntilRoomAsync(MarketProvider.Edgar, MarketCaller.Page, cancellationToken);
+                var retry = await limiter.TimeUntilRoomAsync(MarketProvider.Edgar, caller, cancellationToken);
                 return new CompanyConcepts(true, null, null, none, keys.ToHashSet(), retry, lookup.Failed);
             }
             if (found is not long cik) return new CompanyConcepts(false, null, null, none, new HashSet<string>(), null, false);
@@ -59,7 +60,7 @@ namespace Elysian.Infrastructure.Services.Edgar
             var since = MarketTime.NewYorkDate(now).AddYears(-YearsKept);
             foreach (var key in keys.Where(k => !rows.TryGetValue(rowKey[k], out var e) || e.FreshUntil <= now))
             {
-                if (stopped || budget.IsCancellationRequested || !await TakeAsync(cancellationToken))
+                if (stopped || budget.IsCancellationRequested || !await TakeAsync(caller, cancellationToken))
                 {
                     waiting.Add(key);
                     continue;
@@ -104,7 +105,7 @@ namespace Elysian.Infrastructure.Services.Edgar
                 company ??= saved.N;
                 // Saved before but stale, and not refreshed this time: still read, still said to be waiting
             }
-            TimeSpan? retryAfter = waiting.Count > 0 ? await limiter.TimeUntilRoomAsync(MarketProvider.Edgar, MarketCaller.Page, cancellationToken) : null;
+            TimeSpan? retryAfter = waiting.Count > 0 ? await limiter.TimeUntilRoomAsync(MarketProvider.Edgar, caller, cancellationToken) : null;
             return new CompanyConcepts(true, cik, company, facts, waiting, retryAfter, failed);
         }
 
@@ -118,13 +119,13 @@ namespace Elysian.Infrastructure.Services.Edgar
         }
 
         /// <summary>One call within the SEC's limit, waiting a moment for room when it's that close</summary>
-        private async Task<bool> TakeAsync(CancellationToken cancellationToken)
+        private async Task<bool> TakeAsync(MarketCaller caller, CancellationToken cancellationToken)
         {
-            if (await limiter.TakeAsync(MarketProvider.Edgar, 1, MarketCaller.Page, cancellationToken) == 1) return true;
-            var wait = await limiter.TimeUntilRoomAsync(MarketProvider.Edgar, MarketCaller.Page, cancellationToken);
+            if (await limiter.TakeAsync(MarketProvider.Edgar, 1, caller, cancellationToken) == 1) return true;
+            var wait = await limiter.TimeUntilRoomAsync(MarketProvider.Edgar, caller, cancellationToken);
             if (wait <= TimeSpan.Zero || wait > LongestWait) return false;
             await pacing.WaitAsync(wait, cancellationToken);
-            return await limiter.TakeAsync(MarketProvider.Edgar, 1, MarketCaller.Page, cancellationToken) == 1;
+            return await limiter.TakeAsync(MarketProvider.Edgar, 1, caller, cancellationToken) == 1;
         }
 
         private async Task SaveAsync(CancellationToken cancellationToken)

@@ -249,6 +249,9 @@ namespace Elysian.Application.Features.Scanners.Engine
 
         public static bool UsesFacts(ScanRule rule) => Conditions(rule.When).OfType<RuleFact>().Any();
 
+        /// <summary>Whether it asks about something not kept for past days: 8-Ks, or insiders' forms. Results dates are kept.</summary>
+        public static bool CantReplay(ScanRule rule) => UsesFact(rule, "no_8k_within", InsiderBuyers);
+
         public static bool UsesFact(ScanRule rule, params string[] facts) => Conditions(rule.When).OfType<RuleFact>().Any(f => facts.Contains(f.Fact));
 
         private sealed class Reader(List<string> errors)

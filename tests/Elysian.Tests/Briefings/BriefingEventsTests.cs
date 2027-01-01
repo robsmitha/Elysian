@@ -193,6 +193,22 @@ namespace Elysian.Tests.Briefings
             Assert.Equal("Reports earnings tomorrow, Wed Jan 13, before the open.", soon.Text);
         }
 
+        [Fact]
+        public void A_report_within_the_week_is_mentioned_once_even_when_its_day_moves()
+        {
+            BriefingFacts On(DateOnly day) => Facts() with
+            {
+                Earnings = new EarningsModel { Upcoming = [new UpcomingEarningsModel("BRCH", "Birch Foods Co.", true, day, null, 0.4m)] },
+            };
+
+            // Tuesday Jan 12; Monday the 18th is a holiday, so the 20th is the fifth market day
+            var line = Assert.Single(Find(On(new DateOnly(2027, 1, 20)), rules: Rules(BriefingSections.Earnings))).Line;
+            Assert.StartsWith("Is expected to report earnings", line.Text);
+            Assert.True(line.Reminder);
+            Assert.Empty(Find(On(new DateOnly(2027, 1, 21)), rules: Rules(BriefingSections.Earnings)));
+            Assert.Empty(Find(On(new DateOnly(2027, 1, 19)), rules: Rules(BriefingSections.Earnings), told: Told((line.Key, line.Hash, Monday))));
+        }
+
         // ---- Dividends
 
         [Fact]

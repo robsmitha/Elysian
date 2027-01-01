@@ -22,7 +22,8 @@ namespace Elysian.Application.Features.Scanners
     public sealed record SentRead(string Id, int SignalId, bool FiringNight, List<SentItem> Items);
 
     /// <param name="Facts">The sentences the night's summary or the week's review was to be written from; null when none was asked for</param>
-    public sealed record SentBatch(List<SentRead> Reads, List<string>? Facts);
+    /// <param name="Reasons">What was read against the person's own reasons; null for a night or a week of the scanners'</param>
+    public sealed record SentBatch(List<SentRead> Reads, List<string>? Facts, List<SentReason>? Reasons = null);
 
     /// <summary>What came of a batch, as counts: never an item's text, a stock or a person</summary>
     public sealed record ReadingCounts(int Signals, int Items, int Supports, int Contradicts, int Neutral, int NotAbout, int Declined, int Unanswered,
@@ -107,7 +108,7 @@ namespace Elysian.Application.Features.Scanners
     /// when the person and the host have reading on and the month's limits can take it. Nothing here can make, move or
     /// remove a signal, and a failure leaves the code-made context and summary as they were.
     /// </summary>
-    public class ScanReader(ElysianContext context, ScannerPages pages, ScanStocks stocks, IMarketData data, IFilingData filings,
+    public partial class ScanReader(ElysianContext context, ScannerPages pages, ScanStocks stocks, IMarketData data, IFilingData filings,
         ITenantSettings<BriefingsSettings> briefings, IOptions<ScannersSettings> hostSettings, TimeProvider clock, ILogger<ScanReader> logger,
         IAssistantBatch? batch = null, IFilingText? filingText = null)
     {
@@ -181,6 +182,7 @@ namespace Elysian.Application.Features.Scanners
             {
                 if (await SendNightAsync(userId, cancellationToken)) sent++;
             }
+            if (HostOn && await ReasonsOnAsync(userId, cancellationToken) && await SendReasonsAsync(userId, cancellationToken)) sent++;
             // The week's review by code is kept whether or not the assistant is on
             if (await SendWeekAsync(userId, cancellationToken)) sent++;
             return new ReaderCounts(sent, collected, findings);
@@ -256,7 +258,7 @@ namespace Elysian.Application.Features.Scanners
             });
             await context.SaveChangesAsync(cancellationToken);
             logger.LogInformation("Scanner reading: sent a {Kind} batch of {Requests} request(s), {Items} item(s)", kind, requests.Count,
-                sent.Reads.Sum(r => r.Items.Count));
+                sent.Reads.Sum(r => r.Items.Count) + (sent.Reasons?.Sum(r => r.Items.Count) ?? 0));
             return true;
         }
 
@@ -276,10 +278,39 @@ namespace Elysian.Application.Features.Scanners
         /// </summary>
         private async Task<List<SentRead>> GatherAsync(List<Signal> signals, DateOnly day, DateOnly today, DateTimeOffset? lastSent, CancellationToken cancellationToken)
         {
-            var symbols = signals.Select(s => s.Symbol).Distinct(StringComparer.Ordinal).ToList();
             var firing = signals.Where(s => s.FiredOn == day).Select(s => s.Symbol).ToHashSet(StringComparer.Ordinal);
-            var since = lastSent ?? new DateTimeOffset(day.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
+            var sources = await SourcesAsync([.. signals.Select(s => s.Symbol).Distinct(StringComparer.Ordinal)], firing, day, today,
+                lastSent ?? new DateTimeOffset(day.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero), cancellationToken);
+            return [.. signals.Select(s => new SentRead($"r{s.SignalId}", s.SignalId, s.FiredOn == day, sources.For(s.Symbol, s.FiredOn == day))).Where(r => r.Items.Count > 0)];
+        }
 
+        /// <summary>What was found about some stocks. A stock's items are everything found, or only what came out since the last night sent.</summary>
+        private sealed record Sources(IReadOnlyDictionary<string, IReadOnlyList<NewsHeadline>> News, Dictionary<string, List<(SentItem Passage, DateTimeOffset FiledAt)>> Passages,
+            DateTimeOffset Since)
+        {
+            public List<SentItem> For(string symbol, bool all)
+            {
+                var items = new List<SentItem>();
+                foreach (var (passage, filedAt) in Passages.GetValueOrDefault(symbol, []))
+                {
+                    if (all || filedAt > Since) items.Add(passage with { Id = $"f{items.Count + 1}" });
+                }
+                var headlines = News.GetValueOrDefault(symbol, []).Where(h => !string.IsNullOrWhiteSpace(h.Headline) && (all || h.At > Since))
+                    .GroupBy(h => h.Headline.Trim(), StringComparer.OrdinalIgnoreCase).Select(g => g.OrderBy(h => h.At).First())
+                    .OrderByDescending(h => h.At).Take(SignalReading.MostItems - items.Count).ToList();
+                var n = 0;
+                foreach (var headline in headlines)
+                {
+                    items.Add(new SentItem($"n{++n}", SignalReading.HeadlineKind, MarketTime.NewYorkDate(headline.At),
+                        string.IsNullOrWhiteSpace(headline.Source) ? null : headline.Source.Trim(), headline.Headline.Trim(), Link(headline.Url)));
+                }
+                return items;
+            }
+        }
+
+        /// <param name="whole">The stocks whose recent filings are read even when they came out before the last night sent</param>
+        private async Task<Sources> SourcesAsync(List<string> symbols, HashSet<string> whole, DateOnly day, DateOnly today, DateTimeOffset since, CancellationToken cancellationToken)
+        {
             IReadOnlyDictionary<string, IReadOnlyList<NewsHeadline>> news = new Dictionary<string, IReadOnlyList<NewsHeadline>>();
             try
             {
@@ -290,29 +321,7 @@ namespace Elysian.Application.Features.Scanners
                 logger.LogWarning("Scanner reading: headlines couldn't be read: {Error}", ex.GetType().Name);
             }
 
-            var passages = await PassagesAsync(symbols, firing, day, since, cancellationToken);
-
-            var reads = new List<SentRead>();
-            foreach (var signal in signals)
-            {
-                var tonight = signal.FiredOn == day;
-                var items = new List<SentItem>();
-                foreach (var (passage, filedAt) in passages.GetValueOrDefault(signal.Symbol, []))
-                {
-                    if (tonight || filedAt > since) items.Add(passage with { Id = $"f{items.Count + 1}" });
-                }
-                var headlines = news.GetValueOrDefault(signal.Symbol, []).Where(h => !string.IsNullOrWhiteSpace(h.Headline) && (tonight || h.At > since))
-                    .GroupBy(h => h.Headline.Trim(), StringComparer.OrdinalIgnoreCase).Select(g => g.OrderBy(h => h.At).First())
-                    .OrderByDescending(h => h.At).Take(SignalReading.MostItems - items.Count).ToList();
-                var n = 0;
-                foreach (var headline in headlines)
-                {
-                    items.Add(new SentItem($"n{++n}", SignalReading.HeadlineKind, MarketTime.NewYorkDate(headline.At),
-                        string.IsNullOrWhiteSpace(headline.Source) ? null : headline.Source.Trim(), headline.Headline.Trim(), Link(headline.Url)));
-                }
-                if (items.Count > 0) reads.Add(new SentRead($"r{signal.SignalId}", signal.SignalId, tonight, items));
-            }
-            return reads;
+            return new Sources(news, await PassagesAsync(symbols, whole, day, since, cancellationToken), since);
         }
 
         private static string? Link(string? url) => !string.IsNullOrWhiteSpace(url) && url.Length <= 500 && Uri.TryCreate(url, UriKind.Absolute, out var parsed)
@@ -551,7 +560,8 @@ namespace Elysian.Application.Features.Scanners
                 if (!await ClaimAsync(row, now, cancellationToken)) continue;
 
                 var sent = Read<SentBatch>(row.SentJson) ?? new SentBatch([], null);
-                var counts = row.Kind == ScanReading.Week ? await SaveWeekAsync(row, sent, state, cancellationToken) : await SaveNightAsync(row, sent, state, cancellationToken);
+                var counts = row.Kind == ScanReading.Week ? await SaveWeekAsync(row, sent, state, cancellationToken)
+                    : row.Kind == ScanReading.Reasons ? await SaveReasonsAsync(row, sent, state, cancellationToken) : await SaveNightAsync(row, sent, state, cancellationToken);
                 row.State = ScanReading.Done;
                 row.CountsJson = JsonSerializer.Serialize(counts, Json);
                 row.SentJson = null;

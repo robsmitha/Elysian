@@ -14,6 +14,7 @@ namespace Elysian.Application.Interfaces
     public interface ICompanyFigures
     {
         /// <param name="concepts">"us-gaap:Revenues" and the like</param>
-        Task<CompanyConcepts> GetAsync(string symbol, IReadOnlyCollection<string> concepts, CancellationToken cancellationToken);
+        /// <param name="caller">A job never asks ahead of someone looking at a page</param>
+        Task<CompanyConcepts> GetAsync(string symbol, IReadOnlyCollection<string> concepts, CancellationToken cancellationToken, MarketCaller caller = MarketCaller.Page);
     }
 }

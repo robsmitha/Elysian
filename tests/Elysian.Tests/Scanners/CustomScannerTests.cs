@@ -120,7 +120,7 @@ namespace Elysian.Tests.Scanners
         [Fact]
         public async Task A_rule_that_asks_about_filings_can_be_read_but_not_tried()
         {
-            var tried = await TryAsync(Rule(extra: """, { "fact": "no_earnings_within", "bars": 5 }"""));
+            var tried = await TryAsync(Rule(extra: """, { "fact": "no_8k_within", "bars": 5 }"""));
 
             Assert.Empty(tried.Errors);
             Assert.Equal(3, tried.Rules.Count);

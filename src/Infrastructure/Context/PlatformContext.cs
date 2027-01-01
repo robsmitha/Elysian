@@ -60,6 +60,9 @@ namespace Elysian.Infrastructure.Context
         public DbSet<MarketHistorySymbol> MarketHistorySymbols { get; set; }
         public DbSet<MarketHistoryDay> MarketHistoryDays { get; set; }
         public DbSet<MarketApiCall> MarketApiCalls { get; set; }
+        public DbSet<MarketEarningsEstimate> MarketEarningsEstimates { get; set; }
+        public DbSet<MarketEarningsResult> MarketEarningsResults { get; set; }
+        public DbSet<MarketShortInterest> MarketShortInterests { get; set; }
 
         // Public facts about Congress, shared by every tenant and holding nothing about a person or a trade
         // (robsmitha.com docs/congress-trades-plan.md)
@@ -86,6 +89,9 @@ namespace Elysian.Infrastructure.Context
             modelBuilder.ApplyConfiguration(new MarketHistorySymbol.Configuration());
             modelBuilder.ApplyConfiguration(new MarketHistoryDay.Configuration());
             modelBuilder.ApplyConfiguration(new MarketApiCall.Configuration());
+            modelBuilder.ApplyConfiguration(new MarketEarningsEstimate.Configuration());
+            modelBuilder.ApplyConfiguration(new MarketEarningsResult.Configuration());
+            modelBuilder.ApplyConfiguration(new MarketShortInterest.Configuration());
             modelBuilder.ApplyConfiguration(new CongressMember.Configuration());
             modelBuilder.ApplyConfiguration(new CongressMemberTerm.Configuration());
             modelBuilder.ApplyConfiguration(new CongressSourceRun.Configuration());

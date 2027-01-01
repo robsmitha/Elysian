@@ -89,6 +89,9 @@ namespace Elysian.Application.Features.Briefings.Queries
                 ? await sender.Send(new GetInvestmentNewsQuery(NewsFilters.Holdings), cancellationToken)
                 : null;
 
+            var signals = Has(BriefingSections.Signals) ? await sender.Send(new GetBriefingSignalsQuery(request.Today), cancellationToken) : null;
+            var reasons = Has(BriefingSections.Reasons) ? await sender.Send(new GetStockReasonFactsQuery(request.Today), cancellationToken) : null;
+
             return new BriefingFacts
             {
                 Today = request.Today,
@@ -109,6 +112,8 @@ namespace Elysian.Application.Features.Briefings.Queries
                 SectorMoves = sectors,
                 LobbyingVotes = lobbying,
                 News = news,
+                Signals = signals,
+                Reasons = reasons,
                 LastWeek = request.LastWeek ? await LastWeekAsync(investments, request.Today, cancellationToken) : null,
             };
         }

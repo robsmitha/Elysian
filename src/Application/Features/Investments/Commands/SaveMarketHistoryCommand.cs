@@ -11,10 +11,10 @@ namespace Elysian.Application.Features.Investments.Commands
     /// Keeps the market data that changes slowly up to date for every symbol this tenant holds or watches, and SPY.
     /// Run as a tenant job every 10 minutes:
     /// - First each stock's 8-Ks from SEC EDGAR, refreshed 15 minutes before they'd go stale, so the Investments
-    ///   page finds them saved (a few seconds; nothing when they're fresh).
+    ///   page finds them saved (a few seconds; nothing when they're fresh). Results dates are kept from them.
     /// - Then two years of daily closes, splits and dividends from Massive: each run tracks new symbols, saves the
     ///   newest day's closes once they're out (8:30 PM ET), mends missed days, checks splits and dividends once a
-    ///   day and fills in waiting symbols, within Massive's 5 calls a minute.
+    ///   day, fills in waiting symbols and saves new short interest, within Massive's 5 calls a minute.
     /// A run with nothing to do makes no calls.
     ///
     /// Both are shared market data (no tenant), so a second tenant's run finds the work done.
@@ -23,7 +23,7 @@ namespace Elysian.Application.Features.Investments.Commands
     public record SaveMarketHistoryCommand : IRequest<string>;
 
     public class SaveMarketHistoryCommandHandler(ElysianContext context, IMarketHistory history, IFilingData filings,
-        ILogger<SaveMarketHistoryCommandHandler> logger) : IRequestHandler<SaveMarketHistoryCommand, string>
+        IMarketFacts facts, ILogger<SaveMarketHistoryCommandHandler> logger) : IRequestHandler<SaveMarketHistoryCommand, string>
     {
         public const string NothingToDo = "Nothing to do";
 
@@ -39,6 +39,13 @@ namespace Elysian.Application.Features.Investments.Commands
             if (filed.Fetched > 0) parts.Add($"filings {filed.Fetched} calls");
             if (filed.ProviderFailed) parts.Add("the SEC didn't answer");
             if (filed.Waiting.Count > 0) parts.Add($"{filed.Waiting.Count} filings waiting");
+
+            // When results came out, from the 8-Ks just read; and, once a company, the year before them
+            var results = await facts.SaveFilingsAsync(filed.Values, cancellationToken);
+            var past = await facts.BackfillResultsAsync(stocks, cancellationToken);
+            if (results + past.Added > 0) parts.Add($"{results + past.Added} results date(s)");
+            if (past.Companies > 0) parts.Add($"asked the SEC about {past.Companies} company(ies)' past results");
+            if (past.Waiting > 0) parts.Add($"{past.Waiting} waiting for past results");
 
             // The 11 sector funds are tracked for everyone, as SPY is: a stock's move is read beside its sector's, and
             // the market's state is told from them (robsmitha.com docs/market-scanners-plan.md, Phase 1)

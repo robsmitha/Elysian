@@ -119,6 +119,9 @@ namespace Elysian.Application.Features.Investments.Models
         /// <summary>Stocks and funds being watched, in the order they were added</summary>
         public List<WatchRowModel> Watch { get; init; } = [];
 
+        /// <summary>The stocks the person has written a reason for owning or watching (docs/market-daily-plan.md, Release 2)</summary>
+        public List<string> ReasonsWritten { get; init; } = [];
+
         /// <summary>At most five things worth a look, most important first</summary>
         public List<AlertModel> Alerts { get; init; } = [];
 

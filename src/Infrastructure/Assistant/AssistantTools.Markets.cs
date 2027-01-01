@@ -20,7 +20,8 @@ namespace Elysian.Infrastructure.Assistant
     public partial class AssistantTools
     {
         public static readonly IReadOnlySet<string> MarketToolNames = new HashSet<string>(StringComparer.Ordinal)
-            { "get_portfolio", "get_stock", "get_price_moves", "get_market_updates", "get_economy", CompanyFiguresTool, FilingsTool, CongressTool, BriefingTool };
+            { "get_portfolio", "get_stock", "get_price_moves", "get_market_updates", "get_economy", CompanyFiguresTool, FilingsTool, CongressTool, BriefingTool,
+              SignalsTool, SignalTool, ScannerRecordTool };
 
         /// <summary>Written like a ticker: capitals, with digits, dots or dashes after the first</summary>
         [GeneratedRegex(@"^[A-Z][A-Z0-9.\-]{0,9}$")]
@@ -56,7 +57,7 @@ namespace Elysian.Infrastructure.Assistant
                 "to": { "type": "string", "description": "YYYY-MM-DD. Default: today." }
                 """),
             Def("get_stock",
-                "One stock or fund by symbol or company name: price and its time, returns (5 days to 52 weeks) beside SPY's, 52-week range, the person's position, key numbers (company value, P/E, margins), the last 4 quarters' EPS against estimates, the next report, analysts' ratings, insiders' trades, dividends, splits and 8-Ks. A name matching several companies returns candidates.",
+                "One stock or fund by symbol or company name: price and its time, returns (5 days to 52 weeks) beside SPY's, 52-week range, the person's position, key numbers (company value, P/E, margins), the last 4 quarters' EPS against estimates, the next report (near it: what's expected, and how far the price moved on past results), analysts' ratings, insiders' trades, dividends, splits and 8-Ks. A name matching several companies returns candidates.",
                 """
                 "symbol": { "type": "string", "description": "e.g. AAPL" },
                 "company": { "type": "string", "description": "A company name to look up when the symbol isn't known." }
@@ -81,6 +82,7 @@ namespace Elysian.Infrastructure.Assistant
                 ""),
             CompanyFiguresDefinition(),
             FilingsDefinition(),
+            .. SignalDefinitions(),
         ];
 
         /// <summary>Notices this call's result needs, from the providers of what it shows; cleared before each call</summary>
@@ -151,6 +153,9 @@ namespace Elysian.Infrastructure.Assistant
                 FilingsTool => await FilingsAsync(input, ct),
                 CongressTool => await CongressAsync(today, input, ct),
                 BriefingTool => await BriefingAsync(input, ct),
+                SignalsTool => await SignalsAsync(input, ct),
+                SignalTool => await SignalAsync(input, ct),
+                ScannerRecordTool => await ScannerRecordAsync(input, ct),
                 _ => throw new ToolInputException($"There's no tool called {call.Name}.")
             };
         }
@@ -169,6 +174,10 @@ namespace Elysian.Infrastructure.Assistant
             catch (CustomValidationException ex)
             {
                 throw new ToolInputException(string.Join(" ", ex.Errors.SelectMany(e => e.Value)));
+            }
+            catch (ConflictException ex)
+            {
+                throw new ToolInputException(ex.Message);
             }
             catch (NotFoundException ex)
             {
@@ -368,6 +377,7 @@ namespace Elysian.Infrastructure.Assistant
             var q = s.Quote;
             var p = s.Position;
             var trades = s.Insiders ?? [];
+            var report = isStock ? await ReportAsync(s.Symbol, ct) : null;
             // The last close: today's once the session is over, otherwise the trading day before
             var lastClose = Day(s.Market.IsOpen || s.Market.Session == "pre-market" ? MarketTime.PreviousWeekday(s.Market.SessionDate) : s.Market.SessionDate);
 
@@ -446,6 +456,7 @@ namespace Elysian.Infrastructure.Assistant
                     when = s.NextReport.Hour switch { EarningsHours.BeforeOpen => "before the open", EarningsHours.AfterClose => "after the close", _ => "time not given" },
                     facts = Facts(F("EPS expected", s.NextReport.EpsExpected, Units.Usd)),
                 },
+                report,
                 analysts = s.Ratings == null ? null : new
                 {
                     provider = From.Finnhub,

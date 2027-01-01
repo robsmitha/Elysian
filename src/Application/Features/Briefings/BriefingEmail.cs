@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Elysian.Application.Features.Briefings.Models;
 using Elysian.Application.Features.Investments;
+using Elysian.Application.Features.Scanners;
 using Elysian.Application.Interfaces;
 using static Elysian.Application.Features.Briefings.BriefingText;
 
@@ -24,6 +25,8 @@ namespace Elysian.Application.Features.Briefings
         /// <summary>The settings page, and the page a stop link opens</summary>
         public const string SettingsPath = "/markets/briefings";
         public const string StopPath = "/briefings/stop";
+        public const string ScannersPath = "/markets/scanners";
+        public static string StockPath(string symbol) => $"/markets/stocks/{Uri.EscapeDataString(symbol)}";
 
         public const string FredNotice = "This product uses the FRED® API but is not endorsed or certified by the Federal Reserve Bank of St. Louis.";
         public const string BargoCredit = "Data via Bargo: https://www.bargo.ai";
@@ -114,6 +117,28 @@ namespace Elysian.Application.Features.Briefings
             if (more > 0)
             {
                 text.AppendLine($"{more} more on the page.");
+                text.AppendLine();
+            }
+            if (content.Reasons is { } reasons)
+            {
+                text.AppendLine("Your reasons");
+                foreach (var reason in reasons.Items)
+                {
+                    text.AppendLine($"  {reason.Text}");
+                    text.AppendLine($"    What you wrote: {Site(page)}{StockPath(reason.Symbol)}");
+                }
+                text.AppendLine();
+            }
+            if (content.Signals is { } signals)
+            {
+                text.AppendLine("Scanner signals");
+                foreach (var signal in signals.New) text.AppendLine($"  New: {signal.Text}");
+                if (signals.MoreNew > 0) text.AppendLine($"  {signals.MoreNew} more new on the page.");
+                foreach (var signal in signals.Closed) text.AppendLine($"  Closed: {signal.Text}");
+                if (signals.MoreClosed > 0) text.AppendLine($"  {signals.MoreClosed} more closed on the page.");
+                if (signals.Note != null) text.AppendLine($"  {signals.Note}");
+                if (signals.Count > 0) text.AppendLine($"  {(signals.Count > 1 ? $"{BriefingSignals.Order} " : "")}{ScannerWords.Notice}");
+                text.AppendLine($"  Open your scanners: {Site(page)}{ScannersPath}");
                 text.AppendLine();
             }
             if (content.TopicUpdates.Count > 0)
@@ -224,6 +249,26 @@ namespace Elysian.Application.Features.Briefings
             if (more > 0)
             {
                 html.Append($"""<p style="margin: 0 0 20px;"><a href="{E(page)}" style="{Link}">{more} more on the page</a></p>""");
+            }
+            if (content.Reasons is { } reasons)
+            {
+                html.Append($"""<h2 style="{Font} font-size: 17px; margin: 0 0 6px;">Your reasons</h2>""");
+                foreach (var reason in reasons.Items)
+                {
+                    html.Append($"""<p style="margin: 0 0 4px;">{E(reason.Text)} <a href="{E($"{Site(page)}{StockPath(reason.Symbol)}")}" style="{TapLink}">See what you wrote</a></p>""");
+                }
+                html.Append("""<div style="height: 12px;"></div>""");
+            }
+            if (content.Signals is { } signals)
+            {
+                html.Append($"""<h2 style="{Font} font-size: 17px; margin: 0 0 6px;">Scanner signals</h2>""");
+                foreach (var signal in signals.New) html.Append($"""<p style="margin: 0 0 4px;"><strong>New:</strong> {E(signal.Text)}</p>""");
+                if (signals.MoreNew > 0) html.Append($"""<p style="{Small} margin: 0 0 4px;">{signals.MoreNew} more new on the page.</p>""");
+                foreach (var signal in signals.Closed) html.Append($"""<p style="margin: 0 0 4px;"><strong>Closed:</strong> {E(signal.Text)}</p>""");
+                if (signals.MoreClosed > 0) html.Append($"""<p style="{Small} margin: 0 0 4px;">{signals.MoreClosed} more closed on the page.</p>""");
+                if (signals.Note != null) html.Append($"""<p style="margin: 0 0 4px;">{E(signals.Note)}</p>""");
+                if (signals.Count > 0) html.Append($"""<p style="{Small} margin: 0;">{(signals.Count > 1 ? $"{E(BriefingSignals.Order)} " : "")}{E(ScannerWords.Notice)}</p>""");
+                html.Append($"""<p style="margin: 0 0 16px;"><a href="{E($"{Site(page)}{ScannersPath}")}" style="{TapLink}">Open your scanners</a></p>""");
             }
             if (content.TopicUpdates.Count > 0)
             {

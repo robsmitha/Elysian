@@ -257,17 +257,20 @@ namespace Elysian.Infrastructure
                 return blobs != null ? new BlobMarketDayStore(blobs, provider.GetRequiredService<ILogger<BlobMarketDayStore>>()) : new NoMarketDayStore();
             });
             services.AddScoped<IMarketHistory, MarketHistoryService>();
+            services.AddScoped<IMarketFacts, MarketFactsService>();
             // Market scanners (robsmitha.com docs/market-scanners-plan.md): only for the sites in Scanners:Tenants
             services.Configure<ScannersSettings>(configuration.GetSection(ScannersSettings.SectionName));
             services.AddScoped<IMarketBars, MarketBarsReader>();
             services.TryAddScoped<Application.Features.Scanners.ScanStocks>();
             services.TryAddScoped<Application.Features.Scanners.ISignalContextSource, Application.Features.Scanners.SignalContextSource>();
             services.TryAddScoped<Application.Features.Scanners.ScanService>();
+            services.TryAddScoped<Application.Features.Scanners.PastFactsReader>();
             services.TryAddScoped<Application.Features.Scanners.BacktestService>();
             services.TryAddScoped<Application.Features.Scanners.ScanReader>();
             services.TryAddScoped<Application.Features.Scanners.ScanBuilder>();
             services.TryAddScoped<Application.Features.Scanners.ScanSettingsPages>();
             services.TryAddScoped<Application.Features.Scanners.ScannerPages>();
+            services.TryAddScoped<Application.Features.Investments.Queries.StockNotes>();
 
             // The economy panel from FRED (FredSettings). FRED's version 1 takes its key only in the URL: FredKeyHandler adds
             // it as the request leaves, redirects aren't followed, and no request is logged by the factory

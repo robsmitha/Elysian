@@ -459,6 +459,9 @@ namespace Elysian.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
 
+                    b.Property<string>("FactsJson")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<DateTimeOffset?>("FinishedAt")
                         .HasColumnType("datetimeoffset");
 
@@ -6780,6 +6783,79 @@ namespace Elysian.Migrations
                     b.ToTable("MarketDividend", (string)null);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.MarketEarningsEstimate", b =>
+                {
+                    b.Property<string>("Symbol")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<DateOnly>("ReportDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly>("SeenOn")
+                        .HasColumnType("date");
+
+                    b.Property<decimal?>("EpsEstimate")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<string>("Hour")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<decimal?>("RevenueEstimate")
+                        .HasColumnType("decimal(20,2)");
+
+                    b.Property<DateTimeOffset>("SavedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("Symbol", "ReportDate", "SeenOn");
+
+                    b.ToTable("MarketEarningsEstimate", (string)null);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.MarketEarningsResult", b =>
+                {
+                    b.Property<string>("Symbol")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<DateOnly>("ReportedOn")
+                        .HasColumnType("date");
+
+                    b.Property<DateTimeOffset?>("AcceptedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Accession")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<decimal?>("EpsActual")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<decimal?>("EpsEstimate")
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<DateOnly>("FirstSeenOn")
+                        .HasColumnType("date");
+
+                    b.Property<decimal?>("RevenueActual")
+                        .HasColumnType("decimal(20,2)");
+
+                    b.Property<decimal?>("RevenueEstimate")
+                        .HasColumnType("decimal(20,2)");
+
+                    b.Property<DateTimeOffset>("SavedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("When")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.HasKey("Symbol", "ReportedOn");
+
+                    b.ToTable("MarketEarningsResult", (string)null);
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.MarketHistoryDay", b =>
                 {
                     b.Property<DateOnly>("TradingDate")
@@ -6834,6 +6910,35 @@ namespace Elysian.Migrations
                     b.HasKey("Symbol");
 
                     b.ToTable("MarketHistorySymbol", (string)null);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.MarketShortInterest", b =>
+                {
+                    b.Property<string>("Symbol")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<DateOnly>("SettlementDate")
+                        .HasColumnType("date");
+
+                    b.Property<long?>("AverageVolume")
+                        .HasColumnType("bigint");
+
+                    b.Property<bool>("Backfilled")
+                        .HasColumnType("bit");
+
+                    b.Property<decimal?>("DaysToCover")
+                        .HasColumnType("decimal(9,2)");
+
+                    b.Property<DateOnly>("FirstSeenOn")
+                        .HasColumnType("date");
+
+                    b.Property<long>("SharesShort")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Symbol", "SettlementDate");
+
+                    b.ToTable("MarketShortInterest", (string)null);
                 });
 
             modelBuilder.Entity("Elysian.Domain.Data.MarketSplit", b =>
@@ -8428,6 +8533,9 @@ namespace Elysian.Migrations
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ScanSettingsId"));
 
                     b.Property<bool>("Reading")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("Reasons")
                         .HasColumnType("bit");
 
                     b.Property<string>("TenantId")
@@ -13787,6 +13895,176 @@ namespace Elysian.Migrations
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.StockNote", b =>
+                {
+                    b.Property<int>("StockNoteId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("StockNoteId"));
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int>("CurrentVersion")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("StockNoteId");
+
+                    b.HasIndex("TenantId", "UserId", "Symbol")
+                        .IsUnique()
+                        .HasDatabaseName("AK_StockNote_Tenant_User_Symbol");
+
+                    b.ToTable("StockNote", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.StockNoteReading", b =>
+                {
+                    b.Property<int>("StockNoteReadingId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("StockNoteReadingId"));
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<string>("Quote")
+                        .IsRequired()
+                        .HasMaxLength(400)
+                        .HasColumnType("nvarchar(400)");
+
+                    b.Property<DateOnly>("ReadOn")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
+                    b.Property<DateOnly>("SourceDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Stance")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<int>("StockNoteId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Url")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("int");
+
+                    b.HasKey("StockNoteReadingId");
+
+                    b.HasIndex("StockNoteId");
+
+                    b.HasIndex("TenantId", "StockNoteId", "ReadOn")
+                        .HasDatabaseName("IX_StockNoteReading_Tenant_Note_ReadOn");
+
+                    b.ToTable("StockNoteReading", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.StockNoteVersion", b =>
+                {
+                    b.Property<int>("StockNoteVersionId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("StockNoteVersionId"));
+
+                    b.Property<string>("ChangeMind")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<string>("ChecksJson")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateOnly?>("ReviewOn")
+                        .HasColumnType("date");
+
+                    b.Property<int>("StockNoteId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Why")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.HasKey("StockNoteVersionId");
+
+                    b.HasIndex("StockNoteId");
+
+                    b.HasIndex("TenantId", "StockNoteId", "Version")
+                        .IsUnique()
+                        .HasDatabaseName("AK_StockNoteVersion_Tenant_Note_Version");
+
+                    b.ToTable("StockNoteVersion", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.Story", b =>
                 {
                     b.Property<Guid>("StoryId")
@@ -15890,6 +16168,28 @@ namespace Elysian.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.StockNoteReading", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.StockNote", "StockNote")
+                        .WithMany()
+                        .HasForeignKey("StockNoteId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("StockNote");
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.StockNoteVersion", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.StockNote", "StockNote")
+                        .WithMany("Versions")
+                        .HasForeignKey("StockNoteId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("StockNote");
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.Story", b =>
                 {
                     b.HasOne("Elysian.Domain.Data.Photo", "HeroPhoto")
@@ -16087,6 +16387,11 @@ namespace Elysian.Migrations
             modelBuilder.Entity("Elysian.Domain.Data.StayProperty", b =>
                 {
                     b.Navigation("Photos");
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.StockNote", b =>
+                {
+                    b.Navigation("Versions");
                 });
 
             modelBuilder.Entity("Elysian.Domain.Data.Story", b =>

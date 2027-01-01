@@ -143,7 +143,7 @@ namespace Elysian.Application.Features.Scanners
     /// <param name="ByReading">The live record of signals the assistant read the night they fired, split by whether it labelled anything against them; null until one was read</param>
     public record ScannerPageModel(ScannerModel Scanner, IReadOnlyList<SignalLineModel> Signals, BacktestModel Backtest,
         IReadOnlyList<SignalLineModel> BacktestSignals, TradedSplitModel? ByTrade, string Notice, ContextSplitModel? ByContext = null,
-        ReadingSplitModel? ByReading = null);
+        ReadingSplitModel? ByReading = null, IReadOnlyList<FactSplitModel>? ByFact = null, string? ByFactExplain = null);
 
     public record ConditionModel(string Name, string Explain, IReadOnlyDictionary<string, double> Values);
 
@@ -221,7 +221,9 @@ namespace Elysian.Application.Features.Scanners
             var byTrade = scanner.ScannerId is int mine ? await pages.ByTradeAsync(mine, cancellationToken) : null;
             var byContext = scanner.ScannerId is int theirs ? await pages.ByContextAsync(theirs, cancellationToken) : null;
             var byReading = scanner.ScannerId is int read ? await pages.ByReadingAsync(read, cancellationToken) : null;
-            return new ScannerPageModel(scanner, signals, backtest, replayed, byTrade, ScannerWords.Notice, byContext, byReading);
+            var byFact = scanner.ScannerId is int facts ? await pages.ByFactAsync(facts, cancellationToken) : null;
+            return new ScannerPageModel(scanner, signals, backtest, replayed, byTrade, ScannerWords.Notice, byContext, byReading,
+                byFact, byFact == null && backtest.ByFact == null ? null : FactSplitWords.Explain);
         }
     }
 
@@ -328,7 +330,11 @@ namespace Elysian.Application.Features.Scanners
                 .Select(r => r.UserId).Distinct().ToListAsync(cancellationToken);
             // A batch still out is asked about even when its owner has since turned every scanner off
             var reading = await context.ScanReadings.AsNoTracking().Where(r => r.State == ScanReading.Sent).Select(r => r.UserId).Distinct().ToListAsync(cancellationToken);
-            var everyone = on.Union(open).Union(queued).Union(reading).Order(StringComparer.Ordinal).ToList();
+            // And someone who asked only for news to be read against their reasons
+            var reasons = await context.ScanSettings.AsNoTracking().Where(s => s.Reasons).Select(s => s.UserId).ToListAsync(cancellationToken);
+            var scanning = on.Union(open).Union(queued).Union(reading).Order(StringComparer.Ordinal).ToList();
+            // Someone with no scanner on isn't scanned: a night with no rule in it would only say the day was done
+            var everyone = scanning.Union(reasons).Order(StringComparer.Ordinal).ToList();
             if (everyone.Count == 0) return NothingToDo;
 
             var total = ScanCounts.None;
@@ -337,7 +343,9 @@ namespace Elysian.Application.Features.Scanners
             {
                 try
                 {
-                    var counts = await people.RunAsync(userId, (sender, token) => sender.Send(new ScanMyStocksCommand(), token), cancellationToken);
+                    var scans = scanning.Contains(userId);
+                    var counts = await people.RunAsync(userId, (sender, token) => scans ? sender.Send(new ScanMyStocksCommand(), token) : sender.Send(new ReadMyReasonsCommand(), token),
+                        cancellationToken);
                     if (counts.Days > 0) scanned++;
                     if (counts.Waiting) waiting++;
                     total = total with
@@ -390,6 +398,20 @@ namespace Elysian.Application.Features.Scanners
                 logger.LogWarning("Scanner reading failed: {Kind}", e.GetType().Name);
             }
             return counts;
+        }
+    }
+
+    /// <summary>The same evening for someone with no scanner on who asked for news to be read against their reasons: the reading alone</summary>
+    [Authorize(Policy = PolicyNames.BudgetRead)]
+    public record ReadMyReasonsCommand : IRequest<ScanCounts>;
+
+    public class ReadMyReasonsCommandHandler(ScannerPages pages, ScanReader reader) : IRequestHandler<ReadMyReasonsCommand, ScanCounts>
+    {
+        public async Task<ScanCounts> Handle(ReadMyReasonsCommand request, CancellationToken cancellationToken)
+        {
+            pages.RequireAvailable();
+            var read = await reader.RunAsync(pages.UserId, cancellationToken);
+            return ScanCounts.None with { Read = read.Sent + read.Collected };
         }
     }
 
@@ -544,6 +566,29 @@ namespace Elysian.Application.Features.Scanners
                 .Select(o => new { o.SignalId, o.Signal.FoundLate, o.State, o.Outcome, o.ResultR }).ToListAsync(cancellationToken);
             ScanRecordModel Of(Func<int, bool> which) => Record(rows.Where(r => which(r.SignalId)).Select(r => (r.FoundLate, r.State, r.Outcome, r.ResultR)));
             return new ContextSplitModel(Of(against.Contains), Of(with.Contains), Of(id => !against.Contains(id) && !with.Contains(id)), ContextWords.Split);
+        }
+
+        /// <summary>
+        /// A scanner's live signals split by short interest, and by company quality: one with a mark against it the night it
+        /// fired, or one that was read and had none. A signal where it couldn't be read is in neither. Null until one was read.
+        /// </summary>
+        public async Task<IReadOnlyList<FactSplitModel>?> ByFactAsync(int scannerId, CancellationToken cancellationToken)
+        {
+            var userId = UserId;
+            string[] kinds = [ContextKinds.ShortInterest, ContextKinds.Quality];
+            var rows = await (from c in context.SignalContexts.AsNoTracking()
+                              join o in context.SignalOutcomes.AsNoTracking() on c.SignalId equals o.SignalId
+                              where c.UserId == userId && o.UserId == userId && kinds.Contains(c.Kind) && c.By == SignalContext.ByRule
+                                  && o.Signal.ScannerId == scannerId && o.Signal.Source == Signal.Live && o.Signal.Direction == "up"
+                              select new { c.Kind, c.Stance, o.Signal.FoundLate, o.State, o.Outcome, o.ResultR }).ToListAsync(cancellationToken);
+            if (rows.Count == 0) return null;
+            return [.. kinds.Select(kind =>
+            {
+                ScanRecordModel Of(bool against) => Record(rows.Where(r => r.Kind == kind && (r.Stance == Stances.Contradicts) == against)
+                    .Select(r => (r.FoundLate, r.State, r.Outcome, r.ResultR)));
+                var (marked, not) = (Of(true), Of(false));
+                return new FactSplitModel(kind, marked, not, FactSplitWords.Verdict(marked, not));
+            })];
         }
 
         /// <summary>The person's signals they marked "I traded this"</summary>

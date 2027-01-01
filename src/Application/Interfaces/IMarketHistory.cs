@@ -78,6 +78,9 @@ namespace Elysian.Application.Interfaces
     public record CorporateDividend(string Id, string Symbol, DateOnly ExDividendDate, DateOnly? PayDate, DateOnly? RecordDate,
         DateOnly? DeclarationDate, decimal CashAmount, string Currency, int Frequency, string DistributionType);
 
+    /// <summary>Shares sold short in a stock on one settlement date</summary>
+    public record ShortInterestReport(string Symbol, DateOnly SettlementDate, long SharesShort, long? AverageVolume, decimal? DaysToCover);
+
     /// <param name="Next">Set when there is another page; pass it back to get it (each page is a call)</param>
     public record Page<T>(IReadOnlyList<T> Items, string? Next);
 
@@ -98,6 +101,9 @@ namespace Elysian.Application.Interfaces
 
         /// <summary>Dividends of any of <paramref name="symbols"/> going ex-dividend from <paramref name="from"/>, declared future ones too</summary>
         Task<MassiveResult<Page<CorporateDividend>>> GetDividendsAsync(IReadOnlyCollection<string> symbols, DateOnly from, string? next, CancellationToken cancellationToken);
+
+        /// <summary>Short interest of any of <paramref name="symbols"/> on settlement dates from <paramref name="from"/></summary>
+        Task<MassiveResult<Page<ShortInterestReport>>> GetShortInterestAsync(IReadOnlyCollection<string> symbols, DateOnly from, string? next, CancellationToken cancellationToken);
     }
 
     public static class HistoryStates

@@ -100,7 +100,7 @@ namespace Elysian.Tests.Scanners
 
         private ScanService Service() => new(host.Context, new MarketBarsReader(platform), facts, facts, onRecord, new ScanStocks(host.Context, facts), onRecord, clock);
 
-        private BacktestService Backtests() => new(host.Context, new MarketBarsReader(platform), new ScanStocks(host.Context, facts), clock);
+        private BacktestService Backtests() => new(host.Context, new MarketBarsReader(platform), new ScanStocks(host.Context, facts), new PastFactsReader(new MadeUpCompany(), new MadeUpCompany()), clock);
 
         private Task<ScanCounts> ScanAsync(string who = Me) => Service().ScanAsync(who, default);
 

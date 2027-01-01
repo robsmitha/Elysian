@@ -1,5 +1,7 @@
 using Elysian.Application.Features.CongressTrades.Models;
 using Elysian.Application.Features.Investments.Models;
+using Elysian.Application.Features.Investments.Queries;
+using Elysian.Application.Features.Scanners;
 using Elysian.Application.Interfaces;
 
 namespace Elysian.Application.Features.Briefings.Models
@@ -35,7 +37,20 @@ namespace Elysian.Application.Features.Briefings.Models
         /// </summary>
         public const string Lobbying = "lobbying";
 
-        public static readonly IReadOnlyList<string> All = [Filings, Earnings, Moves, Insiders, InsiderSales, Dividends, Economy, Congress, Lobbying, Limits, Headlines];
+        /// <summary>
+        /// The person's scanner signals, new and closed (docs/market-daily-plan.md, Release 1). Off at first, and only on
+        /// a site with scanners. A block of its own, not items: see <see cref="BriefingContent.Signals"/>.
+        /// </summary>
+        public const string Signals = "signals";
+
+        /// <summary>
+        /// The person's own checks on a stock, when one is met, and their days to look again (docs/market-daily-plan.md,
+        /// Release 2). Off at first. A block of its own: see <see cref="BriefingContent.Reasons"/>.
+        /// </summary>
+        public const string Reasons = "reasons";
+
+        public static readonly IReadOnlyList<string> All =
+            [Filings, Earnings, Moves, Insiders, InsiderSales, Dividends, Economy, Congress, Lobbying, Limits, Headlines, Signals, Reasons];
 
         /// <summary>The starting set: everything but headlines</summary>
         public static readonly IReadOnlyList<string> Default = [Filings, Earnings, Moves, Insiders, Dividends, Economy, Congress, Limits];
@@ -46,7 +61,8 @@ namespace Elysian.Application.Features.Briefings.Models
         public static string Join(IEnumerable<string> sections) => string.Join(",", All.Where(sections.Contains));
 
         /// <summary>The sections that are about one stock: each can be left out for one stock ("stop telling me about ACME's moves")</summary>
-        public static readonly IReadOnlyList<string> PerStock = [Filings, Earnings, Moves, Insiders, InsiderSales, Dividends, Lobbying, Limits, Headlines];
+        public static readonly IReadOnlyList<string> PerStock =
+            [Filings, Earnings, Moves, Insiders, InsiderSales, Dividends, Lobbying, Limits, Headlines, Signals, Reasons];
 
         /// <summary>The section a line's kind belongs to</summary>
         public static string Of(string eventKind) => eventKind switch
@@ -79,6 +95,8 @@ namespace Elysian.Application.Features.Briefings.Models
             Economy => "economy",
             Congress => "Congress trades",
             Lobbying => "lobbying votes",
+            Signals => "scanner signals",
+            Reasons => "your reasons",
             _ => section,
         };
     }
@@ -206,9 +224,24 @@ namespace Elysian.Application.Features.Briefings.Models
         /// <summary>Held stocks' headlines, when the headlines section is on</summary>
         public NewsModel? News { get; init; }
 
+        /// <summary>Scanner signals found or closed lately; null when the section is off or the site has no scanners</summary>
+        public BriefingSignalFacts? Signals { get; init; }
+
+        /// <summary>What code found in the person's notes on their stocks; null when the section is off</summary>
+        public IReadOnlyList<StockReasonFact>? Reasons { get; init; }
+
         /// <summary>Last week's moves of today's holdings, for the first digest of a week</summary>
         public LastWeekFacts? LastWeek { get; init; }
     }
+
+    /// <param name="Unfinished">The last market day's scan should be done by now and isn't</param>
+    public record BriefingSignalFacts(IReadOnlyList<BriefingSignalFact> Signals, bool Unfinished);
+
+    /// <param name="FoundOn">The New York date the scan wrote it</param>
+    /// <param name="ClosedOn">The New York date the scan closed it; null while it's open</param>
+    /// <param name="MarketChangePercent">SPY's change over the days it was held</param>
+    /// <param name="Record">Its scanner's live record</param>
+    public record BriefingSignalFact(SignalLineModel Line, DateOnly FoundOn, DateOnly? ClosedOn, decimal? MarketChangePercent, ScanRecordModel? Record);
 
     /// <param name="Moves">Each held symbol's closes at the week's ends (split-adjusted) and today's shares</param>
     /// <param name="StartWorth">Today's holdings at the start's closes</param>
@@ -373,7 +406,51 @@ namespace Elysian.Application.Features.Briefings.Models
 
         /// <summary>A digest's topic updates: runs for the digest, and runs whose own email couldn't go, each carried once</summary>
         public List<TopicCarryModel> TopicUpdates { get; init; } = [];
+
+        /// <summary>
+        /// A digest's scanner signals, written by code. Beside the items and never in them: the writer is sent only items,
+        /// so nothing here reaches the model.
+        /// </summary>
+        public SignalsBlockModel? Signals { get; init; }
+
+        /// <summary>The person's checks met since the last digest, and days to look again: beside the items for the same reason</summary>
+        public ReasonsBlockModel? Reasons { get; init; }
     }
+
+    /// <summary>
+    /// The numbers a digest's blocks go by when they're marked Useful or Not useful, as items go by theirs. Far above any
+    /// item's: a digest has one item a stock.
+    /// </summary>
+    public static class BriefingBlocks
+    {
+        public const int Signals = 191;
+        public const int Reasons = 192;
+    }
+
+    public record ReasonsBlockModel(List<BriefingReasonModel> Items);
+
+    /// <param name="Text">What code found. Never the person's own words: a digest is emailed.</param>
+    /// <param name="Hash">The day it was first known</param>
+    public record BriefingReasonModel(string Symbol, string Text, string Key, string Hash);
+
+    public record SignalsBlockModel
+    {
+        public List<BriefingSignalModel> New { get; init; } = [];
+        public int MoreNew { get; init; }
+        public List<BriefingSignalModel> Closed { get; init; } = [];
+        public int MoreClosed { get; init; }
+
+        /// <summary>"Last night's scan hasn't finished …"</summary>
+        public string? Note { get; init; }
+
+        /// <summary>What the digest records as told, the ones only counted included</summary>
+        public List<string> Keys { get; init; } = [];
+
+        public int Count => New.Count + MoreNew + Closed.Count + MoreClosed;
+    }
+
+    /// <param name="Text">The signal in one line, with its scanner's record when it's new</param>
+    public record BriefingSignalModel(int SignalId, string Symbol, string Text);
 
     /// <summary>A topic's update as a digest carries it: its title, what's new, and its first items, linking to its own page</summary>
     public record TopicCarryModel

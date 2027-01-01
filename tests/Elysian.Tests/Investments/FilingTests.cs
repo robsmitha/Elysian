@@ -287,11 +287,11 @@ namespace Elysian.Tests.Investments
             HoldingSeeds.Brokerage(host, Me, 1, "mine", ("AAPL", 40, 13_000, "equity"));
             var logs = new LineLogger();
             using var factory = LoggerFactory.Create(b => b.AddProvider(logs));
-            var handler = new SaveMarketHistoryCommandHandler(host.Context, new IdleHistory(), Filings(), factory.CreateLogger<SaveMarketHistoryCommandHandler>());
+            var handler = new SaveMarketHistoryCommandHandler(host.Context, new IdleHistory(), Filings(), Facts(platform, clock, edgar), factory.CreateLogger<SaveMarketHistoryCommandHandler>());
 
             var line = await handler.Handle(new SaveMarketHistoryCommand(), default);
 
-            Assert.Equal("filings 2 calls", line);
+            Assert.Equal("filings 2 calls; asked the SEC about 1 company(ies)' past results", line);
             Assert.All(logs.Lines, l => Assert.DoesNotContain("AAPL", l));
         }
 

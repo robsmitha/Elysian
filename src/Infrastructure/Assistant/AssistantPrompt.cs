@@ -118,6 +118,8 @@ namespace Elysian.Infrastructure.Assistant
             ["markets-stock"] = "Markets, a stock's page",
             ["markets-member"] = "Markets, a member of Congress's page",
             ["markets-briefings"] = "Markets, briefings",
+            ["markets-scanners"] = "Markets, scanners",
+            ["markets-signal"] = "Markets, a scanner signal's page",
             ["markets-briefing"] = "Markets, a briefing's page",
         };
 

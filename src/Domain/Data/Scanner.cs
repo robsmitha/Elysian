@@ -376,6 +376,12 @@ namespace Elysian.Domain.Data
         /// <summary>Why stocks or days couldn't be judged, as counts by reason: no symbol in it</summary>
         public string? SkippedJson { get; set; }
 
+        /// <summary>
+        /// Its matches split by short interest and company quality as they stood on each match's day, as counts: no symbol in it.
+        /// Null for a run from before this was worked out, and for a rule about falling prices, which those facts say nothing of.
+        /// </summary>
+        public string? FactsJson { get; set; }
+
         /// <summary>For a failed run: the kind of error, never its message</summary>
         public string? Error { get; set; }
 
@@ -573,6 +579,9 @@ namespace Elysian.Domain.Data
         /// <summary>News and filings about their signals' stocks are read overnight, and the night's summary and the week's review are written by the assistant</summary>
         public bool Reading { get; set; }
 
+        /// <summary>"Let the assistant read my reasons": news about the stocks they wrote about is read against what they wrote. Off until they turn it on.</summary>
+        public bool Reasons { get; set; }
+
         public DateTimeOffset UpdatedAt { get; set; }
 
         public class Configuration : IEntityTypeConfiguration<ScanSettings>
@@ -597,6 +606,9 @@ namespace Elysian.Domain.Data
         public const string Night = "night";
         public const string Week = "week";
 
+        /// <summary>News read against the person's own reasons for a stock</summary>
+        public const string Reasons = "reasons";
+
         /// <summary>Sent and not yet answered</summary>
         public const string Sent = "sent";
         public const string Done = "done";
@@ -608,7 +620,7 @@ namespace Elysian.Domain.Data
         public int ScanReadingId { get; set; }
         public string UserId { get; set; } = "";
 
-        /// <summary><see cref="Night"/> or <see cref="Week"/></summary>
+        /// <summary><see cref="Night"/>, <see cref="Week"/> or <see cref="Reasons"/></summary>
         public string Kind { get; set; } = Night;
 
         /// <summary>The trading day the night's scan was for; for a week, its last market day</summary>

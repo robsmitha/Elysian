@@ -26,7 +26,7 @@ namespace Elysian.Application.Features.Scanners
     /// written about it.
     /// </summary>
     public class SignalContextSource(IMarketData data, IFilingData filings, IInsiderForms insiderForms, IMarketHistory history, IEconomyData economy,
-        ISender sender) : ISignalContextSource
+        ISender sender, PastFactsReader past) : ISignalContextSource
     {
         /// <summary>The reports whose days are said, by FRED's release number</summary>
         public static readonly IReadOnlyList<(int Release, string What)> Reports =
@@ -63,6 +63,9 @@ namespace Elysian.Application.Features.Scanners
             // Headlines are kept for the 3 days to today, so they are counted only for a day scanned on its own night or the next
             var news = firedOn >= today.AddDays(-1) ? await data.GetNewsAsync(stocks, today, false, MarketCaller.Job, cancellationToken) : null;
 
+            // Short interest from what the history job saved; company reports from the SEC, saved a day, for the few stocks that fired
+            var reported = await past.ReadAsync(stocks, firedOn.AddDays(-90), cancellationToken);
+
             var licensed = true;
             foreach (var stock in stocks)
             {
@@ -93,7 +96,8 @@ namespace Elysian.Application.Features.Scanners
                     trades, [.. dividends[stock]],
                     news != null && !news.Waiting.Contains(stock) && news.Values.TryGetValue(stock, out var headlines)
                         ? [.. headlines.Select(h => MarketTime.NewYorkDate(h.At))] : null,
-                    due);
+                    due, reported[stock].ShortInterest, reported[stock].Concepts,
+                    (await data.GetClosesAsync(stock, firedOn.AddYears(-2), cancellationToken)).Splits);
             }
             return found;
         }
@@ -107,7 +111,7 @@ namespace Elysian.Application.Features.Scanners
         public const string Split = "Live signals by what was on record the night each fired: at least one fact that pointed against it, at least one that "
             + "pointed its way and none against, or neither. With few in a row, a difference between the rows says little: the ranges show how little.";
 
-        public const string NoneForBacktest = "A backtest's match has no context: what was on record on a past day isn't kept.";
+        public const string NoneForBacktest = "A backtest's match has no context of its own. Its scanner's page compares them by short interest and company reports, the two that can be looked up for a past day.";
 
         public static string WouldChange(string direction, decimal invalidation, string? firstInWindow) =>
             $"The setup is taken to be wrong if the price trades {(direction == "up" ? "under" : "over")} {ScannerWords.Dollars(invalidation)}."

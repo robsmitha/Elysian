@@ -39,7 +39,10 @@ namespace Elysian.Application.Features.Investments.Queries
             // Each stock's recent 8-Ks from the SEC, usually saved by the market-history job a few minutes before
             var filed = await filings.GetAsync(stocks, MarketCaller.Page, cancellationToken);
 
-            return InvestmentMath.Build(lots, quotes, state, new MarketExtras(watch, metrics, earnings, splits, filed), request.EveryMatch);
+            return InvestmentMath.Build(lots, quotes, state, new MarketExtras(watch, metrics, earnings, splits, filed), request.EveryMatch) with
+            {
+                ReasonsWritten = await StockNotes.WrittenAsync(context, userId, cancellationToken),
+            };
         }
     }
 

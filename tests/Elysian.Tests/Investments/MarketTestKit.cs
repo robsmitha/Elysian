@@ -81,6 +81,14 @@ namespace Elysian.Tests.Investments
         /// <summary>What Finnhub answers for a symbol it doesn't have</summary>
         public static FinnhubQuote Unknown => new() { Current = 0, PreviousClose = 0, Time = 0 };
 
+        /// <summary>The kept facts over the test's shared tables, and a made-up SEC</summary>
+        public static Infrastructure.Services.Market.MarketFactsService Facts(PlatformContext platform, TimeProvider clock, FakeEdgar? edgar = null)
+        {
+            edgar ??= new FakeEdgar();
+            var limiter = new Infrastructure.Services.Market.MarketApiLimiter(platform, clock);
+            return new Infrastructure.Services.Market.MarketFactsService(platform, edgar, new Infrastructure.Services.Edgar.EdgarFilingsService(platform, edgar, limiter, new NoWaitPacing(), clock), limiter, clock);
+        }
+
         public static PlatformContext Platform() =>
             new(new DbContextOptionsBuilder<PlatformContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
 
@@ -271,6 +279,29 @@ namespace Elysian.Tests.Investments
         public HashSet<DateOnly> NotOutYet { get; } = [];
         public List<CorporateSplit> Splits { get; } = [];
         public List<CorporateDividend> Dividends { get; } = [];
+
+        public List<ShortInterestReport> ShortInterest { get; } = [];
+        public List<DateOnly> ShortInterestFrom { get; } = [];
+
+        /// <summary>When set, only short interest calls answer with it</summary>
+        public MassiveOutcome? ShortInterestOutcome { get; set; }
+
+        /// <summary>When set, short interest comes in pages of this many</summary>
+        public int? ShortInterestPage { get; set; }
+
+        public Task<MassiveResult<Page<ShortInterestReport>>> GetShortInterestAsync(IReadOnlyCollection<string> symbols, DateOnly from, string? next,
+            CancellationToken cancellationToken)
+        {
+            Note($"short:{string.Join(',', symbols)}");
+            ShortInterestFrom.Add(from);
+            if ((ShortInterestOutcome ?? (OutcomeFor == null ? Outcome : null)) is MassiveOutcome outcome)
+                return Task.FromResult(new MassiveResult<Page<ShortInterestReport>>(outcome));
+            var all = ShortInterest.Where(s => symbols.Contains(s.Symbol, StringComparer.OrdinalIgnoreCase) && s.SettlementDate >= from).ToList();
+            var skip = next == null ? 0 : int.Parse(next);
+            var size = ShortInterestPage ?? int.MaxValue;
+            return Task.FromResult(MassiveResult<Page<ShortInterestReport>>.Ok(new Page<ShortInterestReport>(
+                [.. all.Skip(skip).Take(size)], size < all.Count - skip ? (skip + size).ToString() : null)));
+        }
 
         /// <summary>When set, every call answers with this outcome instead</summary>
         public MassiveOutcome? Outcome { get; set; }

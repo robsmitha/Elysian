@@ -71,8 +71,12 @@ namespace Elysian.Application.Features.Briefings
                 last == null ? null : MarketTime.NewYorkDate(last.DueAt), preview || person.NothingNewLine);
             // Topic updates waiting for a digest go in the next one, once, and are a reason to send one
             var topics = await TopicUpdatesAsync(person.UserId, now, cancellationToken);
-            var content = BriefingComposer.Compose(facts, lines, compose, always: preview || topics.Count > 0);
-            if (content != null) content = WithTopics(content, topics);
+            // So are new scanner signals; one that only closed waits for a digest that's going
+            var signals = BriefingSignals.Block(facts.Signals, facts.Investments, rules, since, told);
+            // And a check of their own that was met, or a day to look again
+            var reasons = BriefingOwnReasons.Block(facts.Reasons, rules, today, told);
+            var content = BriefingComposer.Compose(facts, lines, compose, always: preview || topics.Count > 0 || signals?.New.Count > 0 || reasons != null);
+            if (content != null) content = WithBlocks(content, topics, signals, reasons);
             // Alerts held back since the last digest are noted once, in the next digest that goes
             if (content != null && await HeldAlertsNoteAsync(person.UserId, coversFrom, dueAt, cancellationToken) is string held)
             {
@@ -168,18 +172,25 @@ namespace Elysian.Application.Features.Briefings
         }
 
         /// <summary>The digest with its topic updates: they count in its subject, and a digest with nothing else says so</summary>
-        public static BriefingContent WithTopics(BriefingContent content, List<TopicCarryModel> topics)
+        public static BriefingContent WithTopics(BriefingContent content, List<TopicCarryModel> topics) => WithBlocks(content, topics, null);
+
+        /// <summary>The digest with the blocks beside its items: topic updates, scanner signals and the person's own checks, each counted in its subject</summary>
+        public static BriefingContent WithBlocks(BriefingContent content, List<TopicCarryModel> topics, SignalsBlockModel? signals, ReasonsBlockModel? reasons = null)
         {
-            if (topics.Count == 0) return content;
-            var count = BriefingText.Plural(topics.Count, "topic update", "topic updates");
+            content = content with { TopicUpdates = topics, Signals = signals, Reasons = reasons };
+            var parts = new List<string>();
+            if (topics.Count > 0) parts.Add(BriefingText.Plural(topics.Count, "topic update", "topic updates"));
+            if (signals is { Count: > 0 }) parts.Add(BriefingText.Plural(signals.Count, "scanner signal", "scanner signals"));
+            if (reasons != null) parts.Add(BriefingText.Plural(reasons.Items.Count, "check of yours", "checks of yours"));
+            if (parts.Count == 0) return content;
+            var count = BriefingText.And(parts);
             return content.Items.Count == 0
                 ? content with
                 {
-                    TopicUpdates = topics,
                     Subject = $"Market briefing · {BriefingComposer.SubjectDay(content.Date)} · {count}",
                     Preview = $"Nothing new in your stocks. {BriefingText.Capital(count)} inside.",
                 }
-                : content with { TopicUpdates = topics, Subject = BriefingComposer.Subject(content.Date, content.Items.Count + topics.Count) };
+                : content with { Subject = BriefingComposer.Subject(content.Date, content.Items.Count + topics.Count + (signals?.Count ?? 0) + (reasons?.Items.Count ?? 0)) };
         }
 
         /// <summary>"1 alert was held back since your last digest …": alerts past the day's most, or a second about a stock</summary>
@@ -288,7 +299,9 @@ namespace Elysian.Application.Features.Briefings
         {
             // A digest delivered, or an alert emailed; a preview, or an alert held back, tells nothing
             if (row.Kind is not (BriefingKinds.Digest or BriefingKinds.Alert) || Deserialize(row.Content) is not { } content) return;
-            var keys = content.Items.SelectMany(i => i.Lines).SelectMany(l => l.Keys).Concat(content.TopicUpdates.Select(t => t.Key)).Distinct().ToList();
+            var blocks = content.TopicUpdates.Select(t => (t.Key, Hash: "carried")).Concat((content.Signals?.Keys ?? []).Select(k => (Key: k, Hash: "carried")))
+                .Concat((content.Reasons?.Items ?? []).Select(r => (r.Key, r.Hash))).DistinctBy(b => b.Key).ToList();
+            var keys = content.Items.SelectMany(i => i.Lines).SelectMany(l => l.Keys).Concat(blocks.Select(b => b.Key)).Distinct().ToList();
             if (keys.Count == 0) return;
             var existing = await context.BriefingSent.Where(s => s.UserId == row.UserId && keys.Contains(s.EventKey))
                 .ToDictionaryAsync(s => s.EventKey, StringComparer.Ordinal, cancellationToken);
@@ -326,16 +339,16 @@ namespace Elysian.Application.Features.Briefings
                 }
             }
 
-            // A topic's update, carried once
-            foreach (var topic in content.TopicUpdates)
+            // What the blocks beside the items carried, once each
+            foreach (var (key, hash) in blocks)
             {
-                if (!existing.TryGetValue(topic.Key, out var sent))
+                if (!existing.TryGetValue(key, out var sent))
                 {
-                    sent = new BriefingSent { UserId = row.UserId, EventKey = topic.Key };
+                    sent = new BriefingSent { UserId = row.UserId, EventKey = key };
                     context.BriefingSent.Add(sent);
-                    existing[topic.Key] = sent;
+                    existing[key] = sent;
                 }
-                sent.FactsHash = "carried";
+                sent.FactsHash = hash;
                 sent.BriefingId = row.BriefingId;
                 sent.ItemNumber = 0;
                 sent.ToldAt = now;

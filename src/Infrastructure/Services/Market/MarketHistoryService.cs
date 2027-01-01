@@ -51,6 +51,12 @@ namespace Elysian.Infrastructure.Services.Market
         /// </summary>
         public const string AnnouncedSplitsEndpoint = "massive-splits-announced";
 
+        /// <summary>The daily look at short interest, marked in MarketDataCache</summary>
+        public const string ShortInterestEndpoint = "massive-short-interest";
+
+        /// <summary>A stock with some saved is asked for the last few settlements only, so a late one or a correction is still picked up</summary>
+        public const int ShortInterestDaysBack = 60;
+
         /// <summary>The same split recorded by the close job (inferred) and by Massive within this many days is one split</summary>
         public const int SameSplitDays = 7;
 
@@ -120,6 +126,10 @@ namespace Elysian.Infrastructure.Services.Market
                 if (barsFilled > 0) line.Add($"filled bars for {barsFilled}");
                 if (barsWaiting > 0) line.Add($"{barsWaiting} waiting for bars");
             }
+
+            // 7: short interest, once a day and last: it is new twice a month, and prices come first
+            if (!stopped && await ShortInterestAsync(now, today, cancellationToken) is string shorts) line.Add(shorts);
+
             var waiting = await context.MarketHistorySymbols.CountAsync(s => s.State == MarketHistorySymbol.Waiting, cancellationToken);
             if (waiting > 0) line.Add($"{waiting} waiting");
             if (differed > 0) line.Add($"{differed} close(s) differed from Finnhub's by more than 2%");
@@ -345,6 +355,98 @@ namespace Elysian.Infrastructure.Services.Market
             {
                 return new ActionsPlace(null, null, 0, 0);
             }
+        }
+
+        /// <summary>
+        /// Once a day: new short interest for every symbol whose history is done, a call per 50 symbols. One with none
+        /// saved is asked for two years, all the free plan has. Like the splits, a run that ends early leaves its place.
+        /// If the plan stops covering it, that is said and tried again the next day: prices carry on.
+        /// </summary>
+        private async Task<string?> ShortInterestAsync(DateTimeOffset now, DateOnly today, CancellationToken cancellationToken)
+        {
+            var done = await context.MarketHistorySymbols.Where(s => s.State == MarketHistorySymbol.Done).Select(s => s.Symbol).ToListAsync(cancellationToken);
+            if (done.Count == 0) return null;
+            var marker = await context.MarketData.FirstOrDefaultAsync(e => e.Endpoint == ShortInterestEndpoint && e.Key == "US", cancellationToken);
+            if (marker != null && marker.FreshUntil > now) return null;
+
+            var place = Place(marker?.Json);
+            if (place.Day != today.ToString("yyyy-MM-dd")) place = new ActionsPlace(null, today.ToString("yyyy-MM-dd"), 0, 0);
+            var left = done.Order(StringComparer.Ordinal).Where(s => place.After == null || string.CompareOrdinal(s, place.After) > 0).ToList();
+            var (finished, refused) = (true, false);
+            foreach (var batch in left.Chunk(SymbolsPerCall))
+            {
+                var known = await context.MarketShortInterests.Where(s => batch.Contains(s.Symbol)).Select(s => s.Symbol).Distinct().ToListAsync(cancellationToken);
+                foreach (var (symbols, from) in new[] { (known.ToArray(), today.AddDays(-ShortInterestDaysBack)), (batch.Except(known).ToArray(), BackfillFrom(today)) })
+                {
+                    if (symbols.Length == 0) continue;
+                    var (added, outcome) = await ShortInterestAsync(symbols, from, today, cancellationToken);
+                    place = place with { Splits = place.Splits + added };
+                    if (outcome == MassiveOutcome.Ok) continue;
+                    refused = outcome == MassiveOutcome.Refused;
+                    finished = false;
+                    break;
+                }
+                if (!finished) break;
+                place = place with { After = batch[^1] };
+            }
+
+            if (marker == null)
+            {
+                marker = new MarketDataEntry { Endpoint = ShortInterestEndpoint, Key = "US" };
+                context.MarketData.Add(marker);
+            }
+            marker.FetchedAt = now;
+            marker.Json = finished || refused ? "{}" : System.Text.Json.JsonSerializer.Serialize(place, AnnouncedJson);
+            marker.FreshUntil = finished || refused ? now.AddHours(20) : now;
+            await context.SaveChangesAsync(cancellationToken);
+            return refused ? "Massive refused short interest" : finished ? $"checked short interest ({place.Splits} new)" : null;
+        }
+
+        /// <summary>
+        /// One batch's short interest, saved only once every page is in: a symbol with some saved is never asked for two
+        /// years again. The outcome is null when the run ended before it could be asked for.
+        /// </summary>
+        private async Task<(int Added, MassiveOutcome? Outcome)> ShortInterestAsync(IReadOnlyCollection<string> symbols, DateOnly from, DateOnly today,
+            CancellationToken cancellationToken)
+        {
+            var reports = new List<ShortInterestReport>();
+            string? next = null;
+            for (var page = 0; page < MaxPages; page++)
+            {
+                if (!await TakeAsync(cancellationToken)) return (0, null);
+                var result = await massive.GetShortInterestAsync(symbols, from, next, cancellationToken);
+                if (result.Outcome != MassiveOutcome.Ok)
+                {
+                    // A plan that doesn't cover this still covers prices, so only a call limit ends the run
+                    if (result.Outcome != MassiveOutcome.Refused) await NoteFailureAsync(result.Outcome, cancellationToken);
+                    return (0, result.Outcome);
+                }
+                reports.AddRange(result.Value!.Items);
+                next = result.Value.Next;
+                if (next == null) break;
+            }
+
+            var asked = symbols.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var saved = (await context.MarketShortInterests.Where(s => symbols.Contains(s.Symbol) && s.SettlementDate >= from).ToListAsync(cancellationToken))
+                .ToDictionary(s => (s.Symbol, s.SettlementDate));
+            var added = 0;
+            foreach (var report in reports.Where(r => asked.Contains(r.Symbol) && r.SettlementDate <= today))
+            {
+                if (!saved.TryGetValue((report.Symbol, report.SettlementDate), out var row))
+                {
+                    row = new MarketShortInterest
+                    {
+                        Symbol = report.Symbol, SettlementDate = report.SettlementDate, FirstSeenOn = today,
+                        Backfilled = ShortInterestRules.PublishedBy(report.SettlementDate) < today,
+                    };
+                    context.MarketShortInterests.Add(row);
+                    saved[(report.Symbol, report.SettlementDate)] = row;
+                    added++;
+                }
+                (row.SharesShort, row.AverageVolume, row.DaysToCover) = (report.SharesShort, report.AverageVolume, report.DaysToCover);
+            }
+            await context.SaveChangesAsync(cancellationToken);
+            return (added, MassiveOutcome.Ok);
         }
 
         /// <summary>Splits and dividends for one batch of symbols, saved; null when a call couldn't be made or failed</summary>

@@ -40,6 +40,7 @@ namespace Elysian.Tests.Scanners
         protected readonly LineLogger log = new();
         private protected readonly BacktestTests.NoFacts facts = new();
         private protected readonly MadeUpRecord onRecord = new();
+        private protected readonly MadeUpCompany company = new();
 
         protected ScanTestBase()
         {
@@ -107,7 +108,7 @@ namespace Elysian.Tests.Scanners
 
         protected ScanService Scans() => new(host.Context, new MarketBarsReader(platform), facts, facts, onRecord, Stocks(), onRecord, clock);
 
-        protected BacktestService Backtests() => new(host.Context, new MarketBarsReader(platform), Stocks(), clock);
+        protected BacktestService Backtests() => new(host.Context, new MarketBarsReader(platform), Stocks(), new PastFactsReader(company, company), clock);
 
         /// <summary>The offline stand-in for Claude's batches: nothing in these tests calls anyone</summary>
         protected readonly Elysian.Infrastructure.Assistant.FakeAssistantBatch batches = new();
@@ -582,7 +583,7 @@ namespace Elysian.Tests.Scanners
             public Task<DataBatch<IReadOnlyList<AnalystRatings>>> GetRatingsAsync(IReadOnlyCollection<string> symbols, MarketCaller caller, CancellationToken cancellationToken) => From(symbols, Ratings);
             public Task<DataBatch<IReadOnlyList<InsiderTrade>>> GetInsiderTradesAsync(IReadOnlyCollection<string> symbols, DateOnly today, MarketCaller caller, CancellationToken cancellationToken, TimeSpan? freshFor = null) => throw new NotSupportedException();
             public Task<DataBatch<IReadOnlyList<NewsHeadline>>> GetNewsAsync(IReadOnlyCollection<string> symbols, DateOnly today, bool marketOpen, MarketCaller caller, CancellationToken cancellationToken, TimeSpan? freshFor = null) => From(symbols, News);
-            public Task<PriceHistory> GetClosesAsync(string symbol, DateOnly from, CancellationToken cancellationToken) => throw new NotSupportedException();
+            public Task<PriceHistory> GetClosesAsync(string symbol, DateOnly from, CancellationToken cancellationToken) => Task.FromResult(new PriceHistory([], []));
             public Task<DataBatch<IReadOnlyList<string>>> GetPeersAsync(IReadOnlyCollection<string> symbols, MarketCaller caller, CancellationToken cancellationToken) => throw new NotSupportedException();
         }
     }
