@@ -797,6 +797,7 @@ namespace Elysian.Tests.Scanners
         private readonly MadeUpRecord forms = new();
         private readonly MadeUpHistory history = new();
         private readonly MadeUpEconomy economy = new();
+        private readonly MadeUpCompany company = new();
         private readonly QuerySender sender = new();
         private readonly List<GetCongressTradesQuery> asked = [];
         private bool licensed = true;
@@ -822,7 +823,7 @@ namespace Elysian.Tests.Scanners
         private static TradeModel Trade(int id, string ticker, string type, DateOnly disclosed) =>
             new(id, ticker, ticker + " Co", type, "$1,001 - $15,000", disclosed.AddDays(-20), disclosed, 20, 1, false, false, new RelatedModel(RelatedModel.NothingFound, null, []));
 
-        private SignalContextSource Source() => new(facts, facts, forms, history, economy, sender);
+        private SignalContextSource Source() => new(facts, facts, forms, history, economy, sender, new PastFactsReader(company, company));
 
         private static readonly HashSet<string> Companies = new(StringComparer.Ordinal) { "ACME", "OTHR" };
 

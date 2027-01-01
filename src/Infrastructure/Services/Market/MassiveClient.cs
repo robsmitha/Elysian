@@ -127,6 +127,24 @@ namespace Elysian.Infrastructure.Services.Market
             return MassiveResult<Page<CorporateDividend>>.Ok(new Page<CorporateDividend>(dividends, body.NextUrl));
         }
 
+        public async Task<MassiveResult<Page<ShortInterestReport>>> GetShortInterestAsync(IReadOnlyCollection<string> symbols, DateOnly from, string? next,
+            CancellationToken cancellationToken)
+        {
+            var path = next ?? $"stocks/v1/short-interest?ticker.any_of={AnyOf(symbols)}&settlement_date.gte={from:yyyy-MM-dd}&limit={PageSize}";
+            var (outcome, body) = await GetAsync<MassiveShortInterest>("short-interest", path, CallTimeout, cancellationToken);
+            if (outcome != MassiveOutcome.Ok) return new(outcome);
+
+            var reports = new List<ShortInterestReport>();
+            foreach (var r in body!.Results ?? [])
+            {
+                if (r.Ticker is not { Length: > 0 } ticker || Date(r.SettlementDate) is not DateOnly day || r.ShortInterest is not (>= 0 and < 1e15m)) continue;
+                reports.Add(new ShortInterestReport(InvestmentMath.Normalize(ticker), day, (long)r.ShortInterest.Value,
+                    r.AverageDailyVolume is > 0 and < 1e15m ? (long)r.AverageDailyVolume.Value : null,
+                    r.DaysToCover is >= 0 and < 1_000_000m ? Math.Round(r.DaysToCover.Value, 2, MidpointRounding.AwayFromZero) : null));
+            }
+            return MassiveResult<Page<ShortInterestReport>>.Ok(new Page<ShortInterestReport>(reports, body.NextUrl));
+        }
+
         private static string AnyOf(IReadOnlyCollection<string> symbols) => string.Join(',', symbols.Select(Uri.EscapeDataString));
 
         private static DateOnly? Date(string? value) =>

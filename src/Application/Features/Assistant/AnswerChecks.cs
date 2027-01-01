@@ -662,7 +662,7 @@ namespace Elysian.Application.Features.Assistant
         [GeneratedRegex(@"\byou should\b(?!\s+(?:see|find|check|look|know|ask|open))|(?<!\b(?:whether|if|predict|predicts|know|knows)\b[^.?!;]{0,40})\bwill (?:likely |probably |almost certainly )?(?:rise|fall|go up|go down|climb|drop|rebound|recover|crash|rally|outperform|underperform|keep (?:rising|falling|climbing))\b|\b(?:undervalued|overvalued)\b", RegexOptions.IgnoreCase)]
         private static partial Regex MarketAdvice();
 
-        [GeneratedRegex(@"^/(payday|months|accounts|transactions|budget|goals|debt|dashboard|cards|plan|plan/debt|plan/budget|views|markets|markets/watch|markets/news|markets/calendar|markets/congress|markets/congress/members/[A-Z][0-9]{6}|markets/stocks/[A-Z0-9.\-]{1,12}|markets/briefings|markets/briefings/[A-Za-z0-9_\-]{22})(\?[A-Za-z0-9_=&%.\-]*)?$")]
+        [GeneratedRegex(@"^/(payday|months|accounts|transactions|budget|goals|debt|dashboard|cards|plan|plan/debt|plan/budget|views|markets|markets/watch|markets/news|markets/calendar|markets/congress|markets/congress/members/[A-Z][0-9]{6}|markets/stocks/[A-Z0-9.\-]{1,12}|markets/briefings|markets/briefings/[A-Za-z0-9_\-]{22}|markets/scanners|markets/scanners/signals/[0-9]{1,9})(\?[A-Za-z0-9_=&%.\-]*)?$")]
         private static partial Regex AppRoute();
 
         /// <summary>Outside pages an answer may link to (robsmitha.com docs/markets-assistant-review.md, Part 2 §5)</summary>

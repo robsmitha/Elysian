@@ -412,7 +412,9 @@ namespace Elysian.Application.Features.Briefings
             var item = content?.Items.FirstOrDefault(i => i.Number == request.Item);
             // A topic's update has items of its own (Phase 5)
             var topicItem = item == null ? content?.Topic?.Items.FirstOrDefault(i => i.Number == request.Item) : null;
-            if (item == null && topicItem == null) throw new NotFoundException("That item isn't in this briefing.");
+            var block = request.Item == BriefingBlocks.Signals && content?.Signals != null ? BriefingSections.Signals
+                : request.Item == BriefingBlocks.Reasons && content?.Reasons != null ? BriefingSections.Reasons : null;
+            if (item == null && topicItem == null && block == null) throw new NotFoundException("That item isn't in this briefing.");
             var mark = await context.BriefingFeedback
                 .FirstOrDefaultAsync(f => f.UserId == userId && f.BriefingId == row.BriefingId && f.ItemNumber == request.Item, cancellationToken);
             var now = clock.GetUtcNow();
@@ -433,7 +435,7 @@ namespace Elysian.Application.Features.Briefings
                     }).Entity;
                 }
                 mark.Useful = useful;
-                mark.Section = item?.Lines.FirstOrDefault() is { } lead ? BriefingSections.Of(lead.Kind) : topicItem != null ? BriefingKinds.Topic : null;
+                mark.Section = item?.Lines.FirstOrDefault() is { } lead ? BriefingSections.Of(lead.Kind) : topicItem != null ? BriefingKinds.Topic : block;
                 mark.Symbol = item?.Symbol ?? topicItem?.Symbol;
                 mark.UpdatedAt = now;
             }

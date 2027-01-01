@@ -69,6 +69,25 @@ namespace Elysian.Domain.Responses.Massive
         [JsonPropertyName("adjustment_type")] public string? AdjustmentType { get; set; }
     }
 
+    /// <summary>/stocks/v1/short-interest: twice a month, two years back on the free plan</summary>
+    public class MassiveShortInterest
+    {
+        [JsonPropertyName("status")] public string? Status { get; set; }
+        [JsonPropertyName("results")] public List<MassiveShortInterestRecord>? Results { get; set; }
+        [JsonPropertyName("next_url")] public string? NextUrl { get; set; }
+    }
+
+    public class MassiveShortInterestRecord
+    {
+        [JsonPropertyName("ticker")] public string? Ticker { get; set; }
+
+        /// <summary>yyyy-MM-dd: the day the positions were counted, not the day they were published</summary>
+        [JsonPropertyName("settlement_date")] public string? SettlementDate { get; set; }
+        [JsonPropertyName("short_interest")] public decimal? ShortInterest { get; set; }
+        [JsonPropertyName("avg_daily_volume")] public decimal? AverageDailyVolume { get; set; }
+        [JsonPropertyName("days_to_cover")] public decimal? DaysToCover { get; set; }
+    }
+
     /// <summary>/stocks/v1/dividends</summary>
     public class MassiveDividends
     {

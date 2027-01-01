@@ -37,6 +37,10 @@ namespace Elysian.Application.Features.Investments
             new("operating_income", "Operating income", false, Usd, [new(Gaap, "OperatingIncomeLoss")]),
             new("net_income", "Net income", false, Usd,
                 [new(Gaap, "NetIncomeLoss"), new(Gaap, "ProfitLoss", "Net income, including the part that belongs to minority owners")]),
+            // Year to date in every 10-Q: quarters are worked out from two totals
+            new("operating_cash_flow", "Cash from operations", false, Usd,
+                [new(Gaap, "NetCashProvidedByUsedInOperatingActivities"),
+                 new(Gaap, "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations", "Cash from continuing operations")]),
             new("eps", "Earnings per share, diluted", false, UsdPerShare,
                 [new(Gaap, "EarningsPerShareDiluted"), new(Gaap, "EarningsPerShareBasic", "Earnings per share, basic")], Additive: false),
             new("rd", "Research and development", false, Usd,

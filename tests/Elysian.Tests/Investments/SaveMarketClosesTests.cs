@@ -30,7 +30,7 @@ namespace Elysian.Tests.Investments
             HoldingSeeds.Brokerage(host, Me, 1, "item-1", ("AAPL", 40, 13_000, "equity"), ("MSFT", 18, 7_800, "equity"), (null, 590.09m, 590.09m, "cash"));
             pacing = new NoWaitPacing(wait => clock.Now += wait);
             var market = new MarketDataService(platform, finnhub, new MarketApiLimiter(platform, clock), clock, NullLogger<MarketDataService>.Instance);
-            handler = new SaveMarketClosesCommandHandler(host.Context, platform, market, pacing, clock, NullLogger<SaveMarketClosesCommandHandler>.Instance);
+            handler = new SaveMarketClosesCommandHandler(host.Context, platform, market, Facts(platform, clock), pacing, clock, NullLogger<SaveMarketClosesCommandHandler>.Instance);
         }
 
         public void Dispose()

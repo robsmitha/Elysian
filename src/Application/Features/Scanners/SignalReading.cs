@@ -120,18 +120,21 @@ namespace Elysian.Application.Features.Scanners
         /// </summary>
         public static string Message(ReadSignal signal, IReadOnlyList<ReadItem> items)
         {
-            static string Data(object value) => JsonSerializer.Serialize(value, DataJson).Replace("<", "\\u003c").Replace(">", "\\u003e");
             var about = Data(new { symbol = signal.Symbol, company = signal.Company, direction = signal.Direction, fired = signal.FiredOn.ToString("yyyy-MM-dd") });
-            var list = Data(items.Take(MostItems).Select(i => new
-            {
-                id = i.Id,
-                kind = i.Kind,
-                date = i.Date.ToString("yyyy-MM-dd"),
-                source = string.IsNullOrWhiteSpace(i.Source) ? null : i.Source,
-                text = Sent(i),
-            }));
-            return $"<signal>{about}</signal>\n<items>{list}</items>";
+            return $"<signal>{about}</signal>\n<items>{ItemsData(items)}</items>";
         }
+
+        /// <summary>Someone's words as JSON to go between tags, with every angle bracket escaped</summary>
+        public static string Data(object value) => JsonSerializer.Serialize(value, DataJson).Replace("<", "\\u003c").Replace(">", "\\u003e");
+
+        public static string ItemsData(IReadOnlyList<ReadItem> items) => Data(items.Take(MostItems).Select(i => new
+        {
+            id = i.Id,
+            kind = i.Kind,
+            date = i.Date.ToString("yyyy-MM-dd"),
+            source = string.IsNullOrWhiteSpace(i.Source) ? null : i.Source,
+            text = Sent(i),
+        }));
 
         /// <summary>One call: the instructions, the message, and the answer held to <see cref="Schema"/>. No tools.</summary>
         public static ModelRequest Request(ReadSignal signal, IReadOnlyList<ReadItem> items, string model, string effort, int? callSeconds = null) =>

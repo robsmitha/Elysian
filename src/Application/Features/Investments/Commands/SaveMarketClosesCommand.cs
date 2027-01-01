@@ -23,7 +23,7 @@ namespace Elysian.Application.Features.Investments.Commands
     public record SaveMarketClosesCommand : IRequest<string>;
 
     public class SaveMarketClosesCommandHandler(ElysianContext context, PlatformContext platform, IMarketData market,
-        MarketJobPacing pacing, TimeProvider clock, ILogger<SaveMarketClosesCommandHandler> logger) : IRequestHandler<SaveMarketClosesCommand, string>
+        IMarketFacts facts, MarketJobPacing pacing, TimeProvider clock, ILogger<SaveMarketClosesCommandHandler> logger) : IRequestHandler<SaveMarketClosesCommand, string>
     {
         /// <summary>The close is settled a little after 4 PM; runs before this do nothing</summary>
         public static readonly TimeOnly EarliestRun = new(16, 20);
@@ -76,6 +76,7 @@ namespace Elysian.Application.Features.Investments.Commands
             var calendars = 0;
             List<string> rangesLeft = [.. symbols];
             List<string> calendarsLeft = [.. stocks];
+            var read = new Dictionary<string, IReadOnlyList<EarningsDate>>();
             for (var pass = 0; pass < MaxPasses && rangesLeft.Count + calendarsLeft.Count > 0; pass++)
             {
                 TimeSpan? wait = null;
@@ -91,11 +92,14 @@ namespace Elysian.Application.Features.Investments.Commands
                     var batch = await market.GetEarningsAsync(calendarsLeft, today, MarketCaller.Job, cancellationToken, WarmOlderThan);
                     calendars += batch.Fetched;
                     calendarsLeft = [.. batch.Waiting];
+                    foreach (var (symbol, calendar) in batch.Values.Where(v => !batch.Waiting.Contains(v.Key))) read[symbol] = calendar;
                     wait = batch.RetryAfter;
                 }
                 if (rangesLeft.Count + calendarsLeft.Count == 0) break;
                 await pacing.WaitAsync(wait ?? TimeSpan.FromMinutes(1), cancellationToken);
             }
+            // What is expected of each coming report, kept from today: Finnhub replaces an estimate and never gives the old one
+            await facts.SaveCalendarsAsync(read, today, cancellationToken);
             return (ranges, calendars, rangesLeft.Count + calendarsLeft.Count);
         }
 

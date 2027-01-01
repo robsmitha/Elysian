@@ -126,7 +126,7 @@ namespace Elysian.Application.Features.Scanners
                 return new TryScannerModel(errors, [], null, null, null, null, null, null, null, 0, 0, [], null, none, CustomWords.Tried, ScannerWords.Notice);
             }
             var (sentences, trigger, invalidation, target) = (RuleWords.Sentences(rule), RuleWords.Trigger(rule), RuleWords.Invalidation(rule), RuleWords.Target(rule));
-            if (ScanRuleFormat.UsesFacts(rule))
+            if (ScanRuleFormat.CantReplay(rule))
             {
                 return new TryScannerModel([], sentences, trigger, invalidation, target, rule.HorizonBars, BacktestWords.UsesFacts, null, null, 0, 0, [], null, none,
                     CustomWords.Tried, ScannerWords.Notice);

@@ -338,14 +338,14 @@ namespace Elysian.Tests.Investments
             var line = await StoppingAfter(3).RunAsync(symbols, default);
 
             Assert.DoesNotContain("checked splits and dividends", line);
-            Assert.Equal(["splits:S000", "dividends:S000", "splits:S050"], massive.Asked.Select(a => a.Split(',')[0]));
+            Assert.Equal(["splits:S000", "dividends:S000", "splits:S050"], massive.Asked.Where(a => !a.StartsWith("short")).Select(a => a.Split(',')[0]));
 
             // The next run starts at the second batch, not the first, and finishes
             massive.Asked.Clear();
             clock.Now += TimeSpan.FromMinutes(10);
             line = await Run(symbols);
 
-            Assert.Equal(["splits:S050", "dividends:S050", "splits:S100", "dividends:S100"], massive.Asked.Select(a => a.Split(',')[0]));
+            Assert.Equal(["splits:S050", "dividends:S050", "splits:S100", "dividends:S100"], massive.Asked.Where(a => !a.StartsWith("short")).Select(a => a.Split(',')[0]));
             Assert.Contains("checked splits and dividends", line);
 
             // Through for today: not looked at again
@@ -370,7 +370,7 @@ namespace Elysian.Tests.Investments
 
             await Run(symbols);
 
-            Assert.Equal(["splits:S000", "dividends:S000", "splits:S050", "dividends:S050"], massive.Asked.Select(a => a.Split(',')[0]));
+            Assert.Equal(["splits:S000", "dividends:S000", "splits:S050", "dividends:S050"], massive.Asked.Where(a => !a.StartsWith("short")).Select(a => a.Split(',')[0]));
         }
 
         [Fact]
@@ -378,7 +378,7 @@ namespace Elysian.Tests.Investments
         {
             using var host = new Elysian.Tests.TestHost();
             var history = new Asked();
-            var handler = new SaveMarketHistoryCommandHandler(host.Context, history, new NoFilings(), NullLogger<SaveMarketHistoryCommandHandler>.Instance);
+            var handler = new SaveMarketHistoryCommandHandler(host.Context, history, new NoFilings(), Facts(platform, clock), NullLogger<SaveMarketHistoryCommandHandler>.Instance);
 
             await handler.Handle(new SaveMarketHistoryCommand(), default);
 

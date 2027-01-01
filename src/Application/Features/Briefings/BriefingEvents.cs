@@ -46,6 +46,9 @@ namespace Elysian.Application.Features.Briefings
         /// <summary>The page's "ten market days" for a new high or low</summary>
         public const int HighLowQuietMarketDays = 10;
 
+        /// <summary>How many market days before a report its preview is mentioned</summary>
+        public const int EarningsAheadMarketDays = 5;
+
         /// <summary>Several insiders buying: two or more people within this many days</summary>
         public const int SeveralInsidersDays = 14;
 
@@ -114,6 +117,7 @@ namespace Elysian.Application.Features.Briefings
             {
                 EarningsResults(facts, stocks, since, today, Add);
                 EarningsSoon(facts, stocks, today, Add);
+                EarningsAhead(facts, stocks, today, told, Add);
             }
             if (rules.Has(BriefingSections.Moves) && !facts.Investments.Market.IsOpen)
             {
@@ -249,6 +253,32 @@ namespace Elysian.Application.Features.Briefings
                     $"earnings-soon:{report.Symbol}:{report.Date:yyyy-MM-dd}", Hash(report.Date, report.Hour), BriefingEventKinds.EarningsSoon, report.Date,
                     $"Reports earnings {When(report.Date, today)}{(hour == null ? "" : $", {hour}")}.",
                     $"it reports earnings {When(report.Date, today)}{(hour == null ? "" : $", {hour}")}",
+                    "Date: Finnhub's earnings calendar.")
+                {
+                    Tier = 3,
+                    Reminder = true,
+                });
+            }
+        }
+
+        /// <summary>
+        /// A report within the week, told once so there's time to read its preview on the stock's page. One whose date
+        /// moves by a few days isn't told again.
+        /// </summary>
+        private static void EarningsAhead(BriefingFacts facts, Dictionary<string, StockFacts> stocks, DateOnly today,
+            IReadOnlyDictionary<string, ToldEvent> told, Action<string, string?, BriefingLineModel> add)
+        {
+            foreach (var report in facts.Earnings?.Upcoming ?? [])
+            {
+                if (report.Date <= MarketCalendar.NextMarketDay(today) || MarketCalendar.MarketDaysBetween(today, report.Date) > EarningsAheadMarketDays
+                    || !stocks.ContainsKey(report.Symbol)) continue;
+                var prefix = $"earnings-ahead:{report.Symbol}:";
+                if (told.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal) && DateOnly.TryParseExact(k[prefix.Length..], "yyyy-MM-dd", out var before)
+                    && EarningsFacts.SameReport(before, report.Date))) continue;
+                add(BriefingTopics.Stock, report.Symbol, new BriefingLineModel(
+                    $"{prefix}{report.Date:yyyy-MM-dd}", Hash(report.Date), BriefingEventKinds.EarningsSoon, report.Date,
+                    $"Is expected to report earnings {When(report.Date, today)}. Its page has what to know before then.",
+                    $"it is expected to report earnings {When(report.Date, today)}",
                     "Date: Finnhub's earnings calendar.")
                 {
                     Tier = 3,

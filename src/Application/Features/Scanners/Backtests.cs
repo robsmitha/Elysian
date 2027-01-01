@@ -15,7 +15,7 @@ namespace Elysian.Application.Features.Scanners
 {
     public static class BacktestWords
     {
-        public const string UsesFacts = "Its rule asks about filings and results dates, and those aren't kept for past days, so it can't be replayed.";
+        public const string UsesFacts = "Its rule asks about filings or insiders' forms, and those aren't kept for past days, so it can't be replayed.";
         public const string NotOnYet = "Turn it on first: a backtest replays the rule as you have it.";
         public const string Wait = "Queued. It runs within about ten minutes.";
 
@@ -29,15 +29,21 @@ namespace Elysian.Application.Features.Scanners
             "Many tries on the same data. Every scanner and every version is tried on the same two years. With enough tries, something always looks good.",
             "One stretch of market. Whatever the last two years were, they were one kind of market.",
             "No costs. No spread, commission or slippage, and the open is taken as tradable at its printed price.",
-            "No context. The news and filings of the time aren't replayed.",
+            "Little context. Short interest and company reports are looked up as they stood that day. The news and other filings of the time aren't.",
             "Signals cluster. A market-wide drop fails every pullback at once. The ranges treat each signal as separate, so they are narrower than they ought to be.",
         ];
 
         /// <summary>Added for a rule that compares a stock with its sector</summary>
         public const string TodaysSector = "Today's sector. Each stock is compared with the sector fund it belongs to now, on every past day.";
 
-        public static IReadOnlyList<string> BiasesFor(ScanRule? rule) =>
-            rule != null && ScanRuleFormat.UsesSector(rule) ? [.. Biases, TodaysSector] : Biases;
+        /// <summary>Added for a rule about results dates</summary>
+        public const string ResultsAsReported = "Results dates. The day each company did report is used, as if it had been known ahead. Dates are usually set weeks before, and some move. "
+            + "Days the saved dates don't reach are skipped.";
+
+        public static IReadOnlyList<string> BiasesFor(ScanRule? rule) => rule == null ? Biases
+            : [.. Biases, .. ScanRuleFormat.UsesSector(rule) ? [TodaysSector] : Array.Empty<string>(), .. ScanRuleFormat.UsesFacts(rule) ? [ResultsAsReported] : Array.Empty<string>()];
+
+        public const string ByFact = "The backtest's matches by what could be known about the company that day: a mark against it, or none. Labelled apart from the live record, and never part of it.";
 
         public const string ReadAs = "Best read as a test of the code and a first look at how often the rule matches, not as evidence that it works.";
     }
@@ -49,7 +55,8 @@ namespace Elysian.Application.Features.Scanners
     /// <param name="CantRun">Why this scanner can't be backtested, when it can't</param>
     /// <param name="Record">The backtest's signals, counted as the live ones are and never with them</param>
     public record BacktestModel(string State, string? CantRun, string? Says, DateTimeOffset? QueuedAt, DateTimeOffset? FinishedAt, DateOnly? FromDay, DateOnly? ThroughDay,
-        int Stocks, int StockDays, ScanRecordModel Record, AnyDayModel? AnyDay, IReadOnlyDictionary<string, int> SkippedWhy, IReadOnlyList<string> Biases, string ReadAs);
+        int Stocks, int StockDays, ScanRecordModel Record, AnyDayModel? AnyDay, IReadOnlyDictionary<string, int> SkippedWhy, IReadOnlyList<string> Biases, string ReadAs,
+        IReadOnlyList<BacktestFactSplit>? ByFact = null);
 
     /// <summary>
     /// Replays a scanner's rule over the saved bars of the person's stocks, a day at a time, with the same evaluator and
@@ -58,7 +65,7 @@ namespace Elysian.Application.Features.Scanners
     /// or rate ever includes. Running it again adds only what isn't there and moves on outcomes that weren't finished;
     /// like a live signal, a backtest signal is never changed or deleted.
     /// </summary>
-    public class BacktestService(ElysianContext context, IMarketBars market, ScanStocks stocks, TimeProvider clock)
+    public class BacktestService(ElysianContext context, IMarketBars market, ScanStocks stocks, PastFactsReader past, TimeProvider clock)
     {
         public const int MostRunsAJob = 2;
         public const string TooFewBars = "too few bars to judge any day";
@@ -120,7 +127,7 @@ namespace Elysian.Application.Features.Scanners
                 .FirstAsync(v => v.ScannerVersionId == run.ScannerVersionId && v.UserId == userId, cancellationToken);
             var scanner = await context.Scanners.AsNoTracking().FirstAsync(s => s.ScannerId == run.ScannerId && s.UserId == userId, cancellationToken);
             var rule = ScanRuleFormat.Parse(version.RuleJson, out _) ?? throw new InvalidOperationException("The rule can't be read");
-            if (ScanRuleFormat.UsesFacts(rule)) throw new InvalidOperationException("The rule asks for facts that aren't kept for past days");
+            if (ScanRuleFormat.CantReplay(rule)) throw new InvalidOperationException("The rule asks for facts that aren't kept for past days");
 
             // What an earlier run of this version already wrote: found again, never written twice
             var stored = (await context.SignalOutcomes.Include(o => o.Signal)
@@ -130,7 +137,10 @@ namespace Elysian.Application.Features.Scanners
             var replay = await ReplayAsync(userId, rule, scanner, version, stored, ScanService.HistoryDays, null, null, cancellationToken);
             var (tally, skipped) = (replay.Tally, replay.Skipped);
 
+            var byFact = rule.Up ? await ByFactAsync(replay.Matches, cancellationToken) : [];
+
             run.State = BacktestRun.Done;
+            run.FactsJson = byFact.Count == 0 ? null : JsonSerializer.Serialize(byFact, ScanService.Json);
             run.FinishedAt = clock.GetUtcNow();
             run.FromDay = replay.First;
             run.ThroughDay = replay.Through;
@@ -171,7 +181,36 @@ namespace Elysian.Application.Features.Scanners
             return new TryResult(replay.Tally.Stocks, replay.Tally.StockDays, replay.First, replay.Through, found, replay.Skipped);
         }
 
-        private sealed record Replay(Tally Tally, DateOnly? First, DateOnly? Through, SortedDictionary<string, int> Skipped);
+        private sealed record Replay(Tally Tally, DateOnly? First, DateOnly? Through, SortedDictionary<string, int> Skipped, IReadOnlyList<Match> Matches);
+
+        /// <summary>A match and how it came out, whether this run wrote it or an earlier one did</summary>
+        /// <param name="Company">A company rather than a fund, which files no such reports</param>
+        private sealed record Match(SignalOutcome Outcome, IReadOnlyList<SplitFound> Splits, bool Company);
+
+        /// <summary>
+        /// The matches split by each fact that can be looked up for a past day. Worked out from facts public before the day
+        /// each matched, and kept with the run: no signal is changed by it.
+        /// </summary>
+        private async Task<List<BacktestFactSplit>> ByFactAsync(IReadOnlyList<Match> matches, CancellationToken cancellationToken)
+        {
+            if (matches.Count == 0) return [];
+            var companies = matches.Where(m => m.Company).Select(m => m.Outcome.Signal.Symbol).Distinct().Order(StringComparer.Ordinal).ToList();
+            var known = await past.ReadAsync(companies, matches.Min(m => m.Outcome.Signal.FiredOn).AddDays(-90), cancellationToken);
+            var judged = matches.Select(m =>
+            {
+                var facts = known.GetValueOrDefault(m.Outcome.Signal.Symbol);
+                var day = m.Outcome.Signal.FiredOn;
+                return (m.Outcome, Short: facts == null ? null : CompanyFactRules.ShortInterest(true, day, facts.ShortInterest),
+                    Quality: facts?.Concepts == null ? null : CompanyFactRules.QualityRow(true, day, facts.Concepts, m.Splits));
+            }).ToList();
+            BacktestFactSplit Split(string kind, Func<(SignalOutcome Outcome, ContextRow? Short, ContextRow? Quality), ContextRow?> row)
+            {
+                ScanRecordModel Of(Func<ContextRow, bool> which) => ScannerPages.Record(judged.Where(j => row(j) is ContextRow r && which(r))
+                    .Select(j => (false, j.Outcome.State, j.Outcome.Outcome, j.Outcome.ResultR)));
+                return new BacktestFactSplit(kind, Of(r => r.Stance == Stances.Contradicts), Of(r => r.Stance != Stances.Contradicts), judged.Count(j => row(j) == null));
+            }
+            return [Split(ContextKinds.ShortInterest, j => j.Short), Split(ContextKinds.Quality, j => j.Quality)];
+        }
 
         /// <param name="lastDays">Only the newest so many market days are judged; null for every day there are enough bars for</param>
         /// <param name="found">Given: what matches is put here and nothing is written. Null: it is written as backtest signals.</param>
@@ -229,6 +268,10 @@ namespace Elysian.Application.Features.Scanners
                 return fundsOnDay[day] = asOf;
             }
 
+            // Results dates as they came out; a fund reports none
+            var results = ScanRuleFormat.UsesFacts(rule)
+                ? await past.ResultsAsync([.. over.Where(lists.Companies.Contains)], from, today, cancellationToken) : new Dictionary<string, PastResults>();
+
             DateOnly? notBefore = null;
             if (lastDays is int days && through != default)
             {
@@ -244,6 +287,7 @@ namespace Elysian.Application.Features.Scanners
             var now = clock.GetUtcNow();
             var tally = new Tally();
             DateOnly? first = null;
+            var matches = new List<Match>();
             foreach (var symbol in over)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -264,10 +308,13 @@ namespace Elysian.Application.Features.Scanners
                     continue;
                 }
                 tally.Stocks++;
+                var reports = results.GetValueOrDefault(symbol);
+                Func<DateOnly, SymbolFacts?> factsOn = !ScanRuleFormat.UsesFacts(rule) ? _ => null
+                    : reports != null ? reports.At : _ => new SymbolFacts([], [], [], []);
                 Walk(symbol, raw, saved.Splits, through, spy, usesSector ? SectorOf(symbol) : null, FundsOn, rule, needed, scanner, version, userId, stored, night, now,
-                    tally, Skip, notBefore, found, ref first);
+                    tally, Skip, notBefore, found, factsOn, o => matches.Add(new Match(o, saved.Splits, lists.Companies.Contains(symbol))), ref first);
             }
-            return new Replay(tally, first, through == default ? null : through, skipped);
+            return new Replay(tally, first, through == default ? null : through, skipped, matches);
         }
 
         private sealed class Tally
@@ -279,7 +326,8 @@ namespace Elysian.Application.Features.Scanners
         private void Walk(string symbol, List<PriceBar> raw, IReadOnlyList<SplitFound> splits, DateOnly through, BarSeries? spy, BarSeries? sector,
             Func<DateOnly, IReadOnlyDictionary<string, BarSeries>?> fundsOn, ScanRule rule, int needed,
             Scanner scanner, ScannerVersion version, string userId, Dictionary<(string, DateOnly), SignalOutcome> stored, ScanService.Night night,
-            DateTimeOffset now, Tally tally, Action<string> skip, DateOnly? notBefore, List<SignalOutcome>? found, ref DateOnly? first)
+            DateTimeOffset now, Tally tally, Action<string> skip, DateOnly? notBefore, List<SignalOutcome>? found,
+            Func<DateOnly, SymbolFacts?> factsOn, Action<SignalOutcome> matched, ref DateOnly? first)
         {
             var at = new Dictionary<DateOnly, int>(raw.Count);
             for (var i = 0; i < raw.Count; i++) at[raw[i].Date] = i;
@@ -312,7 +360,7 @@ namespace Elysian.Application.Features.Scanners
 
                 if (!at.TryGetValue(day, out var index)) continue;
                 var bars = whole != null ? whole.Upto(index + 1) : BarSeries.From(MarketBars.Adjusted(raw.GetRange(0, index + 1), splits, day));
-                var result = ScanEvaluator.Evaluate(rule, new ScanInput(bars, spy?.AsOf(day), sector?.AsOf(day), null, fundsOn(day)));
+                var result = ScanEvaluator.Evaluate(rule, new ScanInput(bars, spy?.AsOf(day), sector?.AsOf(day), factsOn(day), fundsOn(day)));
                 if (result.Skipped != null)
                 {
                     skip(result.Skipped);
@@ -330,7 +378,9 @@ namespace Elysian.Application.Features.Scanners
                 if (stored.TryGetValue((symbol, day), out var before))
                 {
                     // Written by an earlier run: replayed beside it to know when the stock is free again, and to move it on if it wasn't finished
-                    following.Add((new SignalOutcome { Signal = before.Signal, UserId = userId, State = OutcomeStates.Waiting, LastDay = day, UpdatedAt = now }, before));
+                    var again = new SignalOutcome { Signal = before.Signal, UserId = userId, State = OutcomeStates.Waiting, LastDay = day, UpdatedAt = now };
+                    following.Add((again, before));
+                    matched(again);
                     continue;
                 }
                 var detail = new SignalDetail(result.Conditions, levels.TriggerMethod, levels.InvalidationMethod, levels.TargetMethod, levels.RewardToRisk,
@@ -348,6 +398,7 @@ namespace Elysian.Application.Features.Scanners
                 if (found != null) found.Add(outcome);
                 else context.SignalOutcomes.Add(outcome);
                 following.Add((outcome, null));
+                matched(outcome);
                 tally.Added++;
             }
 
@@ -397,7 +448,7 @@ namespace Elysian.Application.Features.Scanners
             int? versionId = scannerId == null ? null : await context.ScannerVersions.AsNoTracking().Where(v => v.UserId == userId && v.ScannerId == scannerId)
                 .OrderByDescending(v => v.Version).Select(v => (int?)v.ScannerVersionId).FirstOrDefaultAsync(cancellationToken);
             var rule = ScanRuleFormat.Parse(ruleJson, out _);
-            var cant = rule != null && ScanRuleFormat.UsesFacts(rule) ? BacktestWords.UsesFacts : scannerId == null || versionId == null ? BacktestWords.NotOnYet : null;
+            var cant = rule != null && ScanRuleFormat.CantReplay(rule) ? BacktestWords.UsesFacts : scannerId == null || versionId == null ? BacktestWords.NotOnYet : null;
             var biases = BacktestWords.BiasesFor(rule);
             var none = new BacktestModel("none", cant, null, null, null, null, null, 0, 0, ScannerPages.Record([]), null, new Dictionary<string, int>(),
                 biases, BacktestWords.ReadAs);
@@ -430,7 +481,8 @@ namespace Elysian.Application.Features.Scanners
             };
             var why = done?.SkippedJson == null ? [] : JsonSerializer.Deserialize<Dictionary<string, int>>(done.SkippedJson, ScanService.Json) ?? [];
             return new BacktestModel(newest.State, cant, says, newest.QueuedAt, done?.FinishedAt, done?.FromDay, done?.ThroughDay, done?.Stocks ?? 0,
-                done?.StockDays ?? 0, record, anyDay, why, biases, BacktestWords.ReadAs);
+                done?.StockDays ?? 0, record, anyDay, why, biases, BacktestWords.ReadAs,
+                done?.FactsJson == null ? null : JsonSerializer.Deserialize<List<BacktestFactSplit>>(done.FactsJson, ScanService.Json));
         }
     }
 
@@ -458,13 +510,13 @@ namespace Elysian.Application.Features.Scanners
             {
                 if (ReadyMadeScanners.Find(request.Key ?? "") is not ReadyMadeScanner made) throw new NotFoundException();
                 scanner = await context.Scanners.AsNoTracking().FirstOrDefaultAsync(s => s.UserId == userId && s.Key == made.Key, cancellationToken)
-                    ?? throw new ConflictException(ScanRuleFormat.Parse(made.RuleJson, out _) is ScanRule asMade && ScanRuleFormat.UsesFacts(asMade)
+                    ?? throw new ConflictException(ScanRuleFormat.Parse(made.RuleJson, out _) is ScanRule asMade && ScanRuleFormat.CantReplay(asMade)
                         ? BacktestWords.UsesFacts : BacktestWords.NotOnYet);
             }
             var version = await context.ScannerVersions.AsNoTracking().Where(v => v.UserId == userId && v.ScannerId == scanner.ScannerId)
                 .OrderByDescending(v => v.Version).FirstOrDefaultAsync(cancellationToken) ?? throw new ConflictException(BacktestWords.NotOnYet);
             // The rule as the person has it is the one replayed
-            if (ScanRuleFormat.Parse(version.RuleJson, out _) is ScanRule rule && ScanRuleFormat.UsesFacts(rule)) throw new ConflictException(BacktestWords.UsesFacts);
+            if (ScanRuleFormat.Parse(version.RuleJson, out _) is ScanRule rule && ScanRuleFormat.CantReplay(rule)) throw new ConflictException(BacktestWords.UsesFacts);
 
             var waiting = await context.BacktestRuns.AnyAsync(r => r.UserId == userId && r.ScannerVersionId == version.ScannerVersionId
                 && (r.State == BacktestRun.Queued || r.State == BacktestRun.Running), cancellationToken);

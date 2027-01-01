@@ -6,6 +6,7 @@ using Elysian.Application.Features.Assistant.Models;
 using Elysian.Application.Features.Investments;
 using Elysian.Application.Features.Investments.Models;
 using Elysian.Application.Features.Investments.Queries;
+using Elysian.Application.Features.Scanners;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
 using Elysian.Domain.Platforms;
@@ -738,6 +739,14 @@ namespace Elysian.Tests.Assistant
             sender.Handle(new GetInvestmentFilingsQueryHandler(host.Context, market, filings, who));
             sender.Handle(new GetInvestmentNewsQueryHandler(host.Context, market, who));
             sender.Handle(new GetInvestmentEarningsQueryHandler(host.Context, market, who));
+            // The scanner pages' queries, for a site that scanners are on for
+            var pages = new ScannerPages(host.Context, who, new MarketBarsReader(platform), Options.Create(new ScannersSettings { Tenants = ["test"] }), host.TenantAccessor);
+            var facts = MarketTestKit.Facts(platform, clock);
+            var backtests = new BacktestService(host.Context, new MarketBarsReader(platform), new ScanStocks(host.Context, market), new PastFactsReader(facts, figures), clock);
+            sender.Handle(new FindSignalsQueryHandler(host.Context, pages));
+            sender.Handle(new GetSignalQueryHandler(pages));
+            sender.Handle(new GetScannerQueryHandler(pages, backtests));
+            sender.Handle(new GetEarningsPreviewQueryHandler(market, facts, sender, pages, clock));
             sender.Answer<GetEconomyQuery, EconomyModel>(_ => new EconomyModel
             {
                 FedRate = new FedRateModel(4.25m, 4.5m, new DateOnly(2026, 10, 28), null),

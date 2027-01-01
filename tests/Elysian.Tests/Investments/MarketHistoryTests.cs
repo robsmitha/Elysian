@@ -99,7 +99,7 @@ namespace Elysian.Tests.Investments
 
             await Run("AAPL", "SPY");
 
-            Assert.Equal(["splits:SPY,AAPL", "dividends:SPY,AAPL", "range:SPY", "range:AAPL"], massive.Asked);
+            Assert.Equal(["splits:SPY,AAPL", "dividends:SPY,AAPL", "range:SPY", "range:AAPL"], massive.Asked.Where(a => !a.StartsWith("short")));
         }
 
         [Fact]

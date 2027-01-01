@@ -2,6 +2,7 @@ using System.Globalization;
 using Elysian.Application.Features.Investments;
 using Elysian.Application.Features.Investments.Models;
 using Elysian.Application.Interfaces;
+using Elysian.Domain.Data;
 
 namespace Elysian.Application.Features.Scanners.Engine
 {
@@ -21,6 +22,8 @@ namespace Elysian.Application.Features.Scanners.Engine
         public const string Economy = "economy";
         public const string Sector = "sector";
         public const string Dividend = "dividend";
+        public const string ShortInterest = "short_interest";
+        public const string Quality = "quality";
     }
 
     public static class Stances
@@ -48,10 +51,14 @@ namespace Elysian.Application.Features.Scanners.Engine
     /// <param name="Dividends">Dividends going ex from the firing day on</param>
     /// <param name="Headlines">When each headline about it in the last few days came out</param>
     /// <param name="Economy">Reports due out, the same for every stock</param>
+    /// <param name="ShortInterest">Its short interest reports</param>
+    /// <param name="Concepts">What its 10-Ks and 10-Qs reported, by SEC tag</param>
+    /// <param name="Splits">Its splits, to compare share counts across them</param>
     public sealed record ContextFacts(IReadOnlyList<EarningsDate>? Earnings = null, IReadOnlyList<CompanyFiling>? Filings = null,
         IReadOnlyList<InsiderForm>? InsiderForms = null, IReadOnlyList<AnalystRatings>? Ratings = null,
         IReadOnlyList<CongressTradeFact>? CongressTrades = null, IReadOnlyList<CorporateDividend>? Dividends = null,
-        IReadOnlyList<DateOnly>? Headlines = null, IReadOnlyList<EconomyDay>? Economy = null);
+        IReadOnlyList<DateOnly>? Headlines = null, IReadOnlyList<EconomyDay>? Economy = null, IReadOnlyList<MarketShortInterest>? ShortInterest = null,
+        IReadOnlyDictionary<string, IReadOnlyList<ConceptFact>>? Concepts = null, IReadOnlyList<SplitFound>? Splits = null);
 
     /// <param name="Stance">Whether the fact argues for the signal's direction, against it, or neither</param>
     /// <param name="Line">One sentence, built by code from the fact</param>
@@ -148,6 +155,9 @@ namespace Elysian.Application.Features.Scanners.Engine
 
             if (facts.InsiderForms is { } forms) rows.AddRange(Insiders(forms, firedOn, up));
             if (facts.Ratings is { } ratings && Analysts(ratings, firedOn, up) is ContextRow analysts) rows.Add(analysts);
+
+            if (facts.ShortInterest is { } reports && CompanyFactRules.ShortInterest(up, firedOn, reports) is ContextRow shorted) rows.Add(shorted);
+            if (facts.Concepts is { } concepts && CompanyFactRules.QualityRow(up, firedOn, concepts, facts.Splits ?? []) is ContextRow quality) rows.Add(quality);
 
             var disclosed = (facts.CongressTrades ?? []).Where(t => t.Disclosed >= firedOn.AddDays(-CongressDays) && t.Disclosed <= firedOn).ToList();
             if (disclosed.Count > 0)

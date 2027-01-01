@@ -172,6 +172,9 @@ namespace Elysian.Infrastructure.Context
         public DbSet<BriefingStopToken> BriefingStopTokens { get; set; }
         public DbSet<BriefingFeedback> BriefingFeedback { get; set; }
         public DbSet<BriefingMute> BriefingMutes { get; set; }
+        public DbSet<StockNote> StockNotes { get; set; }
+        public DbSet<StockNoteVersion> StockNoteVersions { get; set; }
+        public DbSet<StockNoteReading> StockNoteReadings { get; set; }
         public DbSet<BriefingUsage> BriefingUsage { get; set; }
         public DbSet<BriefingTopic> BriefingTopics { get; set; }
 
@@ -208,6 +211,9 @@ namespace Elysian.Infrastructure.Context
         public DbSet<MarketHistorySymbol> MarketHistorySymbols { get; set; }
         public DbSet<MarketHistoryDay> MarketHistoryDays { get; set; }
         public DbSet<MarketApiCall> MarketApiCalls { get; set; }
+        public DbSet<MarketEarningsEstimate> MarketEarningsEstimates { get; set; }
+        public DbSet<MarketEarningsResult> MarketEarningsResults { get; set; }
+        public DbSet<MarketShortInterest> MarketShortInterests { get; set; }
 
         // Shared public facts about Congress (members, votes, committees, lobbying), read and written through PlatformContext
         public DbSet<CongressMember> CongressMembers { get; set; }
