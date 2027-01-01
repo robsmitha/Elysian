@@ -4,6 +4,7 @@ using Elysian.Application.Features.Briefings.Models;
 using Elysian.Application.Features.Investments;
 using Elysian.Application.Features.Investments.Models;
 using Elysian.Application.Features.Investments.Queries;
+using Elysian.Application.Features.Scanners;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
 using Elysian.Domain.Security;
@@ -36,7 +37,7 @@ namespace Elysian.Application.Features.Briefings
         List<string>? Sections = null, int? Length = null, bool? NothingNewLine = null, bool? ShowAmounts = null, decimal? HoldingMovePercent = null,
         decimal? WatchMovePercent = null, decimal? InsiderMinDollars = null, decimal? InsiderMinPercent = null, decimal? StockLimitPercent = null,
         bool? AiWriting = null, decimal? MonthlyLimit = null, bool? AlertsOn = null, List<string>? AlertKinds = null, int? AlertsPerDay = null,
-        string? QuietFrom = null, string? QuietTo = null)
+        string? QuietFrom = null, string? QuietTo = null, bool? ScansOn = null)
         : IRequest<BriefingSettingsModel>;
 
     public class SaveBriefingSettingsCommandValidator : AbstractValidator<SaveBriefingSettingsCommand>
@@ -70,6 +71,7 @@ namespace Elysian.Application.Features.Briefings
         : IRequestHandler<SaveBriefingSettingsCommand, BriefingSettingsModel>
     {
         public const string AlertsNeedAddress = "Alerts only come by email. Confirm your address first.";
+        public const string ScansNeedAddress = "Scanner results only come by email. Confirm your address first.";
 
         public async Task<BriefingSettingsModel> Handle(SaveBriefingSettingsCommand request, CancellationToken cancellationToken)
         {
@@ -104,12 +106,13 @@ namespace Elysian.Application.Features.Briefings
             if (request.AlertsOn is bool alertsOn)
             {
                 // Alerts are only ever emails: to the sign-in address, once it's confirmed
-                if (alertsOn && !person.AlertsOn)
-                {
-                    var user = await pages.UserAsync(cancellationToken);
-                    if (person.ConfirmedEmail == null || person.ConfirmedEmail != BriefingBuilder.Normalize(user.Email)) throw new ConflictException(AlertsNeedAddress);
-                }
+                if (alertsOn && !person.AlertsOn && !await IsConfirmedAsync(person, cancellationToken)) throw new ConflictException(AlertsNeedAddress);
                 person.AlertsOn = alertsOn;
+            }
+            if (request.ScansOn is bool scansOn)
+            {
+                if (scansOn && !person.ScansOn && !await IsConfirmedAsync(person, cancellationToken)) throw new ConflictException(ScansNeedAddress);
+                person.ScansOn = scansOn;
             }
             if (request.AlertKinds != null) person.AlertKinds = BriefingAlertKinds.Join(request.AlertKinds);
             if (request.AlertsPerDay is int perDay) person.AlertsPerDay = perDay;
@@ -120,6 +123,9 @@ namespace Elysian.Application.Features.Briefings
             await context.SaveChangesAsync(cancellationToken);
             return await pages.SettingsAsync(cancellationToken);
         }
+
+        private async Task<bool> IsConfirmedAsync(BriefingSettings person, CancellationToken cancellationToken) =>
+            person.ConfirmedEmail != null && person.ConfirmedEmail == BriefingBuilder.Normalize((await pages.UserAsync(cancellationToken)).Email);
     }
 
     // ---- The address
@@ -412,7 +418,7 @@ namespace Elysian.Application.Features.Briefings
             var item = content?.Items.FirstOrDefault(i => i.Number == request.Item);
             // A topic's update has items of its own (Phase 5)
             var topicItem = item == null ? content?.Topic?.Items.FirstOrDefault(i => i.Number == request.Item) : null;
-            var block = request.Item == BriefingBlocks.Signals && content?.Signals != null ? BriefingSections.Signals
+            var block = request.Item == BriefingBlocks.Signals && (content?.Signals != null || content?.Scan != null) ? BriefingSections.Signals
                 : request.Item == BriefingBlocks.Reasons && content?.Reasons != null ? BriefingSections.Reasons : null;
             if (item == null && topicItem == null && block == null) throw new NotFoundException("That item isn't in this briefing.");
             var mark = await context.BriefingFeedback
@@ -506,6 +512,7 @@ namespace Elysian.Application.Features.Briefings
             var stopped = token.Kind switch
             {
                 BriefingKinds.Alert => person is not { AlertsOn: true },
+                BriefingKinds.Scan => person is not { ScansOn: true },
                 BriefingKinds.Topic => !await context.BriefingTopics.AnyAsync(t => t.UserId == token.UserId && t.OwnEmail, cancellationToken),
                 _ => person is not { EmailOn: true },
             };
@@ -515,8 +522,8 @@ namespace Elysian.Application.Features.Briefings
 
     /// <summary>
     /// Stops the link's kind of email for its person: a digest's link stops the digest's email (the digest stays on the
-    /// page), an alert's stops alerts, and a topic's moves every topic with its own email into the digest. None can stop
-    /// another.
+    /// page), an alert's stops alerts, a scanner briefing's stops those, and a topic's moves every topic with its own email into
+    /// the digest. None can stop another.
     /// </summary>
     public record StopBriefingsCommand(string? Token) : IRequest<BriefingStopModel>
     {
@@ -535,6 +542,11 @@ namespace Elysian.Application.Features.Briefings
                 person.AlertsOn = false;
                 person.UpdatedAt = now;
             }
+            else if (token.Kind == BriefingKinds.Scan && person is { ScansOn: true })
+            {
+                person.ScansOn = false;
+                person.UpdatedAt = now;
+            }
             else if (token.Kind == BriefingKinds.Topic)
             {
                 foreach (var topic in await context.BriefingTopics.Where(t => t.UserId == token.UserId && t.OwnEmail).ToListAsync(cancellationToken))
@@ -543,7 +555,7 @@ namespace Elysian.Application.Features.Briefings
                     topic.UpdatedAt = now;
                 }
             }
-            else if (token.Kind != BriefingKinds.Alert && person is { EmailOn: true })
+            else if (token.Kind is not (BriefingKinds.Alert or BriefingKinds.Scan) && person is { EmailOn: true })
             {
                 person.EmailOn = false;
                 person.UpdatedAt = now;
@@ -559,7 +571,7 @@ namespace Elysian.Application.Features.Briefings
 
     /// <summary>What the settings page shows, and the person's own row</summary>
     public class BriefingPages(ElysianContext context, IClaimsPrincipalAccessor principal, BriefingBuilder builder, IOptions<BriefingsSettings> hostSettings,
-        IMultiTenantContextAccessor<ElysianTenantInfo> tenants, TimeProvider clock)
+        IMultiTenantContextAccessor<ElysianTenantInfo> tenants, TimeProvider clock, IOptions<ScannersSettings>? scanners = null)
     {
         public const string NotAvailable = "Market briefings aren't on for this site.";
         public const string LinkGone = "This link has expired. You can turn off briefing emails on the Briefings page.";
@@ -613,14 +625,16 @@ namespace Elysian.Application.Features.Briefings
             var user = await UserAsync(cancellationToken);
             var person = await FindSettingsAsync(cancellationToken) ?? Defaults(user.ExternalUserId);
             var address = BriefingBuilder.Normalize(user.Email);
-            // The last 30 digests and previews, the last 30 alerts and the last 30 topic updates, so a busy week of one
-            // doesn't push the others off. A topic's preview isn't listed: it was shown once.
+            // The last 30 digests and previews, and the last 30 each of alerts, topic updates and scanner briefings, so a busy
+            // week of one doesn't push the others off. A topic's preview isn't listed: it was shown once.
             var past = (await context.Briefings.AsNoTracking()
                     .Where(b => b.UserId == person.UserId && (b.Kind == BriefingKinds.Digest || b.Kind == BriefingKinds.Preview))
                     .OrderByDescending(b => b.DueAt).Take(PastShown).ToListAsync(cancellationToken))
                 .Concat(await context.Briefings.AsNoTracking().Where(b => b.UserId == person.UserId && b.Kind == BriefingKinds.Alert)
                     .OrderByDescending(b => b.DueAt).Take(PastShown).ToListAsync(cancellationToken))
                 .Concat(await context.Briefings.AsNoTracking().Where(b => b.UserId == person.UserId && b.Kind == BriefingKinds.Topic)
+                    .OrderByDescending(b => b.DueAt).Take(PastShown).ToListAsync(cancellationToken))
+                .Concat(await context.Briefings.AsNoTracking().Where(b => b.UserId == person.UserId && b.Kind == BriefingKinds.Scan)
                     .OrderByDescending(b => b.DueAt).Take(PastShown).ToListAsync(cancellationToken))
                 .OrderByDescending(b => b.DueAt).ThenByDescending(b => b.BriefingId).ToList();
             var pastIds = past.Select(b => b.BriefingId).ToList();
@@ -691,6 +705,9 @@ namespace Elysian.Application.Features.Briefings
                 QuietTo = person.QuietTo.ToString("HH:mm"),
                 QuietFromChoices = [.. BriefingAlerts.QuietFromChoices.Select(t => t.ToString("HH:mm"))],
                 QuietToChoices = [.. BriefingAlerts.QuietToChoices.Select(t => t.ToString("HH:mm"))],
+                ScansOn = person.ScansOn,
+                ScansAvailable = scanners != null && ScannerPages.IsListed(scanners.Value, tenants),
+                AnyScannerOn = await context.Scanners.AsNoTracking().AnyAsync(s => s.UserId == person.UserId && s.IsOn && s.ArchivedAt == null, cancellationToken),
                 AlertsToday = monthAlerts.Count(a => a.State == BriefingStates.Sent && a.CreatedAt >= dayStart),
                 MonthAlerts = monthAlerts.Count(a => a.State == BriefingStates.Sent),
                 MonthAlertsHeld = monthAlerts.Count(a => a.Reason is BriefingReasons.AlertCap or BriefingReasons.SameStock),

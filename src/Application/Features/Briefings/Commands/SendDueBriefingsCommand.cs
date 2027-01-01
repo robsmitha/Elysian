@@ -60,17 +60,19 @@ namespace Elysian.Application.Features.Briefings.Commands
             // Topics run before the digests are built, so an update for the digest is in it.
             var (sent, onPage, late, unknown) = await DeliverDueAsync(now, cancellationToken);
             var (topicsRun, topicsQuiet) = await RunDueTopicsAsync(now, cancellationToken);
+            // And the night's scan before the digests, so a digest leaves out what that email is about to bring
+            var (scans, scansFailed) = await BuildScansAsync(now, cancellationToken);
             var (built, skipped, failed) = await BuildDueAsync(now, cancellationToken);
             var (alerts, held) = await CheckAlertsAsync(now, cancellationToken);
-            if (built + alerts + topicsRun > 0)
+            if (built + alerts + topicsRun + scans > 0)
             {
                 var again = await DeliverDueAsync(now, cancellationToken);
                 (sent, onPage, late, unknown) = (sent + again.Sent, onPage + again.OnPage, late + again.Late, unknown + again.Unknown);
             }
             if (now.Minute < 5) await ForgetOldAsync(now, cancellationToken);
 
-            var line = $"built {built}, skipped {skipped}, failed {failed}; alerts {alerts}, held {held}; topics {topicsRun}, nothing new {topicsQuiet}; sent {sent}, on the page {onPage}, late {late}, unknown {unknown}";
-            if (built + skipped + failed + alerts + held + topicsRun + topicsQuiet + sent + onPage + late + unknown > 0) logger.LogInformation("Briefings: {Line}", line);
+            var line = $"built {built}, skipped {skipped}, failed {failed}; alerts {alerts}, held {held}; topics {topicsRun}, nothing new {topicsQuiet}; scans {scans}, failed {scansFailed}; sent {sent}, on the page {onPage}, late {late}, unknown {unknown}";
+            if (built + skipped + failed + alerts + held + topicsRun + topicsQuiet + scans + scansFailed + sent + onPage + late + unknown > 0) logger.LogInformation("Briefings: {Line}", line);
             return line;
         }
 
@@ -93,33 +95,12 @@ namespace Elysian.Application.Features.Briefings.Commands
                 var slot = BriefingSchedule.Today(person.Days, person.SendAt, now);
                 if (slot == null || now < slot.BuildFrom) continue;
 
-                var row = await context.Briefings.FirstOrDefaultAsync(b => b.UserId == person.UserId && b.Kind == BriefingKinds.Digest
-                    && b.Period == slot.Period, cancellationToken);
-                if (row == null)
-                {
-                    // Past its time with nothing started (the host was down, or it was turned on late): it waits for tomorrow
-                    if (now > slot.SendBy) continue;
-                    row = await StartAsync(person.UserId, slot, now, cancellationToken);
-                    if (row == null) continue;
-                }
-                else if (row.State != BriefingStates.Building || row.AttemptedAt > now - RetryAfter)
-                {
-                    continue;
-                }
-                else if (row.Attempts >= MaxBuildAttempts || now > slot.SendBy)
-                {
-                    row.State = BriefingStates.Failed;
-                    row.Reason = BriefingReasons.Failed;
-                    await context.SaveChangesAsync(cancellationToken);
-                    failed++;
-                    continue;
-                }
-                else if (!await ClaimBuildAsync(row, now, cancellationToken))
-                {
-                    continue;
-                }
+                var (row, gaveUp) = await TakeAsync(person.UserId, BriefingKinds.Digest, slot, now, cancellationToken);
+                if (gaveUp) failed++;
+                if (row == null) continue;
 
-                switch (await BuildOneAsync(row, person, slot, now, cancellationToken))
+                switch (await BuildOneAsync(row, person, (user, writeBy, limit) => builder.BuildAsync(row, person, user, slot.Day, slot.DueAt, now,
+                    (query, ct) => people.RunAsync(user.ExternalUserId, (sender, c) => sender.Send(query, c), ct), limit, writeBy), cancellationToken))
                 {
                     case BriefingStates.Ready: built++; break;
                     case BriefingStates.Skipped: skipped++; break;
@@ -129,14 +110,68 @@ namespace Elysian.Application.Features.Briefings.Commands
             return (built, skipped, failed);
         }
 
-        /// <summary>The day's row, made once: of two sweeps making it at once, the second finds it taken</summary>
-        private async Task<Briefing?> StartAsync(string userId, DigestSlot slot, DateTimeOffset now, CancellationToken cancellationToken)
+        /// <summary>
+        /// The night's scanner results, for each person who asked for them by email. A night whose scan hasn't finished has
+        /// no row yet, so nothing half done is ever built; the next sweep looks again.
+        /// </summary>
+        private async Task<(int Built, int Failed)> BuildScansAsync(DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var everyone = await context.BriefingSettings.Where(s => s.On && s.ScansOn && s.PausedReason == null).ToListAsync(cancellationToken);
+            var (built, failed) = (0, 0);
+            foreach (var person in everyone)
+            {
+                var night = await builder.LastScanAsync(person.UserId, cancellationToken);
+                if (night == null || now > BriefingScans.SendBy(night.TradingDate)) continue;
+                var user = await context.Users.AsNoTracking().FirstOrDefaultAsync(u => u.ExternalUserId == person.UserId, cancellationToken);
+                if (user == null || !(await builder.EmailDecisionAsync(person, user, cancellationToken, BriefingKinds.Scan)).ToEmail) continue;
+
+                var due = BriefingScans.DueAt(night.TradingDate, night.FinishedAt!.Value);
+                var slot = new DigestSlot(night.TradingDate, due, night.FinishedAt.Value, BriefingScans.SendBy(night.TradingDate));
+                var (row, gaveUp) = await TakeAsync(person.UserId, BriefingKinds.Scan, slot, now, cancellationToken);
+                if (gaveUp) failed++;
+                if (row == null) continue;
+
+                switch (await BuildOneAsync(row, person, (who, _, limit) => builder.BuildScanAsync(row, person, night.TradingDate, now,
+                    (query, ct) => people.RunAsync(who.ExternalUserId, (sender, c) => sender.Send(query, c), ct), limit), cancellationToken))
+                {
+                    case BriefingStates.Ready: built++; break;
+                    case BriefingStates.Failed: failed++; break;
+                }
+            }
+            return (built, failed);
+        }
+
+        /// <summary>
+        /// The slot's row, for this sweep to build: made now, or taken up again after a try that didn't finish. None when
+        /// it's built already, another sweep has it, or its time has passed; GaveUp when this is where it's given up on.
+        /// </summary>
+        private async Task<(Briefing? Row, bool GaveUp)> TakeAsync(string userId, string kind, DigestSlot slot, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var row = await context.Briefings.FirstOrDefaultAsync(b => b.UserId == userId && b.Kind == kind && b.Period == slot.Period, cancellationToken);
+            if (row == null)
+            {
+                // Past its time with nothing started (the host was down, or it was turned on late): it waits for the next one
+                return now > slot.SendBy ? (null, false) : (await StartAsync(userId, kind, slot, now, cancellationToken), false);
+            }
+            if (row.State != BriefingStates.Building || row.AttemptedAt > now - RetryAfter) return (null, false);
+            if (row.Attempts >= MaxBuildAttempts || now > slot.SendBy)
+            {
+                row.State = BriefingStates.Failed;
+                row.Reason = BriefingReasons.Failed;
+                await context.SaveChangesAsync(cancellationToken);
+                return (null, true);
+            }
+            return (await ClaimBuildAsync(row, now, cancellationToken) ? row : null, false);
+        }
+
+        /// <summary>The slot's row, made once: of two sweeps making it at once, the second finds it taken</summary>
+        private async Task<Briefing?> StartAsync(string userId, string kind, DigestSlot slot, DateTimeOffset now, CancellationToken cancellationToken)
         {
             var row = new Briefing
             {
                 PublicId = BriefingTokens.NewPublicId(),
                 UserId = userId,
-                Kind = BriefingKinds.Digest,
+                Kind = kind,
                 Period = slot.Period,
                 State = BriefingStates.Building,
                 Attempts = 1,
@@ -179,7 +214,8 @@ namespace Elysian.Application.Features.Briefings.Commands
         }
 
         /// <returns>The row's state after this try</returns>
-        private async Task<string> BuildOneAsync(Briefing row, BriefingSettings person, DigestSlot slot, DateTimeOffset now, CancellationToken cancellationToken)
+        private async Task<string> BuildOneAsync(Briefing row, BriefingSettings person,
+            Func<User, DateTimeOffset, CancellationToken, Task> build, CancellationToken cancellationToken)
         {
             var user = await context.Users.AsNoTracking().FirstOrDefaultAsync(u => u.ExternalUserId == person.UserId, cancellationToken);
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -188,8 +224,7 @@ namespace Elysian.Application.Features.Briefings.Commands
             try
             {
                 if (user == null) throw new ForbiddenAccessException();
-                await builder.BuildAsync(row, person, user, slot.Day, slot.DueAt, now,
-                    (query, ct) => people.RunAsync(user.ExternalUserId, (sender, c) => sender.Send(query, c), ct), limit.Token, writeBy);
+                await build(user, writeBy, limit.Token);
             }
             catch (Exception ex) when (ex is ForbiddenAccessException or UnauthorizedAccessException or ModuleNotEnabledException)
             {
@@ -237,7 +272,8 @@ namespace Elysian.Application.Features.Briefings.Commands
         private async Task<(int Sent, int OnPage, int Late, int Unknown)> DeliverDueAsync(DateTimeOffset now, CancellationToken cancellationToken)
         {
             var due = await context.Briefings
-                .Where(b => (b.Kind == BriefingKinds.Digest || b.Kind == BriefingKinds.Alert || b.Kind == BriefingKinds.Topic) && b.DueAt <= now
+                .Where(b => (b.Kind == BriefingKinds.Digest || b.Kind == BriefingKinds.Alert || b.Kind == BriefingKinds.Topic || b.Kind == BriefingKinds.Scan)
+                    && b.DueAt <= now
                     && (b.State == BriefingStates.Ready || b.State == BriefingStates.Sending))
                 .OrderBy(b => b.DueAt)
                 .ToListAsync(cancellationToken);
@@ -259,8 +295,10 @@ namespace Elysian.Application.Features.Briefings.Commands
         private async Task<string?> DeliverAsync(Briefing row, DateTimeOffset now, CancellationToken cancellationToken)
         {
             var person = await context.BriefingSettings.FirstOrDefaultAsync(s => s.UserId == row.UserId, cancellationToken);
-            var alert = row.Kind == BriefingKinds.Alert;
-            if (person is not { On: true } || person.PausedReason != null || (alert && !person.AlertsOn))
+            // Nothing if it isn't emailed: these two are never put on the page as if they had reached the person
+            var emailOnly = row.Kind is BriefingKinds.Alert or BriefingKinds.Scan;
+            if (person is not { On: true } || person.PausedReason != null || (row.Kind == BriefingKinds.Alert && !person.AlertsOn)
+                || (row.Kind == BriefingKinds.Scan && !person.ScansOn))
             {
                 // Turned off between building and its time. A send already tried may have gone: that one is Unknown.
                 if (row.State == BriefingStates.Sending && row.AttemptedAt > now - RetryAfter) return null;
@@ -315,10 +353,10 @@ namespace Elysian.Application.Features.Briefings.Commands
             }
 
             // The address or the sender may have changed since it was built: then a digest is on the page only. An alert
-            // isn't anything if it isn't emailed: it's skipped, and its events wait for the next digest.
+            // or a scan isn't anything if it isn't emailed: it's skipped, and what it found waits for the next digest.
             var user = await context.Users.AsNoTracking().FirstOrDefaultAsync(u => u.ExternalUserId == row.UserId, cancellationToken);
             var (toEmail, reason) = user == null ? (false, BriefingReasons.NoAccess) : await builder.EmailDecisionAsync(person, user, cancellationToken, row.Kind);
-            if (!toEmail && row.State == BriefingStates.Ready && alert)
+            if (!toEmail && row.State == BriefingStates.Ready && emailOnly)
             {
                 row.State = BriefingStates.Skipped;
                 row.Reason = reason;

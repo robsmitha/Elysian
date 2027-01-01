@@ -2,6 +2,7 @@ using System.Text.Json;
 using Elysian.Application.Features.Briefings.Models;
 using Elysian.Application.Features.Briefings.Queries;
 using Elysian.Application.Features.Investments;
+using Elysian.Application.Features.Scanners.Engine;
 using Elysian.Application.Features.Sites;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
@@ -73,6 +74,7 @@ namespace Elysian.Application.Features.Briefings
             var topics = await TopicUpdatesAsync(person.UserId, now, cancellationToken);
             // So are new scanner signals; one that only closed waits for a digest that's going
             var signals = BriefingSignals.Block(facts.Signals, facts.Investments, rules, since, told);
+            if (signals != null) signals = await WithoutEmailedAsync(signals, person, user, now, cancellationToken);
             // And a check of their own that was met, or a day to look again
             var reasons = BriefingOwnReasons.Block(facts.Reasons, rules, today, told);
             var content = BriefingComposer.Compose(facts, lines, compose, always: preview || topics.Count > 0 || signals?.New.Count > 0 || reasons != null);
@@ -127,6 +129,78 @@ namespace Elysian.Application.Features.Briefings
             }
             // Last, so a build that fails before here tells it again next time
             if (tellLimit) person.LimitToldMonth = month;
+            row.State = BriefingStates.Ready;
+        }
+
+        /// <summary>
+        /// The digest's signals for someone who gets the scanner email: none while that email is still to come, and what it
+        /// couldn't bring otherwise. What it did bring is told already, so it isn't in the block to begin with.
+        /// </summary>
+        private async Task<SignalsBlockModel?> WithoutEmailedAsync(SignalsBlockModel signals, BriefingSettings person, User user, DateTimeOffset now,
+            CancellationToken cancellationToken)
+        {
+            if (!person.ScansOn || !(await EmailDecisionAsync(person, user, cancellationToken, BriefingKinds.Scan)).ToEmail) return signals;
+            var night = await LastScanAsync(person.UserId, cancellationToken);
+            if (night != null && now <= BriefingScans.SendBy(night.TradingDate))
+            {
+                var period = BriefingScans.Period(night.TradingDate);
+                var state = await context.Briefings.AsNoTracking()
+                    .Where(b => b.UserId == person.UserId && b.Kind == BriefingKinds.Scan && b.Period == period).Select(b => b.State).FirstOrDefaultAsync(cancellationToken);
+                if (state is null or BriefingStates.Building or BriefingStates.Ready or BriefingStates.Sending) return null;
+            }
+            // A scan part way through has saved some of its signals: they're told together, in the email, once it's done
+            return signals.Note == null ? signals : new SignalsBlockModel { Note = BriefingSignals.UnfinishedEmailed };
+        }
+
+        /// <summary>The newest night whose scan has finished for the person</summary>
+        public Task<ScanRun?> LastScanAsync(string userId, CancellationToken cancellationToken) =>
+            context.ScanRuns.AsNoTracking().Where(r => r.UserId == userId && r.Timeframe == ScanRuleFormat.Day && r.FinishedAt != null)
+                .OrderByDescending(r => r.TradingDate).FirstOrDefaultAsync(cancellationToken);
+
+        /// <summary>
+        /// Builds the night's scanner briefing into <paramref name="row"/>, as the email it goes as; or Skipped when no
+        /// scanner ran and no signal is being followed. Only for someone it can be emailed to.
+        /// </summary>
+        public async Task BuildScanAsync(Briefing row, BriefingSettings person, DateOnly day, DateTimeOffset now,
+            Func<GetScanBriefingFactsQuery, CancellationToken, Task<ScanBriefingFacts?>> gather, CancellationToken cancellationToken)
+        {
+            var facts = await gather(new GetScanBriefingFactsQuery(day), cancellationToken);
+            var last = await context.Briefings.AsNoTracking()
+                .Where(b => b.UserId == person.UserId && b.Kind == BriefingKinds.Scan && b.State == BriefingStates.Sent && b.BriefingId != row.BriefingId)
+                .OrderByDescending(b => b.Period).Select(b => b.Period).FirstOrDefaultAsync(cancellationToken);
+            var muted = (await context.BriefingMutes.AsNoTracking().Where(m => m.UserId == person.UserId)
+                .Select(m => m.Section + ":" + m.Symbol).ToListAsync(cancellationToken)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var content = facts == null ? null : BriefingScans.Compose(facts, await LedgerAsync(person.UserId, cancellationToken),
+                last == null ? null : DateOnly.ParseExact(last, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), muted, row.DueAt, now);
+
+            row.BuiltAt = now;
+            if (content == null)
+            {
+                row.State = BriefingStates.Skipped;
+                row.Reason = BriefingReasons.NothingNew;
+                return;
+            }
+            var site = await SiteAsync(cancellationToken) ?? throw new InvalidOperationException("No site address.");
+            var token = BriefingTokens.NewStopToken();
+            var email = BriefingEmail.RenderScan(content, site, token);
+            row.CoversFrom = content.CoversFrom;
+            row.CoversTo = content.CoversTo;
+            row.Content = Serialize(content);
+            row.Subject = Clip(content.Subject, 300);
+            row.Preview = Clip(content.Preview, 300);
+            row.ItemCount = content.Scan!.New.Count + content.Scan.MoreNew;
+            row.EmailItemCount = content.Scan.New.Count;
+            row.ToEmail = true;
+            row.HtmlBody = email.Html;
+            row.TextBody = email.Text;
+            row.EmailHeaders = JsonSerializer.Serialize(email.Headers, Json);
+            context.BriefingStopTokens.Add(new BriefingStopToken
+            {
+                UserId = person.UserId,
+                Kind = BriefingKinds.Scan,
+                TokenHash = BriefingTokens.HashStopToken(token),
+                CreatedAt = now,
+            });
             row.State = BriefingStates.Ready;
         }
 
@@ -238,13 +312,14 @@ namespace Elysian.Application.Features.Briefings
             var off = kind switch
             {
                 BriefingKinds.Alert => !person.AlertsOn,
+                BriefingKinds.Scan => !person.ScansOn,
                 // A topic with its own email: the topic's own choice is its switch
                 BriefingKinds.Topic => false,
                 _ => !person.EmailOn,
             };
             if (off)
             {
-                return (false, kind == BriefingKinds.Alert ? BriefingReasons.TurnedOff : BriefingReasons.PageOnly);
+                return (false, kind is BriefingKinds.Alert or BriefingKinds.Scan ? BriefingReasons.TurnedOff : BriefingReasons.PageOnly);
             }
             if (string.IsNullOrWhiteSpace(settings.Value.FromEmailAddress) || await SiteAsync(cancellationToken) == null)
             {
@@ -297,9 +372,9 @@ namespace Elysian.Application.Features.Briefings
         /// </summary>
         public async Task MarkToldAsync(Briefing row, DateTimeOffset now, CancellationToken cancellationToken)
         {
-            // A digest delivered, or an alert emailed; a preview, or an alert held back, tells nothing
-            if (row.Kind is not (BriefingKinds.Digest or BriefingKinds.Alert) || Deserialize(row.Content) is not { } content) return;
-            var blocks = content.TopicUpdates.Select(t => (t.Key, Hash: "carried")).Concat((content.Signals?.Keys ?? []).Select(k => (Key: k, Hash: "carried")))
+            // A digest delivered, or an alert or the night's scan emailed; a preview, or an alert held back, tells nothing
+            if (row.Kind is not (BriefingKinds.Digest or BriefingKinds.Alert or BriefingKinds.Scan) || Deserialize(row.Content) is not { } content) return;
+            var blocks = content.TopicUpdates.Select(t => (t.Key, Hash: "carried")).Concat((content.Signals?.Keys ?? []).Concat(content.Scan?.Keys ?? []).Select(k => (Key: k, Hash: "carried")))
                 .Concat((content.Reasons?.Items ?? []).Select(r => (r.Key, r.Hash))).DistinctBy(b => b.Key).ToList();
             var keys = content.Items.SelectMany(i => i.Lines).SelectMany(l => l.Keys).Concat(blocks.Select(b => b.Key)).Distinct().ToList();
             if (keys.Count == 0) return;

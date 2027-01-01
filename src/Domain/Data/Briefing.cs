@@ -27,6 +27,12 @@ namespace Elysian.Domain.Data
 
         /// <summary>A topic's preview: run once on the page, never emailed, and nothing it finds is kept</summary>
         public const string TopicPreview = "topic-preview";
+
+        /// <summary>
+        /// The night's scanner results (robsmitha.com docs/scanner-email-plan.md): built only once the night's scan has
+        /// finished, written by code, and only ever an email. Its period is the trading day scanned.
+        /// </summary>
+        public const string Scan = "scan";
     }
 
     /// <summary>
@@ -120,6 +126,12 @@ namespace Elysian.Domain.Data
         public TimeOnly QuietFrom { get; set; } = new(21, 0);
         public TimeOnly QuietTo { get; set; } = new(7, 0);
 
+        /// <summary>
+        /// The night's scanner results are emailed at 9 PM, or as soon as the scan finishes: only to the confirmed address,
+        /// and stopped by their own link. While on, signals aren't in the digest unless this email couldn't bring them.
+        /// </summary>
+        public bool ScansOn { get; set; }
+
         /// <summary>When the sweep last checked for alerts: once each quarter hour</summary>
         public DateTimeOffset? AlertsCheckedAt { get; set; }
 
@@ -199,7 +211,7 @@ namespace Elysian.Domain.Data
         public string UserId { get; set; } = "";
         public string Kind { get; set; } = BriefingKinds.Digest;
 
-        /// <summary>A digest's New York date, yyyy-MM-dd; a preview's own time; an alert's check, yyyy-MM-ddTHH:mm New York time</summary>
+        /// <summary>A digest's New York date, yyyy-MM-dd; a preview's own time; an alert's check, yyyy-MM-ddTHH:mm New York time; a scan's trading day</summary>
         public string Period { get; set; } = "";
 
         /// <summary>One of <see cref="BriefingStates"/>. A concurrency token: of two sweeps, one claims a send.</summary>

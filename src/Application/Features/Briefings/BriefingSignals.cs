@@ -17,6 +17,9 @@ namespace Elysian.Application.Features.Briefings
         public const string Order = "Stocks you hold come first, then signals with a fact against them, then by symbol. The order isn't a ranking.";
         public const string Unfinished = "Last night's scan hasn't finished. What it finds comes in your next digest.";
 
+        /// <summary>The same, for someone who gets the scanner email</summary>
+        public const string UnfinishedEmailed = "Last night's scan hasn't finished. What it finds comes in your scanner email.";
+
         private const string Prefix = "signal:";
         public static string NewKey(int signalId) => $"{Prefix}{signalId}:new";
         public static string ClosedKey(int signalId, string? outcome) => $"{Prefix}{signalId}:{outcome ?? "closed"}";

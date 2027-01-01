@@ -415,6 +415,9 @@ namespace Elysian.Application.Features.Briefings.Models
 
         /// <summary>The person's checks met since the last digest, and days to look again: beside the items for the same reason</summary>
         public ReasonsBlockModel? Reasons { get; init; }
+
+        /// <summary>The night's scanner results, when this is a scanner briefing: written by code, and never sent to the writer</summary>
+        public ScanBriefingModel? Scan { get; init; }
     }
 
     /// <summary>
@@ -702,6 +705,15 @@ namespace Elysian.Application.Features.Briefings.Models
         public string QuietTo { get; init; } = "07:00";
         public List<string> QuietFromChoices { get; init; } = [];
         public List<string> QuietToChoices { get; init; } = [];
+
+        /// <summary>The night's scanner results are emailed</summary>
+        public bool ScansOn { get; init; }
+
+        /// <summary>Scanners run for this site, so there are results to email</summary>
+        public bool ScansAvailable { get; init; }
+
+        /// <summary>The person has a scanner turned on: with none, there is nothing to email</summary>
+        public bool AnyScannerOn { get; init; }
 
         /// <summary>Alerts emailed today (New York), and this month; and those held back this month</summary>
         public int AlertsToday { get; init; }
