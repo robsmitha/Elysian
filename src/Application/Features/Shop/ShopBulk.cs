@@ -21,9 +21,10 @@ namespace Elysian.Application.Features.Shop
         public const string Delivery = "delivery";
         public const string Shipping = "shipping";
         public const string Tax = "tax";
+        public const string Supplier = "supplier";
         public const string Delete = "delete";
 
-        public static readonly IReadOnlyList<string> All = [Show, Hide, SoldOut, OnSale, Price, Category, Pickup, Delivery, Shipping, Tax, Delete];
+        public static readonly IReadOnlyList<string> All = [Show, Hide, SoldOut, OnSale, Price, Category, Pickup, Delivery, Shipping, Tax, Supplier, Delete];
     }
 
     /// <summary>How many prices change at once</summary>
@@ -57,7 +58,7 @@ namespace Elysian.Application.Features.Shop
     /// <param name="ChangedAt">When the action changed it: an item changed again since is left alone</param>
     /// <param name="PhotoIds">For one that was deleted: the photos it showed, in order</param>
     public sealed record ShopItemWas(Guid Id, DateTimeOffset ChangedAt, string Status, Guid? CategoryId, long PriceCents, bool Taxable, bool Pickup, bool Delivery,
-        bool Shipping, IReadOnlyList<ShopVariantWas> Variants, bool Deleted = false, IReadOnlyList<Guid>? PhotoIds = null);
+        bool Shipping, IReadOnlyList<ShopVariantWas> Variants, bool Deleted = false, IReadOnlyList<Guid>? PhotoIds = null, Guid? SupplierId = null);
 
     /// <param name="Changed">How many items changed, or would</param>
     /// <param name="Prices">For a change of price: the first of them, old and new</param>
@@ -88,7 +89,7 @@ namespace Elysian.Application.Features.Shop
 
         public static ShopItemWas Was(ShopItem item, bool deleting, IReadOnlyList<Guid>? photoIds) =>
             new(item.ShopItemId, default, item.Status, item.ShopCategoryId, item.PriceCents, item.Taxable, item.Pickup, item.Delivery, item.Shipping,
-                [.. item.Variants.Where(v => !v.IsDeleted).Select(v => new ShopVariantWas(v.ShopVariantId, v.PriceCents, v.IsSoldOut))], deleting, deleting ? photoIds ?? [] : null);
+                [.. item.Variants.Where(v => !v.IsDeleted).Select(v => new ShopVariantWas(v.ShopVariantId, v.PriceCents, v.IsSoldOut))], deleting, deleting ? photoIds ?? [] : null, item.ShopSupplierId);
 
         /// <summary>What a price becomes. One that is nothing stays nothing, unless every price is being set.</summary>
         public static long Changed(long cents, string how, long by) => how switch
@@ -160,10 +161,11 @@ namespace Elysian.Application.Features.Shop
     /// <param name="On">For pickup, delivery, shipping and tax: on or off</param>
     /// <param name="CategoryId">For moving to a category; left out, they are put under none</param>
     /// <param name="PriceHow">For a change of price: one of <see cref="ShopPriceChanges"/></param>
+    /// <param name="SupplierId">For who they are bought from; left out, nobody in particular</param>
     /// <param name="Preview">Say what would happen and change nothing</param>
     [Authorize(Policy = PolicyNames.ProductWrite)]
     public record BulkShopItemsCommand(IReadOnlyList<Guid>? Ids, string? Action, bool On = false, Guid? CategoryId = null, string? PriceHow = null, long PriceBy = 0,
-        bool Preview = false) : IRequest<ShopBulkResult>;
+        bool Preview = false, Guid? SupplierId = null) : IRequest<ShopBulkResult>;
 
     public class BulkShopItemsCommandValidator : AbstractValidator<BulkShopItemsCommand>
     {
@@ -192,6 +194,11 @@ namespace Elysian.Application.Features.Shop
                 && !await context.ShopCategories.AnyAsync(c => c.ShopCategoryId == categoryId, cancellationToken))
             {
                 throw new ConflictException(ShopCatalogs.NoSuchCategory);
+            }
+            if (request.Action == ShopBulkActions.Supplier && request.SupplierId is { } supplierId
+                && !await context.ShopSuppliers.AnyAsync(s => s.ShopSupplierId == supplierId, cancellationToken))
+            {
+                throw new ConflictException(ShopSuppliers.NotFound);
             }
             var ids = request.Ids!.Distinct().ToList();
             // Only this site's: another's are simply not found, and one deleted meanwhile is not worth a word
@@ -239,7 +246,8 @@ namespace Elysian.Application.Features.Shop
             context.ShopItemPhotos.RemoveRange(photos.Where(l => changed.Any(c => c.Item.ShopItemId == l.ShopItemId)));
             await context.SaveChangesAsync(cancellationToken);
 
-            var onSite = await reader.PublishAsync(changed.Any(c => c.Was.Status == ShopItemStatuses.Active || c.Item.Status == ShopItemStatuses.Active), cancellationToken);
+            // Who a thing is bought from is nothing the site shows
+            var onSite = await reader.PublishAsync(request.Action != ShopBulkActions.Supplier && changed.Any(c => c.Was.Status == ShopItemStatuses.Active || c.Item.Status == ShopItemStatuses.Active), cancellationToken);
             // Read after the publish, which notes on each item what the edge was given
             return new(changed.Count, skipped, shownPrices, prices.Count, [.. changed.Select(c => c.Was with { ChangedAt = c.Item.ModifiedAt })],
                 await reader.CatalogAsync(onSite, cancellationToken));
@@ -284,6 +292,15 @@ namespace Elysian.Application.Features.Shop
                     var moved = item.ShopCategoryId != request.CategoryId;
                     item.ShopCategoryId = request.CategoryId;
                     return (moved, null);
+
+                case ShopBulkActions.Supplier:
+                    if (item.Kind == ShopItemKinds.Service)
+                    {
+                        return (false, "It is a service, so nobody supplies it.");
+                    }
+                    var other = item.ShopSupplierId != request.SupplierId;
+                    item.ShopSupplierId = request.SupplierId;
+                    return (other, null);
 
                 case ShopBulkActions.Tax:
                     var taxed = item.Taxable != request.On;
@@ -353,6 +370,7 @@ namespace Elysian.Application.Features.Shop
             var variants = (await context.ShopVariants.IgnoreQueryFilters([Extensions.SoftDeleteFilter]).Where(v => ids.Contains(v.ShopItemId)).ToListAsync(cancellationToken))
                 .ToLookup(v => v.ShopItemId);
             var categories = (await context.ShopCategories.Select(c => c.ShopCategoryId).ToListAsync(cancellationToken)).ToHashSet();
+            var suppliers = (await context.ShopSuppliers.Select(s => s.ShopSupplierId).ToListAsync(cancellationToken)).ToHashSet();
             var photoIds = wanted.SelectMany(i => i.PhotoIds ?? []).Distinct().ToList();
             var library = (await context.Photos.Where(p => photoIds.Contains(p.PhotoId)).Select(p => p.PhotoId).ToListAsync(cancellationToken)).ToHashSet();
             var room = ShopItem.MaxPerSite - await context.ShopItems.CountAsync(cancellationToken);
@@ -401,6 +419,7 @@ namespace Elysian.Application.Features.Shop
                 item.Taxable = was.Taxable;
                 // Its category may have been deleted meanwhile
                 item.ShopCategoryId = was.CategoryId is { } category && categories.Contains(category) ? category : null;
+                item.ShopSupplierId = was.SupplierId is { } supplier && suppliers.Contains(supplier) ? supplier : null;
                 if (item.Kind != ShopItemKinds.Service && (was.Pickup || was.Delivery || was.Shipping))
                 {
                     (item.Pickup, item.Delivery, item.Shipping) = (was.Pickup, was.Delivery, was.Shipping);

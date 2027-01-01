@@ -21,6 +21,9 @@ namespace Elysian.Domain.Data
 
         public Guid StayBookingId { get; set; }
 
+        /// <summary>The change of the stay it pays for; null on every other payment</summary>
+        public Guid? StayChangeId { get; set; }
+
         /// <summary>One of <see cref="StayPaymentKinds"/></summary>
         public string Kind { get; set; }
 
@@ -100,6 +103,9 @@ namespace Elysian.Domain.Data
 
         /// <summary>What was left to pay</summary>
         public const string Balance = "balance";
+
+        /// <summary>What a change of the stay adds, paid before it happens</summary>
+        public const string Change = "change";
     }
 
     public static class StayPaymentStatuses

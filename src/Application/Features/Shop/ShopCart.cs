@@ -128,6 +128,10 @@ namespace Elysian.Application.Features.Shop
         /// <summary>Something in the cart isn't there yet: the whole order is ready from this day, and no earlier time is offered. Left out when nothing is waited for.</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public DateOnly? ReadyFrom { get; init; }
+
+        /// <summary>What took something off, by name: said when it is more than the one code the customer typed</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<ShopOfferLine>? Offers { get; init; }
     }
 
     /// <summary>What booking a service takes: its length, where it is done, and how many the location serves at once</summary>
@@ -138,6 +142,12 @@ namespace Elysian.Application.Features.Shop
     {
         /// <summary>Its count at the order's location is lowered when the order is made</summary>
         public bool Counted { get; init; }
+
+        /// <summary>What one costs now without its extras, before any offer: the part of the price an offer can change</summary>
+        public long BaseCents { get; init; }
+
+        /// <summary>It is on sale by itself</summary>
+        public bool OnSale { get; init; }
 
         /// <summary>It is sold beyond what the location has: what its customer is promised. Null for one that is there.</summary>
         public ShopPromise? Promise { get; init; }
@@ -155,7 +165,16 @@ namespace Elysian.Application.Features.Shop
         public ShopWindowRules? Rules { get; init; }
         public ShopWindow? Window { get; init; }
         public ShopDiscount? Discount { get; init; }
+
+        /// <summary>Everything that took something off, the code included: each one's use is held by the order</summary>
+        public IReadOnlyList<ShopDiscount> Offers { get; init; } = [];
+
+        /// <summary>The same as the order keeps them</summary>
+        public IReadOnlyList<ShopOfferLine>? OfferLines { get; init; }
         public ShopSums? Sums { get; init; }
+
+        /// <summary>What each of <see cref="Lines"/> has taken off it, in the same order. Together they are the discount.</summary>
+        public IReadOnlyList<long> LineDiscounts { get; init; } = [];
         public decimal TaxRate { get; init; }
         public bool FeeTaxed { get; init; }
         public bool Test { get; init; }
@@ -216,7 +235,8 @@ namespace Elysian.Application.Features.Shop
         public static string QuoteJson(ShopQuoteModel quote) => JsonSerializer.Serialize(quote with { Windows = [], Locations = [] }, Json);
 
         /// <param name="testKey">The key of the site's test link, when the visitor's browser holds one</param>
-        public async Task<ShopCart> ResolveAsync(ShopCartInput input, string? testKey, CancellationToken cancellationToken)
+        /// <param name="email">Who is ordering, once they say: an offer each customer has once isn't theirs a second time</param>
+        public async Task<ShopCart> ResolveAsync(ShopCartInput input, string? testKey, CancellationToken cancellationToken, string? email = null)
         {
             var test = payments.Tests(testKey);
             var now = timeProvider.GetUtcNow();
@@ -330,68 +350,65 @@ namespace Elysian.Application.Features.Shop
             }
 
             // ---- What this location has, and whether each thing can go this way
-            var variantIds = lines.Where(l => l.Line != null).Select(l => l.Line!.Variant.ShopVariantId).Distinct().ToList();
-            var stock = (await context.ShopStock.AsNoTracking()
-                    .Where(s => s.BusinessLocationId == location.BusinessLocationId && variantIds.Contains(s.ShopVariantId)).ToListAsync(cancellationToken))
-                .ToDictionary(s => s.ShopVariantId);
-            var wanted = lines.Where(l => l.Line != null).GroupBy(l => l.Line!.Variant.ShopVariantId).ToDictionary(g => g.Key, g => g.Sum(l => l.Line!.Quantity));
             var today = location.Today(timeProvider);
-            var checkedLines = new List<(ShopCartLine? Line, ShopQuoteLine Shown)>();
-            foreach (var (line, shownLine) in lines)
-            {
-                if (line == null || shownLine.Problem != null)
-                {
-                    checkedLines.Add((line, shownLine));
-                    continue;
-                }
-
-                var here = stock.GetValueOrDefault(line.Variant.ShopVariantId);
-                var counted = line.Item.TracksStock && here?.Available != null;
-                var isService = line.Item.Kind == ShopItemKinds.Service;
-                // More than are there: whether it can be sold all the same, and how many of it
-                var want = wanted[line.Variant.ShopVariantId];
-                var promise = counted && want > here!.Available ? line.Item.PastZero(today) : null;
-                var most = !counted ? null : promise == null ? here!.Available : line.Item.RoomPastZero(here!.Available!.Value);
-                var way = method switch
-                {
-                    ShopMethods.Pickup => !isService && line.Item.Pickup,
-                    ShopMethods.Delivery => !isService && line.Item.Delivery,
-                    ShopMethods.Shipping => !isService && line.Item.Shipping,
-                    _ => isService,
-                };
-                var problem = !way ? isService ? ServiceAlone : method switch
-                    {
-                        ShopMethods.Pickup => "This can't be collected. Choose another way to get your order, or take it out of your cart.",
-                        ShopMethods.Delivery => "This can't be delivered. Choose another way to get your order, or take it out of your cart.",
-                        ShopMethods.Shipping => "This can't be shipped. Choose another way to get your order, or take it out of your cart.",
-                        _ => "This is ordered, not booked for a time. Please take it out to book your appointment.",
-                    }
-                    // An appointment is one service, once: its time is its own
-                    : method == ShopMethods.Service && (checkedLines.Count > 0 || line.Quantity != 1) ? OneAtATime
-                    : here?.NotSold == true ? $"{location.Name} doesn't sell this."
-                    : here?.IsSoldOut == true || most <= 0 ? "Sold out."
-                    : want > most ? $"Only {most} left."
-                    : null;
-                checkedLines.Add((line with { Counted = counted, Promise = promise },
-                    shownLine with { Problem = problem, ReadyFrom = problem == null ? promise?.ReadyFrom : null, Preorder = problem == null && promise?.Preorder == true ? true : null }));
-            }
+            var checkedLines = await HereAsync(lines, location.BusinessLocationId, location.Name, method, today, false, cancellationToken);
             var quoteLines = checkedLines.Select(l => l.Shown).ToList();
             // The order goes as a whole, so it waits for the last of its things
             var readyFrom = quoteLines.Max(l => l.ReadyFrom);
 
             // ---- What it comes to
-            var subtotal = quoteLines.Sum(l => l.TotalCents);
             var code = ShopDiscounts.Clean(input.DiscountCode);
             var discount = code == null ? null : await context.ShopDiscounts.AsNoTracking().FirstOrDefaultAsync(d => d.Code == code, cancellationToken);
-            var discountProblem = string.IsNullOrWhiteSpace(input.DiscountCode) ? null : ShopDiscounts.Problem(discount, subtotal, today);
+            var discountProblem = string.IsNullOrWhiteSpace(input.DiscountCode) ? null : ShopDiscounts.Problem(discount, quoteLines.Sum(l => l.TotalCents), today);
             if (discountProblem != null)
             {
                 discount = null;
             }
+            var running = await context.RunningOffersAsync(cancellationToken);
+            if (email != null && (discount?.OncePerCustomer == true || running.Any(o => o.OncePerCustomer)))
+            {
+                var had = await context.ShopOfferUses.AsNoTracking().Where(u => u.Email == email).Select(u => u.ShopDiscountId).ToListAsync(cancellationToken);
+                running = [.. running.Where(o => !(o.OncePerCustomer && had.Contains(o.ShopDiscountId)))];
+                if (discount is { OncePerCustomer: true } && had.Contains(discount.ShopDiscountId))
+                {
+                    (discount, discountProblem) = (null, ShopDiscounts.AlreadyHad);
+                }
+            }
 
             long? freeOver = method switch { ShopMethods.Delivery => row.DeliveryFreeOverCents, ShopMethods.Shipping => setting.ShippingFreeOverCents, _ => null };
             var charge = method switch { ShopMethods.Delivery => zone!.FeeCents, ShopMethods.Shipping => setting.ShippingRateCents, _ => 0 };
-            var fee = freeOver is { } free && subtotal >= free ? 0 : charge;
+            long Fee(long goods) => freeOver is { } free && goods >= free ? 0 : charge;
+            var things = checkedLines.Where(l => l.Line != null).Select(l => new ShopOfferThing(l.Line!.Item.ShopItemId, l.Line.Item.ShopCategoryId, l.Line.BaseCents,
+                l.Line.UnitCents - l.Line.BaseCents, l.Line.Quantity, l.Line.Item.Taxable, l.Line.OnSale)).ToList();
+            var best = ShopOffers.Best(things, discount == null ? running : [discount, .. running], Fee);
+            if (discount != null && best.Used.All(u => u.Offer != discount))
+            {
+                // It could be used, and it isn't: something else saves more, or it is for things that aren't here
+                var alone = ShopOffers.Of(things, [discount], Fee);
+                var names = string.Join(" and ", best.Used.Select(u => u.Offer.Title()));
+                discountProblem = alone.Used.Count == 0 ? ShopDiscounts.TakesNothing
+                    : $"{(names.Length == 0 ? "The sale prices in your cart save" : $"{names} {(best.Used.Count > 1 ? "save" : "saves")}")} you more than that code, and they can't be used together.";
+                discount = null;
+            }
+            if (best.Prices)
+            {
+                // An offer that is simply their price now: the cart says what the page did
+                var place = 0;
+                checkedLines = [.. checkedLines.Select(l =>
+                {
+                    if (l.Line == null) { return l; }
+                    var unit = best.UnitCents[place++];
+                    return unit == l.Line.UnitCents ? l : (l.Line with { UnitCents = unit }, l.Shown with
+                    {
+                        UnitCents = unit, TotalCents = unit * l.Line.Quantity, WasCents = l.Shown.WasCents ?? l.Line.UnitCents,
+                    });
+                })];
+                quoteLines = [.. checkedLines.Select(l => l.Shown)];
+            }
+            var subtotal = quoteLines.Sum(l => l.TotalCents);
+            var fee = best.FeeCents;
+            var held = ShopOffers.ToName(best.Used);
+            var offers = held?.Select(o => o with { Id = null }).ToList();
             // Sales tax is the shop's own rate where it is: a delivery ZIP code may have its own, and an order
             // shipped out of the shop's state is charged none
             var taxRate = method switch
@@ -403,9 +420,10 @@ namespace Elysian.Application.Features.Shop
             // The service being booked, when that is what this is. A deposit is part of the price, so no tip is asked with one.
             var booked = method == ShopMethods.Service && checkedLines[0].Line?.Item is { Kind: ShopItemKinds.Service } service ? service : null;
             var feeTaxed = setting.TaxDeliveryFee && fee > 0;
-            ShopSums Sum(bool withTip) => ShopQuoteCalculator.Sum(
-                [.. checkedLines.Where(l => l.Line != null).Select(l => new ShopPricedLine(l.Line!.UnitCents, l.Line.Quantity, l.Line.Item.Taxable))],
-                new ShopSumTerms(taxRate, fee, feeTaxed, discount == null ? null : new ShopDiscountTerms(discount.Kind, discount.Value),
+            List<ShopPricedLine> priced = [.. checkedLines.Where(l => l.Line != null).Select(l => new ShopPricedLine(l.Line!.UnitCents, l.Line.Quantity, l.Line.Item.Taxable))];
+            priced = [.. priced.Select((l, i) => l with { OffCents = best.OffCents[i] })];
+            ShopSums Sum(bool withTip) => ShopQuoteCalculator.Sum(priced,
+                new ShopSumTerms(taxRate, fee, feeTaxed, null,
                     withTip && input.TipCents == null ? input.TipPercent : null, withTip ? input.TipCents : null, test ? 0 : platform.Value.Fee));
 
             // ---- A service: where it is done, how long it takes and what is paid for it now
@@ -426,11 +444,11 @@ namespace Elysian.Application.Features.Shop
             DateOnly? day = null;
 
             // What a service's quote says beside the sums, whether or not it can be booked as it stands
-            ShopCart Dress(ShopCart cart) => booked == null ? readyFrom == null ? cart : cart with { Quote = cart.Quote with { ReadyFrom = readyFrom } } : cart with
+            ShopCart Dress(ShopCart cart) => booked == null ? readyFrom == null && offers == null ? cart : cart with { Quote = cart.Quote with { ReadyFrom = readyFrom, Offers = offers } } : cart with
             {
                 Quote = cart.Quote with
                 {
-                    DepositCents = deposit, ServiceAt = at, ServicePlaces = choices, DurationMinutes = duration, Days = days, Day = day,
+                    Offers = offers, DepositCents = deposit, ServiceAt = at, ServicePlaces = choices, DurationMinutes = duration, Days = days, Day = day,
                     CancelHours = Math.Clamp(setting.ServiceCancelHours, 0, ShopSetting.MaxServiceCancelHours),
                 },
             };
@@ -533,11 +551,88 @@ namespace Elysian.Application.Features.Shop
                 Rules = rules,
                 Window = window,
                 Discount = discount,
+                Offers = [.. best.Used.Select(u => u.Offer)],
+                OfferLines = held,
                 Sums = sums,
+                LineDiscounts = best.OffCents,
                 TaxRate = taxRate,
                 FeeTaxed = feeTaxed,
                 Test = test,
             });
+        }
+
+        /// <summary>The platform's share of an order's goods, in hundredths of a percent</summary>
+        public int PlatformFeeBps => platform.Value.Fee;
+
+        /// <summary>Things the shop is putting in an order that exists: priced as they are today, and checked against what the order's location has</summary>
+        public async Task<List<(ShopCartLine? Line, ShopQuoteLine Shown)>> ForOrderAsync(ShopOrder order, IReadOnlyList<ShopCartLineInput> asked, CancellationToken cancellationToken)
+        {
+            var zone = TimeZoneInfo.TryFindSystemTimeZoneById(order.TimeZone, out var found) ? found : TimeZoneInfo.Utc;
+            var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(timeProvider.GetUtcNow(), zone).DateTime);
+            var running = await context.RunningOffersAsync(cancellationToken);
+            var lines = (await LinesAsync(asked, cancellationToken)).Select(l =>
+            {
+                // At the price its page says today
+                if (l.Line == null) { return l; }
+                var item = l.Line.Item;
+                var unit = ShopOffers.Price(running, item.ShopItemId, item.ShopCategoryId, l.Line.BaseCents, l.Line.OnSale) + l.Line.UnitCents - l.Line.BaseCents;
+                return unit == l.Line.UnitCents ? l : (l.Line with { UnitCents = unit }, l.Shown with { UnitCents = unit, TotalCents = unit * l.Line.Quantity, WasCents = l.Shown.WasCents ?? l.Line.UnitCents });
+            }).ToList();
+            return await HereAsync(lines, order.BusinessLocationId, order.LocationName, order.Method, today, true, cancellationToken);
+        }
+
+        /// <summary>What a location has of each thing, whether it can go this way, and what is promised of one that isn't there</summary>
+        /// <param name="forShop">Said to someone at the shop rather than to a customer</param>
+        private async Task<List<(ShopCartLine? Line, ShopQuoteLine Shown)>> HereAsync(List<(ShopCartLine? Line, ShopQuoteLine Shown)> lines, Guid locationId, string place, string method,
+            DateOnly today, bool forShop, CancellationToken cancellationToken)
+        {
+            var variantIds = lines.Where(l => l.Line != null).Select(l => l.Line!.Variant.ShopVariantId).Distinct().ToList();
+            var stock = (await context.ShopStock.AsNoTracking()
+                    .Where(s => s.BusinessLocationId == locationId && variantIds.Contains(s.ShopVariantId)).ToListAsync(cancellationToken))
+                .ToDictionary(s => s.ShopVariantId);
+            var wanted = lines.Where(l => l.Line != null).GroupBy(l => l.Line!.Variant.ShopVariantId).ToDictionary(g => g.Key, g => g.Sum(l => l.Line!.Quantity));
+            var checkedLines = new List<(ShopCartLine? Line, ShopQuoteLine Shown)>();
+            foreach (var (line, shownLine) in lines)
+            {
+                if (line == null || shownLine.Problem != null)
+                {
+                    checkedLines.Add((line, shownLine));
+                    continue;
+                }
+
+                var here = stock.GetValueOrDefault(line.Variant.ShopVariantId);
+                var counted = line.Item.TracksStock && here?.Available != null;
+                var isService = line.Item.Kind == ShopItemKinds.Service;
+                // More than are there: whether it can be sold all the same, and how many of it
+                var want = wanted[line.Variant.ShopVariantId];
+                var promise = counted && want > here!.Available ? line.Item.PastZero(today) : null;
+                var most = !counted ? null : promise == null ? here!.Available : line.Item.RoomPastZero(here!.Available!.Value);
+                var way = method switch
+                {
+                    ShopMethods.Pickup => !isService && line.Item.Pickup,
+                    ShopMethods.Delivery => !isService && line.Item.Delivery,
+                    ShopMethods.Shipping => !isService && line.Item.Shipping,
+                    _ => isService,
+                };
+                var problem = !way && forShop ? isService ? "A service is booked, not added to an order."
+                        : $"This can't be {method switch { ShopMethods.Pickup => "collected", ShopMethods.Delivery => "delivered", _ => "shipped" }}."
+                    : !way ? isService ? ServiceAlone : method switch
+                    {
+                        ShopMethods.Pickup => "This can't be collected. Choose another way to get your order, or take it out of your cart.",
+                        ShopMethods.Delivery => "This can't be delivered. Choose another way to get your order, or take it out of your cart.",
+                        ShopMethods.Shipping => "This can't be shipped. Choose another way to get your order, or take it out of your cart.",
+                        _ => "This is ordered, not booked for a time. Please take it out to book your appointment.",
+                    }
+                    // An appointment is one service, once: its time is its own
+                    : method == ShopMethods.Service && (checkedLines.Count > 0 || line.Quantity != 1) ? OneAtATime
+                    : here?.NotSold == true ? $"{place} doesn't sell this."
+                    : here?.IsSoldOut == true || most <= 0 ? "Sold out."
+                    : want > most ? $"Only {most} left."
+                    : null;
+                checkedLines.Add((line with { Counted = counted, Promise = promise },
+                    shownLine with { Problem = problem, ReadyFrom = problem == null ? promise?.ReadyFrom : null, Preorder = problem == null && promise?.Preorder == true ? true : null }));
+            }
+            return checkedLines;
         }
 
         private static bool Asks(ShopSetting setting, string method) => method switch
@@ -605,7 +700,7 @@ namespace Elysian.Application.Features.Shop
                 var unit = variant.PriceNow(item) + extras.Sum(e => e.PriceCents);
                 var label = ShopOptions.Label(ShopOptions.Read(item.OptionsJson), variant.Key);
                 var options = label.Length == 0 ? null : label;
-                lines.Add((new ShopCartLine(item, variant, extras, unit, quantity, note, options),
+                lines.Add((new ShopCartLine(item, variant, extras, unit, quantity, note, options) { BaseCents = variant.PriceNow(item), OnSale = variant.PriceBefore(item) != null },
                     new ShopQuoteLine(item.ShopItemId, variant.ShopVariantId, item.Name, options, extras, unit, quantity, unit * quantity, note, problem)
                     {
                         WasCents = variant.PriceBefore(item) is { } before ? before + extras.Sum(e => e.PriceCents) : null,

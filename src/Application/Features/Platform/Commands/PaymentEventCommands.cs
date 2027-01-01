@@ -179,6 +179,10 @@ namespace Elysian.Application.Features.Platform.Commands
                 .Select(o => o.TenantId)
                 .Distinct()
                 .ToListAsync(cancellationToken);
+            // Or a change to one that nobody paid the difference of in time
+            orders = [.. orders.Union(await platform.ShopOrderChanges.AsNoTracking()
+                .Where(c => c.Status == Elysian.Domain.Data.ShopOrderChangeStatuses.Waiting && (c.HoldEndsAt == null || c.HoldEndsAt <= now))
+                .Select(c => c.TenantId).Distinct().ToListAsync(cancellationToken))];
 
             if (sessions.Count == 0 && stays.Count == 0 && orders.Count == 0)
             {

@@ -182,6 +182,7 @@ namespace Elysian.Application.Features.Stays
             booking.CancelReason = StayBookings.CancelledByGuest;
             booking.CancelledBy = StayCancelledBy.Guest;
             await context.FreeBookingNightsAsync(booking.StayBookingId, cancellationToken);
+            await context.DropChangesAsync(booking, booking.CancelledAt.Value, cancellationToken);
             try
             {
                 await context.SaveChangesAsync(cancellationToken);

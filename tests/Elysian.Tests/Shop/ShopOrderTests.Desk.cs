@@ -409,9 +409,14 @@ namespace Elysian.Tests.Shop
             var allowed = guarded.Where(t => staff.Contains(t.Policy!)).Select(t => t.Type.Name).Order().ToList();
             Assert.Equal(new[]
             {
+                nameof(ArriveShopReturnCommand), nameof(DropShopReturnCommand), nameof(StartShopReturnCommand), nameof(ResendShopOrderChangeCommand),
                 nameof(AddShopOrderNoteCommand), nameof(CancelShopOrderByShopCommand), nameof(ChangeShopStockCommand), nameof(GetShopStockHistoryQuery), nameof(GetShopCalendarQuery), nameof(GetShopOrderDetailQuery), nameof(GetShopOrdersQuery), nameof(GetShopStockQuery),
                 nameof(MoveShopOrderCommand), nameof(ResendShopOrderEmailCommand), nameof(SaveShopStockCommand), nameof(SetShopLocationPausedCommand),
                 nameof(SetShopOrderTrackingCommand),
+                // Taking in a delivery, counting and moving stock: approving a count and ordering from a supplier aren't here
+                nameof(GetShopPurchasesQuery), nameof(GetShopPurchaseQuery), nameof(ReceiveShopPurchaseCommand), nameof(GetShopReorderQuery),
+                nameof(GetShopCountsQuery), nameof(GetShopCountQuery), nameof(StartShopCountCommand), nameof(AddToShopCountCommand), nameof(RemoveFromShopCountCommand),
+                nameof(DropShopCountCommand), nameof(MoveShopStockCommand), nameof(SendShopParcelCommand), nameof(UndoShopParcelCommand),
             }.Order(), allowed);
 
             // Giving part of an order back is for someone who runs the shop

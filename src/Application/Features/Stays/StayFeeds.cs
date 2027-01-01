@@ -189,6 +189,14 @@ namespace Elysian.Application.Features.Stays
                                     context.StayNights.Add(mine);
                                     held[night] = mine;
                                 }
+                                else if (holder.IsGap && holder.StayBlockId != block.StayBlockId)
+                                {
+                                    // Only being kept free: somebody is staying there after all, and that is no double booking
+                                    context.StayNights.Remove(holder);
+                                    var mine = new StayNight { StayPropertyId = property.StayPropertyId, Night = night, StayBlockId = block.StayBlockId };
+                                    context.StayNights.Add(mine);
+                                    held[night] = mine;
+                                }
                                 else if (holder.StayBookingId != null)
                                 {
                                     crossed = true;
@@ -238,6 +246,7 @@ namespace Elysian.Application.Features.Stays
                 }
             }
 
+            await context.LayGapsAsync(property, timeProvider, cancellationToken);
             await TellConflictsAsync(feed, property, cancellationToken);
             return true;
         }
@@ -539,9 +548,21 @@ namespace Elysian.Application.Features.Stays
                 .Where(b => b.StayPropertyId == property.StayPropertyId && b.End > from)
                 .Select(b => new { Id = b.StayBlockId, b.Start, b.End }).ToListAsync(cancellationToken);
 
-            var entries = stays.Select(s => (s.Id.ToString("N"), s.Start, s.End, "Reserved"))
-                .Concat(blocks.Select(b => (b.Id.ToString("N"), b.Start, b.End, "Not available")))
-                .OrderBy(e => e.Start).ThenBy(e => e.Item1, StringComparer.Ordinal);
+            // The nights kept free after a stay booked here, and the ones held until a guest pays to change
+            // their stay (which may be coming here from another property), as they are held. Never the ones
+            // after a stay read from another site: that site would read its own reservation back as longer than it is.
+            var held = await context.StayNights.AsNoTracking()
+                .Where(n => n.StayPropertyId == property.StayPropertyId && (n.IsGap || n.StayChangeId != null) && n.StayBookingId != null && n.Night >= from
+                    && context.StayBookings.Any(b => b.StayBookingId == n.StayBookingId && !b.IsTest && StayBookingStatuses.HasNights.Contains(b.Status)))
+                .OrderBy(n => n.Night).Select(n => new { Id = n.StayBookingId!.Value, n.Night }).ToListAsync(cancellationToken);
+            // One entry for each run of nights: a stay can have some before it and some after, and the days between may be anybody's
+            var kept = held.GroupBy(n => n.Id).SelectMany(g => g.Select((n, i) => (n.Night, Run: n.Night.DayNumber - i)).GroupBy(n => n.Run)
+                .Select((run, i) => (Id: $"{g.Key:N}-free{(i == 0 ? "" : $"-{i + 1}")}", Start: run.First().Night, End: run.Last().Night.AddDays(1), Words: "Not available")));
+
+            var entries = stays.Select(s => (Id: s.Id.ToString("N"), s.Start, s.End, Words: "Reserved"))
+                .Concat(kept)
+                .Concat(blocks.Select(b => (Id: b.Id.ToString("N"), b.Start, b.End, Words: "Not available")))
+                .OrderBy(e => e.Start).ThenBy(e => e.Id, StringComparer.Ordinal);
             return new StayCalendarFile(StayCalendarWriter.Write(property.Name, "stays.calendar", entries, timeProvider.GetUtcNow()));
         }
     }

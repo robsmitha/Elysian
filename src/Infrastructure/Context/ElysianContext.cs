@@ -112,6 +112,16 @@ namespace Elysian.Infrastructure.Context
         public DbSet<StayPayment> StayPayments { get; set; }
         public DbSet<StayRefund> StayRefunds { get; set; }
         public DbSet<StayFeed> StayFeeds { get; set; }
+        public DbSet<StayNightPrice> StayNightPrices { get; set; }
+        public DbSet<StayChange> StayChanges { get; set; }
+        public DbSet<StayCharge> StayCharges { get; set; }
+        public DbSet<StayMessage> StayMessages { get; set; }
+        public DbSet<StayExtra> StayExtras { get; set; }
+        public DbSet<StayCode> StayCodes { get; set; }
+        public DbSet<StayReview> StayReviews { get; set; }
+        public DbSet<StayCleaner> StayCleaners { get; set; }
+        public DbSet<StayClean> StayCleans { get; set; }
+        public DbSet<StayCleanPhoto> StayCleanPhotos { get; set; }
 
         // Local businesses (elysian-platform docs/plans/local-shops.md)
         public DbSet<BusinessLocation> BusinessLocations { get; set; }
@@ -127,6 +137,20 @@ namespace Elysian.Infrastructure.Context
         public DbSet<ShopImport> ShopImports { get; set; }
         public DbSet<ShopImportRow> ShopImportRows { get; set; }
         public DbSet<ShopImportPhoto> ShopImportPhotos { get; set; }
+        public DbSet<ShopSupplier> ShopSuppliers { get; set; }
+        public DbSet<ShopPurchase> ShopPurchases { get; set; }
+        public DbSet<ShopPurchaseLine> ShopPurchaseLines { get; set; }
+        public DbSet<ShopReceipt> ShopReceipts { get; set; }
+        public DbSet<ShopReceiptLine> ShopReceiptLines { get; set; }
+        public DbSet<ShopCount> ShopCounts { get; set; }
+        public DbSet<ShopCountEntry> ShopCountEntries { get; set; }
+        public DbSet<ShopStockWatch> ShopStockWatches { get; set; }
+        public DbSet<ShopParcel> ShopParcels { get; set; }
+        public DbSet<ShopParcelLine> ShopParcelLines { get; set; }
+        public DbSet<ShopOrderChange> ShopOrderChanges { get; set; }
+        public DbSet<ShopReturnCase> ShopReturnCases { get; set; }
+        public DbSet<ShopReturnLine> ShopReturnLines { get; set; }
+        public DbSet<ShopOfferUse> ShopOfferUses { get; set; }
         public DbSet<ShopSlot> ShopSlots { get; set; }
         public DbSet<ShopAppointmentSlot> ShopAppointmentSlots { get; set; }
         public DbSet<ShopDiscount> ShopDiscounts { get; set; }

@@ -1,3 +1,4 @@
+using Elysian.Application.Features.Shop;
 using Elysian.Application.Features.Platform;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Constants;
@@ -88,6 +89,10 @@ namespace Elysian.Application.Features.Payments
 
             // Their nights open again for real guests
             context.StayNights.RemoveRange(await context.StayNights.Where(n => n.StayBookingId != null && ids.Contains(n.StayBookingId.Value)).ToListAsync(cancellationToken));
+            context.StayChanges.RemoveRange(await context.StayChanges.Where(c => ids.Contains(c.StayBookingId)).ToListAsync(cancellationToken));
+            context.StayCharges.RemoveRange(await context.StayCharges.Where(c => ids.Contains(c.StayBookingId)).ToListAsync(cancellationToken));
+            context.StayMessages.RemoveRange(await context.StayMessages.Where(m => ids.Contains(m.StayBookingId)).ToListAsync(cancellationToken));
+            context.StayReviews.RemoveRange(await context.StayReviews.Where(r => r.StayBookingId != null && ids.Contains(r.StayBookingId.Value)).ToListAsync(cancellationToken));
             context.StayRefunds.RemoveRange(await context.StayRefunds.Where(r => ids.Contains(r.StayBookingId)).ToListAsync(cancellationToken));
             context.StayBookingLinks.RemoveRange(await context.StayBookingLinks.Where(l => ids.Contains(l.StayBookingId)).ToListAsync(cancellationToken));
             context.StayPayments.RemoveRange(payments);
@@ -130,14 +135,26 @@ namespace Elysian.Application.Features.Payments
                         stock.Available += line.Quantity - line.RefundedQuantity;
                     }
                 }
+                // And what a change to it was holding while the difference was to be paid
+                foreach (var change in await context.ShopOrderChanges.AsNoTracking().Where(c => c.ShopOrderId == order.ShopOrderId && c.Status == ShopOrderChangeStatuses.Waiting).ToListAsync(cancellationToken))
+                {
+                    foreach (var thing in change.Ins().Where(i => i.Held))
+                    {
+                        if (await context.ShopStock.FirstOrDefaultAsync(s => s.BusinessLocationId == order.BusinessLocationId && s.ShopVariantId == thing.VariantId && s.Available != null,
+                                cancellationToken) is { } stock)
+                        {
+                            stock.Available += thing.Quantity;
+                        }
+                    }
+                }
                 if (order.ShopSlotId is { } slotId && await context.ShopSlots.FirstOrDefaultAsync(s => s.ShopSlotId == slotId && s.Taken > 0, cancellationToken) is { } slot)
                 {
                     slot.Taken--;
                 }
-                if (order.ShopDiscountId is { } discountId
-                    && await context.ShopDiscounts.FirstOrDefaultAsync(d => d.ShopDiscountId == discountId && d.Uses > 0, cancellationToken) is { } discount)
+                var offers = order.Held();
+                if (offers.Count > 0)
                 {
-                    discount.Uses--;
+                    (await context.ShopDiscounts.Where(d => offers.Contains(d.ShopDiscountId) && d.Uses > 0).ToListAsync(cancellationToken)).ForEach(d => d.Uses--);
                 }
             }
 
@@ -146,6 +163,26 @@ namespace Elysian.Application.Features.Payments
             context.ShopStockMoves.RemoveRange(await context.ShopStockMoves.Where(m => m.ShopOrderId != null && ids.Contains(m.ShopOrderId.Value)).ToListAsync(cancellationToken));
             context.ShopOrderEvents.RemoveRange(await context.ShopOrderEvents.Where(e => ids.Contains(e.ShopOrderId)).ToListAsync(cancellationToken));
             context.ShopOrderLinks.RemoveRange(await context.ShopOrderLinks.Where(l => ids.Contains(l.ShopOrderId)).ToListAsync(cancellationToken));
+            // Something damaged that came back was set aside: it was never really there
+            foreach (var move in await context.ShopStockMoves.AsNoTracking()
+                .Where(m => m.ShopOrderId != null && ids.Contains(m.ShopOrderId.Value) && (m.Bucket == ShopStockBuckets.Aside || m.Reason == ShopStockReasons.BroughtBack)).ToListAsync(cancellationToken))
+            {
+                if (await context.ShopStock.FirstOrDefaultAsync(s => s.BusinessLocationId == move.BusinessLocationId && s.ShopVariantId == move.ShopVariantId, cancellationToken) is { } stock)
+                {
+                    if (move.Bucket == ShopStockBuckets.Aside)
+                    {
+                        stock.SetAside = Math.Max(0, stock.SetAside - move.Quantity);
+                    }
+                    else if (stock.Available != null)
+                    {
+                        stock.Available -= move.Quantity;
+                    }
+                }
+            }
+            context.ShopOfferUses.RemoveRange(await context.ShopOfferUses.Where(u => ids.Contains(u.ShopOrderId)).ToListAsync(cancellationToken));
+            context.ShopReturnCases.RemoveRange(await context.ShopReturnCases.Include(r => r.Lines).Where(r => ids.Contains(r.ShopOrderId)).ToListAsync(cancellationToken));
+            context.ShopOrderChanges.RemoveRange(await context.ShopOrderChanges.Where(c => ids.Contains(c.ShopOrderId)).ToListAsync(cancellationToken));
+            context.ShopParcels.RemoveRange(await context.ShopParcels.Include(p => p.Lines).Where(p => ids.Contains(p.ShopOrderId)).ToListAsync(cancellationToken));
             context.ShopRefunds.RemoveRange(await context.ShopRefunds.Where(r => ids.Contains(r.ShopOrderId)).ToListAsync(cancellationToken));
             context.ShopDisputes.RemoveRange(await context.ShopDisputes.Where(d => ids.Contains(d.ShopOrderId)).ToListAsync(cancellationToken));
             context.ShopPayments.RemoveRange(payments);

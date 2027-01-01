@@ -44,6 +44,7 @@ namespace Elysian.Infrastructure.Context
 
         /// <summary>A shop's orders, read across tenants only to find the sites with one whose time to pay has run out, or that nobody has accepted</summary>
         public DbSet<ShopOrder> ShopOrders { get; set; }
+        public DbSet<ShopOrderChange> ShopOrderChanges { get; set; }
 
         /// <summary>Emails to a site's mailing list, read across tenants to find the sites with one still going out</summary>
         public DbSet<Mailing> Mailings { get; set; }
@@ -191,6 +192,7 @@ namespace Elysian.Infrastructure.Context
                 builder.Ignore(e => e.Lines);
                 builder.HasQueryFilter(e => !e.IsDeleted);
             });
+            modelBuilder.Entity<ShopOrderChange>(ShopOrderChange.Configuration.ConfigureColumns);
 
             base.OnModelCreating(modelBuilder);
         }

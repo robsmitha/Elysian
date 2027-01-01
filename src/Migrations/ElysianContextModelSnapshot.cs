@@ -8816,6 +8816,115 @@ namespace Elysian.Migrations
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.ShopCount", b =>
+                {
+                    b.Property<Guid>("ShopCountId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("BusinessLocationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset?>("EndedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("EndedBy")
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<string>("Scope")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<Guid?>("ScopeId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("ScopeName")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<DateTimeOffset>("StartedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("StartedBy")
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<string>("Status")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("ShopCountId");
+
+                    b.HasIndex("TenantId", "BusinessLocationId")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ShopCount_Open")
+                        .HasFilter("[Status] = N'open'");
+
+                    b.HasIndex("TenantId", "StartedAt")
+                        .HasDatabaseName("IX_ShopCount_Started");
+
+                    b.ToTable("ShopCount", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ShopCountEntry", b =>
+                {
+                    b.Property<Guid>("ShopCountEntryId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("At")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("By")
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<int?>("Expected")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Quantity")
+                        .HasColumnType("int");
+
+                    b.Property<string>("RequestKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<Guid>("ShopCountId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("ShopVariantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("ShopCountEntryId");
+
+                    b.HasIndex("TenantId", "RequestKey", "ShopVariantId")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ShopCountEntry_Request");
+
+                    b.HasIndex("TenantId", "ShopCountId", "ShopVariantId")
+                        .HasDatabaseName("IX_ShopCountEntry_Count");
+
+                    b.ToTable("ShopCountEntry", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.ShopDeliveryZone", b =>
                 {
                     b.Property<Guid>("ShopDeliveryZoneId")
@@ -8863,10 +8972,18 @@ namespace Elysian.Migrations
                     b.Property<Guid>("ShopDiscountId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<int>("BuyQuantity")
+                        .HasColumnType("int");
+
+                    b.Property<string>("CategoryIdsJson")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<string>("Code")
-                        .IsRequired()
                         .HasMaxLength(24)
                         .HasColumnType("nvarchar(24)");
+
+                    b.Property<bool>("Combines")
+                        .HasColumnType("bit");
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("datetimeoffset");
@@ -8878,16 +8995,35 @@ namespace Elysian.Migrations
                     b.Property<DateOnly?>("EndsOn")
                         .HasColumnType("date");
 
+                    b.Property<int>("GetQuantity")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Gives")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)")
+                        .HasDefaultValue("order");
+
                     b.Property<bool>("IsActive")
                         .HasColumnType("bit");
 
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("IsRunning")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("ItemIdsJson")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<string>("Kind")
                         .IsRequired()
                         .HasMaxLength(16)
                         .HasColumnType("nvarchar(16)");
+
+                    b.Property<int?>("MaxTimes")
+                        .HasColumnType("int");
 
                     b.Property<int?>("MaxUses")
                         .HasColumnType("int");
@@ -8901,6 +9037,16 @@ namespace Elysian.Migrations
                     b.Property<string>("ModifiedByUserId")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Name")
+                        .HasMaxLength(80)
+                        .HasColumnType("nvarchar(80)");
+
+                    b.Property<bool>("OncePerCustomer")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("SkipsSales")
+                        .HasColumnType("bit");
 
                     b.Property<DateOnly?>("StartsOn")
                         .HasColumnType("date");
@@ -8921,7 +9067,7 @@ namespace Elysian.Migrations
                     b.HasIndex("TenantId", "Code")
                         .IsUnique()
                         .HasDatabaseName("AK_ShopDiscount_Code")
-                        .HasFilter("[IsDeleted] = 0");
+                        .HasFilter("[IsDeleted] = 0 AND [Code] IS NOT NULL");
 
                     b.ToTable("ShopDiscount", (string)null);
 
@@ -9299,6 +9445,9 @@ namespace Elysian.Migrations
                     b.Property<Guid?>("ShopCategoryId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<Guid?>("ShopSupplierId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<string>("Slug")
                         .IsRequired()
                         .HasMaxLength(120)
@@ -9487,6 +9636,44 @@ namespace Elysian.Migrations
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.ShopOfferUse", b =>
+                {
+                    b.Property<Guid>("ShopOfferUseId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("At")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Email")
+                        .IsRequired()
+                        .HasMaxLength(254)
+                        .HasColumnType("nvarchar(254)");
+
+                    b.Property<Guid>("ShopDiscountId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("ShopOrderId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("ShopOfferUseId");
+
+                    b.HasIndex("TenantId", "ShopOrderId")
+                        .HasDatabaseName("IX_ShopOfferUse_Order");
+
+                    b.HasIndex("TenantId", "ShopDiscountId", "Email")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ShopOfferUse_Once");
+
+                    b.ToTable("ShopOfferUse", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.ShopOrder", b =>
                 {
                     b.Property<Guid>("ShopOrderId")
@@ -9621,6 +9808,9 @@ namespace Elysian.Migrations
                     b.Property<int>("Number")
                         .HasColumnType("int");
 
+                    b.Property<string>("OffersJson")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<DateTimeOffset?>("PaidAt")
                         .HasColumnType("datetimeoffset");
 
@@ -9750,6 +9940,81 @@ namespace Elysian.Migrations
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.ShopOrderChange", b =>
+                {
+                    b.Property<Guid>("ShopOrderChangeId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("By")
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<long>("DifferenceCents")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset?>("EndedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset?>("HoldEndsAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("InJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("OutJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<long>("PlatformFeeCents")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<string>("RequestKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTimeOffset>("RequestedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid>("ShopOrderId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("ShopReturnCaseId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Status")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("ShopOrderChangeId");
+
+                    b.HasIndex("Status", "HoldEndsAt")
+                        .HasDatabaseName("IX_ShopOrderChange_Hold");
+
+                    b.HasIndex("TenantId", "RequestKey")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ShopOrderChange_Request");
+
+                    b.HasIndex("TenantId", "ShopOrderId")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ShopOrderChange_Open")
+                        .HasFilter("[Status] = N'waiting'");
+
+                    b.ToTable("ShopOrderChange", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.ShopOrderEvent", b =>
                 {
                     b.Property<Guid>("ShopOrderEventId")
@@ -9802,6 +10067,9 @@ namespace Elysian.Migrations
                     b.Property<string>("AddOnsJson")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<long?>("DiscountCents")
+                        .HasColumnType("bigint");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -9823,6 +10091,7 @@ namespace Elysian.Migrations
                         .HasColumnType("bit");
 
                     b.Property<int>("Quantity")
+                        .IsConcurrencyToken()
                         .HasColumnType("int");
 
                     b.Property<DateOnly?>("ReadyFrom")
@@ -9832,6 +10101,11 @@ namespace Elysian.Migrations
                         .HasColumnType("bigint");
 
                     b.Property<int>("RefundedQuantity")
+                        .IsConcurrencyToken()
+                        .HasColumnType("int");
+
+                    b.Property<int>("SentQuantity")
+                        .IsConcurrencyToken()
                         .HasColumnType("int");
 
                     b.Property<Guid>("ShopItemId")
@@ -9861,6 +10135,9 @@ namespace Elysian.Migrations
                         .HasColumnType("bigint");
 
                     b.Property<long>("UnitCents")
+                        .HasColumnType("bigint");
+
+                    b.Property<long?>("UnitCostCents")
                         .HasColumnType("bigint");
 
                     b.HasKey("ShopOrderLineId");
@@ -9913,6 +10190,94 @@ namespace Elysian.Migrations
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.ShopParcel", b =>
+                {
+                    b.Property<Guid>("ShopParcelId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("By")
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<string>("Carrier")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<int>("Number")
+                        .HasColumnType("int");
+
+                    b.Property<string>("RequestKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTimeOffset>("SentAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid>("ShopOrderId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("TrackingNumber")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("ShopParcelId");
+
+                    b.HasIndex("TenantId", "RequestKey")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ShopParcel_Request");
+
+                    b.HasIndex("TenantId", "ShopOrderId", "Number")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ShopParcel_Number");
+
+                    b.ToTable("ShopParcel", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ShopParcelLine", b =>
+                {
+                    b.Property<Guid>("ShopParcelLineId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("Options")
+                        .HasMaxLength(400)
+                        .HasColumnType("nvarchar(400)");
+
+                    b.Property<int>("Quantity")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("ShopOrderLineId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("ShopParcelId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("ShopParcelLineId");
+
+                    b.HasIndex("ShopParcelId");
+
+                    b.ToTable("ShopParcelLine", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.ShopPayment", b =>
                 {
                     b.Property<Guid>("ShopPaymentId")
@@ -9951,6 +10316,9 @@ namespace Elysian.Migrations
                         .IsConcurrencyToken()
                         .HasColumnType("bigint");
 
+                    b.Property<Guid?>("ShopOrderChangeId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<Guid>("ShopOrderId")
                         .HasColumnType("uniqueidentifier");
 
@@ -9988,6 +10356,236 @@ namespace Elysian.Migrations
                         .HasDatabaseName("AK_ShopPayment_Attempt");
 
                     b.ToTable("ShopPayment", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ShopPurchase", b =>
+                {
+                    b.Property<Guid>("ShopPurchaseId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("BusinessLocationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("ClientRequestId")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTimeOffset?>("ClosedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<bool>("EmailFailed")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("EmailedTo")
+                        .HasMaxLength(254)
+                        .HasColumnType("nvarchar(254)");
+
+                    b.Property<DateOnly?>("ExpectedOn")
+                        .HasColumnType("date");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset>("ModifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ModifiedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<int>("Number")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset?>("SentAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("SentBy")
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<Guid>("ShopSupplierId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Status")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("SupplierName")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("TheirInvoice")
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
+                    b.HasKey("ShopPurchaseId");
+
+                    b.HasIndex("TenantId", "ClientRequestId")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ShopPurchase_Request")
+                        .HasFilter("[ClientRequestId] IS NOT NULL");
+
+                    b.HasIndex("TenantId", "Number")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ShopPurchase_Number");
+
+                    b.HasIndex("TenantId", "Status", "BusinessLocationId")
+                        .HasDatabaseName("IX_ShopPurchase_Status");
+
+                    b.ToTable("ShopPurchase", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ShopPurchaseLine", b =>
+                {
+                    b.Property<Guid>("ShopPurchaseLineId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Arrived")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Code")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<long?>("CostCents")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("Damaged")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<string>("Options")
+                        .HasMaxLength(400)
+                        .HasColumnType("nvarchar(400)");
+
+                    b.Property<int>("Quantity")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("ShopItemId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("ShopPurchaseId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("ShopVariantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("int");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("ShopPurchaseLineId");
+
+                    b.HasIndex("ShopPurchaseId");
+
+                    b.HasIndex("TenantId", "ShopVariantId")
+                        .HasDatabaseName("IX_ShopPurchaseLine_Variant");
+
+                    b.ToTable("ShopPurchaseLine", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ShopReceipt", b =>
+                {
+                    b.Property<Guid>("ShopReceiptId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("At")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("By")
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<string>("RequestKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<Guid>("ShopPurchaseId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("ShopReceiptId");
+
+                    b.HasIndex("TenantId", "RequestKey")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ShopReceipt_Request");
+
+                    b.HasIndex("TenantId", "ShopPurchaseId")
+                        .HasDatabaseName("IX_ShopReceipt_Purchase");
+
+                    b.ToTable("ShopReceipt", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ShopReceiptLine", b =>
+                {
+                    b.Property<Guid>("ShopReceiptLineId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Arrived")
+                        .HasColumnType("int");
+
+                    b.Property<long?>("CostCents")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("Damaged")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("ShopPurchaseLineId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("ShopReceiptId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("ShopReceiptLineId");
+
+                    b.HasIndex("ShopReceiptId");
+
+                    b.ToTable("ShopReceiptLine", (string)null);
 
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
@@ -10059,6 +10657,130 @@ namespace Elysian.Migrations
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.ShopReturnCase", b =>
+                {
+                    b.Property<Guid>("ShopReturnCaseId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("By")
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<string>("Carrier")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<DateTimeOffset?>("EndedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<bool>("IsSettled")
+                        .HasColumnType("bit");
+
+                    b.Property<long>("KeptCents")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("KeptWhy")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<long>("RefundedCents")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("RequestKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<Guid>("ShopOrderId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("StartedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Status")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("TrackingNumber")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Wants")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.HasKey("ShopReturnCaseId");
+
+                    b.HasIndex("TenantId", "RequestKey")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ShopReturnCase_Request");
+
+                    b.HasIndex("TenantId", "ShopOrderId")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ShopReturnCase_Open")
+                        .HasFilter("[Status] = N'waiting'");
+
+                    b.ToTable("ShopReturnCase", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ShopReturnLine", b =>
+                {
+                    b.Property<Guid>("ShopReturnLineId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("Options")
+                        .HasMaxLength(400)
+                        .HasColumnType("nvarchar(400)");
+
+                    b.Property<string>("Outcome")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<int>("Quantity")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("ShopOrderLineId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("ShopReturnCaseId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("ShopVariantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("ShopReturnLineId");
+
+                    b.HasIndex("ShopReturnCaseId");
+
+                    b.ToTable("ShopReturnLine", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.ShopSequence", b =>
                 {
                     b.Property<Guid>("ShopSequenceId")
@@ -10102,6 +10824,15 @@ namespace Elysian.Migrations
                     b.Property<DateOnly?>("LowStockToldOn")
                         .HasColumnType("date");
 
+                    b.Property<int>("ReorderWeeks")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(4);
+
+                    b.Property<string>("ReturnsText")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
                     b.Property<int>("ServiceCancelHours")
                         .HasColumnType("int");
 
@@ -10128,6 +10859,11 @@ namespace Elysian.Migrations
 
                     b.Property<bool>("TaxDeliveryFee")
                         .HasColumnType("bit");
+
+                    b.Property<bool>("TellWhenBack")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(true);
 
                     b.Property<string>("TenantId")
                         .IsRequired()
@@ -10272,6 +11008,9 @@ namespace Elysian.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
+                    b.Property<Guid?>("OtherLocationId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<int>("Quantity")
                         .HasColumnType("int");
 
@@ -10288,6 +11027,9 @@ namespace Elysian.Migrations
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<Guid>("ShopVariantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("SourceId")
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<string>("TenantId")
@@ -10312,6 +11054,112 @@ namespace Elysian.Migrations
                         .HasFilter("[RequestKey] IS NOT NULL");
 
                     b.ToTable("ShopStockMove", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ShopStockWatch", b =>
+                {
+                    b.Property<Guid>("ShopStockWatchId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset?>("BackAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Email")
+                        .IsRequired()
+                        .HasMaxLength(254)
+                        .HasColumnType("nvarchar(254)");
+
+                    b.Property<Guid>("ShopItemId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("ShopVariantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTimeOffset?>("ToldAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("ShopStockWatchId");
+
+                    b.HasIndex("TenantId", "Email", "CreatedAt")
+                        .HasDatabaseName("IX_ShopStockWatch_Email");
+
+                    b.HasIndex("TenantId", "ShopVariantId", "Email")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ShopStockWatch_Once");
+
+                    b.ToTable("ShopStockWatch", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ShopSupplier", b =>
+                {
+                    b.Property<Guid>("ShopSupplierId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Email")
+                        .HasMaxLength(254)
+                        .HasColumnType("nvarchar(254)");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<int?>("LeadDays")
+                        .HasColumnType("int");
+
+                    b.Property<long?>("MinimumCents")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset>("ModifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ModifiedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<string>("Phone")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("ShopSupplierId");
+
+                    b.HasIndex("TenantId", "Name")
+                        .IsUnique()
+                        .HasDatabaseName("AK_ShopSupplier_Name")
+                        .HasFilter("[IsDeleted] = 0");
+
+                    b.ToTable("ShopSupplier", (string)null);
 
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
@@ -10371,6 +11219,10 @@ namespace Elysian.Migrations
 
                     b.Property<int>("SortOrder")
                         .HasColumnType("int");
+
+                    b.Property<string>("SupplierCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
 
                     b.Property<string>("TenantId")
                         .IsRequired()
@@ -11350,6 +12202,9 @@ namespace Elysian.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<long?>("EarnedCents")
+                        .HasColumnType("bigint");
+
                     b.Property<DateOnly>("End")
                         .HasColumnType("date");
 
@@ -11413,6 +12268,12 @@ namespace Elysian.Migrations
                     b.Property<DateTimeOffset?>("ApprovedAt")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<DateTimeOffset?>("ArrivalToldAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<TimeOnly?>("ArrivingAt")
+                        .HasColumnType("time");
+
                     b.Property<DateOnly?>("BalanceDueOn")
                         .HasColumnType("date");
 
@@ -11441,11 +12302,17 @@ namespace Elysian.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("nvarchar(16)");
 
+                    b.Property<DateTimeOffset?>("ChangedAt")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<DateOnly>("CheckIn")
                         .HasColumnType("date");
 
                     b.Property<DateOnly>("CheckOut")
                         .HasColumnType("date");
+
+                    b.Property<int>("Children")
+                        .HasColumnType("int");
 
                     b.Property<string>("ClientRequestId")
                         .HasMaxLength(64)
@@ -11489,6 +12356,10 @@ namespace Elysian.Migrations
                     b.Property<DateTimeOffset?>("DepositReturnedAt")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<string>("DoorCode")
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
                     b.Property<long>("DueNowCents")
                         .HasColumnType("bigint");
 
@@ -11521,6 +12392,9 @@ namespace Elysian.Migrations
                     b.Property<bool>("IsTest")
                         .HasColumnType("bit");
 
+                    b.Property<long>("LaterCents")
+                        .HasColumnType("bigint");
+
                     b.Property<DateTimeOffset>("ModifiedAt")
                         .HasColumnType("datetimeoffset");
 
@@ -11544,6 +12418,9 @@ namespace Elysian.Migrations
                     b.Property<string>("PaidMethod")
                         .HasMaxLength(16)
                         .HasColumnType("nvarchar(16)");
+
+                    b.Property<int>("Pets")
+                        .HasColumnType("int");
 
                     b.Property<string>("PropertyName")
                         .IsRequired()
@@ -11569,6 +12446,12 @@ namespace Elysian.Migrations
                     b.Property<long?>("RefundedCents")
                         .HasColumnType("bigint");
 
+                    b.Property<long>("ReturnedCents")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset?>("ReviewAskedAt")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<long>("SecurityDepositCents")
                         .HasColumnType("bigint");
 
@@ -11582,6 +12465,9 @@ namespace Elysian.Migrations
                         .IsRequired()
                         .HasMaxLength(16)
                         .HasColumnType("nvarchar(16)");
+
+                    b.Property<Guid?>("StayCodeId")
+                        .HasColumnType("uniqueidentifier");
 
                     b.Property<Guid>("StayPropertyId")
                         .HasColumnType("uniqueidentifier");
@@ -11650,6 +12536,468 @@ namespace Elysian.Migrations
                         .HasDatabaseName("IX_StayBookingLink_Booking");
 
                     b.ToTable("StayBookingLink", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.StayChange", b =>
+                {
+                    b.Property<Guid>("StayChangeId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Adults")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("AskedByGuest")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Before")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
+
+                    b.Property<DateOnly>("CheckIn")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly>("CheckOut")
+                        .HasColumnType("date");
+
+                    b.Property<int>("Children")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTimeOffset?>("ExpiresAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset>("ModifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ModifiedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<long>("PayCents")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("Pets")
+                        .HasColumnType("int");
+
+                    b.Property<string>("QuoteJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTimeOffset?>("SettledAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Status")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<Guid>("StayBookingId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("StayPropertyId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("StayChangeId");
+
+                    b.HasIndex("TenantId", "StayBookingId")
+                        .HasDatabaseName("IX_StayChange_Booking");
+
+                    b.HasIndex("TenantId", "StayBookingId", "Status")
+                        .IsUnique()
+                        .HasDatabaseName("AK_StayChange_Waiting")
+                        .HasFilter("[Status] IN (N'waiting', N'asked')");
+
+                    b.ToTable("StayChange", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.StayCharge", b =>
+                {
+                    b.Property<Guid>("StayChargeId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<long>("Cents")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("Label")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<DateTimeOffset>("ModifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ModifiedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid>("StayBookingId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("StayChargeId");
+
+                    b.HasIndex("TenantId", "StayBookingId")
+                        .HasDatabaseName("IX_StayCharge_Booking");
+
+                    b.ToTable("StayCharge", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.StayClean", b =>
+                {
+                    b.Property<Guid>("StayCleanId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset?>("AskedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ChecklistJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("CleanerNote")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateOnly>("Day")
+                        .HasColumnType("date");
+
+                    b.Property<DateTimeOffset?>("DoneAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset>("ModifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ModifiedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<DateTimeOffset?>("StartedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Status")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<Guid?>("StayBlockId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("StayBookingId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("StayCleanerId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("StayPropertyId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("TokenHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("What")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("nvarchar(80)");
+
+                    b.HasKey("StayCleanId");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique()
+                        .HasDatabaseName("AK_StayClean_Token")
+                        .HasFilter("[TokenHash] IS NOT NULL");
+
+                    b.HasIndex("TenantId", "Day")
+                        .HasDatabaseName("IX_StayClean_Day");
+
+                    b.HasIndex("TenantId", "StayBlockId")
+                        .IsUnique()
+                        .HasDatabaseName("AK_StayClean_Block")
+                        .HasFilter("[StayBlockId] IS NOT NULL");
+
+                    b.HasIndex("TenantId", "StayBookingId")
+                        .IsUnique()
+                        .HasDatabaseName("AK_StayClean_Booking")
+                        .HasFilter("[StayBookingId] IS NOT NULL");
+
+                    b.ToTable("StayClean", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.StayCleanPhoto", b =>
+                {
+                    b.Property<Guid>("StayCleanPhotoId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<byte[]>("Content")
+                        .IsRequired()
+                        .HasColumnType("varbinary(max)");
+
+                    b.Property<string>("ContentType")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<DateTimeOffset>("SentAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid>("StayCleanId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("StayCleanPhotoId");
+
+                    b.HasIndex("TenantId", "StayCleanId")
+                        .HasDatabaseName("IX_StayCleanPhoto_Clean");
+
+                    b.ToTable("StayCleanPhoto", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.StayCleaner", b =>
+                {
+                    b.Property<Guid>("StayCleanerId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Email")
+                        .IsRequired()
+                        .HasMaxLength(254)
+                        .HasColumnType("nvarchar(254)");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset>("ModifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ModifiedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("nvarchar(80)");
+
+                    b.Property<string>("Phone")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("StayCleanerId");
+
+                    b.ToTable("StayCleaner", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.StayCode", b =>
+                {
+                    b.Property<Guid>("StayCodeId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<long?>("Cents")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateOnly?>("FirstDay")
+                        .HasColumnType("date");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsOff")
+                        .HasColumnType("bit");
+
+                    b.Property<DateOnly?>("LastDay")
+                        .HasColumnType("date");
+
+                    b.Property<int?>("MinNights")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset>("ModifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ModifiedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int?>("MostUses")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("Percent")
+                        .HasColumnType("int");
+
+                    b.Property<Guid?>("StayPropertyId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("StayCodeId");
+
+                    b.HasIndex("TenantId", "Code")
+                        .IsUnique()
+                        .HasDatabaseName("AK_StayCode_Code")
+                        .HasFilter("[IsDeleted] = 0");
+
+                    b.ToTable("StayCode", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.StayExtra", b =>
+                {
+                    b.Property<Guid>("StayExtraId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<long>("Cents")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsOff")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset>("ModifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ModifiedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("Per")
+                        .IsRequired()
+                        .HasMaxLength(8)
+                        .HasColumnType("nvarchar(8)");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("int");
+
+                    b.Property<Guid?>("StayPropertyId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("StayExtraId");
+
+                    b.HasIndex("TenantId", "SortOrder")
+                        .HasDatabaseName("IX_StayExtra_Order");
+
+                    b.ToTable("StayExtra", (string)null);
 
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
@@ -11723,6 +13071,50 @@ namespace Elysian.Migrations
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.StayMessage", b =>
+                {
+                    b.Property<Guid>("StayMessageId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Body")
+                        .IsRequired()
+                        .HasMaxLength(4000)
+                        .HasColumnType("nvarchar(4000)");
+
+                    b.Property<bool>("Emailed")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("FromGuest")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset?>("ReadAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset>("SentAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid>("StayBookingId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("StayMessageId");
+
+                    b.HasIndex("TenantId")
+                        .HasDatabaseName("IX_StayMessage_Unread")
+                        .HasFilter("[FromGuest] = 1 AND [ReadAt] IS NULL");
+
+                    b.HasIndex("TenantId", "StayBookingId", "SentAt")
+                        .HasDatabaseName("IX_StayMessage_Booking");
+
+                    b.ToTable("StayMessage", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.StayNight", b =>
                 {
                     b.Property<long>("StayNightId")
@@ -11731,6 +13123,9 @@ namespace Elysian.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("StayNightId"));
 
+                    b.Property<bool>("IsGap")
+                        .HasColumnType("bit");
+
                     b.Property<DateOnly>("Night")
                         .HasColumnType("date");
 
@@ -11738,6 +13133,9 @@ namespace Elysian.Migrations
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<Guid?>("StayBookingId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("StayChangeId")
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<Guid>("StayPropertyId")
@@ -11761,6 +13159,36 @@ namespace Elysian.Migrations
                         .HasDatabaseName("AK_StayNight_Property_Night");
 
                     b.ToTable("StayNight", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.StayNightPrice", b =>
+                {
+                    b.Property<Guid>("StayNightPriceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<long>("Cents")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateOnly>("Night")
+                        .HasColumnType("date");
+
+                    b.Property<Guid>("StayPropertyId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("StayNightPriceId");
+
+                    b.HasIndex("TenantId", "StayPropertyId", "Night")
+                        .IsUnique()
+                        .HasDatabaseName("AK_StayNightPrice_Night");
+
+                    b.ToTable("StayNightPrice", (string)null);
 
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
@@ -11833,6 +13261,9 @@ namespace Elysian.Migrations
                     b.Property<Guid>("StayBookingId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<Guid?>("StayChangeId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<string>("StripeAccountId")
                         .IsRequired()
                         .HasMaxLength(64)
@@ -11892,6 +13323,9 @@ namespace Elysian.Migrations
                     b.Property<int>("Beds")
                         .HasColumnType("int");
 
+                    b.Property<TimeOnly?>("BookBy")
+                        .HasColumnType("time");
+
                     b.PrimitiveCollection<string>("CheckInDays")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
@@ -11902,8 +13336,18 @@ namespace Elysian.Migrations
                     b.Property<TimeOnly>("CheckInTime")
                         .HasColumnType("time");
 
+                    b.Property<TimeOnly?>("CheckInUntil")
+                        .HasColumnType("time");
+
+                    b.Property<string>("CheckOutDaysJson")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
                     b.Property<TimeOnly>("CheckOutTime")
                         .HasColumnType("time");
+
+                    b.Property<string>("CheckoutJson")
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("City")
                         .HasMaxLength(100)
@@ -11911,6 +13355,9 @@ namespace Elysian.Migrations
 
                     b.Property<long>("CleaningFeeCents")
                         .HasColumnType("bigint");
+
+                    b.Property<string>("CleaningJson")
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("Country")
                         .HasMaxLength(2)
@@ -11926,12 +13373,38 @@ namespace Elysian.Migrations
                     b.Property<string>("Description")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("DiscountsJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("DoorCode")
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
+                    b.Property<string>("EntryMethod")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<int?>("ExtraGuestAfter")
+                        .HasColumnType("int");
+
+                    b.Property<long>("ExtraGuestCents")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("FeaturedJson")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<string>("FeedKey")
                         .HasMaxLength(64)
                         .HasColumnType("nvarchar(64)");
 
                     b.Property<bool>("GalleryOnly")
                         .HasColumnType("bit");
+
+                    b.Property<int>("GapNights")
+                        .HasColumnType("int");
+
+                    b.Property<string>("GuideJson")
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("HouseRules")
                         .HasColumnType("nvarchar(max)");
@@ -11941,6 +13414,13 @@ namespace Elysian.Migrations
 
                     b.Property<DateTimeOffset?>("ListedAt")
                         .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("MapKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<bool>("MapOff")
+                        .HasColumnType("bit");
 
                     b.Property<int>("MaxAdvanceDays")
                         .HasColumnType("int");
@@ -11969,8 +13449,22 @@ namespace Elysian.Migrations
                         .HasMaxLength(120)
                         .HasColumnType("nvarchar(120)");
 
+                    b.Property<string>("NearbyJson")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<long?>("NightlyRateCents")
                         .HasColumnType("bigint");
+
+                    b.Property<string>("PermitNumber")
+                        .HasMaxLength(80)
+                        .HasColumnType("nvarchar(80)");
+
+                    b.Property<long>("PetFeeCents")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("PetFeePer")
+                        .HasMaxLength(8)
+                        .HasColumnType("nvarchar(8)");
 
                     b.Property<string>("PostalCode")
                         .HasMaxLength(20)
@@ -11983,6 +13477,12 @@ namespace Elysian.Migrations
                     b.Property<string>("Region")
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("RoomsJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("RulesJson")
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<long>("SecurityDepositCents")
                         .HasColumnType("bigint");
@@ -11999,6 +13499,9 @@ namespace Elysian.Migrations
                         .IsRequired()
                         .HasMaxLength(16)
                         .HasColumnType("nvarchar(16)");
+
+                    b.Property<Guid?>("StayCleanerId")
+                        .HasColumnType("uniqueidentifier");
 
                     b.Property<string>("Summary")
                         .HasMaxLength(200)
@@ -12023,6 +13526,14 @@ namespace Elysian.Migrations
 
                     b.Property<long?>("WeekendRateCents")
                         .HasColumnType("bigint");
+
+                    b.Property<string>("WifiName")
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
+                    b.Property<string>("WifiPassword")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
 
                     b.HasKey("StayPropertyId");
 
@@ -12050,6 +13561,10 @@ namespace Elysian.Migrations
 
                     b.Property<Guid>("PhotoId")
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("RoomKey")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
 
                     b.Property<int>("SortOrder")
                         .HasColumnType("int");
@@ -12190,6 +13705,84 @@ namespace Elysian.Migrations
                         .HasDatabaseName("IX_StayRefund_Booking");
 
                     b.ToTable("StayRefund", (string)null);
+
+                    b.HasAnnotation("Finbuckle:MultiTenant", true);
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.StayReview", b =>
+                {
+                    b.Property<Guid>("StayReviewId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset>("ModifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("ModifiedByUserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
+                    b.Property<string>("Reply")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<int?>("Stars")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<Guid?>("StayBookingId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("StayPropertyId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateOnly>("StayedOn")
+                        .HasColumnType("date");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasMaxLength(4000)
+                        .HasColumnType("nvarchar(4000)");
+
+                    b.HasKey("StayReviewId");
+
+                    b.HasIndex("TenantId", "StayBookingId")
+                        .IsUnique()
+                        .HasDatabaseName("AK_StayReview_Booking")
+                        .HasFilter("[StayBookingId] IS NOT NULL");
+
+                    b.HasIndex("TenantId", "StayPropertyId", "Status")
+                        .HasDatabaseName("IX_StayReview_Property");
+
+                    b.ToTable("StayReview", (string)null);
 
                     b.HasAnnotation("Finbuckle:MultiTenant", true);
                 });
@@ -14173,6 +15766,44 @@ namespace Elysian.Migrations
                     b.Navigation("Order");
                 });
 
+            modelBuilder.Entity("Elysian.Domain.Data.ShopParcelLine", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.ShopParcel", null)
+                        .WithMany("Lines")
+                        .HasForeignKey("ShopParcelId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ShopPurchaseLine", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.ShopPurchase", "Purchase")
+                        .WithMany("Lines")
+                        .HasForeignKey("ShopPurchaseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Purchase");
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ShopReceiptLine", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.ShopReceipt", null)
+                        .WithMany("Lines")
+                        .HasForeignKey("ShopReceiptId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ShopReturnLine", b =>
+                {
+                    b.HasOne("Elysian.Domain.Data.ShopReturnCase", null)
+                        .WithMany("Lines")
+                        .HasForeignKey("ShopReturnCaseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Elysian.Domain.Data.ShopVariant", b =>
                 {
                     b.HasOne("Elysian.Domain.Data.ShopItem", "Item")
@@ -14429,6 +16060,26 @@ namespace Elysian.Migrations
                 });
 
             modelBuilder.Entity("Elysian.Domain.Data.ShopOrder", b =>
+                {
+                    b.Navigation("Lines");
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ShopParcel", b =>
+                {
+                    b.Navigation("Lines");
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ShopPurchase", b =>
+                {
+                    b.Navigation("Lines");
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ShopReceipt", b =>
+                {
+                    b.Navigation("Lines");
+                });
+
+            modelBuilder.Entity("Elysian.Domain.Data.ShopReturnCase", b =>
                 {
                     b.Navigation("Lines");
                 });

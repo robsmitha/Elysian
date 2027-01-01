@@ -144,9 +144,12 @@ namespace Elysian.Tests.Payments
         /// <summary>Each part of a payment given back, once per key however often it was asked</summary>
         public List<(string PaymentId, long Cents, string Key)> PartRefunds { get; } = [];
 
+        /// <summary>Stripe takes this many part refunds and then no more</summary>
+        public int? FailRefundsAfter { get; set; }
+
         public Task RefundAmountAsync(string accountId, string paymentId, long amountCents, string idempotencyKey, CancellationToken cancellationToken = default)
         {
-            if (FailRefunds) throw new PaymentGatewayException("secret detail from Stripe");
+            if (FailRefunds || PartRefunds.Count >= FailRefundsAfter) throw new PaymentGatewayException("secret detail from Stripe");
             lock (PartRefunds)
             {
                 if (PartRefunds.All(r => r.Key != idempotencyKey))
@@ -166,6 +169,9 @@ namespace Elysian.Tests.Payments
         /// <summary>Stripe takes the money back and never answers: the caller sees a failure</summary>
         public bool RefundThenFail { get; set; }
 
+        /// <summary>Runs once a part has gone back: Stripe changing its mind before the next</summary>
+        public Action? AfterRefund { get; set; }
+
         public async Task RefundOrderAsync(string accountId, string paymentId, long amountCents, string idempotencyKey, bool withPlatformFee,
             CancellationToken cancellationToken = default)
         {
@@ -182,6 +188,7 @@ namespace Elysian.Tests.Payments
                 OrderRefunds.Add((paymentId, amountCents, idempotencyKey, withPlatformFee));
             }
             if (RefundThenFail) throw new PaymentGatewayException("secret detail from Stripe");
+            AfterRefund?.Invoke();
         }
 
         /// <summary>How much of the platform's share went back in all, each time it was asked to</summary>

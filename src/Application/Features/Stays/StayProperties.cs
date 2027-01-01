@@ -21,14 +21,20 @@ namespace Elysian.Application.Features.Stays
 
     /// <param name="Cover">Its first photo, or null when it has none</param>
     /// <param name="GalleryOnly">It is photos for the Gallery page, not a place to stay</param>
+    /// <param name="NightsBooked">How many of the next 30 nights somebody is staying</param>
+    /// <param name="Missing">What it still needs, as the keys of the pages to do it on</param>
     public sealed record StayPropertySummaryModel(Guid Id, string Slug, string Name, string Status, string? City, string? Region,
-        int MaxGuests, int Bedrooms, decimal Bathrooms, StayPhotoModel? Cover, int Photos, DateTimeOffset ModifiedAt, bool GalleryOnly = false);
+        int MaxGuests, int Bedrooms, decimal Bathrooms, StayPhotoModel? Cover, int Photos, DateTimeOffset ModifiedAt, bool GalleryOnly = false,
+        StayNextModel? Next = null, int NightsBooked = 0, IReadOnlyList<string>? Missing = null, long? NightlyCents = null);
 
     /// <param name="Items">Every property, in the order the site lists them</param>
     /// <param name="Most">The most properties a site can have</param>
     /// <param name="OnSite">False when a change is saved and the live site doesn't show it yet</param>
     /// <param name="Address">The site's address, for a link to a property's page, or null for a site with none</param>
-    public sealed record StayPropertiesModel(IReadOnlyList<StayPropertySummaryModel> Items, int Most, bool OnSite, string? Address);
+    /// <param name="Assistant">A listing can be pasted in and read</param>
+    /// <param name="Types">The kinds of place a new one can be</param>
+    public sealed record StayPropertiesModel(IReadOnlyList<StayPropertySummaryModel> Items, int Most, bool OnSite, string? Address, bool Assistant = false,
+        IReadOnlyList<StayPropertyType>? Types = null);
 
     /// <summary>What a property's editing screen offers to choose from</summary>
     public sealed record StayOptionsModel(IReadOnlyList<StayAmenity> Amenities, IReadOnlyList<StayPropertyType> Types,
@@ -127,6 +133,50 @@ namespace Elysian.Application.Features.Stays
 
         public static async Task<StayProperty> StayPropertyAsync(this ElysianContext context, Guid id, CancellationToken cancellationToken) =>
             await context.StayProperties.FirstOrDefaultAsync(p => p.StayPropertyId == id, cancellationToken) ?? throw new NotFoundException(NotFound);
+
+        /// <summary>Gives a property a new address, unless it has been on the site or another has it. Nothing is changed when it is the same or left out.</summary>
+        public static async Task SetSlugAsync(this ElysianContext context, StayProperty property, string? wanted, CancellationToken cancellationToken)
+        {
+            var slug = wanted ?? property.Slug;
+            if (slug == property.Slug)
+            {
+                return;
+            }
+            if (property.ListedAt != null)
+            {
+                throw new ConflictException(SlugFixed);
+            }
+            if (await context.StayProperties.AnyAsync(p => p.StayPropertyId != property.StayPropertyId && p.Slug == slug, cancellationToken))
+            {
+                throw new ConflictException(SlugTaken);
+            }
+            property.Slug = slug;
+        }
+
+        /// <summary>What a property still needs before guests get the most from it, as the keys of the pages to do it on</summary>
+        public static IReadOnlyList<string> Missing(this StayProperty property, bool hasPhoto)
+        {
+            var missing = new List<string>();
+            void Need(bool isMissing, string page)
+            {
+                if (isMissing)
+                {
+                    missing.Add(page);
+                }
+            }
+            Need(property.Description == null, "overview");
+            Need(!hasPhoto, "photos");
+            if (!property.GalleryOnly)
+            {
+                Need(property.RoomsJson == null, "rooms");
+                Need(property.Amenities.Count == 0, "amenities");
+                Need(property.AddressLine1 == null || property.City == null, "location");
+                Need(property.RulesJson == null && property.HouseRules == null, "rules");
+                Need(property.NightlyRateCents == null, "prices");
+                Need(property.CheckInInstructions == null && property.DoorCode == null && property.EntryMethod == null, "arrival");
+            }
+            return missing;
+        }
 
         /// <summary>A property's photos that are still in the library, in its own order</summary>
         public static async Task<ILookup<Guid, StayPhotoModel>> StayPhotosAsync(this ElysianContext context, IPhotoStorage photoStorage, string tenantIdentifier,

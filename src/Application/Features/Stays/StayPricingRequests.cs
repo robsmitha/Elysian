@@ -16,7 +16,9 @@ namespace Elysian.Application.Features.Stays
     /// <param name="OnSite">False when a change is saved and the live site doesn't show it yet</param>
     public sealed record StayPricingModel(Guid PropertyId, string PropertyName, long? NightlyCents, long? WeekendCents, IReadOnlyList<int> WeekendNights,
         long CleaningCents, IReadOnlyList<StayTax> Taxes, int MinNights, int MaxNights, int MinNoticeDays, int MaxAdvanceDays, IReadOnlyList<int> CheckInDays,
-        IReadOnlyList<StaySeasonModel> Seasons, long? FromCents, string Currency, bool OnSite, long SecurityDepositCents = 0);
+        IReadOnlyList<StaySeasonModel> Seasons, long? FromCents, string Currency, bool OnSite, long SecurityDepositCents = 0, IReadOnlyList<int>? CheckOutDays = null,
+        StayDiscounts? Discounts = null, int? ExtraGuestAfter = null, long ExtraGuestCents = 0, long PetFeeCents = 0, string PetFeePer = StayPer.Stay,
+        string? BookBy = null, int GapNights = 0);
 
     public static class StayPricingRules
     {
@@ -38,6 +40,16 @@ namespace Elysian.Application.Features.Stays
         public const string TooManySeasons = "A property can have up to 50 seasonal rates. Delete one before adding another.";
         public const string SeasonNotFound = "That seasonal rate isn't here any more.";
 
+        public static void Tax(InlineValidator<StayTax> tax)
+        {
+            tax.RuleFor(t => t.Name)
+                .Must(n => SiteTestimonials.CleanLine(n) is { Length: <= 60 }).WithMessage("Give each tax a name of 60 characters or fewer.")
+                .Must(n => !(n ?? string.Empty).Any(char.IsControl)).WithMessage("A tax's name must be a single line.");
+            tax.RuleFor(t => t.Percent)
+                .Must(p => p > 0 && p <= MaxTaxPercent).WithMessage($"A tax must be more than 0% and no more than {MaxTaxPercent:0}%.")
+                .Must(p => decimal.Round(p, 3) == p).WithMessage("A tax can have up to three decimal places.");
+        }
+
         public static bool IsRate(long? cents) => cents is >= MinRateCents and <= MaxRateCents;
 
         public static bool AreDays(IReadOnlyList<int>? days) => days == null || (days.All(d => d is >= 0 and <= 6) && days.Distinct().Count() == days.Count);
@@ -48,12 +60,17 @@ namespace Elysian.Application.Features.Stays
             var rates = await context.StayRates.AsNoTracking().Where(r => r.StayPropertyId == property.StayPropertyId)
                 .OrderBy(r => r.FirstNight).ThenBy(r => r.LastNight).ThenBy(r => r.Name)
                 .ToListAsync(cancellationToken);
-            var pricing = property.Pricing();
+            var pricing = property.Pricing() with
+            {
+                NightPrices = await context.StayNightPrices.AsNoTracking().Where(n => n.StayPropertyId == property.StayPropertyId).ToDictionaryAsync(n => n.Night, n => n.Cents, cancellationToken),
+            };
             return new StayPricingModel(property.StayPropertyId, property.Name, pricing.NightlyCents, pricing.WeekendCents, [.. pricing.WeekendNights.Order()],
                 pricing.CleaningCents, pricing.Taxes, pricing.MinNights, pricing.MaxNights, pricing.MinNoticeDays, pricing.MaxAdvanceDays, [.. pricing.CheckInDays.Order()],
                 [.. rates.Select(r => new StaySeasonModel(r.StayRateId, r.Name, r.FirstNight, r.LastNight, r.NightlyRateCents, r.WeekendRateCents, r.MinNights))],
                 StayQuoteCalculator.FromCents(pricing, [.. rates.Select(r => r.ToSeason())], property.Today(timeProvider)), StayQuoteCalculator.Currency,
-                onSite ?? await reader.IsCurrentAsync(cancellationToken), property.SecurityDepositCents);
+                onSite ?? await reader.IsCurrentAsync(cancellationToken), property.SecurityDepositCents, [.. pricing.CheckOutDays.Order()],
+                pricing.Discounts, pricing.ExtraGuestAfter, pricing.ExtraGuestCents, pricing.PetFeeCents, pricing.PetFeePer,
+                property.BookBy is { } by ? PublishedStayProperties.Clock(by) : null, property.GapNights);
         }
     }
 
@@ -93,15 +110,7 @@ namespace Elysian.Application.Features.Stays
             RuleFor(v => v.SecurityDepositCents).Must(c => c is null or 0 or (>= StayPricingRules.MinDepositCents and <= StayPricingRules.MaxFeeCents))
                 .WithMessage(StayPricingRules.DepositRange);
             RuleFor(v => v.Taxes).Must(t => (t?.Count ?? 0) <= StayPricingRules.MaxTaxes).WithMessage($"A property can have up to {StayPricingRules.MaxTaxes} taxes.");
-            RuleForEach(v => v.Taxes).ChildRules(tax =>
-            {
-                tax.RuleFor(t => t.Name)
-                    .Must(n => SiteTestimonials.CleanLine(n) is { Length: <= 60 }).WithMessage("Give each tax a name of 60 characters or fewer.")
-                    .Must(n => !(n ?? string.Empty).Any(char.IsControl)).WithMessage("A tax's name must be a single line.");
-                tax.RuleFor(t => t.Percent)
-                    .Must(p => p > 0 && p <= StayPricingRules.MaxTaxPercent).WithMessage($"A tax must be more than 0% and no more than {StayPricingRules.MaxTaxPercent:0}%.")
-                    .Must(p => decimal.Round(p, 3) == p).WithMessage("A tax can have up to three decimal places.");
-            });
+            RuleForEach(v => v.Taxes).ChildRules(StayPricingRules.Tax);
             RuleFor(v => v.MinNights).InclusiveBetween(1, StayBooking.MaxNights).WithMessage($"The shortest stay must be between 1 and {StayBooking.MaxNights} nights.");
             RuleFor(v => v.MaxNights).InclusiveBetween(1, StayBooking.MaxNights).WithMessage($"The longest stay must be between 1 and {StayBooking.MaxNights} nights.")
                 .Must((v, max) => max >= v.MinNights).WithMessage("The longest stay can't be shorter than the shortest.");

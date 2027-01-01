@@ -19,7 +19,7 @@ namespace Elysian.Application.Features.Stays
     /// </summary>
     public class StayPropertyReader(ElysianContext context, IPhotoStorage photoStorage,
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, SiteExtrasPublisher? publisher = null,
-        Samples.SampleEdge? samples = null)
+        Samples.SampleEdge? samples = null, StayMaps? maps = null, TimeProvider? clock = null, IStayAssistant? assistant = null)
     {
         private string TenantIdentifier => multiTenantContextAccessor.MultiTenantContext.TenantInfo!.Identifier!;
 
@@ -29,6 +29,37 @@ namespace Elysian.Application.Features.Stays
             var photos = await context.StayPhotosAsync(photoStorage, TenantIdentifier, [property.StayPropertyId], cancellationToken);
             return property.ToModel(photos[property.StayPropertyId], onSite ?? await IsCurrentAsync(cancellationToken),
                 await context.PrimaryUrlAsync(cancellationToken));
+        }
+
+        /// <summary>Everything its pages show</summary>
+        public async Task<StayPropertyPagesModel> PagesAsync(StayProperty property, bool? onSite, TimeProvider timeProvider, CancellationToken cancellationToken)
+        {
+            var model = await ModelAsync(property, onSite, cancellationToken);
+            var pricing = await context.PricingModelAsync(property, this, model.OnSite, timeProvider, cancellationToken);
+            var rooms = await context.StayPropertyPhotos.AsNoTracking().Where(l => l.StayPropertyId == property.StayPropertyId && l.RoomKey != null)
+                .ToDictionaryAsync(l => l.PhotoId, l => l.RoomKey!, cancellationToken);
+            var details = new StayPropertyDetailsModel(property.PermitNumber, property.Rooms(), property.Featured(), property.Rules(), property.MapOff, property.MapKey != null,
+                maps?.CanDraw ?? false, property.Nearby(), Time(property.CheckInUntil), property.EntryMethod, property.DoorCode, property.WifiName, property.WifiPassword,
+                property.Guide(), property.CheckoutTasks(), property.CleaningTasks(), property.StayCleanerId, rooms);
+            var today = property.Today(timeProvider);
+            return new StayPropertyPagesModel(model, pricing, details, new StayPageChoicesModel(StayRoomKinds.Beds, StayRoomKinds.Spaces, StayDetails.EntryMethods, Assistant: assistant is { Available: true }),
+                (await NextAsync([property.StayPropertyId], _ => today, cancellationToken)).GetValueOrDefault(property.StayPropertyId), property.Missing(model.Photos.Count > 0));
+        }
+
+        private static string? Time(TimeOnly? time) => time is { } at ? PublishedStayProperties.Clock(at) : null;
+
+        /// <summary>Who is staying at each property, or arrives next. A test is nobody.</summary>
+        private async Task<Dictionary<Guid, StayNextModel>> NextAsync(IReadOnlyCollection<Guid> propertyIds, Func<Guid, DateOnly> today, CancellationToken cancellationToken)
+        {
+            var earliest = propertyIds.Count == 0 ? default : propertyIds.Min(today);
+            var stays = await context.StayBookings.AsNoTracking()
+                .Where(b => propertyIds.Contains(b.StayPropertyId) && !b.IsTest && b.Status == StayBookingStatuses.Confirmed && b.CheckOut >= earliest)
+                .OrderBy(b => b.CheckIn).ToListAsync(cancellationToken);
+            return stays.Where(b => b.CheckOut >= today(b.StayPropertyId)).GroupBy(b => b.StayPropertyId).ToDictionary(g => g.Key, g =>
+            {
+                var b = g.First();
+                return new StayNextModel(b.StayBookingId, b.GuestName, b.CheckIn, b.CheckOut, b.Guests, b.CheckIn < today(g.Key));
+            });
         }
 
         public async Task<bool> IsCurrentAsync(CancellationToken cancellationToken) =>
@@ -61,10 +92,19 @@ namespace Elysian.Application.Features.Stays
                 .OrderBy(p => p.SortOrder).ThenBy(p => p.Name).ThenBy(p => p.StayPropertyId)
                 .ToListAsync(cancellationToken);
             var photos = await context.StayPhotosAsync(photoStorage, TenantIdentifier, [.. properties.Select(p => p.StayPropertyId)], cancellationToken);
+            var todays = properties.ToDictionary(p => p.StayPropertyId, p => p.Today(clock ?? TimeProvider.System));
+            var next = await NextAsync(todays.Keys, id => todays[id], cancellationToken);
+            var (first, last) = todays.Count == 0 ? (default, default) : (todays.Values.Min(), todays.Values.Max().AddDays(30));
+            var booked = (await context.StayNights.AsNoTracking().Where(n => !n.IsGap && n.Night >= first && n.Night < last
+                    && (n.StayBookingId != null || context.StayBlocks.Any(b => b.StayBlockId == n.StayBlockId && b.StayFeedId != null)))
+                .Select(n => new { n.StayPropertyId, n.Night }).ToListAsync(cancellationToken))
+                .Where(n => todays.TryGetValue(n.StayPropertyId, out var today) && n.Night >= today && n.Night < today.AddDays(30)).ToLookup(n => n.StayPropertyId);
             return new StayPropertiesModel(
                 [.. properties.Select(p => new StayPropertySummaryModel(p.StayPropertyId, p.Slug, p.Name, p.Status, p.City, p.Region, p.MaxGuests, p.Bedrooms,
-                    p.Bathrooms, photos[p.StayPropertyId].FirstOrDefault(), photos[p.StayPropertyId].Count(), p.ModifiedAt, p.GalleryOnly))],
-                StayProperty.MaxPerSite, onSite ?? await IsCurrentAsync(cancellationToken), await context.PrimaryUrlAsync(cancellationToken));
+                    p.Bathrooms, photos[p.StayPropertyId].FirstOrDefault(), photos[p.StayPropertyId].Count(), p.ModifiedAt, p.GalleryOnly,
+                    next.GetValueOrDefault(p.StayPropertyId), booked[p.StayPropertyId].Count(), p.Missing(photos[p.StayPropertyId].Any()), p.NightlyRateCents))],
+                StayProperty.MaxPerSite, onSite ?? await IsCurrentAsync(cancellationToken), await context.PrimaryUrlAsync(cancellationToken),
+                assistant is { Available: true }, StayPropertyTypes.All);
         }
     }
 
@@ -106,11 +146,29 @@ namespace Elysian.Application.Features.Stays
     /// places have (two guests, one bedroom, check-in at 3 PM and check-out at 11 AM) for its owner to put right.
     /// </summary>
     [Authorize(Policy = PolicyNames.ProductWrite)]
-    public record CreateStayPropertyCommand(string? Name) : IRequest<StayPropertyModel>;
+    /// <param name="PropertyType">What kind of place it is; left out, for later</param>
+    /// <param name="MaxGuests">Left out, two</param>
+    /// <param name="NightlyCents">What a night costs; left out, for later</param>
+    public record CreateStayPropertyCommand(string? Name, string? PropertyType = null, int? MaxGuests = null, StayAddressModel? Address = null, long? NightlyCents = null)
+        : IRequest<StayPropertyModel>;
 
     public class CreateStayPropertyCommandValidator : AbstractValidator<CreateStayPropertyCommand>
     {
-        public CreateStayPropertyCommandValidator() => StayPropertyRules.Name(RuleFor(v => v.Name));
+        public CreateStayPropertyCommandValidator()
+        {
+            StayPropertyRules.Name(RuleFor(v => v.Name));
+            RuleFor(v => v.PropertyType).Must(t => string.IsNullOrEmpty(t) || StayPropertyTypes.Find(t) != null).WithMessage("Choose the kind of place from the list.");
+            RuleFor(v => v.MaxGuests).Must(n => n is null or (>= 1 and <= StayProperty.MaxGuestsLimit)).WithMessage($"Guests must be between 1 and {StayProperty.MaxGuestsLimit}.");
+            RuleFor(v => v.NightlyCents).Must(c => c == null || StayPricingRules.IsRate(c)).WithMessage(StayPricingRules.RateRange);
+            When(v => v.Address != null, () =>
+            {
+                StayPropertyRules.Line(RuleFor(v => v.Address!.Line1), StayProperty.MaxLineLength, "The street address");
+                StayPropertyRules.Line(RuleFor(v => v.Address!.Line2), StayProperty.MaxLineLength, "The second line of the address");
+                StayPropertyRules.Line(RuleFor(v => v.Address!.City), 100, "The city");
+                StayPropertyRules.Line(RuleFor(v => v.Address!.Region), 100, "The state");
+                StayPropertyRules.Line(RuleFor(v => v.Address!.PostalCode), 20, "The ZIP code");
+            });
+        }
     }
 
     public class CreateStayPropertyCommandHandler(ElysianContext context, StayPropertyReader reader) : IRequestHandler<CreateStayPropertyCommand, StayPropertyModel>
@@ -132,7 +190,14 @@ namespace Elysian.Application.Features.Stays
                 StayPropertyId = Guid.NewGuid(),
                 Name = name,
                 Slug = await context.UniqueStaySlugAsync(StayProperties.SlugFrom(name), cancellationToken),
-                MaxGuests = 2,
+                PropertyType = string.IsNullOrEmpty(request.PropertyType) ? null : request.PropertyType,
+                MaxGuests = request.MaxGuests ?? 2,
+                NightlyRateCents = request.NightlyCents,
+                AddressLine1 = SiteTestimonials.CleanLine(request.Address?.Line1),
+                AddressLine2 = SiteTestimonials.CleanLine(request.Address?.Line2),
+                City = SiteTestimonials.CleanLine(request.Address?.City),
+                Region = SiteTestimonials.CleanLine(request.Address?.Region),
+                PostalCode = SiteTestimonials.CleanLine(request.Address?.PostalCode),
                 Bedrooms = 1,
                 Beds = 1,
                 Bathrooms = 1,
@@ -208,21 +273,8 @@ namespace Elysian.Application.Features.Stays
         {
             var property = await context.StayPropertyAsync(request.Id, cancellationToken);
 
-            var slug = request.Slug ?? property.Slug;
-            if (slug != property.Slug)
-            {
-                if (property.ListedAt != null)
-                {
-                    throw new ConflictException(StayProperties.SlugFixed);
-                }
-                if (await context.StayProperties.AnyAsync(p => p.StayPropertyId != property.StayPropertyId && p.Slug == slug, cancellationToken))
-                {
-                    throw new ConflictException(StayProperties.SlugTaken);
-                }
-            }
-
+            await context.SetSlugAsync(property, request.Slug, cancellationToken);
             property.Name = SiteTestimonials.CleanLine(request.Name)!;
-            property.Slug = slug;
             property.Summary = SiteTestimonials.CleanLine(request.Summary);
             property.Description = StayProperties.CleanText(request.Description);
             property.PropertyType = string.IsNullOrEmpty(request.PropertyType) ? null : request.PropertyType;
@@ -255,8 +307,9 @@ namespace Elysian.Application.Features.Stays
     /// the site's library as any are, then named here. Leaving one out takes it off the property and deletes
     /// nothing.
     /// </summary>
+    /// <param name="Rooms">The room or part of the place each photo is filed under, by photo; one left out is in none. Left out altogether, they stay as they are.</param>
     [Authorize(Policy = PolicyNames.ProductWrite)]
-    public record SetStayPropertyPhotosCommand(Guid Id, IReadOnlyList<Guid>? PhotoIds) : IRequest<StayPropertyModel>;
+    public record SetStayPropertyPhotosCommand(Guid Id, IReadOnlyList<Guid>? PhotoIds, IReadOnlyDictionary<Guid, string>? Rooms = null) : IRequest<StayPropertyModel>;
 
     public class SetStayPropertyPhotosCommandValidator : AbstractValidator<SetStayPropertyPhotosCommand>
     {
@@ -289,15 +342,19 @@ namespace Elysian.Application.Features.Stays
             var current = await context.StayPropertyPhotos.Where(l => l.StayPropertyId == property.StayPropertyId).ToListAsync(cancellationToken);
             var byPhoto = current.ToDictionary(l => l.PhotoId);
             context.StayPropertyPhotos.RemoveRange(current.Where(l => !wanted.Contains(l.PhotoId)));
+            // A room that is no longer there files a photo under nothing
+            var known = StayRoomKinds.Spaces.Select(s => s.Key).Concat(property.Rooms()?.Rooms.Select(r => r.Key) ?? []).ToHashSet(StringComparer.Ordinal);
             for (var i = 0; i < wanted.Count; i++)
             {
-                if (byPhoto.TryGetValue(wanted[i], out var link))
+                if (!byPhoto.TryGetValue(wanted[i], out var link))
                 {
-                    link.SortOrder = i;
+                    link = new StayPropertyPhoto { StayPropertyPhotoId = Guid.NewGuid(), StayPropertyId = property.StayPropertyId, PhotoId = wanted[i] };
+                    context.StayPropertyPhotos.Add(link);
                 }
-                else
+                link.SortOrder = i;
+                if (request.Rooms != null)
                 {
-                    context.StayPropertyPhotos.Add(new StayPropertyPhoto { StayPropertyPhotoId = Guid.NewGuid(), StayPropertyId = property.StayPropertyId, PhotoId = wanted[i], SortOrder = i });
+                    link.RoomKey = request.Rooms.TryGetValue(wanted[i], out var room) && known.Contains(room) ? room : null;
                 }
             }
             // So the list shows it as changed, and two people editing at once see each other's change
@@ -409,6 +466,15 @@ namespace Elysian.Application.Features.Stays
             blocks.ForEach(b => b.IsDeleted = true);
             context.StayNights.RemoveRange(await context.StayNights.Where(n => n.StayPropertyId == property.StayPropertyId).ToListAsync(cancellationToken));
             context.StayRates.RemoveRange(await context.StayRates.Where(r => r.StayPropertyId == property.StayPropertyId).ToListAsync(cancellationToken));
+            context.StayNightPrices.RemoveRange(await context.StayNightPrices.Where(n => n.StayPropertyId == property.StayPropertyId).ToListAsync(cancellationToken));
+            context.StayReviews.RemoveRange(await context.StayReviews.Where(r => r.StayPropertyId == property.StayPropertyId).ToListAsync(cancellationToken));
+            context.StayExtras.RemoveRange(await context.StayExtras.Where(e => e.StayPropertyId == property.StayPropertyId).ToListAsync(cancellationToken));
+            // A code for this place alone has nothing left to be used on
+            (await context.StayCodes.Where(c => c.StayPropertyId == property.StayPropertyId).ToListAsync(cancellationToken)).ForEach(c => c.IsDeleted = true);
+            var cleans = await context.StayCleans.Where(c => c.StayPropertyId == property.StayPropertyId).ToListAsync(cancellationToken);
+            var cleanIds = cleans.Select(c => c.StayCleanId).ToList();
+            context.StayCleanPhotos.RemoveRange(await context.StayCleanPhotos.Where(p => cleanIds.Contains(p.StayCleanId)).ToListAsync(cancellationToken));
+            context.StayCleans.RemoveRange(cleans);
 
             context.StayPropertyPhotos.RemoveRange(await context.StayPropertyPhotos.Where(l => l.StayPropertyId == property.StayPropertyId).ToListAsync(cancellationToken));
             property.IsDeleted = true;

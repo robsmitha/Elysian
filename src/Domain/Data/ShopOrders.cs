@@ -179,12 +179,29 @@ namespace Elysian.Domain.Data
         /// <summary>The day the shop was last emailed what is running low: once a day at most</summary>
         public DateOnly? LowStockToldOn { get; set; }
 
+        public const int DefaultReorderWeeks = 4;
+        public const int MaxReorderWeeks = 26;
+        public const int MaxReturnsTextLength = 1000;
+
+        /// <summary>How many weeks a suggested order to a supplier covers, past the days it takes to come</summary>
+        public int ReorderWeeks { get; set; } = DefaultReorderWeeks;
+
+        /// <summary>A sold-out item's page offers to tell a customer when it is back</summary>
+        public bool TellWhenBack { get; set; } = true;
+
+        /// <summary>What the shop says about returns: on an order's own page and in its emails. Plain text.</summary>
+        public string? ReturnsText { get; set; }
+
         public class Configuration : IEntityTypeConfiguration<ShopSetting>
         {
             public void Configure(EntityTypeBuilder<ShopSetting> builder)
             {
                 builder.HasKey(k => k.ShopSettingId);
                 builder.Property(e => e.ShopSettingId).ValueGeneratedNever();
+                builder.Property(e => e.ReorderWeeks).HasDefaultValue(DefaultReorderWeeks);
+                // A row written by a host that knows nothing of it has it on, as a new one does
+                builder.Property(e => e.TellWhenBack).HasDefaultValue(true).HasSentinel(true);
+                builder.Property(e => e.ReturnsText).HasMaxLength(MaxReturnsTextLength);
 
                 builder.HasIndex(["TenantId"]).IsUnique().HasDatabaseName(UniqueIndex);
 
@@ -332,6 +349,12 @@ namespace Elysian.Domain.Data
         /// <summary>What is on the way was typed</summary>
         public const string Expected = "expected";
 
+        /// <summary>Gone to, or come from, another of the shop's locations</summary>
+        public const string Moved = "moved";
+
+        /// <summary>More on the shelf than there should have been, when it was counted</summary>
+        public const string Found = "found";
+
         /// <summary>Came in with a file, or from another shop system</summary>
         public const string Imported = "imported";
 
@@ -386,6 +409,12 @@ namespace Elysian.Domain.Data
 
         /// <summary>Made by the browser for one press of a button: the same change arriving twice is made once</summary>
         public string? RequestKey { get; set; }
+
+        /// <summary>The other place, for a thing moved between two</summary>
+        public Guid? OtherLocationId { get; set; }
+
+        /// <summary>What it was part of: a supplier order, a count or a return. The reason says which kind.</summary>
+        public Guid? SourceId { get; set; }
 
         public const int MaxNoteLength = 200;
         public const int MaxKeyLength = 64;
@@ -510,11 +539,36 @@ namespace Elysian.Domain.Data
         public static readonly IReadOnlyList<string> All = [Percent, Amount];
     }
 
-    /// <summary>A code a customer types for money off the goods. One code an order.</summary>
+    public static class ShopOfferGives
+    {
+        /// <summary>Money off the whole order</summary>
+        public const string Order = "order";
+
+        /// <summary>Money off each of certain items</summary>
+        public const string Items = "items";
+
+        /// <summary>Buy so many of certain items and get some more of them free, or for less</summary>
+        public const string Some = "some";
+
+        /// <summary>No charge for delivery or shipping</summary>
+        public const string Delivery = "delivery";
+
+        public static readonly IReadOnlyList<string> All = [Order, Items, Some, Delivery];
+
+        /// <summary>The ones that are about certain items</summary>
+        public static readonly IReadOnlyList<string> Chosen = [Items, Some];
+    }
+
+    /// <summary>
+    /// An offer: money off the goods or the delivery, with a code a customer types or by itself. At most one
+    /// code an order. The table keeps the name it had when a code was the only kind.
+    /// </summary>
     public class ShopDiscount : AuditableEntity
     {
         public const int MaxPerSite = 100;
         public const int MaxCodeLength = 24;
+        public const int MaxNameLength = 80;
+        public const int MaxEach = 20;
 
         public Guid ShopDiscountId { get; set; }
 
@@ -523,8 +577,39 @@ namespace Elysian.Domain.Data
         /// </summary>
         public string TenantId { get; set; }
 
-        /// <summary>Capital letters, numbers and hyphens. A customer may type it in any case.</summary>
-        public string Code { get; set; }
+        /// <summary>Capital letters, numbers and hyphens. A customer may type it in any case. Null for an offer that works by itself.</summary>
+        public string? Code { get; set; }
+
+        /// <summary>What a customer sees it called, for one that works by itself</summary>
+        public string? Name { get; set; }
+
+        /// <summary>One of <see cref="ShopOfferGives"/></summary>
+        public string Gives { get; set; } = ShopOfferGives.Order;
+
+        /// <summary>For an offer on certain items: the categories and the items it is on, as lists of ids</summary>
+        public string? CategoryIdsJson { get; set; }
+        public string? ItemIdsJson { get; set; }
+
+        /// <summary>For "buy some, get some": how many are paid for, and how many more then cost less by <see cref="Kind"/> and <see cref="Value"/></summary>
+        public int BuyQuantity { get; set; }
+        public int GetQuantity { get; set; }
+
+        /// <summary>How many times over it works in one order; null for no limit</summary>
+        public int? MaxTimes { get; set; }
+
+        /// <summary>It does nothing for a thing that is already on sale</summary>
+        public bool SkipsSales { get; set; }
+
+        /// <summary>It can be had together with another offer that says the same</summary>
+        public bool Combines { get; set; }
+
+        public bool OncePerCustomer { get; set; }
+
+        /// <summary>
+        /// For an offer by itself on certain items: it is running. Turned on and off with the sales
+        /// (RunShopDatesCommand), so the page and the cart always agree.
+        /// </summary>
+        public bool IsRunning { get; set; }
 
         /// <summary>One of <see cref="ShopDiscountKinds"/></summary>
         public string Kind { get; set; } = ShopDiscountKinds.Percent;
@@ -553,10 +638,12 @@ namespace Elysian.Domain.Data
                 base.Configure(builder);
                 builder.HasKey(k => k.ShopDiscountId);
                 builder.Property(e => e.ShopDiscountId).ValueGeneratedNever();
-                builder.Property(e => e.Code).IsRequired().HasMaxLength(MaxCodeLength);
+                builder.Property(e => e.Code).HasMaxLength(MaxCodeLength);
+                builder.Property(e => e.Name).HasMaxLength(MaxNameLength);
                 builder.Property(e => e.Kind).IsRequired().HasMaxLength(16);
+                builder.Property(e => e.Gives).IsRequired().HasMaxLength(16).HasDefaultValue(ShopOfferGives.Order);
 
-                builder.HasIndex(["TenantId", nameof(Code)]).IsUnique().HasFilter("[IsDeleted] = 0").HasDatabaseName("AK_ShopDiscount_Code");
+                builder.HasIndex(["TenantId", nameof(Code)]).IsUnique().HasFilter("[IsDeleted] = 0 AND [Code] IS NOT NULL").HasDatabaseName("AK_ShopDiscount_Code");
 
                 builder.ToTable("ShopDiscount");
                 builder.IsMultiTenant();
@@ -724,6 +811,9 @@ namespace Elysian.Domain.Data
         public long DiscountCents { get; set; }
         public string? DiscountCode { get; set; }
         public Guid? ShopDiscountId { get; set; }
+
+        /// <summary>Every offer it had: [{ id, name, code, cents }]. An order made before there were offers has only its code.</summary>
+        public string? OffersJson { get; set; }
 
         /// <summary>The delivery or shipping charge</summary>
         public long FeeCents { get; set; }
@@ -908,6 +998,21 @@ namespace Elysian.Domain.Data
         public long TotalCents { get; set; }
         public bool Taxable { get; set; }
 
+        /// <summary>
+        /// This line's part of the order's discount. Null on an order made before it was kept: its discount
+        /// is spread over every line in proportion.
+        /// </summary>
+        public long? DiscountCents { get; set; }
+
+        /// <summary>What one cost the shop when it was sold; null when nobody had said. Never sent to a customer or to staff.</summary>
+        public long? UnitCostCents { get; set; }
+
+        /// <summary>
+        /// How many have left the shop and are with the customer: sent, delivered or collected, and not
+        /// since given back. The rest of the line, less what was refunded, is still to go.
+        /// </summary>
+        public int SentQuantity { get; set; }
+
         /// <summary>Its count at the location was lowered for it, so it is raised again if the order is not kept</summary>
         public bool StockHeld { get; set; }
 
@@ -932,6 +1037,10 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.Options).HasMaxLength(400);
                 builder.Property(e => e.Note).HasMaxLength(ShopOrder.MaxNoteLength);
                 builder.Property(e => e.NoteLabel).HasMaxLength(ShopItem.MaxNoteLabelLength);
+                // Two people working on one order at once: the second is told to look again, never written over the first
+                builder.Property(e => e.Quantity).IsConcurrencyToken();
+                builder.Property(e => e.SentQuantity).IsConcurrencyToken();
+                builder.Property(e => e.RefundedQuantity).IsConcurrencyToken();
 
                 builder.HasIndex(["TenantId", nameof(ShopOrderId), nameof(SortOrder)]).HasDatabaseName("IX_ShopOrderLine_Order");
                 builder.HasIndex(["TenantId", nameof(ShopVariantId)]).HasDatabaseName("IX_ShopOrderLine_Variant");
@@ -954,6 +1063,9 @@ namespace Elysian.Domain.Data
         public const string EmailFailed = "email-failed";
         public const string Dispute = "dispute";
         public const string Released = "released";
+        public const string Parcel = "parcel";
+        public const string Change = "change";
+        public const string Return = "return";
     }
 
     public static class ShopActors
@@ -1064,6 +1176,9 @@ namespace Elysian.Domain.Data
         public Guid ShopOrderId { get; set; }
         public long AmountCents { get; set; }
 
+        /// <summary>The change it pays the difference of; null when it pays for the order itself</summary>
+        public Guid? ShopOrderChangeId { get; set; }
+
         /// <summary>The platform's share Stripe was asked to take from it</summary>
         public long ApplicationFeeCents { get; set; }
 
@@ -1137,7 +1252,7 @@ namespace Elysian.Domain.Data
         /// <summary>The platform's share that came back with it, in proportion</summary>
         public long PlatformFeeCents { get; set; }
 
-        /// <summary>Which lines and how many of each: [{ lineId, quantity }]; null for an amount not tied to lines</summary>
+        /// <summary>Which lines and how many of each: [{ lineId, quantity }]; empty for things that are said elsewhere (a change to the order, or the refund before it); null for an amount not tied to lines</summary>
         public string? LinesJson { get; set; }
 
         /// <summary>Whether what was refunded went back on the shelf</summary>

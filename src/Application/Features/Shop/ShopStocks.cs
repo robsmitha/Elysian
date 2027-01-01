@@ -34,6 +34,13 @@ namespace Elysian.Application.Features.Shop
         public int Incoming { get; init; }
         public DateOnly? IncomingOn { get; init; }
 
+        /// <summary>What suppliers still owe, on top of what was typed, and when the first of it is expected</summary>
+        public int Owed { get; init; }
+        public DateOnly? OwedOn { get; init; }
+
+        /// <summary>How many people asked to be told when it is back</summary>
+        public int Waiting { get; init; }
+
         /// <summary>At this many or fewer it is running low; null when nobody asked to be told</summary>
         public int? LowAt { get; init; }
 
@@ -49,7 +56,15 @@ namespace Elysian.Application.Features.Shop
     /// <param name="OrderNumber">The order that took it or gave it back, when one did</param>
     /// <param name="After">What the number came to; null where that wasn't kept</param>
     public sealed record ShopStockHistoryLine(Guid Id, DateTimeOffset At, Guid ItemId, string ItemName, string Label, Guid LocationId, string LocationName, string Bucket,
-        int Quantity, int? After, string Reason, string? Note, string? By, Guid? OrderId, int? OrderNumber);
+        int Quantity, int? After, string Reason, string? Note, string? By, Guid? OrderId, int? OrderNumber)
+    {
+        /// <summary>For a thing moved between two locations: the other one</summary>
+        public string? OtherLocation { get; init; }
+
+        /// <summary>The supplier order it came with, when it did</summary>
+        public Guid? PurchaseId { get; init; }
+        public int? PurchaseNumber { get; init; }
+    }
 
     public sealed record ShopStockHistoryModel(IReadOnlyList<ShopStockHistoryLine> Lines, int Page, bool More);
 
@@ -74,6 +89,9 @@ namespace Elysian.Application.Features.Shop
             o.Status == ShopOrderStatuses.Pending || o.Status == ShopOrderStatuses.New || o.Status == ShopOrderStatuses.Preparing
             || (o.Status == ShopOrderStatuses.Ready && o.Method == ShopMethods.Pickup));
 
+        /// <summary>How many of a line are still to leave the shop</summary>
+        public static int ToSend(this ShopOrderLine line) => Math.Max(0, line.Quantity - line.RefundedQuantity - line.SentQuantity);
+
         /// <summary>The first count of something this location has never had a row for, with its line in the history</summary>
         public static void CountNew(this ElysianContext context, Guid variantId, Guid locationId, int quantity, string reason, string? by, DateTimeOffset at)
         {
@@ -94,8 +112,16 @@ namespace Elysian.Application.Features.Shop
             {
                 lines = lines.Where(l => variants.Contains(l.ShopVariantId));
             }
-            return await lines.GroupBy(l => l.ShopVariantId).Select(g => new { g.Key, Count = g.Sum(l => l.Quantity - l.RefundedQuantity) })
+            var promised = await lines.GroupBy(l => l.ShopVariantId).Select(g => new { g.Key, Count = g.Sum(l => l.Quantity - l.RefundedQuantity - l.SentQuantity) })
                 .ToDictionaryAsync(g => g.Key, g => g.Count, cancellationToken);
+            // And what is held for a change to an order while its customer pays the difference: on the shelf, and spoken for
+            var waiting = await context.ShopOrderChanges.AsNoTracking().Where(c => c.Status == ShopOrderChangeStatuses.Waiting && c.InJson != null
+                && context.ShopOrders.Any(o => o.ShopOrderId == c.ShopOrderId && o.BusinessLocationId == locationId)).ToListAsync(cancellationToken);
+            foreach (var thing in waiting.SelectMany(c => c.Ins()).Where(i => i.Held && (variants == null || variants.Contains(i.VariantId))))
+            {
+                promised[thing.VariantId] = promised.GetValueOrDefault(thing.VariantId) + thing.Quantity;
+            }
+            return promised;
         }
 
         public static async Task<ShopStockModel> ShopStockAsync(this ElysianContext context, Guid locationId, CancellationToken cancellationToken, Guid? itemId = null)
@@ -106,6 +132,9 @@ namespace Elysian.Application.Features.Shop
                 .ToDictionary(s => s.ShopVariantId);
             var promised = await context.PromisedAsync(locationId, null, cancellationToken);
             var lowAt = await context.ShopSettings.AsNoTracking().Select(s => s.LowStockAt).FirstOrDefaultAsync(cancellationToken);
+            var owed = await context.OwedAsync(locationId, cancellationToken);
+            var waiting = await context.ShopStockWatches.AsNoTracking().Where(w => w.ToldAt == null).GroupBy(w => w.ShopVariantId).Select(g => new { g.Key, Count = g.Count() })
+                .ToDictionaryAsync(g => g.Key, g => g.Count, cancellationToken);
             var rows = new List<ShopStockRow>();
             foreach (var item in items)
             {
@@ -118,6 +147,8 @@ namespace Elysian.Application.Features.Shop
                     {
                         Sku = variant.Sku, Barcode = variant.Barcode, Promised = promised.GetValueOrDefault(variant.ShopVariantId), SetAside = row?.SetAside ?? 0,
                         Incoming = row?.Incoming ?? 0, IncomingOn = row?.IncomingOn, LowAt = item.LowStockAt ?? lowAt,
+                        Owed = owed.GetValueOrDefault(new(locationId, variant.ShopVariantId))?.Quantity ?? 0, OwedOn = owed.GetValueOrDefault(new(locationId, variant.ShopVariantId))?.On,
+                        Waiting = waiting.GetValueOrDefault(variant.ShopVariantId),
                     });
                 }
             }
@@ -481,6 +512,8 @@ namespace Elysian.Application.Features.Shop
             var orderIds = lines.Where(m => m.ShopOrderId != null).Select(m => m.ShopOrderId!.Value).Distinct().ToList();
             var orders = await context.ShopOrders.AsNoTracking().Where(o => orderIds.Contains(o.ShopOrderId)).ToDictionaryAsync(o => o.ShopOrderId, o => o.Number, cancellationToken);
             var locations = await context.BusinessLocations.AsNoTracking().ToDictionaryAsync(l => l.BusinessLocationId, l => l.Name, cancellationToken);
+            var sources = lines.Where(m => m.SourceId != null).Select(m => m.SourceId!.Value).Distinct().ToList();
+            var purchases = await context.ShopPurchases.AsNoTracking().Where(p => sources.Contains(p.ShopPurchaseId)).ToDictionaryAsync(p => p.ShopPurchaseId, p => p.Number, cancellationToken);
 
             return new ShopStockHistoryModel([.. lines.Select(m =>
             {
@@ -488,7 +521,12 @@ namespace Elysian.Application.Features.Shop
                 return new ShopStockHistoryLine(m.ShopStockMoveId, m.At, variant?.ShopItemId ?? Guid.Empty, variant?.Name ?? "Something that was deleted",
                     variant == null ? string.Empty : ShopOptions.Label(ShopOptions.Read(variant.OptionsJson), variant.Key), m.BusinessLocationId,
                     locations.GetValueOrDefault(m.BusinessLocationId) ?? "A location that was removed", m.Bucket, m.Quantity, m.After, m.Reason, m.Note, m.By, m.ShopOrderId,
-                    m.ShopOrderId is { } order && orders.TryGetValue(order, out var number) ? number : null);
+                    m.ShopOrderId is { } order && orders.TryGetValue(order, out var number) ? number : null)
+                {
+                    OtherLocation = m.OtherLocationId is { } other ? locations.GetValueOrDefault(other) ?? "A location that was removed" : null,
+                    PurchaseId = m.SourceId is { } source && purchases.ContainsKey(source) ? source : null,
+                    PurchaseNumber = m.SourceId is { } bought && purchases.TryGetValue(bought, out var its) ? its : null,
+                };
             })], page, found.Count > ShopStocks.HistoryPage);
         }
     }
