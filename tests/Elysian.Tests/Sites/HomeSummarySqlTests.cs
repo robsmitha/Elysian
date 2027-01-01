@@ -148,6 +148,7 @@ namespace Elysian.Tests.Sites
             Assert.Equal(0, await a.ClientGalleryFavoriteLists.IgnoreQueryFilters().CountAsync());
             Assert.Equal(0, await a.ClientGalleryDailyStats.IgnoreQueryFilters().CountAsync());
             Assert.Equal(0, await a.ClientGalleryActivities.IgnoreQueryFilters().CountAsync());
+            Assert.Equal(0, await a.ProductSessions.IgnoreQueryFilters().CountAsync());
 
             // While B, the same way, sees its own
             var b = Context(TenantB);

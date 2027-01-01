@@ -24,14 +24,30 @@ namespace Elysian.Application.Features.Sites.Queries
     public sealed record HomeSummaryModel(string? Template, HomeWebsiteModel? Website, HomeBookingsModel? Bookings, HomeGalleriesModel? Galleries,
         IReadOnlyList<HomeChecklistItemModel> Checklist,
         HomeStaysModel? Stays = null,
-        HomeShopModel? Shop = null);
+        HomeShopModel? Shop = null,
+        HomePaymentsModel? Payments = null);
+
+    /// <summary>
+    /// Whether the site's visitors can pay by card, on a site that sells online (a shop, or places to stay), and
+    /// what is in the way when they can't. Read from what is saved: Stripe isn't asked.
+    /// </summary>
+    /// <param name="Available">The site is offered payments at all</param>
+    /// <param name="Live">The platform's people have switched its payments on for its visitors</param>
+    /// <param name="Ready">Its own Stripe account can take a card</param>
+    /// <param name="CanTest">Its test link takes test payments</param>
+    /// <param name="LiveRequestedAt">When its owner asked for payments to be switched on; null once they are, or if they never asked</param>
+    public sealed record HomePaymentsModel(bool Available, bool Live, bool Ready, bool CanTest, DateTimeOffset? LiveRequestedAt);
 
     /// <summary>What is waiting at a shop's order desk. Each is a count the database makes.</summary>
     /// <param name="New">Paid for and not yet started on</param>
     /// <param name="Open">Paid for and not finished, the new ones among them</param>
     /// <param name="NeedALook">Money was taken for an order that isn't going ahead, and hasn't gone back</param>
     /// <param name="Low">Things running low at some location; 0 for a shop that hasn't said how few is low</param>
-    public sealed record HomeShopModel(int New, int Open, int NeedALook, int Low = 0);
+    /// <param name="Ways">The ways an order can reach a customer, as the published site offers them: some of <see cref="Shop.ShopMethods"/></param>
+    /// <param name="TakingAt">The names of the locations those are offered at that take orders now</param>
+    /// <param name="PausedAt">The names of the ones the order desk has paused</param>
+    public sealed record HomeShopModel(int New, int Open, int NeedALook, int Low = 0, IReadOnlyList<string>? Ways = null, IReadOnlyList<string>? TakingAt = null,
+        IReadOnlyList<string>? PausedAt = null);
 
     /// <summary>What is waiting on the owner of a stays site. Each is a count the database makes.</summary>
     /// <param name="Requests">Guests who asked to book and are waiting for an answer</param>
@@ -91,6 +107,9 @@ namespace Elysian.Application.Features.Sites.Queries
         /// <summary>The owner has saved when clients can book</summary>
         public const string Availability = "availability";
 
+        /// <summary>There is a session of the owner's own that clients can book online</summary>
+        public const string BookableSession = "bookableSession";
+
         /// <summary>A client gallery has been published and someone invited to it</summary>
         public const string FirstGallery = "firstGallery";
 
@@ -112,8 +131,14 @@ namespace Elysian.Application.Features.Sites.Queries
         /// <summary>A shop can take a customer's card: its Stripe account is connected and ready</summary>
         public const string ShopPayments = "shopPayments";
 
-        public static readonly IReadOnlyList<string> All = [Template, HomePhotos, About, Calendar, Availability, FirstGallery, StayProperty, StayPayments, BusinessDetails,
-            ShopItems, ShopOrdering, ShopPayments];
+        /// <summary>The site's visitors can pay by card: the platform's people have switched its payments on. The owner's part is to ask.</summary>
+        public const string PaymentsLive = "paymentsLive";
+
+        /// <summary>The owner has placed an order through their test link, or no longer needs to</summary>
+        public const string ShopTestOrder = "shopTestOrder";
+
+        public static readonly IReadOnlyList<string> All = [Template, HomePhotos, About, Calendar, Availability, BookableSession, FirstGallery, StayProperty, StayPayments,
+            BusinessDetails, ShopItems, ShopOrdering, ShopPayments, PaymentsLive, ShopTestOrder];
     }
 
     /// <summary>
@@ -132,7 +157,8 @@ namespace Elysian.Application.Features.Sites.Queries
         IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor,
         TimeProvider timeProvider,
         SiteTemplateCatalog? templates = null,
-        Payments.Deposits? deposits = null) : IRequestHandler<GetHomeSummaryQuery, HomeSummaryModel>
+        Payments.Deposits? deposits = null,
+        Payments.PaymentConnections? connections = null) : IRequestHandler<GetHomeSummaryQuery, HomeSummaryModel>
     {
         public const int UpcomingDays = 7;
         public const int ClosingDays = 7;
@@ -202,6 +228,9 @@ namespace Elysian.Application.Features.Sites.Queries
                 checklist.Add(new(HomeChecklistKeys.Calendar, await context.OAuthTokens.AsNoTracking()
                     .AnyAsync(t => t.OAuthProvider == OAuthProviders.Google && t.RefreshToken != null, cancellationToken)));
                 checklist.Add(new(HomeChecklistKeys.Availability, await AvailabilitySavedAsync(cancellationToken)));
+                // As ProductSessions.CanBeBooked: a sample is there to look at, and is never booked
+                checklist.Add(new(HomeChecklistKeys.BookableSession, await context.ProductSessions.AsNoTracking()
+                    .AnyAsync(s => s.IsBookable && !s.IsSample && context.Products.Any(p => p.ProductId == s.ProductId), cancellationToken)));
             }
 
             HomeGalleriesModel? galleries = null;
@@ -213,13 +242,18 @@ namespace Elysian.Application.Features.Sites.Queries
                         && context.ClientGalleries.Any(g => g.GalleryId == a.GalleryId && g.PublishedAt != null), cancellationToken)));
             }
 
+            // The account as a payment asks about it: one that was disconnected takes nothing
+            var sells = Has(ModuleNames.Stays) || Has(ModuleNames.Shop);
+            var ready = sells && await context.PaymentAccounts.AsNoTracking().AnyAsync(a => a.CanTakePayments && a.DisconnectedAt == null, cancellationToken);
+            var payments = !sells || connections == null ? null
+                : new HomePaymentsModel(connections.Available, connections.Live, ready, connections.CanTest, connections.Live ? null : connections.Tenant.PaymentsLiveRequestedAt);
+
             HomeStaysModel? stays = null;
             if (Has(ModuleNames.Stays))
             {
                 checklist.Add(new(HomeChecklistKeys.StayProperty, await context.StayProperties.AsNoTracking()
                     .AnyAsync(p => p.Status == StayPropertyStatuses.Listed, cancellationToken)));
-                checklist.Add(new(HomeChecklistKeys.StayPayments, await context.PaymentAccounts.AsNoTracking()
-                    .AnyAsync(account => account.CanTakePayments, cancellationToken)));
+                checklist.Add(new(HomeChecklistKeys.StayPayments, ready));
                 stays = await StaysAsync(cancellationToken);
             }
 
@@ -233,19 +267,29 @@ namespace Elysian.Application.Features.Sites.Queries
             if (Has(ModuleNames.Shop))
             {
                 checklist.Add(new(HomeChecklistKeys.ShopItems, await context.ShopItems.AsNoTracking().AnyAsync(i => i.Status == ShopItemStatuses.Active, cancellationToken)));
-                checklist.Add(new(HomeChecklistKeys.ShopOrdering, await Shop.ShopOrdering.TakesOrdersAsync(context, cancellationToken)));
-                checklist.Add(new(HomeChecklistKeys.ShopPayments, await context.PaymentAccounts.AsNoTracking()
-                    .AnyAsync(account => account.CanTakePayments, cancellationToken)));
+                var places = await Shop.ShopOrdering.OrderPlacesAsync(context, cancellationToken);
+                checklist.Add(new(HomeChecklistKeys.ShopOrdering, places.Ways.Count > 0));
+                checklist.Add(new(HomeChecklistKeys.ShopPayments, ready));
                 // Test orders are the owner trying things out: Home counts what is real
                 var orders = context.ShopOrders.AsNoTracking().Where(o => !o.IsTest);
                 shop = new HomeShopModel(
                     await orders.CountAsync(o => o.Status == ShopOrderStatuses.New, cancellationToken),
                     await orders.CountAsync(o => o.Status == ShopOrderStatuses.New || o.Status == ShopOrderStatuses.Preparing || o.Status == ShopOrderStatuses.Ready, cancellationToken),
                     await orders.CountAsync(o => (o.Status == ShopOrderStatuses.Expired || o.Status == ShopOrderStatuses.Cancelled) && o.PaidCents > o.RefundedCents, cancellationToken),
-                    await Shop.ShopLowStock.LowCountAsync(context, cancellationToken));
+                    await Shop.ShopLowStock.LowCountAsync(context, cancellationToken), places.Ways, places.Taking, places.Paused);
             }
 
-            return new HomeSummaryModel(template?.Name, website, bookings, galleries, checklist, stays, shop);
+            if (payments != null)
+            {
+                checklist.Add(new(HomeChecklistKeys.PaymentsLive, payments.Live));
+                // Test orders are removed when a site goes live, and there is nothing left to try
+                if (shop != null)
+                {
+                    checklist.Add(new(HomeChecklistKeys.ShopTestOrder, payments.Live || await context.ShopOrders.AsNoTracking().AnyAsync(o => o.IsTest && o.PaidAt != null, cancellationToken)));
+                }
+            }
+
+            return new HomeSummaryModel(template?.Name, website, bookings, galleries, checklist, stays, shop, payments);
         }
 
         /// <summary>The site's manifest, or none when it can't be read: Home still draws, without what needs it</summary>
