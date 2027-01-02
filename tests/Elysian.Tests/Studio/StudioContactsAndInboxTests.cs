@@ -34,7 +34,7 @@ namespace Elysian.Tests.Studio
         // ---- The module and who may use it
 
         [Fact]
-        public void The_module_is_known_offered_to_photography_sites_and_in_no_plan()
+        public void The_module_is_known_offered_to_photography_sites_and_comes_with_Pro_alone()
         {
             Assert.Equal("studio", ModuleNames.Studio);
             Assert.Contains(ModuleNames.Studio, ModuleNames.All);
@@ -45,7 +45,7 @@ namespace Elysian.Tests.Studio
 
             Assert.True(PlatformCatalog.Photography.Offers(ModuleNames.Studio));
             Assert.DoesNotContain(ModuleNames.Studio, PlatformCatalog.Photography.IncludedModules);
-            Assert.DoesNotContain(SitePlanCatalog.All, plan => plan.Modules.Contains(ModuleNames.Studio));
+            Assert.Equal(SitePlanCatalog.Pro, Assert.Single(SitePlanCatalog.All, plan => plan.Modules.Contains(ModuleNames.Studio)));
         }
 
         [Fact]

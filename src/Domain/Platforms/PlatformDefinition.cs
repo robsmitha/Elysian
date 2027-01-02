@@ -90,8 +90,7 @@ namespace Elysian.Domain.Platforms
             "Photography",
             HasCloudRuntime: true,
             IncludedModules: [ModuleNames.Photos],
-            // Delivery (client galleries) and Studio (contacts, the inbox) are given to a site by hand for now:
-            // no plan includes them yet
+            // All of them come with the Pro plan; Delivery is client galleries, Studio contacts, contracts and invoices
             AddOnModules: [ModuleNames.Booking, ModuleNames.Instagram, ModuleNames.Delivery, ModuleNames.Studio],
             MerchantType: "Store",
             DefaultTemplate: "journal",

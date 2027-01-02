@@ -536,7 +536,7 @@ namespace Elysian.Tests.Billing
             Assert.Equal(("harbor-pine", "Harbor & Pine", PlatformNames.Photography, RuntimeNames.Cloud, TenantStatusNames.Active),
                 (site.Identifier, site.Name, site.Platform, site.Runtime, site.Status));
             var modules = await platform.TenantModules.ToListAsync();
-            Assert.Equal([ModuleNames.Booking, ModuleNames.Instagram, ModuleNames.Photos], modules.Select(m => m.ModuleKey).Order());
+            Assert.Equal([ModuleNames.Booking, ModuleNames.Delivery, ModuleNames.Instagram, ModuleNames.Photos, ModuleNames.Studio], modules.Select(m => m.ModuleKey).Order());
             Assert.All(modules, m => Assert.Equal("sub_1", m.BillingReference));
 
             // The page's link leads to a code that really is one of the site's invites, for an owner, for 30 days
@@ -859,7 +859,7 @@ namespace Elysian.Tests.Billing
             Assert.Empty(platform.TenantInvites);
 
             // The plan it was for, paid for by the new subscription, and no longer marked as free
-            Assert.Equal([ModuleNames.Booking, ModuleNames.Instagram, ModuleNames.Photos],
+            Assert.Equal([ModuleNames.Booking, ModuleNames.Delivery, ModuleNames.Instagram, ModuleNames.Photos, ModuleNames.Studio],
                 (await platform.TenantModules.Where(m => m.Status == TenantModuleStatus.Active).Select(m => m.ModuleKey).ToListAsync()).Order());
             var row = await platform.SiteSubscriptions.SingleAsync();
             Assert.Equal((SiteBillingKinds.Subscription, "old-site", "pro", "monthly", 20_00, "sub_1"),

@@ -22,9 +22,13 @@ namespace Elysian.Application.Features.Billing
     /// </summary>
     public static class SitePlans
     {
+        /// <param name="samePlan">
+        /// The site is already on the plan and only how it is paid for changes, by the month or by the year: what
+        /// it was given by hand beyond the plan is then left on.
+        /// </param>
         /// <returns>False when there is no such site</returns>
         public static async Task<bool> ApplyAsync(PlatformContext platform, string identifier, SitePlanDefinition plan, string? billingReference,
-            string actor, DateTimeOffset now, CancellationToken cancellationToken)
+            string actor, DateTimeOffset now, CancellationToken cancellationToken, bool samePlan = false)
         {
             var tenant = await platform.Tenants.FirstOrDefaultAsync(t => t.Identifier == identifier, cancellationToken);
             var definition = PlatformCatalog.Find(tenant?.Platform);
@@ -43,6 +47,10 @@ namespace Elysian.Application.Features.Billing
                 // A module no plan sells is given to a site by hand, so a plan has no say over it: without
                 // this, changing a site's plan would switch off what the platform owner switched on
                 // (a plan of this kind of site: what a photographer's plan sells says nothing about a stays site)
+                if (!wanted && samePlan)
+                {
+                    continue;
+                }
                 if (!wanted && !SitePlanCatalog.All.Any(p => SitePlanCatalog.Suits(p, tenant.Platform) && p.Modules.Contains(module, StringComparer.OrdinalIgnoreCase)))
                 {
                     continue;
@@ -268,11 +276,12 @@ namespace Elysian.Application.Features.Billing
 
             var now = timeProvider.GetUtcNow();
             var from = $"{before?.Name ?? row.PlanKey ?? "no plan"}, {row.Interval}";
+            var samePlan = string.Equals(row.PlanKey, plan.Key, StringComparison.OrdinalIgnoreCase);
             row.PlanKey = plan.Key;
             row.Interval = price.Kind;
             row.AmountCents = price.AmountCents;
             row.ModifiedAt = now;
-            await SitePlans.ApplyAsync(platform, row.TenantIdentifier, definition, row.ProviderSubscriptionId, Actor, now, cancellationToken);
+            await SitePlans.ApplyAsync(platform, row.TenantIdentifier, definition, row.ProviderSubscriptionId, Actor, now, cancellationToken, samePlan);
             Log(row.TenantIdentifier, BillingActionKinds.ChangePlan,
                 $"Moved from {from} to {plan.Name}, {price.Kind}{(once > 0 ? $", charging {SiteOrderEmails.Dollars(once)} once" : "")}", reason, once > 0 ? once : null);
             await FinishAsync(row, cancellationToken);
