@@ -25,11 +25,15 @@ namespace Elysian.Domain.Platforms
             MonthlyCents: 20_00,
             YearlyCents: 200_00);
 
+        /// <summary>
+        /// The site with everything for running the client side: sessions booked online, Instagram, private client
+        /// galleries (Delivery), and contacts, contracts and invoices (Studio).
+        /// </summary>
         public static readonly SitePlanDefinition Pro = new(
             "pro",
             "Pro",
             PlatformNames.Photography,
-            Modules: [ModuleNames.Photos, ModuleNames.Booking, ModuleNames.Instagram],
+            Modules: [ModuleNames.Photos, ModuleNames.Booking, ModuleNames.Instagram, ModuleNames.Delivery, ModuleNames.Studio],
             SetupCents: 400_00,
             MonthlyCents: 20_00,
             YearlyCents: 200_00);

@@ -78,7 +78,7 @@ namespace Elysian.Tests.ClientGalleries
         }
 
         [Fact]
-        public void The_module_is_known_and_no_plan_switches_it_on_yet()
+        public void The_module_is_known_and_comes_with_the_Pro_plan_alone()
         {
             Assert.Contains(ModuleNames.Delivery, ModuleNames.All);
             Assert.Equal("delivery", ModuleNames.Delivery);
@@ -86,9 +86,9 @@ namespace Elysian.Tests.ClientGalleries
             Assert.Equal(ModuleNames.Delivery, Application.Behaviors.RequestModules.For(typeof(Application.Features.ClientGalleries.Queries.GetClientGalleryMediaQuery)));
 
             Assert.DoesNotContain(ModuleNames.Delivery, PlatformCatalog.Photography.IncludedModules);
-            // The platform owner can give it to a photography site; no plan does
+            // The platform owner can still give it to a photography site on another plan
             Assert.True(PlatformCatalog.Photography.Offers(ModuleNames.Delivery));
-            Assert.DoesNotContain(SitePlanCatalog.All, plan => plan.Modules.Contains(ModuleNames.Delivery));
+            Assert.Equal(SitePlanCatalog.Pro, Assert.Single(SitePlanCatalog.All, plan => plan.Modules.Contains(ModuleNames.Delivery)));
         }
 
         // ---- Creating

@@ -65,7 +65,7 @@ namespace Elysian.Tests.Billing
 
             var pro = model.Plans[1];
             Assert.Equal((400_00, 20_00, 200_00), (pro.SetupCents, pro.MonthlyCents, pro.YearlyCents));
-            Assert.Equal([ModuleNames.Photos, ModuleNames.Booking, ModuleNames.Instagram], pro.Modules);
+            Assert.Equal([ModuleNames.Photos, ModuleNames.Booking, ModuleNames.Instagram, ModuleNames.Delivery, ModuleNames.Studio], pro.Modules);
         }
 
         [Fact]

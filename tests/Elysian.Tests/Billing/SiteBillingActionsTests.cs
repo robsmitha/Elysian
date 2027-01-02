@@ -215,7 +215,7 @@ namespace Elysian.Tests.Billing
             Assert.Equal(("pro", "yearly", 200_00), (row.PlanKey, row.Interval, row.AmountCents));
 
             var modules = await platform.TenantModules.Where(m => m.Status == TenantModuleStatus.Active).Select(m => m.ModuleKey).ToListAsync();
-            Assert.Equal([ModuleNames.Booking, ModuleNames.Instagram, ModuleNames.Photos], modules.Order());
+            Assert.Equal([ModuleNames.Booking, ModuleNames.Delivery, ModuleNames.Instagram, ModuleNames.Photos, ModuleNames.Studio], modules.Order());
             Assert.All(await platform.TenantModules.Where(m => m.ModuleKey != ModuleNames.Photos).ToListAsync(), m => Assert.Equal("sub_1", m.BillingReference));
             Assert.Equal(50, (await platform.Tenants.SingleAsync()).StorageQuotaGb);
             Assert.Equal([Site], hostMap.Synced);
@@ -227,15 +227,46 @@ namespace Elysian.Tests.Billing
         [Fact]
         public async Task A_module_no_plan_sells_is_left_as_it_was_when_the_plan_changes()
         {
-            await SubscribedAsync("pro");
+            // A shop given invoices by hand: no shop plan sells Studio, though a photographer's does
+            (await platform.Tenants.SingleAsync()).Platform = PlatformNames.Shop;
+            await SubscribedAsync("ordering");
+            platform.TenantModules.Add(
+                PlatformContext.Stamp(new TenantModule { TenantId = "t-1", ModuleKey = ModuleNames.Studio, Status = TenantModuleStatus.Active }, "seed", Now));
+            await platform.SaveChangesAsync();
+
+            await new ChangeSitePlanCommandHandler(Actions()).Handle(new ChangeSitePlanCommand(Site, "website", "monthly", ChargeSetupDifference: true, "Smaller"), default);
+
+            Assert.Equal(TenantModuleStatus.Active, (await platform.TenantModules.SingleAsync(m => m.ModuleKey == ModuleNames.Studio)).Status);
+            Assert.DoesNotContain(SitePlanCatalog.For(PlatformNames.Shop), plan => plan.Modules.Contains(ModuleNames.Studio));
+        }
+
+        [Fact]
+        public async Task Paying_by_the_year_instead_takes_nothing_away_that_the_site_was_given_by_hand()
+        {
+            await SubscribedAsync("basic");
             platform.TenantModules.Add(
                 PlatformContext.Stamp(new TenantModule { TenantId = "t-1", ModuleKey = ModuleNames.Delivery, Status = TenantModuleStatus.Active }, "seed", Now));
             await platform.SaveChangesAsync();
 
-            await new ChangeSitePlanCommandHandler(Actions()).Handle(new ChangeSitePlanCommand(Site, "basic", "monthly", ChargeSetupDifference: true, "Smaller"), default);
+            await new ChangeSitePlanCommandHandler(Actions()).Handle(new ChangeSitePlanCommand(Site, "basic", "yearly", ChargeSetupDifference: true, "Prefers a year"), default);
 
             Assert.Equal(TenantModuleStatus.Active, (await platform.TenantModules.SingleAsync(m => m.ModuleKey == ModuleNames.Delivery)).Status);
-            Assert.DoesNotContain(SitePlanCatalog.All, plan => plan.Modules.Contains(ModuleNames.Delivery));
+            // Nor does it switch on anything Basic doesn't have
+            Assert.Equal(2, await platform.TenantModules.CountAsync());
+        }
+
+        [Fact]
+        public async Task A_site_already_on_Pro_gets_what_was_added_to_the_plan_when_the_plan_is_next_applied()
+        {
+            await SubscribedAsync("pro");
+            platform.TenantModules.Add(
+                PlatformContext.Stamp(new TenantModule { TenantId = "t-1", ModuleKey = ModuleNames.Booking, Status = TenantModuleStatus.Active }, "seed", Now));
+            await platform.SaveChangesAsync();
+
+            await new ChangeSitePlanCommandHandler(Actions()).Handle(new ChangeSitePlanCommand(Site, "pro", "yearly", ChargeSetupDifference: true, "Prefers a year"), default);
+
+            var modules = await platform.TenantModules.Where(m => m.Status == TenantModuleStatus.Active).Select(m => m.ModuleKey).ToListAsync();
+            Assert.Equal(SitePlanCatalog.Pro.Modules.Order(), modules.Order());
         }
 
         [Fact]
