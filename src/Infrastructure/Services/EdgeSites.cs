@@ -28,7 +28,8 @@ namespace Elysian.Infrastructure.Services
         /// contentVersion is null until the site has published; primaryHost is where every other address
         /// redirects to. platform is the tenant's product line: each platform's Worker draws only its own
         /// sites, and an entry written before it was recorded has none. A site that shows samples also has <c>samples</c>: <c>{ specialty, slots, categories,
-        /// sessions, starter }</c> (EdgeSamples). It is left out for every other site.
+        /// sessions, starter }</c> (EdgeSamples). It is left out for every other site. A site's sandbox has
+        /// <c>sandbox: true</c>, which is left out the same way.
         /// </summary>
         public static string Host(string host) => $"host:{host}";
 
@@ -204,8 +205,20 @@ namespace Elysian.Infrastructure.Services
         public Task PointToVersionAsync(string tenantIdentifier, int version, CancellationToken cancellationToken) =>
             WriteHostsAsync(tenantIdentifier, version, required: true, cancellationToken);
 
-        public Task SyncAsync(string tenantIdentifier, CancellationToken cancellationToken) =>
-            WriteHostsAsync(tenantIdentifier, contentVersion: null, required: false, cancellationToken);
+        public async Task SyncAsync(string tenantIdentifier, CancellationToken cancellationToken)
+        {
+            await WriteHostsAsync(tenantIdentifier, contentVersion: null, required: false, cancellationToken);
+
+            // A site's sandbox has its status and its add-ons, so what was just told about the one is told about
+            // the other. One that is being copied has no address yet, and is told when it is done.
+            var sandbox = await platform.Tenants.AsNoTracking()
+                .Where(t => t.SandboxOf != null && t.SandboxState == SandboxStates.Ready && platform.Tenants.Any(s => s.Id == t.SandboxOf && s.Identifier == tenantIdentifier))
+                .Select(t => t.Identifier).FirstOrDefaultAsync(cancellationToken);
+            if (sandbox != null)
+            {
+                await WriteHostsAsync(sandbox, contentVersion: null, required: false, cancellationToken);
+            }
+        }
 
         public async Task RemoveAsync(string host, CancellationToken cancellationToken)
         {
@@ -263,6 +276,11 @@ namespace Elysian.Infrastructure.Services
             {
                 // A tenant from before platforms were recorded says nothing, and is taken for a photography site
                 fields.Remove("platform");
+            }
+            if (SiteSandboxes.IsSandbox(tenant))
+            {
+                // Its pages say so, and are kept out of search engines. Left out for every real site.
+                fields["sandbox"] = true;
             }
             if (TenantSamples.Read(tenant.Samples).Edge is { } samples)
             {

@@ -9,5 +9,13 @@ namespace Elysian.Application.Interfaces
     {
         /// <returns>How many rows were removed</returns>
         Task<int> EraseAsync(string tenantId, string tenantIdentifier, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Empties the given tables of a site's sandbox, for starting it over. Each statement asks the database
+        /// itself whether the tenant is a sandbox, so a real site's rows can't be removed this way whatever is passed.
+        /// </summary>
+        /// <returns>How many rows were removed</returns>
+        Task<int> EmptySandboxAsync(string sandboxId, IReadOnlyList<string> tables, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
     }
 }

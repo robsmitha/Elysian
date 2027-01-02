@@ -12,6 +12,7 @@ using System.Security.Claims;
 namespace Elysian.Application.Features.Members.Queries
 {
     [Authorize(Policy = PolicyNames.MemberRead)]
+    [Elysian.Domain.Platforms.NotInSandbox("People aren't kept")]
     public record GetMembersQuery : IRequest<List<MemberModel>>;
 
     public class GetMembersQueryHandler(ElysianContext context) : IRequestHandler<GetMembersQuery, List<MemberModel>>
@@ -23,6 +24,7 @@ namespace Elysian.Application.Features.Members.Queries
     }
 
     [Authorize(Policy = PolicyNames.MemberRead)]
+    [Elysian.Domain.Platforms.NotInSandbox("Invites aren't kept")]
     public record GetInvitesQuery : IRequest<List<InviteModel>>;
 
     public class GetInvitesQueryHandler(ElysianContext context, TimeProvider timeProvider) : IRequestHandler<GetInvitesQuery, List<InviteModel>>
@@ -54,7 +56,7 @@ namespace Elysian.Application.Features.Members.Queries
                 throw new UnauthorizedAccessException();
             }
 
-            var tenants = (await tenantStore.GetAllAsync()).Where(t => t.Id != null && t.Identifier != null).ToList();
+            var tenants = (await tenantStore.GetAllAsync()).Where(t => t.Id != null && t.Identifier != null && string.IsNullOrEmpty(t.SandboxOf)).ToList();
 
             if (options.Value.PlatformAdminSubjects.Contains(subject, StringComparer.OrdinalIgnoreCase))
             {

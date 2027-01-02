@@ -134,6 +134,8 @@ namespace Elysian.Infrastructure.Context
                 builder.Property(t => t.TemplateKey).HasMaxLength(64);
                 builder.Property(t => t.PaymentsMode).HasMaxLength(16);
                 builder.Property(t => t.PaymentsModeChangedBy).HasMaxLength(256);
+                builder.Property(t => t.SandboxOf).HasMaxLength(64);
+                builder.Property(t => t.SandboxState).HasMaxLength(16);
                 builder.ToTable("TenantInfo");
             });
 
@@ -195,6 +197,67 @@ namespace Elysian.Infrastructure.Context
             modelBuilder.Entity<ShopOrderChange>(ShopOrderChange.Configuration.ConfigureColumns);
 
             base.OnModelCreating(modelBuilder);
+        }
+
+        public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+        {
+            await FollowInSandboxesAsync(cancellationToken);
+            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        }
+
+        /// <summary>
+        /// A site's sandbox has the site's own status and add-ons. Whatever changes them on the site changes them
+        /// on its sandbox in the same save, here, so no command that suspends a site or sells it something has to
+        /// remember that there are two, and the two can't differ.
+        /// </summary>
+        private async Task FollowInSandboxesAsync(CancellationToken cancellationToken)
+        {
+            var sites = ChangeTracker.Entries<ElysianTenantInfo>()
+                .Where(e => e.State == EntityState.Modified && e.Entity.SandboxOf == null
+                    && (e.Property(t => t.Status).IsModified || e.Property(t => t.DeleteAfter).IsModified))
+                .Select(e => e.Entity).ToList();
+            var modules = ChangeTracker.Entries<TenantModule>()
+                .Where(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
+                .Select(e => (e.Entity, Gone: e.State == EntityState.Deleted)).ToList();
+            if (sites.Count == 0 && modules.Count == 0)
+            {
+                return;
+            }
+
+            var ids = sites.Select(s => s.Id).Concat(modules.Select(m => m.Entity.TenantId)).Distinct().ToList();
+            var sandboxes = await Tenants.Where(t => t.SandboxOf != null && ids.Contains(t.SandboxOf)).ToListAsync(cancellationToken);
+            foreach (var sandbox in sandboxes)
+            {
+                if (sites.FirstOrDefault(s => s.Id == sandbox.SandboxOf) is { } site)
+                {
+                    (sandbox.Status, sandbox.DeleteAfter) = (site.Status, site.DeleteAfter);
+                }
+
+                var changed = modules.Where(m => m.Entity.TenantId == sandbox.SandboxOf).ToList();
+                if (changed.Count == 0)
+                {
+                    continue;
+                }
+                var own = await TenantModules.Where(m => m.TenantId == sandbox.Id).ToListAsync(cancellationToken);
+                foreach (var (module, gone) in changed)
+                {
+                    var row = own.FirstOrDefault(m => string.Equals(m.ModuleKey, module.ModuleKey, StringComparison.OrdinalIgnoreCase));
+                    if (gone || module.IsDeleted)
+                    {
+                        if (row != null)
+                        {
+                            TenantModules.Remove(row);
+                        }
+                        continue;
+                    }
+                    if (row == null)
+                    {
+                        row = Stamp(new TenantModule { TenantId = sandbox.Id!, ModuleKey = module.ModuleKey }, module.ModifiedByUserId ?? "system", module.ModifiedAt);
+                        TenantModules.Add(row);
+                    }
+                    row.Status = module.Status;
+                }
+            }
         }
 
         /// <summary>

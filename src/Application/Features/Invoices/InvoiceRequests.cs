@@ -452,7 +452,7 @@ namespace Elysian.Application.Features.Invoices
                 }
                 invoice.SentAt = now;
                 // An order's own fee, kept as it is today: what the platform asks later changes nothing already sent
-                invoice.PlatformFeeBps = invoice.IsShops() && !invoice.IsTest ? platform?.Value.Fee ?? 0 : 0;
+                invoice.PlatformFeeBps = invoice.IsShops() && !invoice.IsTest && !Domain.Platforms.SiteSandboxes.IsSandbox(context.TenantInfo as ElysianTenantInfo) ? platform?.Value.Fee ?? 0 : 0;
                 // A deposit that covers all of it leaves nothing to pay
                 var covered = payments.All(p => p.PaidAt != null);
                 invoice.Status = covered ? InvoiceStatuses.Paid : InvoiceStatuses.Sent;

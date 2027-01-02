@@ -18,6 +18,7 @@ namespace Elysian.Application.Features.GoogleCalendar.Commands
     /// </summary>
     [RequiresPlatformAdmin]
     [Authorize(Policy = PolicyNames.PhotoWrite)]
+    [Elysian.Domain.Platforms.NotInSandbox("Google Calendar can't be connected")]
     public record ConnectGoogleCalendarCommand(string RefreshToken) : IRequest<GoogleCalendarConnectionModel>
     {
         // Request logging prints commands; the token must never appear there

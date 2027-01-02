@@ -131,6 +131,45 @@ namespace Elysian.Infrastructure.Services
             return names;
         }
 
+        public async Task<int> CopyFolderAsync(string fromFolder, string toFolder, Func<string, string> rename, CancellationToken cancellationToken = default)
+        {
+            RequireFolder(fromFolder);
+            RequireFolder(toFolder);
+            await EnsureContainersAsync(cancellationToken);
+
+            var copied = 0;
+            // Variants first: an original that lands starts being made ready again unless its photo already is
+            foreach (var container in new[] { _public, _originals })
+            {
+                var names = new List<string>();
+                await foreach (var blob in container.GetBlobsAsync(prefix: fromFolder, cancellationToken: cancellationToken))
+                {
+                    names.Add(blob.Name);
+                }
+
+                // Storage copies them itself: nothing is downloaded here
+                await Parallel.ForEachAsync(names, new ParallelOptions { MaxDegreeOfParallelism = 16, CancellationToken = cancellationToken }, async (name, cancelled) =>
+                {
+                    var target = rename(name);
+                    if (!target.StartsWith(toFolder, StringComparison.Ordinal))
+                    {
+                        throw new InvalidOperationException("A copied file must go in the folder being copied to.");
+                    }
+                    try
+                    {
+                        var copy = await container.GetBlobClient(target).StartCopyFromUriAsync(container.GetBlobClient(name).Uri, cancellationToken: cancelled);
+                        await copy.WaitForCompletionAsync(cancelled);
+                        Interlocked.Increment(ref copied);
+                    }
+                    catch (Azure.RequestFailedException ex) when (ex.Status == 404)
+                    {
+                        // Deleted from the site while it was being copied
+                    }
+                });
+            }
+            return copied;
+        }
+
         public string GetPublicUrl(string blobPath)
         {
             // A site drawn with a template is served from the platform's images host

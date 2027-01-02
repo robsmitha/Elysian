@@ -50,6 +50,20 @@ namespace Elysian.Tests.Payments
         }
 
         [Fact]
+        public async Task A_deposit_is_given_back_on_the_account_it_was_paid_into_whichever_the_site_uses_now()
+        {
+            var id = await Paid();
+            Assert.Equal("acct_1", (await host.OtherContext().BookingPayments.SingleAsync()).StripeAccountId);
+            var account = await host.Context.PaymentAccounts.SingleAsync();
+            account.StripeAccountId = "acct_2";
+            await host.Context.SaveChangesAsync();
+
+            await Cancel(id, refund: true);
+
+            Assert.Equal([("acct_1", "pi_cs_test_1")], gateway.Refunded);
+        }
+
+        [Fact]
         public async Task Cancelling_without_a_refund_keeps_the_deposit_and_the_email_says_nothing_of_it()
         {
             var id = await Paid();

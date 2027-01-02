@@ -424,7 +424,7 @@ namespace Elysian.Application.Features.Shop
             priced = [.. priced.Select((l, i) => l with { OffCents = best.OffCents[i] })];
             ShopSums Sum(bool withTip) => ShopQuoteCalculator.Sum(priced,
                 new ShopSumTerms(taxRate, fee, feeTaxed, null,
-                    withTip && input.TipCents == null ? input.TipPercent : null, withTip ? input.TipCents : null, test ? 0 : platform.Value.Fee));
+                    withTip && input.TipCents == null ? input.TipPercent : null, withTip ? input.TipCents : null, test ? 0 : PlatformFeeBps));
 
             // ---- A service: where it is done, how long it takes and what is paid for it now
             // A deposit is a deposit only when it is less than what the service comes to; otherwise the whole price is paid, as if none were set
@@ -562,7 +562,7 @@ namespace Elysian.Application.Features.Shop
         }
 
         /// <summary>The platform's share of an order's goods, in hundredths of a percent</summary>
-        public int PlatformFeeBps => platform.Value.Fee;
+        public int PlatformFeeBps => Domain.Platforms.SiteSandboxes.IsSandbox(context.TenantInfo as ElysianTenantInfo) ? 0 : platform.Value.Fee;
 
         /// <summary>Things the shop is putting in an order that exists: priced as they are today, and checked against what the order's location has</summary>
         public async Task<List<(ShopCartLine? Line, ShopQuoteLine Shown)>> ForOrderAsync(ShopOrder order, IReadOnlyList<ShopCartLineInput> asked, CancellationToken cancellationToken)

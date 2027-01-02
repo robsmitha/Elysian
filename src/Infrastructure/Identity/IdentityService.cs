@@ -15,7 +15,7 @@ using System.Security.Claims;
 namespace Elysian.Infrastructure.Identity
 {
     public partial class IdentityService(ElysianContext context, IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor,
-        TimeProvider timeProvider, ILogger<IdentityService> logger, IOptions<AuthSettings>? authOptions = null) : IIdentityService
+        TimeProvider timeProvider, ILogger<IdentityService> logger, IOptions<AuthSettings>? authOptions = null, PlatformContext? platform = null) : IIdentityService
     {
         private const string IdentityProviderAad = "aad";
 

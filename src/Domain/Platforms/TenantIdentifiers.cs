@@ -39,6 +39,8 @@ namespace Elysian.Domain.Platforms
 
         public static bool IsReserved(string? identifier) =>
             identifier != null
-            && (Reserved.Contains(identifier) || identifier.StartsWith(ReservedPrefix, StringComparison.OrdinalIgnoreCase));
+            && (Reserved.Contains(identifier) || identifier.StartsWith(ReservedPrefix, StringComparison.OrdinalIgnoreCase)
+                // A site's sandbox takes its site's name and this ending, so nobody else can have it
+                || identifier.EndsWith(SiteSandboxes.Suffix, StringComparison.OrdinalIgnoreCase));
     }
 }

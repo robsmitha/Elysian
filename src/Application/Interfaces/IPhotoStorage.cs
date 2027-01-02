@@ -36,6 +36,15 @@ namespace Elysian.Application.Interfaces
         Task<IReadOnlySet<string>> ListVariantsAsync(string prefix, CancellationToken cancellationToken = default);
 
         /// <summary>
+        /// Copies every file under one folder, originals and variants, to the names given for them. Both folders
+        /// are whole ones that end with a slash. Copying again writes over what is there.
+        /// </summary>
+        /// <param name="rename">A file's new name, which must be in <paramref name="toFolder"/></param>
+        /// <returns>How many were copied</returns>
+        Task<int> CopyFolderAsync(string fromFolder, string toFolder, Func<string, string> rename, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        /// <summary>
         /// Public (CDN) URL for a path inside the variants container
         /// </summary>
         string GetPublicUrl(string blobPath);

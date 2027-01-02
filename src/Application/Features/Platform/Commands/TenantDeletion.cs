@@ -57,6 +57,10 @@ namespace Elysian.Application.Features.Platform.Commands
             var tenant = await platform.Tenants.FirstOrDefaultAsync(t => t.Identifier == identifier, cancellationToken)
                 ?? throw new NotFoundException("Site", identifier);
 
+            if (SiteSandboxes.IsSandbox(tenant))
+            {
+                throw new ConflictException("This is a site's sandbox. It is deleted with its site.");
+            }
             if (tenant.Runtime != RuntimeNames.Cloud)
             {
                 throw new ConflictException("This site has its own code, so it can't be deleted here.");
@@ -82,10 +86,13 @@ namespace Elysian.Application.Features.Platform.Commands
             await platform.SaveChangesAsync(cancellationToken);
             var due = tenant.DeleteAfter == null || tenant.DeleteAfter <= now;
 
+            // Its sandbox was marked with it, in the same save (PlatformContext), and goes the same way
+            var sandbox = await platform.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.SandboxOf == tenant.Id, cancellationToken);
+
             // Its addresses stop answering now, not when the job gets to them
             if (hostMap != null)
             {
-                var hosts = await platform.TenantDomains.AsNoTracking().Where(d => d.TenantId == tenant.Id).Select(d => d.Host).ToListAsync(cancellationToken);
+                var hosts = await platform.TenantDomains.AsNoTracking().Where(d => d.TenantId == tenant.Id || (sandbox != null && d.TenantId == sandbox.Id)).Select(d => d.Host).ToListAsync(cancellationToken);
                 foreach (var host in hosts)
                 {
                     await hostMap.RemoveAsync(host, cancellationToken);
@@ -94,6 +101,10 @@ namespace Elysian.Application.Features.Platform.Commands
 
             if (due)
             {
+                if (sandbox != null)
+                {
+                    await queue.EnqueueAsync(new TenantJobMessage(sandbox.Identifier!, TenantJobCatalog.DeleteSite), cancellationToken);
+                }
                 await queue.EnqueueAsync(new TenantJobMessage(identifier, TenantJobCatalog.DeleteSite), cancellationToken);
                 logger?.LogWarning("{Tenant} is being deleted", identifier);
             }

@@ -245,6 +245,8 @@ namespace Elysian.Application.Features.Sites.Queries
             // The account as a payment asks about it: one that was disconnected takes nothing
             var sells = Has(ModuleNames.Stays) || Has(ModuleNames.Shop);
             var ready = sells && await context.PaymentAccounts.AsNoTracking().AnyAsync(a => a.CanTakePayments && a.DisconnectedAt == null, cancellationToken);
+            // A site's sandbox takes test payments from the start, with no account of its own
+            ready |= sells && connections is { InSandbox: true } && await connections.FindAccountAsync(cancellationToken) is { CanTakePayments: true };
             var payments = !sells || connections == null ? null
                 : new HomePaymentsModel(connections.Available, connections.Live, ready, connections.CanTest, connections.Live ? null : connections.Tenant.PaymentsLiveRequestedAt);
 

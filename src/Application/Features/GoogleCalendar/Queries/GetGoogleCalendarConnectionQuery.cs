@@ -14,11 +14,18 @@ namespace Elysian.Application.Features.GoogleCalendar.Queries
     public record GetGoogleCalendarConnectionQuery : IRequest<GoogleCalendarConnectionModel>;
 
     public class GetGoogleCalendarConnectionQueryHandler(IGoogleTokenStore tokenStore, IGoogleCalendarService calendarService,
-        TimeProvider timeProvider, ILogger<GetGoogleCalendarConnectionQueryHandler> logger)
+        TimeProvider timeProvider, ILogger<GetGoogleCalendarConnectionQueryHandler> logger,
+        Finbuckle.MultiTenant.Abstractions.IMultiTenantContextAccessor<Domain.Data.ElysianTenantInfo>? tenants = null)
         : IRequestHandler<GetGoogleCalendarConnectionQuery, GoogleCalendarConnectionModel>
     {
         public async Task<GoogleCalendarConnectionModel> Handle(GetGoogleCalendarConnectionQuery request, CancellationToken cancellationToken)
         {
+            // A sandbox has a calendar of its own from the start, and never Google's
+            if (Domain.Platforms.SiteSandboxes.IsSandbox(tenants?.MultiTenantContext?.TenantInfo))
+            {
+                return new GoogleCalendarConnectionModel(true, await calendarService.VerifyAccessAsync(cancellationToken), null, null, null);
+            }
+
             var token = await tokenStore.GetAsync(cancellationToken);
             if (token == null)
             {

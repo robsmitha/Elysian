@@ -252,6 +252,7 @@ namespace Elysian.Infrastructure.Context
         public DbSet<LobbyingReportBill> LobbyingReportBills { get; set; }
         public DbSet<LobbyingFetch> LobbyingFetches { get; set; }
         public DbSet<TenantContactEmail> TenantContactEmails { get; set; }
+        public DbSet<SandboxCalendarEvent> SandboxCalendarEvents { get; set; }
         public DbSet<TenantDomain> TenantDomains { get; set; }
         public DbSet<TenantEmailCount> TenantEmailCounts { get; set; }
         public DbSet<TenantInvite> TenantInvites { get; set; }

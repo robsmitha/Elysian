@@ -90,6 +90,9 @@ namespace Elysian.Infrastructure
                 .AddInterceptors(new TenantSessionContextInterceptor(bypass: true)));
             // Removing a deleted site's rows, across its tables, on that connection
             services.AddScoped<ITenantDataEraser, SqlTenantDataEraser>();
+            // A site's sandbox: which sites are offered one, and where the two of them are
+            services.Configure<SandboxSettings>(configuration.GetSection(SandboxSettings.SectionName));
+            services.AddScoped<Application.Features.Sandbox.SiteSandboxReader>();
             services.Configure<EdgeSettings>(configuration.GetSection(EdgeSettings.SectionName));
             services.AddScoped<IEdgeClientValidator, EdgeClientValidator>();
 
@@ -751,7 +754,14 @@ namespace Elysian.Infrastructure
                 services.TryAddSingleton<ILocalMailbox, SmtpLocalMailbox>();
             }
 
-            services.TryAddTransient<IEmailService, ResendEmailService>();
+            // Everything that is sent goes through the sandbox's own check first: an email from a site's sandbox
+            // goes to the site's people and nobody else
+            services.TryAddTransient<ResendEmailService>();
+            services.TryAddTransient<IEmailService>(provider => provider.GetService<PlatformContext>() is { } platform
+                ? new SandboxEmailService(provider.GetRequiredService<ResendEmailService>(), platform,
+                    provider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<SandboxEmailService>>(),
+                    provider.GetService<Finbuckle.MultiTenant.Abstractions.IMultiTenantContextAccessor<Domain.Data.ElysianTenantInfo>>())
+                : provider.GetRequiredService<ResendEmailService>());
         }
 
         /// <summary>
@@ -803,7 +813,12 @@ namespace Elysian.Infrastructure
             services.AddScoped<IGoogleTokenStore, DbGoogleTokenStore>();
             services.AddSingleton<IGoogleOAuthClient, GoogleOAuthClient>();
             services.AddScoped<IGoogleAccessTokenProvider, GoogleAccessTokenProvider>();
-            services.AddScoped<IGoogleCalendarService, GoogleCalendarService>();
+            // Google's for a real site, and a stand-in for a site's sandbox
+            services.AddScoped<GoogleCalendarService>();
+            services.AddScoped<SandboxCalendarService>();
+            services.AddScoped<IGoogleCalendarService>(provider => new TenantCalendarService(
+                provider.GetRequiredService<Finbuckle.MultiTenant.Abstractions.IMultiTenantContextAccessor<Domain.Data.ElysianTenantInfo>>(),
+                provider.GetRequiredService<GoogleCalendarService>, provider.GetRequiredService<SandboxCalendarService>()));
             services.AddScoped<BookingAvailabilityService>();
             services.AddScoped<BookingMailer>();
 
@@ -846,9 +861,13 @@ namespace Elysian.Infrastructure
 
             services.TryAddSingleton(TimeProvider.System);
 
-            services.TryAddSingleton<IPaymentGateway, StripePaymentGateway>();
-            // The platform's sandbox beside its own key, for test payments on sites whose payments are in sandbox
-            services.TryAddSingleton<IPaymentGateways, StripePaymentGateways>();
+            services.TryAddSingleton<StripePaymentGateway>();
+            // The platform's sandbox beside its own key, for a site's sandbox and for test payments on a site
+            // whose payments are in sandbox
+            services.TryAddSingleton<IPaymentGateways>(provider => new StripePaymentGateways(provider.GetRequiredService<StripePaymentGateway>(),
+                provider.GetRequiredService<IOptions<StripeSettings>>(), provider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<StripePaymentGateways>>()));
+            // What everything is handed: the one of the two that the tenant may use
+            services.TryAddSingleton<IPaymentGateway, TenantPaymentGateway>();
             services.TryAddScoped<PaymentConnections>();
             services.TryAddScoped<Deposits>();
             services.TryAddScoped<BookingPayments>();

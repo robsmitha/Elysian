@@ -20,6 +20,7 @@ namespace Elysian.Application.Features.Instagram.Commands
     /// </summary>
     [RequiresPlatformAdmin]
     [Authorize(Policy = PolicyNames.PhotoWrite)]
+    [Elysian.Domain.Platforms.NotInSandbox("Instagram can't be connected")]
     public record ConnectInstagramCommand(string AccessToken) : IRequest<InstagramConnectionModel>
     {
         // Request logging prints commands; the token must never appear there

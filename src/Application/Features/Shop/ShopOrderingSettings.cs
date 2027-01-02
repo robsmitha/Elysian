@@ -253,7 +253,9 @@ namespace Elysian.Application.Features.Shop
         {
             try
             {
-                return google != null && await google.GetAsync(cancellationToken) != null;
+                // A site's sandbox has a calendar of its own from the start
+                return Elysian.Domain.Platforms.SiteSandboxes.IsSandbox(context.TenantInfo as Elysian.Domain.Data.ElysianTenantInfo)
+                    || (google != null && await google.GetAsync(cancellationToken) != null);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

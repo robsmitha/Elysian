@@ -556,7 +556,7 @@ namespace Elysian.Application.Features.Billing
             }
 
             var site = TenantIdentifiers.Normalize(request.Identifier);
-            var tenant = await platform.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Identifier == site, cancellationToken)
+            var tenant = await platform.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Identifier == site && t.SandboxOf == null, cancellationToken)
                 ?? throw new NotFoundException("Site", site);
             if (tenant.Status == TenantStatusNames.Deleting)
             {
@@ -678,6 +678,7 @@ namespace Elysian.Application.Features.Billing
 
     /// <summary>What the site in hand is on and what it pays, for its owner</summary>
     [Authorize(Policy = PolicyNames.MemberWrite)]
+    [Elysian.Domain.Platforms.NotInSandbox("Your plan isn't shown")]
     public record GetSitePlanQuery : IRequest<SitePlanModel>;
 
     /// <param name="Url">A single-use address on Stripe's pages. Open it straight away.</param>
@@ -691,6 +692,7 @@ namespace Elysian.Application.Features.Billing
     /// monthly and yearly, cancel.
     /// </summary>
     [Authorize(Policy = PolicyNames.MemberWrite)]
+    [Elysian.Domain.Platforms.NotInSandbox("Billing can't be opened")]
     public record OpenBillingPortalCommand : IRequest<BillingPortalLink>;
 
     /// <summary>
@@ -699,6 +701,7 @@ namespace Elysian.Application.Features.Billing
     /// </summary>
     /// <param name="Plan">The plan to move to: the one GetSitePlanQuery offered</param>
     [Authorize(Policy = PolicyNames.MemberWrite)]
+    [Elysian.Domain.Platforms.NotInSandbox("Your plan can't be changed")]
     public record UpgradeSitePlanCommand(string? Plan) : IRequest<SitePlanModel>;
 
     /// <summary>The three things a site's owner does about its plan share how they find the site and its subscription</summary>

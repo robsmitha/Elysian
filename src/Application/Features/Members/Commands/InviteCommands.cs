@@ -19,6 +19,7 @@ namespace Elysian.Application.Features.Members.Commands
     /// Makes a one-time code that gives whoever redeems it a role in this tenant
     /// </summary>
     [Authorize(Policy = PolicyNames.MemberWrite)]
+    [Elysian.Domain.Platforms.NotInSandbox("People can't be invited")]
     public record CreateInviteCommand(string? Role, string? Email = null) : IRequest<CreatedInvite>;
 
     public class CreateInviteCommandValidator : AbstractValidator<CreateInviteCommand>
@@ -64,6 +65,7 @@ namespace Elysian.Application.Features.Members.Commands
     }
 
     [Authorize(Policy = PolicyNames.MemberWrite)]
+    [Elysian.Domain.Platforms.NotInSandbox("Invites can't be changed")]
     public record RevokeInviteCommand(int Id) : IRequest;
 
     public class RevokeInviteCommandHandler(ElysianContext context, TimeProvider timeProvider) : IRequestHandler<RevokeInviteCommand>

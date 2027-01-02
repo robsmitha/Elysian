@@ -212,7 +212,7 @@ namespace Elysian.Application.Features.Platform.Commands
         public static async Task<ElysianTenantInfo> FindTenantAsync(PlatformContext platform, string? identifier, CancellationToken cancellationToken)
         {
             var normalized = TenantIdentifiers.Normalize(identifier);
-            return await platform.Tenants.FirstOrDefaultAsync(t => t.Identifier == normalized, cancellationToken)
+            return await platform.Tenants.FirstOrDefaultAsync(t => t.Identifier == normalized && t.SandboxOf == null, cancellationToken)
                 ?? throw new NotFoundException("Site", normalized);
         }
 

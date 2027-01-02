@@ -100,5 +100,21 @@ namespace Elysian.Domain.Data
 
         /// <summary>When the site's owner last asked for payments to be switched on for their visitors. Cleared when they are.</summary>
         public DateTimeOffset? PaymentsLiveRequestedAt { get; set; }
+
+        /// <summary>
+        /// The id of the site this one is the sandbox of (<see cref="Platforms.SiteSandboxes"/>). Null for every
+        /// real site. Set when the sandbox is made and never changed: it is what keeps a sandbox from ever
+        /// reaching a live Stripe key, a customer's inbox or another service.
+        /// </summary>
+        public string? SandboxOf { get; set; }
+
+        /// <summary>For a sandbox: one of <see cref="Platforms.SandboxStates"/></summary>
+        public string? SandboxState { get; set; }
+
+        /// <summary>For a sandbox: when a copy was last asked for, so one that died can be told from one still going</summary>
+        public DateTimeOffset? SandboxAskedAt { get; set; }
+
+        /// <summary>For a sandbox: when its real site was last copied into it</summary>
+        public DateTimeOffset? SandboxCopiedAt { get; set; }
     }
 }

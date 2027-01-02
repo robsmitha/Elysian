@@ -43,6 +43,7 @@ namespace Elysian.Application.Features.Contact
     /// An owner's call, because it decides where the site's inquiries go.
     /// </summary>
     [Authorize(Policy = PolicyNames.SitePublish)]
+    [Elysian.Domain.Platforms.NotInSandbox("Your contact email can't be changed")]
     public record RequestContactEmailCommand(string? Email) : IRequest<ContactEmailModel>
     {
         // Keeps the address out of request logging
@@ -140,6 +141,7 @@ namespace Elysian.Application.Features.Contact
     /// messages go to that address.
     /// </summary>
     [Authorize(Policy = PolicyNames.SitePublish)]
+    [Elysian.Domain.Platforms.NotInSandbox("Your contact email can't be changed")]
     public record ConfirmContactEmailCommand(string? Code) : IRequest<ContactEmailModel>
     {
         public override string ToString() => nameof(ConfirmContactEmailCommand);

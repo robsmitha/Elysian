@@ -497,6 +497,7 @@ namespace Elysian.Application.Features.Billing
     /// site has been taken off the web for it, or it has been cancelled. Says nothing of amounts.
     /// </summary>
     [Authorize(Policy = PolicyNames.PhotoRead)]
+    [Elysian.Domain.Platforms.NotInSandbox("Your plan and billing aren't shown")]
     public record GetSiteBillingQuery : IRequest<SiteBillingModel>;
 
     public class GetSiteBillingQueryHandler(PlatformContext platform, IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor,
@@ -814,7 +815,8 @@ namespace Elysian.Application.Features.Billing
             var since = now - period;
             var live = billing.IsLive;
 
-            var tenants = await platform.Tenants.AsNoTracking().ToListAsync(cancellationToken);
+            // Nobody pays for a sandbox, and nobody is missing for not doing so
+            var tenants = await platform.Tenants.AsNoTracking().Where(t => t.SandboxOf == null).ToListAsync(cancellationToken);
             var rows = await platform.SiteSubscriptions.AsNoTracking()
                 .Where(s => s.Kind == SiteBillingKinds.Complimentary || s.IsLive == live)
                 .ToListAsync(cancellationToken);
@@ -927,7 +929,7 @@ namespace Elysian.Application.Features.Billing
         public async Task Handle(SetSiteComplimentaryCommand request, CancellationToken cancellationToken)
         {
             var identifier = TenantIdentifiers.Normalize(request.Identifier);
-            if (!await platform.Tenants.AnyAsync(t => t.Identifier == identifier, cancellationToken))
+            if (!await platform.Tenants.AnyAsync(t => t.Identifier == identifier && t.SandboxOf == null, cancellationToken))
             {
                 throw new NotFoundException("Site", identifier);
             }
