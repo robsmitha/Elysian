@@ -45,6 +45,13 @@ namespace Elysian.Domain.Data
         public bool IsTest { get; set; }
 
         /// <summary>
+        /// The Stripe account it was made on. Null on a payment from before this was kept, which is on the
+        /// site's own. A site's sandbox can move from the practice account to one of its owner's, and what was
+        /// paid before that is still settled and given back where it was paid.
+        /// </summary>
+        public string? StripeAccountId { get; set; }
+
+        /// <summary>
         /// "cs_..."
         /// </summary>
         public string CheckoutSessionId { get; set; }
@@ -90,6 +97,7 @@ namespace Elysian.Domain.Data
                 builder.Property(e => e.Currency).IsRequired().HasMaxLength(3);
                 builder.Property(e => e.CheckoutSessionId).IsRequired().HasMaxLength(128);
                 builder.Property(e => e.PaymentId).HasMaxLength(128);
+                builder.Property(e => e.StripeAccountId).HasMaxLength(64);
                 builder.Property(e => e.Status).IsRequired().HasMaxLength(32);
 
                 builder.HasIndex(e => e.CheckoutSessionId)

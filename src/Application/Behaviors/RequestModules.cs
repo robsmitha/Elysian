@@ -46,6 +46,7 @@ namespace Elysian.Application.Behaviors
             ["Placements"] = ModuleNames.Photos,
             // Part of every site drawn with a template: what it is filled with before its owner's own work is
             ["Samples"] = null,
+            ["Sandbox"] = null,
             ["SiteContent"] = null,
             ["Sites"] = null,
             ["Platform"] = null,

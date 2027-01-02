@@ -17,7 +17,8 @@ namespace Elysian.Application.Features.Photos.Commands
     /// storage blob-created trigger (no user principal), so it carries no [Authorize]; the caller
     /// must have set the tenant context from the blob name first.
     /// </summary>
-    public record ProcessPhotoCommand(string OriginalBlobName) : IRequest<PhotoStatus?>;
+    /// <param name="Again">Somebody asked for it to be made ready again. Otherwise it is an original that has just landed.</param>
+    public record ProcessPhotoCommand(string OriginalBlobName, bool Again = false) : IRequest<PhotoStatus?>;
 
     public class ProcessPhotoCommandHandler(ElysianContext context, IPhotoStorage photoStorage, IPhotoProcessor photoProcessor,
         IOptions<PhotoStorageSettings> photoStorageSettings, IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor,
@@ -33,6 +34,13 @@ namespace Elysian.Application.Features.Photos.Commands
                 // Deleted before processing, or written without going through CreatePhotoUploadCommand
                 logger.LogWarning("No photo record for original {BlobName}; skipping", request.OriginalBlobName);
                 return null;
+            }
+
+            // Copied into a sandbox with its variants beside it: there is nothing to make
+            if (!request.Again && photo.Status == PhotoStatus.Ready && photo.Version > 0
+                && Elysian.Domain.Platforms.SiteSandboxes.IsSandbox(multiTenantContextAccessor.MultiTenantContext.TenantInfo))
+            {
+                return photo.Status;
             }
 
             photo.Status = PhotoStatus.Processing;

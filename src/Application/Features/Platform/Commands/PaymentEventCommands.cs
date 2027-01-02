@@ -96,7 +96,8 @@ namespace Elysian.Application.Features.Platform.Commands
             else
             {
                 var tenantId = await platform.PaymentAccounts.AsNoTracking()
-                    .Where(a => a.StripeAccountId == paymentEvent.AccountId)
+                    // An account made with a sandbox key is only ever spoken for by the sandbox, and the other way round
+                    .Where(a => a.StripeAccountId == paymentEvent.AccountId && a.IsLive == paymentEvent.IsLive)
                     .Select(a => a.TenantId)
                     .FirstOrDefaultAsync(cancellationToken);
                 identifier = tenantId == null

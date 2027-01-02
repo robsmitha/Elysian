@@ -20,6 +20,7 @@ namespace Elysian.Application.Features.Instagram.Commands
     /// Step one of connecting Instagram: where to send the photographer so they can approve on Instagram
     /// </summary>
     [Authorize(Policy = PolicyNames.PhotoWrite)]
+    [Elysian.Domain.Platforms.NotInSandbox("Instagram can't be connected")]
     public record StartInstagramConnectionCommand : IRequest<InstagramAuthorizationModel>;
 
     public class StartInstagramConnectionCommandHandler(ElysianContext context, IInstagramOAuthClient oauthClient,
@@ -59,6 +60,7 @@ namespace Elysian.Application.Features.Instagram.Commands
     /// are synced right away.
     /// </summary>
     [Authorize(Policy = PolicyNames.PhotoWrite)]
+    [Elysian.Domain.Platforms.NotInSandbox("Instagram can't be connected")]
     public record CompleteInstagramConnectionCommand(string Code, string State) : IRequest<InstagramConnectionModel>
     {
         // Request logging prints commands; the code is a credential until it is used

@@ -92,6 +92,7 @@ namespace Elysian.Application.Features.Sites
     /// The current tenant's export. For an owner taking a copy, and for the platform before a site is deleted.
     /// </summary>
     [Authorize(Policy = PolicyNames.SitePublish)]
+    [Elysian.Domain.Platforms.NotInSandbox("Your site can't be downloaded")]
     public record ExportSiteQuery : IRequest<SiteExport>;
 
     public class ExportSiteQueryHandler(ElysianContext context, IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor,

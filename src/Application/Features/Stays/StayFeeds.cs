@@ -356,6 +356,7 @@ namespace Elysian.Application.Features.Stays
     /// stops working at once, so every site that was reading it has to be given the new one.
     /// </summary>
     [Authorize(Policy = PolicyNames.ProductWrite)]
+    [Elysian.Domain.Platforms.NotInSandbox("A calendar address for other sites can't be made")]
     public record ResetStayCalendarAddressCommand(Guid PropertyId) : IRequest<StayCalendarsModel>;
 
     public class ResetStayCalendarAddressCommandHandler(ElysianContext context, StayFeeds feeds) : IRequestHandler<ResetStayCalendarAddressCommand, StayCalendarsModel>
@@ -376,6 +377,7 @@ namespace Elysian.Application.Features.Stays
     /// <param name="Name">What the owner calls it: "Airbnb"</param>
     /// <param name="Url">The calendar address the other site gives out</param>
     [Authorize(Policy = PolicyNames.ProductWrite)]
+    [Elysian.Domain.Platforms.NotInSandbox("Airbnb, Vrbo and other calendars can't be added")]
     public record AddStayFeedCommand(Guid PropertyId, string? Name, string? Url) : IRequest<StayCalendarsModel>
     {
         // The address holds the other site's secret
@@ -451,6 +453,7 @@ namespace Elysian.Application.Features.Stays
 
     /// <summary>Reads a calendar now, without waiting for its turn. What comes back says whether it could be read.</summary>
     [Authorize(Policy = PolicyNames.ProductWrite)]
+    [Elysian.Domain.Platforms.NotInSandbox("Airbnb, Vrbo and other calendars can't be read")]
     public record ReadStayFeedCommand(Guid Id) : IRequest<StayCalendarsModel>;
 
     public class ReadStayFeedCommandHandler(ElysianContext context, StayFeeds feeds) : IRequestHandler<ReadStayFeedCommand, StayCalendarsModel>

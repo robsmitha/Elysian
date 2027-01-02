@@ -142,6 +142,7 @@ namespace Elysian.Application.Features.Shop
 
     /// <summary>Step one of connecting Square: where to send the owner so they can allow it there</summary>
     [Authorize(Policy = PolicyNames.MemberWrite)]
+    [Elysian.Domain.Platforms.NotInSandbox("Square can't be connected")]
     public record StartSquareConnectionCommand : IRequest<SquareAuthorizationModel>;
 
     public class StartSquareConnectionCommandHandler(ElysianContext context, SquareAccounts accounts, ISquareClient square, IClaimsPrincipalAccessor user, IMultiTenantContextAccessor<ElysianTenantInfo> tenant)
@@ -169,6 +170,7 @@ namespace Elysian.Application.Features.Shop
     /// kept, so an attempt that fails never replaces a connection that works.
     /// </summary>
     [Authorize(Policy = PolicyNames.MemberWrite)]
+    [Elysian.Domain.Platforms.NotInSandbox("Square can't be connected")]
     public record CompleteSquareConnectionCommand(string? Code, string? State) : IRequest<SquareConnectionModel>
     {
         // Request logging prints commands; the code is a credential until it is used
@@ -250,6 +252,7 @@ namespace Elysian.Application.Features.Shop
     /// Nothing is added to the shop yet, and nothing is ever changed at Square.
     /// </summary>
     [Authorize(Policy = PolicyNames.ProductWrite)]
+    [Elysian.Domain.Platforms.NotInSandbox("Square can't be connected")]
     public record CopySquareItemsCommand : IRequest<ShopImportModel>;
 
     public class CopySquareItemsCommandHandler(ElysianContext context, SquareAccounts accounts, ISquareClient square, ShopImportReader reader, IClaimsPrincipalAccessor? user = null)

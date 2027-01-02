@@ -39,8 +39,14 @@ namespace Elysian.Infrastructure.Identity
             var email = EmailOf(principal);
             var isPlatformAdmin = IsPlatformAdmin(principal);
 
-            var membership = await context.TenantMemberships.FirstOrDefaultAsync(m => m.Subject == subject);
-            if (membership == null && email != null)
+            // A sandbox has no members of its own: whoever works on the real site works on it, in the same role.
+            // Read outside the tenant because the rows are the real site's, by that one site's id. An invite is
+            // claimed on the real site, never here.
+            var sandboxOf = tenantInfo.SandboxOf;
+            var membership = !string.IsNullOrEmpty(sandboxOf)
+                ? platform == null ? null : await platform.TenantMemberships.AsNoTracking().FirstOrDefaultAsync(m => m.TenantId == sandboxOf && m.Subject == subject)
+                : await context.TenantMemberships.FirstOrDefaultAsync(m => m.Subject == subject);
+            if (membership == null && email != null && string.IsNullOrEmpty(sandboxOf))
             {
                 // Added by email before they had an account: this sign-in claims it
                 membership = await context.TenantMemberships.FirstOrDefaultAsync(m => m.Subject == null && m.Email == email);

@@ -48,7 +48,7 @@ namespace Elysian.Application.Features.Photos.Commands
 
             try
             {
-                await mediator.Send(new ProcessPhotoCommand(originalBlobName), cancellationToken);
+                await mediator.Send(new ProcessPhotoCommand(originalBlobName, Again: true), cancellationToken);
             }
             catch
             {

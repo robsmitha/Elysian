@@ -161,7 +161,7 @@ namespace Elysian.Application.Features.Platform.Commands
         public async Task Handle(SetTenantStorageQuotaCommand request, CancellationToken cancellationToken)
         {
             var identifier = TenantIdentifiers.Normalize(request.Identifier);
-            var tenant = await platform.Tenants.FirstOrDefaultAsync(t => t.Identifier == identifier, cancellationToken)
+            var tenant = await platform.Tenants.FirstOrDefaultAsync(t => t.Identifier == identifier && t.SandboxOf == null, cancellationToken)
                 ?? throw new NotFoundException("Site", identifier);
 
             tenant.StorageQuotaGb = request.QuotaGb;

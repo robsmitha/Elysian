@@ -46,6 +46,9 @@ namespace Elysian.Application.Features.Payments
     public record PaymentConnectionModel(bool Available, string State, bool NeedsInformation, bool TestMode, DateTimeOffset? LastCheckedAt,
         string Mode = PaymentsModes.Sandbox, bool CanTest = false, DateTimeOffset? LiveRequestedAt = null)
     {
+        /// <summary>This is the site's sandbox: test payments work whatever the state, and an account here is one of Stripe's own sandbox accounts</summary>
+        public bool InSandbox { get; init; }
+
         public static readonly PaymentConnectionModel Unavailable = new(false, PaymentConnectionStates.NotConnected, false, false, null);
 
         public bool CanTakePayments => Available && State == PaymentConnectionStates.Ready;
@@ -69,15 +72,22 @@ namespace Elysian.Application.Features.Payments
     {
         public ElysianTenantInfo Tenant => multiTenantContextAccessor.MultiTenantContext.TenantInfo!;
 
-        public bool Available => gateway.IsConfigured && options.Value.Allows(Tenant.Identifier);
+        /// <summary>
+        /// This is a site's sandbox, not a real site. Its payments always go through the platform's Stripe
+        /// sandbox: it has no way to the live key, whatever else is set.
+        /// </summary>
+        public bool InSandbox => SiteSandboxes.IsSandbox(Tenant);
+
+        public bool Available => InSandbox ? Sandbox != null : gateway.IsConfigured && options.Value.Allows(Tenant.Identifier);
 
         /// <summary>
         /// The site's visitors can pay by card: the people who run the platform have switched its payments
         /// to live. False on a site whose payments are in sandbox, which is where every site starts: its
         /// owner can set everything up, its visitors see the site exactly as one with no payments, and only
-        /// a booking made through its test link is asked to pay, with a test card.
+        /// a booking made through its test link is asked to pay, with a test card. Always true in a site's
+        /// sandbox, where everyone pays with a test card: that is what it is for.
         /// </summary>
-        public bool Live => Available && PaymentsModes.IsLive(Tenant.PaymentsMode);
+        public bool Live => Available && (InSandbox || PaymentsModes.IsLive(Tenant.PaymentsMode));
 
         /// <summary>
         /// The platform's sandbox, when it and its practice account are both set up. A gateway that says it
@@ -90,13 +100,13 @@ namespace Elysian.Application.Features.Payments
         /// New test payments can be made on this site: its payments are in sandbox, and the platform's
         /// sandbox is set up. Never true on a live site, so nobody books a test on one by holding an old link.
         /// </summary>
-        public bool CanTest => Available && !PaymentsModes.IsLive(Tenant.PaymentsMode) && Sandbox != null;
+        public bool CanTest => Available && !InSandbox && !PaymentsModes.IsLive(Tenant.PaymentsMode) && Sandbox != null;
 
         /// <summary>
         /// The door a payment goes through: the sandbox for a test, the platform's own key for everything
         /// else. A test with no sandbox to go to gets one that refuses everything, never the real one.
         /// </summary>
-        public IPaymentGateway Gateway(bool test) => test ? Sandbox ?? NoPaymentGateway.Instance : gateway;
+        public IPaymentGateway Gateway(bool test) => test || InSandbox ? Sandbox ?? NoPaymentGateway.Instance : gateway;
 
         /// <summary>
         /// The door a payment that was already started can be asked about through: the one it was made on,
@@ -142,8 +152,22 @@ namespace Elysian.Application.Features.Payments
         /// The site's own account, for the kind of key the platform itself is running on. An account made
         /// with a sandbox key is never used with a live one, and the other way round.
         /// </summary>
-        public Task<PaymentAccount?> FindAccountAsync(CancellationToken cancellationToken) =>
-            context.PaymentAccounts.FirstOrDefaultAsync(a => a.IsLive == gateway.IsLive, cancellationToken);
+        public Task<PaymentAccount?> FindOwnAccountAsync(CancellationToken cancellationToken)
+        {
+            var live = !InSandbox && gateway.IsLive;
+            return context.PaymentAccounts.FirstOrDefaultAsync(a => a.IsLive == live, cancellationToken);
+        }
+
+        /// <summary>
+        /// The account the site's payments go to: its own. In a site's sandbox that is the owner's own Stripe
+        /// sandbox account when they have connected one and it works, and the practice account until then, so a
+        /// sandbox can take a test payment from its first minute.
+        /// </summary>
+        public async Task<PaymentAccount?> FindAccountAsync(CancellationToken cancellationToken)
+        {
+            var own = await FindOwnAccountAsync(cancellationToken);
+            return !InSandbox || own is { DisconnectedAt: null, CanTakePayments: true } ? own : PracticeAccount();
+        }
 
         public PaymentConnectionModel Model(PaymentAccount? account)
         {
@@ -152,18 +176,18 @@ namespace Elysian.Application.Features.Payments
                 return PaymentConnectionModel.Unavailable;
             }
 
-            var testMode = !gateway.IsLive;
-            var mode = PaymentsModes.Normalize(Tenant.PaymentsMode);
+            var testMode = InSandbox || !gateway.IsLive;
+            var mode = InSandbox ? PaymentsModes.Live : PaymentsModes.Normalize(Tenant.PaymentsMode);
             var asked = mode == PaymentsModes.Live ? null : Tenant.PaymentsLiveRequestedAt;
             if (account == null || account.DisconnectedAt != null)
             {
-                return new PaymentConnectionModel(true, PaymentConnectionStates.NotConnected, false, testMode, null, mode, CanTest, asked);
+                return new PaymentConnectionModel(true, PaymentConnectionStates.NotConnected, false, testMode, null, mode, CanTest, asked) { InSandbox = InSandbox };
             }
 
             var state = account.CanTakePayments ? PaymentConnectionStates.Ready
                 : account.ReadyAt != null ? PaymentConnectionStates.Restricted
                 : PaymentConnectionStates.SetupIncomplete;
-            return new PaymentConnectionModel(true, state, account.NeedsInformation, testMode, account.LastCheckedAt, mode, CanTest, asked);
+            return new PaymentConnectionModel(true, state, account.NeedsInformation, testMode, account.LastCheckedAt, mode, CanTest, asked) { InSandbox = InSandbox };
         }
 
         /// <summary>
@@ -172,6 +196,12 @@ namespace Elysian.Application.Features.Payments
         /// </summary>
         public async Task<bool> RefreshAsync(PaymentAccount account, CancellationToken cancellationToken)
         {
+            // The practice account is nobody's own: there is nothing to check, and nothing to save
+            if (IsPractice(account.StripeAccountId))
+            {
+                return true;
+            }
+
             var status = await gateway.GetAccountAsync(account.StripeAccountId, cancellationToken);
             var now = timeProvider.GetUtcNow();
 
@@ -206,7 +236,7 @@ namespace Elysian.Application.Features.Payments
     {
         public async Task<PaymentConnectionModel> Handle(GetPaymentConnectionQuery request, CancellationToken cancellationToken) =>
             connections.Available
-                ? connections.Model(await connections.FindAccountAsync(cancellationToken))
+                ? connections.Model(await connections.FindOwnAccountAsync(cancellationToken))
                 : PaymentConnectionModel.Unavailable;
     }
 
@@ -227,7 +257,7 @@ namespace Elysian.Application.Features.Payments
                 return PaymentConnectionModel.Unavailable;
             }
 
-            var account = await connections.FindAccountAsync(cancellationToken);
+            var account = await connections.FindOwnAccountAsync(cancellationToken);
             if (account is { DisconnectedAt: null })
             {
                 try
@@ -269,7 +299,7 @@ namespace Elysian.Application.Features.Payments
 
             try
             {
-                var account = await connections.FindAccountAsync(cancellationToken);
+                var account = await connections.FindOwnAccountAsync(cancellationToken);
                 if (account == null)
                 {
                     // Saved before anything else happens, so a link that fails doesn't leave an account
@@ -331,12 +361,18 @@ namespace Elysian.Application.Features.Payments
         {
             connections.EnsureAvailable();
 
-            var account = await connections.FindAccountAsync(cancellationToken);
+            var account = await connections.FindOwnAccountAsync(cancellationToken);
             if (account is { DisconnectedAt: null })
             {
                 account.DisconnectedAt = timeProvider.GetUtcNow();
                 await context.SaveChangesAsync(cancellationToken);
                 logger.LogInformation("{Tenant} stopped using its payment account", connections.Tenant.Identifier);
+
+                if (connections.InSandbox)
+                {
+                    // Nothing stops: test payments go back to the practice account
+                    return connections.Model(account);
+                }
 
                 // Connecting again later must not quietly start charging clients: deposits are switched on again by hand
                 await BookingSettingsWriter.WriteAsync(context, cache, multiTenantContextAccessor,

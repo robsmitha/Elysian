@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Elysian.Application.Features.Sandbox;
 using Elysian.Application.Interfaces;
 using Elysian.Domain.Data;
 using Elysian.Domain.Security;
@@ -20,7 +21,14 @@ namespace Elysian.Application.Features.Sites.Queries
         string? Runtime,
         IReadOnlyList<string> Modules,
         JsonElement? Manifest,
-        DateTimeOffset? ManifestStoredAt);
+        DateTimeOffset? ManifestStoredAt)
+    {
+        /// <summary>This site's sandbox, whichever side this is; nothing is offered for a site that can't have one</summary>
+        public SiteSandboxModel Sandbox { get; init; } = SiteSandboxModel.None;
+
+        /// <summary>This is the sandbox and not the real site</summary>
+        public bool InSandbox { get; init; }
+    }
 
     /// <summary>
     /// The current tenant's site, for anyone who manages it. Not for public pages: a site knows its own
@@ -30,7 +38,7 @@ namespace Elysian.Application.Features.Sites.Queries
     public record GetSiteQuery : IRequest<SiteModel>;
 
     public class GetSiteQueryHandler(SiteManifestReader reader, ITenantModuleService modules,
-        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor) : IRequestHandler<GetSiteQuery, SiteModel>
+        IMultiTenantContextAccessor<ElysianTenantInfo> multiTenantContextAccessor, SiteSandboxReader? sandboxes = null) : IRequestHandler<GetSiteQuery, SiteModel>
     {
         public async Task<SiteModel> Handle(GetSiteQuery request, CancellationToken cancellationToken)
         {
@@ -52,7 +60,11 @@ namespace Elysian.Application.Features.Sites.Queries
                 tenant.Runtime,
                 [.. active.Order(StringComparer.Ordinal)],
                 document,
-                manifest?.StoredAt);
+                manifest?.StoredAt)
+            {
+                InSandbox = Domain.Platforms.SiteSandboxes.IsSandbox(tenant),
+                Sandbox = sandboxes == null ? SiteSandboxModel.None : await sandboxes.ModelAsync(cancellationToken),
+            };
         }
     }
 }

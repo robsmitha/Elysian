@@ -29,6 +29,7 @@ namespace Elysian.Application.Features.GoogleCalendar.Commands
     /// Step one of connecting a calendar: where to send the photographer so they can allow access at Google
     /// </summary>
     [Authorize(Policy = PolicyNames.PhotoWrite)]
+    [Elysian.Domain.Platforms.NotInSandbox("Google Calendar can't be connected")]
     public record StartGoogleCalendarConnectionCommand : IRequest<GoogleCalendarAuthorizationModel>;
 
     public class StartGoogleCalendarConnectionCommandHandler(ElysianContext context, IGoogleOAuthClient oauthClient,
@@ -73,6 +74,7 @@ namespace Elysian.Application.Features.GoogleCalendar.Commands
     /// before anything is stored, so a failed attempt never replaces a working connection.
     /// </summary>
     [Authorize(Policy = PolicyNames.PhotoWrite)]
+    [Elysian.Domain.Platforms.NotInSandbox("Google Calendar can't be connected")]
     public record CompleteGoogleCalendarConnectionCommand(string Code, string State) : IRequest<GoogleCalendarConnectionModel>
     {
         // Request logging prints commands; the code is a credential until it is used

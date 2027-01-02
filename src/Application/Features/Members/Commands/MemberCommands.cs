@@ -12,6 +12,7 @@ namespace Elysian.Application.Features.Members.Commands
     /// Takes away someone's place in this tenant. Their account with the sign-in provider is untouched.
     /// </summary>
     [Authorize(Policy = PolicyNames.MemberWrite)]
+    [Elysian.Domain.Platforms.NotInSandbox("People can't be removed")]
     public record RemoveMemberCommand(int Id) : IRequest;
 
     public class RemoveMemberCommandHandler(ElysianContext context) : IRequestHandler<RemoveMemberCommand>
@@ -37,6 +38,7 @@ namespace Elysian.Application.Features.Members.Commands
     /// provider. Run once per tenant before it moves to membership-based roles; running it again adds nothing.
     /// </summary>
     [Authorize(Roles = RoleNames.SystemAdmin)]
+    [Elysian.Domain.Platforms.NotInSandbox("People can't be added")]
     public record BackfillMembershipsCommand : IRequest<int>;
 
     public class BackfillMembershipsCommandHandler(ElysianContext context) : IRequestHandler<BackfillMembershipsCommand, int>

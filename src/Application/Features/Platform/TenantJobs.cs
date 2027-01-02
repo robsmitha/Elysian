@@ -22,6 +22,9 @@ namespace Elysian.Application.Features.Platform
     /// <param name="Also">Other modules the job is queued for as well: a tenant with any one of them gets it</param>
     public record TenantJobDefinition(string Key, string? Module, Func<IBaseRequest> CreateRequest, bool OnRequest = false, IReadOnlyList<string>? Also = null)
     {
+        /// <summary>Talks to a service a sandbox never has, so it is never run in one</summary>
+        public bool NotInSandbox { get; init; }
+
         /// <summary>Every module the job is queued for; empty when it runs for every tenant</summary>
         public IReadOnlyList<string> Modules => Module == null ? [] : Also == null ? [Module] : [Module, .. Also];
     }
@@ -246,11 +249,15 @@ namespace Elysian.Application.Features.Platform
         /// <summary>An owner asked for live payments: emails the platform's people who is waiting. Queued for the platform's own site.</summary>
         public const string PaymentsLiveAsked = "payments-live-asked";
 
+        /// <summary>Copies a site into its sandbox: queued for the sandbox when it is made and when it is started over</summary>
+        public const string SandboxCopy = "sandbox-copy";
+
         public static readonly IReadOnlyList<TenantJobDefinition> All =
         [
-            new(InstagramSync, ModuleNames.Instagram, () => new SyncInstagramPostsCommand()),
-            new(InstagramTokenRefresh, ModuleNames.Instagram, () => new RefreshInstagramTokenCommand()),
-            new(CalendarHealth, ModuleNames.Booking, () => new CheckGoogleCalendarHealthCommand(), Also: [ModuleNames.Stays, ModuleNames.Services]),
+            new(SandboxCopy, null, () => new Sandbox.CopySiteToSandboxCommand(), OnRequest: true),
+            new(InstagramSync, ModuleNames.Instagram, () => new SyncInstagramPostsCommand()) { NotInSandbox = true },
+            new(InstagramTokenRefresh, ModuleNames.Instagram, () => new RefreshInstagramTokenCommand()) { NotInSandbox = true },
+            new(CalendarHealth, ModuleNames.Booking, () => new CheckGoogleCalendarHealthCommand(), Also: [ModuleNames.Stays, ModuleNames.Services]) { NotInSandbox = true },
             new(BankSync, ModuleNames.Finance, () => new QueueDueBankSyncsCommand()),
             new(AssistantCleanup, ModuleNames.Assistant, () => new CleanUpAssistantActionsCommand()),
             new(CongressRefresh, ModuleNames.Congress, () => new RefreshTrackedBillsCommand()),

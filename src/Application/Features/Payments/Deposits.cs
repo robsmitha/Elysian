@@ -262,6 +262,7 @@ namespace Elysian.Application.Features.Payments
     /// live the link opens nothing more than the site.
     /// </summary>
     [Authorize(Policy = PolicyNames.MemberWrite)]
+    [Elysian.Domain.Platforms.NotInSandbox("A test link isn't needed")]
     public record CreatePaymentsPreviewLinkCommand : IRequest<PaymentsPreviewLinkModel>;
 
     public class CreatePaymentsPreviewLinkCommandHandler(ElysianContext context, IMemoryCache cache, PaymentConnections connections,

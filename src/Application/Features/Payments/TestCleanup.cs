@@ -256,6 +256,7 @@ namespace Elysian.Application.Features.Payments
     /// account can take a payment: there would be nothing to switch on. Asking twice is asking once.
     /// </summary>
     [Authorize(Policy = PolicyNames.MemberWrite)]
+    [Elysian.Domain.Platforms.NotInSandbox("Live payments can't be asked for")]
     public record RequestLivePaymentsCommand : IRequest<PaymentConnectionModel>;
 
     public class RequestLivePaymentsCommandHandler(PaymentConnections connections, PlatformContext platform, ITenantJobQueue queue,

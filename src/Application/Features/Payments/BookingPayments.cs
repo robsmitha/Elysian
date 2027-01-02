@@ -227,12 +227,12 @@ namespace Elysian.Application.Features.Payments
                 return null;
             }
 
-            var state = await door.GetCheckoutAsync(account.StripeAccountId, payment.CheckoutSessionId, cancellationToken);
+            var state = await door.GetCheckoutAsync(payment.StripeAccountId ?? account.StripeAccountId, payment.CheckoutSessionId, cancellationToken);
             if (state.Status == CheckoutStatus.Open && over)
             {
                 // Closed at Stripe before anything is let go here. If it was paid in this very moment Stripe
                 // says so, and the booking is confirmed instead.
-                state = await door.ExpireCheckoutAsync(account.StripeAccountId, payment.CheckoutSessionId, cancellationToken);
+                state = await door.ExpireCheckoutAsync(payment.StripeAccountId ?? account.StripeAccountId, payment.CheckoutSessionId, cancellationToken);
             }
 
             switch (state.Status)
@@ -291,7 +291,7 @@ namespace Elysian.Application.Features.Payments
 
             foreach (var payment in pending)
             {
-                var state = await Door(payment)!.ExpireCheckoutAsync(account.StripeAccountId, payment.CheckoutSessionId, cancellationToken);
+                var state = await Door(payment)!.ExpireCheckoutAsync(payment.StripeAccountId ?? account.StripeAccountId, payment.CheckoutSessionId, cancellationToken);
                 if (state.Status == CheckoutStatus.Paid)
                 {
                     booking.PaidOutsideAt = null;
@@ -473,7 +473,7 @@ namespace Elysian.Application.Features.Payments
                 throw new PaymentGatewayException("The account a deposit was paid into isn't connected any more.");
             }
 
-            await door.RefundAsync(account.StripeAccountId, payment.PaymentId, cancellationToken);
+            await door.RefundAsync(payment.StripeAccountId ?? account.StripeAccountId, payment.PaymentId, cancellationToken);
             payment.RefundedCents = payment.AmountCents;
             payment.RefundedAt ??= timeProvider.GetUtcNow();
         }
@@ -716,6 +716,7 @@ namespace Elysian.Application.Features.Payments
                 Currency = Infrastructure.Services.StripePaymentGateway.Currency,
                 IsLive = door.IsLive,
                 IsTest = test,
+                StripeAccountId = account.StripeAccountId,
                 CheckoutSessionId = checkout.Id,
                 Status = BookingPaymentStatuses.Pending,
                 ExpiresAt = expires,
@@ -798,7 +799,7 @@ namespace Elysian.Application.Features.Payments
             {
                 try
                 {
-                    var refunded = await gateway.GetRefundedCentsAsync(account.StripeAccountId, payment.PaymentId!, cancellationToken);
+                    var refunded = await gateway.GetRefundedCentsAsync(payment.StripeAccountId ?? account.StripeAccountId, payment.PaymentId!, cancellationToken);
                     if (refunded != (payment.RefundedCents ?? 0))
                     {
                         payment.RefundedCents = refunded > 0 ? refunded : null;
@@ -909,7 +910,7 @@ namespace Elysian.Application.Features.Payments
                 return "Payments aren't offered to this site";
             }
 
-            var account = await connections.FindAccountAsync(cancellationToken);
+            var account = await connections.FindOwnAccountAsync(cancellationToken);
             if (account is not { DisconnectedAt: null })
             {
                 return "Not connected";

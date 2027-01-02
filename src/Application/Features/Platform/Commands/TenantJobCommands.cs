@@ -33,6 +33,8 @@ namespace Elysian.Application.Features.Platform.Commands
                 .Where(t => !string.IsNullOrEmpty(t.Id) && !string.IsNullOrEmpty(t.Identifier))
                 .Where(t => !string.Equals(t.Status, TenantStatusNames.Suspended, StringComparison.OrdinalIgnoreCase)
                     && !string.Equals(t.Status, TenantStatusNames.Deleting, StringComparison.OrdinalIgnoreCase))
+                // A sandbox being copied has nothing to work on, and some work is never done in one
+                .Where(t => !SiteSandboxes.IsSandbox(t) || (!job.NotInSandbox && t.SandboxState == SandboxStates.Ready))
                 .ToList();
 
             if (job.Module != null)

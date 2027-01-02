@@ -315,7 +315,8 @@ namespace Elysian.Application.Features.Platform.Commands
     {
         public async Task<List<TenantSummary>> Handle(GetTenantsQuery request, CancellationToken cancellationToken)
         {
-            var tenants = await platform.Tenants.AsNoTracking().ToListAsync(cancellationToken);
+            // A site's sandbox isn't a site of its own here: whoever looks after the one looks after the other
+            var tenants = await platform.Tenants.AsNoTracking().Where(t => t.SandboxOf == null).ToListAsync(cancellationToken);
             var primaryHosts = (await platform.TenantDomains.AsNoTracking().Where(d => d.IsPrimary).ToListAsync(cancellationToken))
                 .ToDictionary(d => d.TenantId, d => d.Host);
             var modules = (await platform.TenantModules.AsNoTracking()
@@ -371,7 +372,7 @@ namespace Elysian.Application.Features.Platform.Commands
         public async Task Handle(SetTenantStatusCommand request, CancellationToken cancellationToken)
         {
             var identifier = TenantIdentifiers.Normalize(request.Identifier);
-            var tenant = await platform.Tenants.FirstOrDefaultAsync(t => t.Identifier == identifier, cancellationToken)
+            var tenant = await platform.Tenants.FirstOrDefaultAsync(t => t.Identifier == identifier && t.SandboxOf == null, cancellationToken)
                 ?? throw new NotFoundException("Site", identifier);
 
             if (tenant.Status == TenantStatusNames.Deleting)
@@ -409,7 +410,7 @@ namespace Elysian.Application.Features.Platform.Commands
         public async Task Handle(SetTenantModuleCommand request, CancellationToken cancellationToken)
         {
             var identifier = TenantIdentifiers.Normalize(request.Identifier);
-            var tenant = await platform.Tenants.FirstOrDefaultAsync(t => t.Identifier == identifier, cancellationToken)
+            var tenant = await platform.Tenants.FirstOrDefaultAsync(t => t.Identifier == identifier && t.SandboxOf == null, cancellationToken)
                 ?? throw new NotFoundException("Site", identifier);
 
             var module = ModuleNames.All.FirstOrDefault(m => string.Equals(m, request.Module?.Trim(), StringComparison.OrdinalIgnoreCase))

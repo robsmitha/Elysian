@@ -520,6 +520,7 @@ namespace Elysian.Application.Features.Booking.Commands
                 Currency = StripePaymentGateway.Currency,
                 IsLive = Door(plan.Test).IsLive,
                 IsTest = plan.Test,
+                StripeAccountId = plan.Account.StripeAccountId,
                 CheckoutSessionId = checkout.Id,
                 Status = BookingPaymentStatuses.Pending,
                 ExpiresAt = hold.HoldEndsAt!.Value,
